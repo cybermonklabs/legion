@@ -14,7 +14,7 @@ import type { DisplayTree } from "../../api/types";
 import { TABLE_SCROLL_ATTR, TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick } from "../refs/picture-lightbox";
@@ -129,7 +129,7 @@ export function RowText({
   const tableKey =
     row === undefined
       ? undefined
-      : `${source === undefined ? "row" : `${source.kind}:${source.id}`}:${row}`;
+      : `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
   return tree === undefined ? (
     <ParsedText
       focused={focused}

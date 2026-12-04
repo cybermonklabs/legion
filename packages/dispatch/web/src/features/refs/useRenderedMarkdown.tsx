@@ -11,10 +11,11 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
-import { readMarkdownTable } from "../../components/markdown-table-cells";
+import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
 import { domTableFrameHost } from "../../components/markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
+import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
@@ -55,20 +56,15 @@ interface PaintedTables {
 /** The same, for a paint that framed no table. */
 const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
 
-/** A row of the new issue page's outline, whose `RowText` owns the tab stop of each box in its
- *  words that scrolls, a table frame's among them (`useOutOfTabOrder`'s `keepScrollers`). Words
- *  the page draws outside a row - a handoff in the History - leave the stop to the frame. */
-const OUTLINE_ROW = "[data-node-row]";
-
 /**
  * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), paired in tree
  * order with the parsed document's table nodes, each with its frame host
  * (`domTableFrameHost`): its view kept in the page's store under `${tableKey}:${n}` for the
- * n-th table, the table read from its node, and the box that scrolls it the frame's own tab stop
- * except inside a row of the new issue page. A paint that framed none - a one-line paint - or
- * whose frames do not match the nodes one for one gets none. Each host is the paint's
- * (`revision`, and an id of the paint), so a repaint draws the controls into its own elements
- * under the views their keys keep, and drops the elements of the paint before.
+ * n-th table, its columns and the table read from its node, and the box that scrolls it the
+ * frame's own tab stop except inside a row of the new issue page. A paint that framed none - a
+ * one-line paint - or whose frames do not match the nodes one for one gets none. Each host is
+ * the paint's (`revision`, and an id of the paint), so a repaint draws the controls into its own
+ * elements under the views their keys keep, and drops the elements of the paint before.
  */
 function collectTables(
   element: HTMLElement,
@@ -95,6 +91,7 @@ function collectTables(
   const hosts = nodes.map((node, ordinal) => {
     const stateKey = `${tableKey}:${ordinal}`;
     return domTableFrameHost(frames[ordinal], {
+      columns: readTableColumns(node),
       id: `${stateKey}@${revision}`,
       ownsScrollStop,
       readTable: () => readMarkdownTable(node),
@@ -715,9 +712,7 @@ export function useRenderedMarkdown(
             hosts = collectAskHosts(element, parsed);
           }
           setAskHosts(hosts);
-          // Read before the link pass, which makes a link a host does not follow into inert
-          // text, so a header's words read as its node's (`domTableFrameHost`). A host that is
-          // one control itself - a link, a button - holds no control of a frame's.
+          // A host that is one control itself - a link, a button - holds no control of a frame's.
           tablePaints.current += 1;
           setTables(
             engine === undefined ||
@@ -876,29 +871,7 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(
-        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
-          createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              marked={marked}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
-            host,
-            key
-          )
-      ),
-      ...pictureAnchors.map(({ anchor, caption, key, route }) =>
-        createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
-          anchor,
-          key
-        )
-      ),
+      ...anchorPortals(referenceAnchors, pictureAnchors, pictures),
       ...(Card === undefined
         ? []
         : askHosts.map((host) => <Card host={host} key={`ask-${host.key}`} />)),
@@ -907,4 +880,40 @@ export function useRenderedMarkdown(
         : [<MarkdownTableFrames hosts={tables.hosts} key="tables" />]),
     ],
   };
+}
+
+/** A `RefLink` portal into each reference anchor, and a `DispatchPicture` portal in the shape
+ *  `variant` names into each Dispatch picture's placeholder, each keyed by its anchor's key after
+ *  `keyPrefix`: a painted body's (`useRenderedMarkdown`), and an editor table's copied rows'
+ *  (`editor-table-frames.tsx`). */
+export function anchorPortals(
+  references: readonly ReferenceAnchor[],
+  pictures: readonly PictureAnchor[],
+  variant: "block" | "inline",
+  keyPrefix = ""
+): ReactNode[] {
+  return [
+    ...references.map(({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+      createPortal(
+        <RefLink
+          address={address}
+          anchor={anchor}
+          marked={marked}
+          reads={reads}
+          route={route}
+          text={text}
+          wordsKept={wordsKept}
+        />,
+        host,
+        `${keyPrefix}${key}`
+      )
+    ),
+    ...pictures.map(({ anchor, caption, key, route }) =>
+      createPortal(
+        <DispatchPicture caption={caption} route={route} variant={variant} />,
+        anchor,
+        `${keyPrefix}${key}`
+      )
+    ),
+  ];
 }

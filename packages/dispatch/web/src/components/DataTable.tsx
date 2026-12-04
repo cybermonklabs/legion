@@ -52,7 +52,20 @@ import { reorder, type TableLayoutModel } from "./table-layout";
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
  *  a column's definition into what the row shows. The headless factory primitives are re-exported
  *  from this same seam for lazy table models such as Markdown tables. */
-export { createTable, flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel };
+export { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel };
+
+/** Sets a headless table's options as `useReactTable` sets them at each render: `options` over
+ *  the ones it had, and `options.state` over the table's initial state. */
+export function setHeadlessTableOptions<TData extends RowData>(
+  table: Table<TData>,
+  options: TableOptions<TData>
+): void {
+  table.setOptions((previous) => ({
+    ...previous,
+    ...options,
+    state: { ...table.initialState, ...options.state },
+  }));
+}
 
 /** Creates a headless TanStack table instance outside React hooks (for example, a Markdown
  *  table's lazy sort/filter model), initializing its default state slices before applying
@@ -67,14 +80,7 @@ export function createHeadlessTable<TData extends RowData>(
     state: {},
     ...options,
   });
-  table.setOptions((prev) => ({
-    ...prev,
-    ...options,
-    state: {
-      ...table.initialState,
-      ...options.state,
-    },
-  }));
+  setHeadlessTableOptions(table, options);
   return table;
 }
 

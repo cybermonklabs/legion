@@ -144,6 +144,7 @@ import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 import {
   asHostLoad,
   dispatchingHostLoads,
+  FROZEN_FRAME,
   shownTop,
   tableFrameNodeViews,
   tableFramePlugin,
@@ -847,9 +848,11 @@ async function theConstruction(
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
+      const frozen = view.dom.querySelector(FROZEN_FRAME) !== null;
       for (const span of view.dom.querySelectorAll<HTMLElement>('[data-id]')) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, shownTop(span) - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, (frozen ? shownTop(span) : span.getBoundingClientRect().top) - rootTop);
       }
       return offsets;
     },

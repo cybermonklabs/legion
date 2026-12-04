@@ -452,3 +452,34 @@ test("a copy across a sorted post table and a frozen editor table writes the row
     await done();
   }
 });
+
+// A header whose words are a worded Dispatch link keys its column by the link's address, as the
+// table's node reads it, so its sort and its filter reach the model.
+test("an editor table's header that is a worded Dispatch link sorts and filters its column", async () => {
+  const user = userEvent.setup();
+  const { done, frame } = await editorWith(
+    [
+      "| [the spec](dispatch://CORE-2/spec) | Kind |",
+      "| --- | --- |",
+      "| cherry | stone |",
+      "| apple | pome |",
+      "| banana | berry |",
+      "",
+    ].join("\n")
+  );
+  try {
+    await user.click(headerControl(frame, 0, "Sort by CORE-2/spec"));
+    expect(frame.querySelector("th")?.getAttribute("aria-sort")).toBe("ascending");
+    expect(projected(frame)).toEqual(["apple", "banana", "cherry"]);
+
+    const bar = within(
+      frame.querySelector<HTMLElement>("[data-markdown-table-bar]") ?? document.body
+    );
+    await user.click(bar.getByRole("button", { name: "Search and filter" }));
+    await user.click(headerControl(frame, 0, "Filter CORE-2/spec"));
+    await user.click(screen.getByRole("option", { name: /^banana/ }));
+    expect(projected(frame)).toEqual(["banana"]);
+  } finally {
+    await done();
+  }
+});

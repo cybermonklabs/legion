@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { act, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
@@ -379,5 +380,145 @@ test("a copy that starts outside the body writes the rows its sorted table shows
     document.getSelection()?.removeAllRanges();
     view.unmount();
     updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
+/** The first cell of each body row of `frame`'s table that shows, in the order they stand. */
+function shownFirstCells(frame: HTMLElement): (string | undefined)[] {
+  return bodyRows(frame.querySelector("table"))
+    .filter((row) => !row.hidden)
+    .map((row) => row.firstElementChild?.textContent ?? undefined);
+}
+
+// A header whose words are a worded Dispatch link is painted with no `href`, so its column is
+// keyed as its node reads it - the link's address - and its sort and its filter reach the model.
+test("a header that is a worded Dispatch link sorts and filters its column", async () => {
+  const user = userEvent.setup();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  }));
+  const tableKey = `linked-${crypto.randomUUID()}`;
+  const view = render(
+    <MarkdownBody
+      markdown={[
+        "| [the spec](dispatch://CORE-2/spec) | Kind |",
+        "| --- | --- |",
+        "| cherry | stone |",
+        "| apple | pome |",
+        "| banana | berry |",
+      ].join("\n")}
+      tableKey={tableKey}
+    />
+  );
+  try {
+    await waitFor(() => expectFramed(view.container, [3]));
+    const frame = view.container.querySelector<HTMLElement>("[data-markdown-table-frame]");
+    const header = frame?.querySelector<HTMLElement>("th");
+    const controls = header?.querySelector<HTMLElement>("[data-markdown-table-header-controls]");
+    const bar = frame?.querySelector<HTMLElement>("[data-markdown-table-bar]");
+    if (frame == null || header == null || controls == null || bar == null) {
+      throw new Error("the table is not framed");
+    }
+
+    await user.click(within(controls).getByRole("button", { name: "Sort by CORE-2/spec" }));
+    expect(header.getAttribute("aria-sort")).toBe("ascending");
+    expect(shownFirstCells(frame)).toEqual(["apple", "banana", "cherry"]);
+
+    await user.click(within(bar).getByRole("button", { name: "Search and filter" }));
+    await user.click(within(controls).getByRole("button", { name: "Filter CORE-2/spec" }));
+    await user.click(screen.getByRole("option", { name: /^banana/ }));
+    expect(shownFirstCells(frame)).toEqual(["banana"]);
+    await act(async () => {
+      await Promise.all(getIssueSummary.mock.results.map(({ value }) => value));
+    });
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+    getIssueSummary.mockRestore();
+  }
+});
+
+// A copy over a reference and a sorted table keeps what the page's copy of references writes of
+// the reference - its `dispatch://` address in the text, a link at its absolute address in the
+// rich text - and writes the rows the table shows, in the order they show.
+test("a copy over a reference and a sorted table keeps the reference's address and the rows that show", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  }));
+  const tableKey = `cited-${crypto.randomUUID()}`;
+  const view = render(
+    <MarkdownBody
+      markdown={[
+        "See dispatch://CORE-1 first.",
+        "",
+        "| Fruit |",
+        "| --- |",
+        "| cherry |",
+        "| apple |",
+        "| banana |",
+      ].join("\n")}
+      tableKey={tableKey}
+    />
+  );
+  try {
+    await waitFor(() => expectFramed(view.container, [3]));
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')
+          ?.getAttribute("aria-label")
+      ).toContain("Issue CORE-1")
+    );
+    act(() => {
+      updateTableView(`${tableKey}:0`, (current) => ({
+        ...current,
+        sort: { column: "Fruit", desc: true },
+      }));
+    });
+    const sentence = view.container.querySelector("p");
+    const frame = view.container.querySelector("[data-markdown-table-frame]");
+    if (sentence === null || frame === null)
+      throw new Error("the sentence or the table is not drawn");
+    const selected = document.createRange();
+    selected.setStart(sentence, 0);
+    selected.setEndAfter(frame);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(selected);
+    const copy = new ClipboardEvent("copy", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: new DataTransfer(),
+    });
+    sentence.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(true);
+
+    const plain = copy.clipboardData?.getData("text/plain") ?? "";
+    expect(plain).toContain("See dispatch://CORE-1 first.");
+    expect(plain.match(/cherry|banana|apple/g)).toEqual(["cherry", "banana", "apple"]);
+    const markup = document.createElement("div");
+    markup.innerHTML = copy.clipboardData?.getData("text/html") ?? "";
+    expect(
+      markup.querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')?.getAttribute("href")
+    ).toBe(new URL("/issues/CORE-1", document.baseURI).href);
+    expect(
+      [...markup.querySelectorAll("table tr")].map((row) => row.firstElementChild?.textContent)
+    ).toEqual(["Fruit", "cherry", "banana", "apple"]);
+    for (const word of ["rows", "Columns", "Search and filter"]) {
+      expect(plain, word).not.toContain(word);
+      expect(markup.textContent, word).not.toContain(word);
+    }
+  } finally {
+    document.getSelection()?.removeAllRanges();
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+    getIssueSummary.mockRestore();
   }
 });

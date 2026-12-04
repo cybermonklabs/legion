@@ -9,7 +9,7 @@ import {
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
 import { MarkdownTableFrames } from "./MarkdownTableFrame";
-import { readMarkdownTable } from "./markdown-table-cells";
+import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { copyFramedTables, markdownTableClipboard } from "./markdown-table-copy";
 import { domTableFrameHost, frameTableElement } from "./markdown-table-dom-host";
 import { createMarkdownTableModel } from "./markdown-table-model";
@@ -100,6 +100,7 @@ function framedPost(markdown = SOURCE) {
   const stateKey = `copy-${crypto.randomUUID()}`;
   updateTableView(stateKey, () => VIEW);
   const host = domTableFrameHost(frame, {
+    columns: readTableColumns(table),
     id: stateKey,
     ownsScrollStop: true,
     readTable: () => readMarkdownTable(table),
@@ -200,9 +201,14 @@ test("a copy that reaches past a framed table keeps the words around it, with th
     const event = copyEvent();
 
     expect(copyFramedTables(event, tables, engine)).toBe(true);
-    expect(event.clipboardData?.getData("text/plain")).toBe(
-      `Before words.\n\n${SHOWN_TEXT}\nAfter words.`
-    );
+    // The text is what the browser renders of the copy (`renderedText`), whose blank lines between
+    // blocks are the engine's to draw: each line of the words and of the table's Markdown stands
+    // whole, in order.
+    expect(event.clipboardData?.getData("text/plain").split(/\n+/)).toEqual([
+      "Before words.",
+      ...SHOWN_TEXT.trimEnd().split("\n"),
+      "After words.",
+    ]);
     expect(event.clipboardData?.getData("text/html")).toBe(
       `<p>Before words.</p>${SHOWN_HTML}<p>After words.</p>`
     );

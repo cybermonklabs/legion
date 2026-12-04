@@ -1,4 +1,4 @@
-import type { ParsedMarkdownTable } from "./markdown-table-cells";
+import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-cells";
 
 /**
  * What a place that draws a Markdown table hands its frame (`MarkdownTableFrame.tsx`): the
@@ -28,8 +28,9 @@ export interface MarkdownTableFrameHost {
     readonly controls: HTMLElement;
     readonly resize: HTMLElement;
   }[];
-  /** Each column's key and label (`markdownTableColumns`), cheap at the first draw. */
-  readonly columns: readonly { readonly key: string; readonly label: string }[];
+  /** Each column's key and label, read from the table node's header row (`readTableColumns`),
+   *  cheap at the first draw. */
+  readonly columns: readonly MarkdownTableColumn[];
   /** How many body rows the table has, cheap at the first draw. */
   readonly rowCount: number;
   /** The table as the sort, the search and the filters read it; called only once one of them
@@ -43,8 +44,7 @@ export interface MarkdownTableFrameHost {
    *  whose `RowText` owns it. */
   readonly ownsScrollStop: boolean;
   /** Shows the body rows `order` names, in that order; null shows every row, in the order of the
-   *  document. */
+   *  document. An editor's table is frozen while it shows an order - no edit changes it, and its
+   *  own body rows hide - and takes edits again with null. */
   showRows(order: readonly number[] | null): void;
-  /** Editor: protects the table from edits and hides its own body rows while a view is active. */
-  setActive(active: boolean): void;
 }

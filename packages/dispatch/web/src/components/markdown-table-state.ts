@@ -13,6 +13,10 @@ export interface MarkdownTableViewState {
   /** The width, in CSS pixels, of each column the reader changed, by its key; a column at its
    *  start width has none. */
   readonly widths: Readonly<Record<string, number>>;
+  /** The start width of every column, by its key, while any width is set: what each column took
+   *  with no width set, measured once at the first width set, so a frame drawn again lays out the
+   *  columns the reader left alone at the widths they had, whatever its headers hold by then. */
+  readonly starts?: Readonly<Record<string, number>>;
   /** The one column the rows are sorted by, and whether from Z to A. */
   readonly sort: { readonly column: string; readonly desc: boolean } | null;
   readonly search: string;
@@ -53,7 +57,8 @@ export function readTableView(key: string): MarkdownTableViewState {
 }
 
 /** Changes the view of the table `key` names and tells its subscribers. A filter that holds
- *  nothing is taken off, and a view that is back to `EMPTY_TABLE_VIEW` is deleted. */
+ *  nothing is taken off, the start widths go with the last width, and a view that is back to
+ *  `EMPTY_TABLE_VIEW` is deleted. */
 export function updateTableView(
   key: string,
   update: (view: MarkdownTableViewState) => MarkdownTableViewState
@@ -63,8 +68,12 @@ export function updateTableView(
   if (changed === before) return;
   const filters = Object.entries(changed.filters);
   const kept = filters.filter(([, value]) => value.length > 0);
-  const next =
+  let next =
     kept.length === filters.length ? changed : { ...changed, filters: Object.fromEntries(kept) };
+  if (next.starts !== undefined && Object.keys(next.widths).length === 0) {
+    const { starts: _, ...unsized } = next;
+    next = unsized;
+  }
   if (isEmptyView(next)) views.delete(key);
   else views.set(key, next);
   for (const listener of [...(listeners.get(key) ?? [])]) listener();
@@ -97,4 +106,10 @@ export function useMarkdownTableView(key: string): MarkdownTableViewState {
  *  of any word, or a filter is on. **Search and filter** open with none of them is not. */
 export function tableViewActive(view: MarkdownTableViewState): boolean {
   return view.sort !== null || view.search.trim() !== "" || Object.keys(view.filters).length > 0;
+}
+
+/** `view` with no sort, no search and no filter: what **Clear** leaves, the widths and whether
+ *  **Search and filter** is open kept. */
+export function clearedView(view: MarkdownTableViewState): MarkdownTableViewState {
+  return { ...view, filters: {}, search: "", sort: null };
 }

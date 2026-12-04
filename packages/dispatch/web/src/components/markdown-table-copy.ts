@@ -1,13 +1,21 @@
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 
+import {
+  absoluteAddresses,
+  cloneSelected,
+  plainReference,
+  renderedText,
+  selectedReferences,
+} from "../features/refs/copy-references";
 import type { MarkdownEngine } from "../features/refs/markdown-engine";
 
 /**
  * The copy of a framed Markdown table (INFRA-1722, R5): the rows that show, in the order they
  * show, as GitHub-flavoured Markdown (`text/plain`) and as the matching HTML table (`text/html`),
  * both written from the table's node and never from the frame's DOM, so no word of the frame - its
- * count, Columns, Search and filter, a sort mark - is in either. The editor's and the post's copy
- * paths both call `copyFramedTables`.
+ * count, Columns, Search and filter, a sort mark - is in either. The page's one copy handler for
+ * framed tables, a post's and a frozen one of an editor's alike, calls `copyFramedTables`
+ * (`useRenderedMarkdown`'s `copyShownTables`).
  */
 
 /** What the copy writes with: the engine's Markdown writer and its HTML serializer. */
@@ -17,6 +25,14 @@ export type MarkdownTableCopyEngine = Pick<MarkdownEngine, "serializeMarkdown" |
 export interface MarkdownTableClipboard {
   readonly text: string;
   readonly html: string;
+}
+
+/** `root` and everything it holds with no block id of the document: a copy carries none. */
+export function withoutBlockIds(root: Element): void {
+  root.removeAttribute("data-block-id");
+  for (const identified of root.querySelectorAll("[data-block-id]")) {
+    identified.removeAttribute("data-block-id");
+  }
 }
 
 /** The table node of what shows: the header row, then the body rows `order` names in that order;
@@ -48,9 +64,7 @@ export function markdownTableClipboard(
   const doc = table.type.schema.topNodeType.create(null, shownTable(table, order));
   const holder = document.createElement("div");
   holder.append(engine.serializer.serializeFragment(doc.content, { document }));
-  for (const identified of holder.querySelectorAll("[data-block-id]")) {
-    identified.removeAttribute("data-block-id");
-  }
+  withoutBlockIds(holder);
   for (const link of holder.querySelectorAll("a[data-dispatch-href]")) {
     link.setAttribute("href", link.getAttribute("data-dispatch-href") ?? "");
   }
@@ -89,49 +103,18 @@ function cellOf(node: Node): Element | null {
   return (node instanceof Element ? node : node.parentElement)?.closest("td, th") ?? null;
 }
 
-/** The elements that end a line of the text a copy writes. */
-const LINE_ENDS: Readonly<Record<string, true>> = {
-  blockquote: true,
-  div: true,
-  h1: true,
-  h2: true,
-  h3: true,
-  h4: true,
-  h5: true,
-  h6: true,
-  hr: true,
-  li: true,
-  ol: true,
-  p: true,
-  pre: true,
-  table: true,
-  tr: true,
-  ul: true,
-};
-
-/** The text a copy that reaches past a table writes: each text as it is, a line break or the end
- *  of a block a new line, and a framed table as its Markdown (`tables`). */
-function plainText(fragment: Node, tables: ReadonlyMap<Element, string>): string {
-  let text = "";
-  const read = (parent: Node): void => {
-    for (const node of parent.childNodes) {
-      if (node.nodeType === node.TEXT_NODE) {
-        text += node.nodeValue ?? "";
-      } else if (node instanceof Element) {
-        const table = tables.get(node);
-        if (table !== undefined) {
-          text += `\n${table}\n`;
-        } else if (node.localName === "br") {
-          text += "\n";
-        } else {
-          read(node);
-          if (LINE_ENDS[node.localName] === true) text += "\n";
-        }
-      }
-    }
-  };
-  read(fragment);
-  return text.replace(/\n{3,}/g, "\n\n").trim();
+/** A table's Markdown as the text the browser renders of a copy reads it (`renderedText`): each
+ *  line a block of its own that keeps its spaces, so the cells stay padded and every row stays on
+ *  its own line. */
+function markdownLines(markdown: string, document: Document): HTMLElement {
+  const lines = document.createElement("div");
+  for (const line of markdown.trimEnd().split("\n")) {
+    const block = document.createElement("div");
+    block.style.whiteSpace = "pre";
+    block.textContent = line;
+    lines.append(block);
+  }
+  return lines;
 }
 
 /**
@@ -139,9 +122,12 @@ function plainText(fragment: Node, tables: ReadonlyMap<Element, string>): string
  * answers whether it did (the event is then `preventDefault`ed). A table covered whole gives its
  * header and the rows that show, in their order; one covered in part gives its header and the
  * rows the selection touches, in the order they show. A selection that also reaches past the
- * tables keeps the rest of what it covers, with each table written in place of its frame. The
- * event is left alone for a text field, for a selection inside one cell, which the browser copies
- * as the text it is, and for a selection that covers no framed table.
+ * tables is written as the page's copy of references writes one (`copy-references.ts`), with each
+ * table in place of its frame: in `text/plain` each reference the page drew at its address and
+ * each table as its Markdown, and in `text/html` each table as its clean HTML table and every
+ * link at its absolute address. The event is left alone for a text field, for a selection inside
+ * one cell, which the browser copies as the text it is, and for a selection that covers no framed
+ * table.
  */
 export function copyFramedTables(
   event: ClipboardEvent,
@@ -168,19 +154,18 @@ export function copyFramedTables(
   const startCell = cellOf(range.startContainer);
   if (startCell !== null && startCell === cellOf(range.endContainer)) return false;
 
-  const written = covered.map(({ frame, order, readNode }) => {
-    const shown = shownRows(frame);
-    const touched = new Set(
-      shown.flatMap(({ index, row }) => (range.intersectsNode(row) ? [index] : []))
-    );
-    return markdownTableClipboard(
-      readNode(),
-      (order ?? shown.map(({ index }) => index)).filter((index) => touched.has(index)),
-      engine,
-      document
-    );
-  });
-  const [first] = written;
+  // Each covered table's clipboard, by its frame.
+  const written = new Map<Element, MarkdownTableClipboard>(
+    covered.map(({ frame, order, readNode }) => {
+      const shown = shownRows(frame);
+      const touched = new Set(
+        shown.flatMap(({ index, row }) => (range.intersectsNode(row) ? [index] : []))
+      );
+      const rows = (order ?? shown.map(({ index }) => index)).filter((index) => touched.has(index));
+      return [frame, markdownTableClipboard(readNode(), rows, engine, document)] as const;
+    })
+  );
+  const first = written.get(only.frame);
   // The selection covers nothing but the one frame: it starts and ends inside it, or at its edges.
   const around = document.createRange();
   around.selectNode(only.frame);
@@ -197,28 +182,30 @@ export function copyFramedTables(
   }
 
   // The selection reaches past the tables: what it covers, each framed table (a frame the range
-  // clones in part included) written in place of its frame, in the order of the page, and no
-  // block id of the page left in it.
-  const fragment = range.cloneContents();
-  const markdown = new Map<Element, string>();
-  for (const [at, clone] of [
-    ...fragment.querySelectorAll("[data-markdown-table-frame]"),
-  ].entries()) {
-    const table = written[at];
-    if (table === undefined) continue;
-    const holder = document.createElement("div");
-    holder.innerHTML = table.html;
-    const clean = holder.firstElementChild ?? holder;
-    clone.replaceWith(clean);
-    markdown.set(clean, table.text);
-  }
-  for (const identified of fragment.querySelectorAll("[data-block-id]")) {
-    identified.removeAttribute("data-block-id");
-  }
-  clipboard.setData("text/plain", plainText(fragment, markdown));
-  const html = document.createElement("div");
-  html.append(fragment);
-  clipboard.setData("text/html", html.innerHTML);
+  // covers in part included) in place of its frame, and each reference the page drew taken whole.
+  const { references, whole } = selectedReferences(range);
+  const text = renderedText(
+    cloneSelected(whole, (element) => {
+      const table = written.get(element);
+      return table === undefined
+        ? plainReference(references.get(element))
+        : markdownLines(table.text, document);
+    })
+  );
+  const markup = document.createElement("div");
+  markup.append(
+    cloneSelected(whole, (element) => {
+      const table = written.get(element);
+      if (table === undefined) return undefined;
+      // The table's clean HTML (`markdownTableClipboard`), as the element its markup holds.
+      const holder = document.createElement("div");
+      holder.innerHTML = table.html;
+      return holder.firstElementChild ?? holder;
+    })
+  );
+  withoutBlockIds(markup);
+  clipboard.setData("text/plain", text);
+  clipboard.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
   return true;
 }

@@ -84,6 +84,25 @@ export function seededReferenceKeyOf(row: number, refs: readonly [string, string
   return order[row % 3] ?? refs[0];
 }
 
+/** Rows 2, 4 and 10 hold both search words (`"cobalt"` and `"lantern"`). */
+const BOTH_WORDS_ROWS: ReadonlySet<number> = new Set([2, 4, 10]);
+
+/** Deterministic Center value for row `row` (0..29). */
+function centerOf(row: number): string {
+  if (row === 0) return "mid";
+  if (BOTH_WORDS_ROWS.has(row)) return "**cobalt** check";
+  if (row === 8) return "cobalt solo";
+  return "Middle of row";
+}
+
+/** Deterministic Sum value for row `row` (0..29). */
+function sumOf(row: number): string {
+  if (row === 0) return "edge";
+  if (BOTH_WORDS_ROWS.has(row)) return "lantern total";
+  if (row === 6) return "lantern solo";
+  return "Right aligned total";
+}
+
 /** Builds the Verification document's 12-column, 30-body-row seeded table.
  *  Rows 2, 4, and 10 hold both `"cobalt"` (in Center, bold-marked) and `"lantern"` (in Sum);
  *  row 8 holds `"cobalt"` alone and row 6 holds `"lantern"` alone, so an AND search for
@@ -94,22 +113,6 @@ export function seededWideTable(refs: readonly [string, string, string]): string
   const rows = Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => {
     const refKey = seededReferenceKeyOf(row, refs);
     const refCell = row === 28 ? `[Zebra link](dispatch://${refKey})` : `dispatch://${refKey}`;
-    const center =
-      row === 0
-        ? "mid"
-        : row === 2 || row === 4 || row === 10
-          ? "**cobalt** check"
-          : row === 8
-            ? "cobalt solo"
-            : "Middle of row";
-    const sum =
-      row === 0
-        ? "edge"
-        : row === 2 || row === 4 || row === 10
-          ? "lantern total"
-          : row === 6
-            ? "lantern solo"
-            : "Right aligned total";
     return [
       "Ready",
       "Preflight check step",
@@ -121,8 +124,8 @@ export function seededWideTable(refs: readonly [string, string, string]): string
       refCell,
       seededTeamOf(row),
       seededCodeOf(row),
-      center,
-      sum,
+      centerOf(row),
+      sumOf(row),
     ];
   });
   return markdownTable(SEEDED_HEADERS, rows, { 10: ":---:", 11: "---:" });

@@ -98,8 +98,34 @@ function copyReferences(event: ClipboardEvent): void {
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) {
     return;
   }
-  const range = selection.getRangeAt(0);
-  const copied = new Map<Element, CopiedReference>();
+  const { references, whole } = selectedReferences(selection.getRangeAt(0));
+  if (references.size === 0) {
+    return;
+  }
+  data.setData(
+    "text/plain",
+    renderedText(cloneSelected(whole, (element) => plainReference(references.get(element))))
+  );
+  const markup = document.createElement("div");
+  markup.append(whole.cloneContents());
+  data.setData("text/html", absoluteAddresses(markup).innerHTML);
+  event.preventDefault();
+}
+
+/** What a copy of a selection holds of the references the page registered
+ *  (`registerCopiedReferences`). */
+export interface SelectedReferences {
+  /** Each reference whose words hold at least one character of the selection, by the element
+   *  drawn for it. */
+  readonly references: ReadonlyMap<Element, CopiedReference>;
+  /** The selection, grown to take whole each of them it starts or ends inside. */
+  readonly whole: Range;
+}
+
+/** The references a copy of `range` writes the address of (`copyReferences`), read from every
+ *  element registered whose part of the page `range` crosses. */
+export function selectedReferences(range: Range): SelectedReferences {
+  const references = new Map<Element, CopiedReference>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
@@ -115,7 +141,7 @@ function copyReferences(event: ClipboardEvent): void {
       if (!holdsSelectedWords(range, element)) {
         continue;
       }
-      copied.set(element, reference);
+      references.set(element, reference);
       if (element.contains(range.startContainer)) {
         whole.setStartBefore(element);
       }
@@ -124,17 +150,7 @@ function copyReferences(event: ClipboardEvent): void {
       }
     }
   }
-  if (copied.size === 0) {
-    return;
-  }
-  data.setData(
-    "text/plain",
-    renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
-  );
-  const markup = document.createElement("div");
-  markup.append(whole.cloneContents());
-  data.setData("text/html", absoluteAddresses(markup).innerHTML);
-  event.preventDefault();
+  return { references, whole };
 }
 
 /** Whether `range` holds at least one character of the words `element` draws: one that merely
@@ -153,7 +169,7 @@ function holdsSelectedWords(range: Range, element: Element): boolean {
 
 /** What `reference` is in the plain text, or undefined where the element is no reference copied:
  *  its address in place of a name drawn over its words, else the words drawn and its address. */
-function plainReference(reference: CopiedReference | undefined): Node | undefined {
+export function plainReference(reference: CopiedReference | undefined): Node | undefined {
   if (reference === undefined) {
     return undefined;
   }
@@ -168,9 +184,10 @@ function plainReference(reference: CopiedReference | undefined): Node | undefine
 
 /**
  * What `range` holds, as `Range.cloneContents` copies it, except that an element `swap` answers
- * a node for is that node in the copy: a reference, which the plain text writes as its address.
+ * a node for is that node in the copy: a reference, which the plain text writes as its address,
+ * and a framed table, which a copy writes as the rows it shows (`copyFramedTables`).
  */
-function cloneSelected(
+export function cloneSelected(
   range: Range,
   swap: (element: Element) => Node | undefined
 ): DocumentFragment {
@@ -219,7 +236,7 @@ function cloneWithin(
  * for the read, out of sight and under a body's class, which a body's rules are written under,
  * and taken off again before anything draws.
  */
-function renderedText(copy: DocumentFragment): string {
+export function renderedText(copy: DocumentFragment): string {
   const scratch = document.createElement("div");
   scratch.className = markdownClassName;
   scratch.setAttribute("aria-hidden", "true");
@@ -237,7 +254,7 @@ function renderedText(copy: DocumentFragment): string {
 
 /** `markup` with every link and picture at its absolute address, as the browser's own copy
  *  writes them: a reference's link opens its page on this Dispatch wherever the copy is pasted. */
-function absoluteAddresses(markup: HTMLElement): HTMLElement {
+export function absoluteAddresses(markup: HTMLElement): HTMLElement {
   for (const link of markup.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.getAttribute("href") !== "") {
       link.setAttribute("href", link.href);

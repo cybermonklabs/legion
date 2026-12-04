@@ -23,7 +23,7 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
@@ -61,7 +61,7 @@ function MarginDecisionText({
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
-      tableKey={source === undefined ? undefined : `${source.kind}:${source.id}:${item}`}
+      tableKey={source === undefined ? undefined : `${sourceTableKey(source)}:${item}`}
       tree={body.tree}
     />
   );

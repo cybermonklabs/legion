@@ -362,6 +362,49 @@ test("search input keys do not delete the row", async () => {
   );
 });
 
+test("Enter in a body cell of a frozen table changes nothing, and exits the table once unfrozen", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ handle, view, ydoc }) => {
+      const stopErrors = captureWindowErrors();
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const cell = findText(view.state.doc, "alpha");
+      placeCaret(view, cell.to);
+      // The keydown starts in the cell's words, inside the table's content, as a reader's does.
+      const target = view.domAtPos(cell.to).node.parentElement ?? view.dom;
+      table.setActive(true);
+      const frozenDoc = view.state.doc;
+      const frozenMarkdown = handle.getMarkdown();
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+
+      // Milkdown's exit-table command, which Enter in a cell runs, puts an empty paragraph right
+      // after the table: an insert at the frozen table's edge, which the filter refuses.
+      dispatchKeydown(target, { key: "Enter", keyCode: 13 });
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(handle.getMarkdown()).toBe(frozenMarkdown);
+      expect(updates).toBe(0);
+
+      // Unfrozen, the same key exits the table as before: the empty paragraph after it.
+      table.setActive(false);
+      placeCaret(view, cell.to);
+      dispatchKeydown(target, { key: "Enter", keyCode: 13 });
+      expect(view.state.doc.childCount).toBe(frozenDoc.childCount + 1);
+      const after = view.state.doc.child(2);
+      expect(after.type.name).toBe("paragraph");
+      expect(after.content.size).toBe(0);
+      expect(updates).toBeGreaterThan(0);
+      expect(stopErrors()).toEqual([]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
 test("frame and cell mutations enter different observer paths", async () => {
   let reported: readonly EditorTableFrame[] = [];
 

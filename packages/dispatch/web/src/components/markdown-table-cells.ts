@@ -11,15 +11,10 @@ import { readTextReferences } from "../features/refs/text-references";
  * both places.
  */
 
-/** A column's alignment, from the GFM delimiter row: `:--`, `:-:`, `--:`, or none. */
-export type MarkdownTableAlign = "left" | "center" | "right" | null;
-
-/** One column of a Markdown table: its key in the view state, the words that name it, and its
- *  alignment. */
+/** One column of a Markdown table: its key in the view state, and the words that name it. */
 export interface MarkdownTableColumn {
   readonly key: string;
   readonly label: string;
-  readonly align: MarkdownTableAlign;
 }
 
 /** One body row: its place among the body rows in the order of the document, and the text of
@@ -47,7 +42,7 @@ function withoutScheme(reference: string): string {
 /** What a link reads as: the address of the Dispatch reference its `href` names, a `dispatch://`
  *  reference or a Dispatch page URL (`nodeRouteFromHref`), without `dispatch://`; any other link
  *  reads as its words. */
-export function linkReads(href: unknown, words: string): string {
+function linkReads(href: unknown, words: string): string {
   const route = typeof href === "string" ? nodeRouteFromHref(href) : undefined;
   return route === undefined ? words : withoutScheme(buildDispatchReference(route));
 }
@@ -56,7 +51,7 @@ export function linkReads(href: unknown, words: string): string {
  *  `dispatch://` reference or a Dispatch page URL (`readTextReferences`) - read as the address
  *  without `dispatch://`. A bare issue key reads as it is written. The `_` or `-` an author left
  *  after an address stays theirs. */
-export function textReads(text: string): string {
+function textReads(text: string): string {
   // Every address the reader finds holds a colon: `dispatch://` or a page URL's scheme.
   if (!text.includes(":")) return text;
   let read = "";
@@ -70,13 +65,13 @@ export function textReads(text: string): string {
 }
 
 /** Whitespace runs collapsed to one space, and the ends trimmed. */
-export function collapsedText(text: string): string {
+function collapsedText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
 /** The text of one cell (`textReads`, `linkReads`): its marks removed, a hard break a space, a
  *  link read once however many marked runs its words hold, whitespace collapsed and trimmed. */
-export function cellText(cell: ProseMirrorNode): string {
+function cellText(cell: ProseMirrorNode): string {
   let text = "";
   // The link being read, and whether it reads as its words: the runs after its first add their
   // words, or nothing where the link reads as its address.
@@ -123,9 +118,7 @@ export function cellText(cell: ProseMirrorNode): string {
  * (`Owner`, `Owner#2`). A header with no text is `#<n>`, its column's place from 1, labelled
  * `Column <n>`. A key another header already takes gets one more `#`, so no two columns share one.
  */
-export function markdownTableColumns(
-  headers: readonly string[]
-): readonly { readonly key: string; readonly label: string }[] {
+function markdownTableColumns(headers: readonly string[]): readonly MarkdownTableColumn[] {
   const taken = new Set<string>();
   const repeats = new Map<string, number>();
   return headers.map((text, index) => {
@@ -144,24 +137,26 @@ export function markdownTableColumns(
 }
 
 /**
- * Reads a Markdown table node (Milkdown GFM: a `table_header_row`, then `table_row`s) through the
- * node API alone: its columns, with their keys (`markdownTableColumns`) and their alignment (the
- * header cell's `alignment`), and its body rows in the order of the document, each with one text
- * per column (`cellText`), empty where a row holds fewer cells.
+ * The columns of a Markdown table node (Milkdown GFM: a `table_header_row`, then `table_row`s),
+ * read from its header row through the node API alone, with their keys (`markdownTableColumns`).
+ * The editor and a painted post both key a table's columns through it, so the keys a frame draws
+ * its controls under are the ones its model reads (`readMarkdownTable`).
+ */
+export function readTableColumns(table: ProseMirrorNode): readonly MarkdownTableColumn[] {
+  const headers: string[] = [];
+  table.firstChild?.forEach((cell) => {
+    headers.push(cellText(cell));
+  });
+  return markdownTableColumns(headers);
+}
+
+/**
+ * Reads a Markdown table node through the node API alone: its columns (`readTableColumns`), and
+ * its body rows in the order of the document, each with one text per column (`cellText`), empty
+ * where a row holds fewer cells.
  */
 export function readMarkdownTable(table: ProseMirrorNode): ParsedMarkdownTable {
-  const header = table.firstChild;
-  const headers: string[] = [];
-  const aligns: MarkdownTableAlign[] = [];
-  header?.forEach((cell) => {
-    headers.push(cellText(cell));
-    const align: unknown = cell.attrs.alignment;
-    aligns.push(align === "left" || align === "center" || align === "right" ? align : null);
-  });
-  const columns = markdownTableColumns(headers).map((column, index) => ({
-    ...column,
-    align: aligns[index] ?? null,
-  }));
+  const columns = readTableColumns(table);
   const rows: MarkdownTableRow[] = [];
   for (let at = 1; at < table.childCount; at += 1) {
     const row = table.child(at);

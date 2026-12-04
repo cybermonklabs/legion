@@ -39,10 +39,6 @@ export type EditorOptions = CreateProofEditorOptions & {
    *  editor, which takes no edit, passes none. */
   askStateOf?: AskStateOf;
   blockSchema: BlockSchema;
-  /** The copy of a selection in the editor that covers a table the host froze through
-   *  `tableFrame` (`editor-table-frames.tsx`): it writes what shows and answers true, or answers
-   *  false, and ProseMirror's own copy stands. Read only with `tableFrame`. */
-  copyShownTables?: (event: ClipboardEvent) => boolean;
   /** The document's decision blocks, in document order, whenever the set changes. */
   onAskBlockHosts: (hosts: readonly AskBlockHost[]) => void;
   /** Called once with the editor's construction, as it stands before its build draws a block.
@@ -97,9 +93,7 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.askStateOf,
         // The table frames' views go in the same direct map, so no view of the pane's thread
         // takes their place (`installTypedBlocks`).
-        options.tableFrame === undefined
-          ? undefined
-          : { copy: options.copyShownTables, views: tableFrameNodeViews(view) }
+        options.tableFrame === undefined ? undefined : { views: tableFrameNodeViews(view) }
       );
       options.beforeBuild?.(view);
     },

@@ -29,7 +29,7 @@ import {
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -195,7 +195,7 @@ function DecisionBlocks({
   const blocks = useMemo(() => readDecisionBlocks(markdown, tree), [markdown, tree]);
   return blocks.map((block, index) => {
     const tableKey =
-      source === undefined ? undefined : `${source.kind}:${source.id}:${decision}:${index}`;
+      source === undefined ? undefined : `${sourceTableKey(source)}:${decision}:${index}`;
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}

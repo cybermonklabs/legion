@@ -107,7 +107,7 @@ function frameViews() {
  *  needs - and answers the node views it registered and the host slots it published. */
 function install(
   anchoredBlockId: string | undefined,
-  tables: TypedBlockTables = { copy: undefined, views: frameViews().views }
+  tables: TypedBlockTables = { views: frameViews().views }
 ) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, NodeViewConstructor> } = {};
@@ -203,7 +203,7 @@ test("the anchored block's node view draws the block and a slot a thread portals
 
 test("with an anchored block, a table and its header cells keep the views of its frame", () => {
   const { made, views } = frameViews();
-  const { draw, hosts, nodeViews } = install("b-2", { copy: undefined, views });
+  const { draw, hosts, nodeViews } = install("b-2", { views });
   expect(nodeViews.table_header).toBe(views.table_header);
   // A table the thread is not anchored to is the frame's view and nothing else.
   const other = draw("table", table("t-1"));
@@ -220,7 +220,7 @@ test("with an anchored block, a table and its header cells keep the views of its
 
 test("an anchored table draws its thread's slot after its frame, and the frame's view answers the rest", () => {
   const { made, views } = frameViews();
-  const { draw, hosts } = install("t-2", { copy: undefined, views });
+  const { draw, hosts } = install("t-2", { views });
   const anchored = draw("table", table("t-2"));
   const framed = made.at(-1);
   if (framed === undefined) throw new Error("the table's frame view was not drawn");

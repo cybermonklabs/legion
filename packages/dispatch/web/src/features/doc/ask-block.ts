@@ -406,9 +406,6 @@ const TABLE_TYPES: Readonly<Record<string, true>> = {
 export interface TypedBlockTables {
   /** The views of a table and its header cells (`tableFrameNodeViews`), for the direct map. */
   readonly views: TableFrameNodeViews;
-  /** Writes the copy of a selection in the editor's content that covers a table the host froze,
-   *  and answers whether it did; ProseMirror's own copy stands where it did not. */
-  readonly copy: ((event: ClipboardEvent) => boolean) | undefined;
 }
 
 /** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
@@ -419,8 +416,8 @@ export interface TypedBlockTables {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `tables`, the views of each table's frame and header cells join the same map, and a
- * plugin hands the copy of a frozen table to `tables.copy`.
+ * With `tables`, the views of each table's frame and header cells join the same map, and
+ * ProseMirror leaves alone a copy the page has already written.
  *
  * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
@@ -501,14 +498,15 @@ export function installTypedBlocks(
     }
   }
   const plugins = [...(view.props.plugins ?? []), askBlockEditingPlugin];
-  const copy = tables?.copy;
-  if (copy !== undefined) {
-    // The copy of a selection in the editor's content that covers a frozen table is the host's,
-    // with the rows that show, in their order: ProseMirror's own copy writes the table in the
-    // order of the document, rows the reader does not see. A copy from inside a frame's copied
-    // rows never reaches ProseMirror (the table view's `stopEvent`); the frame hears it itself.
+  if (tables !== undefined) {
+    // The page's copy of framed tables (`useRenderedMarkdown`'s `copyShownTables`) writes, in the
+    // capture phase, the copy of a selection that covers a frozen table - the rows that show, in
+    // their order - before ProseMirror hears it. ProseMirror's own copy, which writes the table in
+    // the order of the document, honours `defaultPrevented` only where a plugin handles `copy`.
     plugins.push(
-      new Plugin({ props: { handleDOMEvents: { copy: (_view, event) => copy(event) } } })
+      new Plugin({
+        props: { handleDOMEvents: { copy: (_view, event) => event.defaultPrevented } },
+      })
     );
   }
   view.setProps({ nodeViews, plugins });

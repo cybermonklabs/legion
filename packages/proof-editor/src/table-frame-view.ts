@@ -1,11 +1,12 @@
 /**
  * The frame of each GFM table the editor draws (INFRA-1722), legion's own.
  *
- * Two node views draw a table inside the frame's DOM that Dispatch's painted posts share
- * (`packages/dispatch/web/src/components/markdown-table-dom-host.ts` builds the same shape): the
- * line above the table, the box that scrolls, a `<colgroup>`, the body that holds ProseMirror's
- * rows, a second body for the rows a host projects, and in each header cell a slot for its
- * controls and one for the edge that resizes its column. This module imports nothing of the web
+ * Two node views draw a table inside the frame's DOM, built from `./table-frame-dom.ts`, which
+ * Dispatch's painted posts build from too
+ * (`packages/dispatch/web/src/components/markdown-table-dom-host.ts`): the line above the table,
+ * the box that scrolls, a `<colgroup>`, the body that holds ProseMirror's rows, a second body for
+ * the rows a host projects, and in each header cell a slot for its controls and one for the edge
+ * that resizes its column. This module imports nothing of the web
  * app: the host draws its controls into those places (`EditorTableFrame`), and none of them is
  * part of the document, so none of what the host does there reaches the document or Yjs.
  *
@@ -30,6 +31,13 @@ import type {
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
+import {
+  FRAMED_TABLE_CLASS,
+  frameHeaderCell,
+  frameParts,
+  TABLE_FRAME_MARKS,
+  tableParts,
+} from "./table-frame-dom";
 
 /** One header cell of a table, with the places its controls go in. */
 export interface TableFrameHeaderSlot {
@@ -68,12 +76,9 @@ export interface TableFrameOptions {
   readonly onTablesChange: (tables: readonly EditorTableFrame[]) => void;
 }
 
-/** The frame's attribute that says the table is frozen, which the host's sheet reads to hide the
- *  body rows that take edits. */
-const ACTIVE_ATTR = "data-markdown-table-active";
-
-/** A frame whose table is frozen, and so whose body rows are hidden. */
-const FROZEN_FRAME = `[data-markdown-table-frame][${ACTIVE_ATTR}="true"]`;
+/** A frame whose table is frozen, and so whose body rows are hidden: `./lib.ts`'s `markOffsets`
+ *  reads a mark's top through `shownTop` only while the editor holds one. */
+export const FROZEN_FRAME = `[${TABLE_FRAME_MARKS.frame}][${TABLE_FRAME_MARKS.active}="true"]`;
 
 /** The metadata `asHostLoad` puts on a host's whole load. */
 const HOST_LOAD = new PluginKey("table-frame-host-load");
@@ -95,19 +100,6 @@ export type TableFrameNodeViews = {
   readonly table: NodeViewConstructor;
   readonly table_header: NodeViewConstructor;
 };
-
-/** An element of `document`, with its class and attributes. */
-function element<K extends keyof HTMLElementTagNameMap>(
-  document: Document,
-  tag: K,
-  className: string,
-  attributes: Readonly<Record<string, string>>
-): HTMLElementTagNameMap[K] {
-  const made = document.createElement(tag);
-  if (className !== "") made.className = className;
-  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
-  return made;
-}
 
 /** `node` as its schema's `toDOM` draws it - `data-block-id`, the alignment and every other
  *  attribute - and the place its content goes. A table's and a header cell's spec draws an
@@ -315,33 +307,22 @@ class TableFrameView implements NodeView {
     const spec = drawn(node, document);
     this.table = spec.dom as HTMLTableElement;
     this.tableAttributes = this.table.getAttributeNames();
-    this.table.classList.add("dispatch-markdown-table");
+    this.table.classList.add(FRAMED_TABLE_CLASS);
     const hole = spec.contentDOM;
     this.contentDOM =
       hole !== undefined && hole !== this.table && hole.localName === "tbody"
         ? (hole as HTMLTableSectionElement)
         : document.createElement("tbody");
-    this.contentDOM.setAttribute("data-markdown-table-content", "");
-    this.colgroup = element(document, "colgroup", "", { "data-markdown-table-colgroup": "" });
-    this.projected = element(document, "tbody", "dispatch-table-projected", {
-      contenteditable: "false",
-      "data-markdown-table-projected": "",
-    });
-    this.projected.hidden = true;
+    this.contentDOM.setAttribute(TABLE_FRAME_MARKS.content, "");
+    const { colgroup, projected } = tableParts(document);
+    this.colgroup = colgroup;
+    this.projected = projected;
     this.table.replaceChildren(this.colgroup, this.contentDOM, this.projected);
-    this.scrollBox = element(document, "div", "dispatch-table-scroll", {
-      "data-markdown-table-scroll": "",
-    });
-    this.scrollBox.append(this.table);
-    this.bar = element(document, "div", "dispatch-table-bar not-prose", {
-      contenteditable: "false",
-      "data-markdown-table-bar": "",
-    });
-    this.dom = element(document, "div", "dispatch-table-frame", {
-      [ACTIVE_ATTR]: "false",
-      "data-markdown-table-frame": "",
-    });
-    this.dom.append(this.bar, this.scrollBox);
+    const { bar, frame, scrollBox } = frameParts(document);
+    scrollBox.append(this.table);
+    this.bar = bar;
+    this.scrollBox = scrollBox;
+    this.dom = frame;
     this.frame = new TableFrameHandle(this);
     frames.mounted.add(this);
     frames.changed();
@@ -362,7 +343,7 @@ class TableFrameView implements NodeView {
     if (!this.mounted) return;
     if (active) this.frames.frozen.add(this);
     else this.frames.frozen.delete(this);
-    this.dom.setAttribute(ACTIVE_ATTR, String(active));
+    this.dom.setAttribute(TABLE_FRAME_MARKS.active, String(active));
     // Tailwind's preflight holds `[hidden]` at `display: none`, over the sheet's rule for an
     // active frame's projected body.
     this.projected.hidden = !active;
@@ -374,7 +355,7 @@ class TableFrameView implements NodeView {
     if (node.type !== this.node.type) return false;
     if (!node.sameMarkup(this.node)) {
       this.tableAttributes = redrawAttributes(this.table, node, this.tableAttributes);
-      this.table.classList.add("dispatch-markdown-table");
+      this.table.classList.add(FRAMED_TABLE_CLASS);
     }
     if (!node.eq(this.node)) {
       this.revision += 1;
@@ -477,25 +458,11 @@ class TableHeaderView implements NodeView {
     view: EditorView,
     private readonly frames: TableFrames
   ) {
-    const document = view.dom.ownerDocument;
     this.node = node;
-    this.dom = drawn(node, document).dom as HTMLTableCellElement;
+    this.dom = drawn(node, view.dom.ownerDocument).dom as HTMLTableCellElement;
     this.cellAttributes = this.dom.getAttributeNames();
-    this.dom.setAttribute("data-markdown-table-header", "");
-    this.contentDOM = element(document, "div", "dispatch-table-header-text", {
-      "data-markdown-table-header-text": "",
-    });
-    const controls = element(document, "span", "dispatch-table-header-controls not-prose", {
-      contenteditable: "false",
-      "data-markdown-table-header-controls": "",
-    });
-    const inner = element(document, "div", "dispatch-table-header-inner", {});
-    inner.append(this.contentDOM, controls);
-    const resize = element(document, "span", "dispatch-table-header-resize not-prose", {
-      contenteditable: "false",
-      "data-markdown-table-header-resize": "",
-    });
-    this.dom.replaceChildren(inner, resize);
+    const { controls, resize, text } = frameHeaderCell(this.dom);
+    this.contentDOM = text;
     this.slot = { cell: this.dom, controls, resize };
     frames.headers.set(this.dom, this);
     frames.changed();
@@ -620,8 +587,8 @@ export function dispatchingHostLoads(view: EditorView, run: () => void): void {
 /**
  * The top of `element` on the screen - the top of its table's frame where a frozen table hides
  * it, since a hidden row has no box and so no top of its own (it has no client rects) - for the
- * margin's offsets of the marks (`./lib.ts`'s `markOffsets`). Once the table is not frozen, the
- * element's own top again.
+ * margin's offsets of the marks (`./lib.ts`'s `markOffsets`, which asks only while the editor
+ * holds a frozen frame). Once the table is not frozen, the element's own top again.
  */
 export function shownTop(element: HTMLElement): number {
   const frame = element.closest(FROZEN_FRAME);

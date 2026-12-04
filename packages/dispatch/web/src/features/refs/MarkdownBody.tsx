@@ -396,6 +396,13 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
 }
 
+/** The key of a record's tables in the page's store of their views (`MarkdownBody`'s
+ *  `tableKey`): `${source.kind}:${source.id}`, which a surface that draws one field of a record
+ *  as several bodies follows with the row, the block or the place of each. */
+export function sourceTableKey(source: TextSource): string {
+  return `${source.kind}:${source.id}`;
+}
+
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
@@ -415,8 +422,7 @@ function PaintedBody({
   const inline = variant === "inline";
   const references = useTextReferences(referenceText, source);
   const mounted = useId();
-  const tables =
-    tableKey ?? (source === undefined ? `body${mounted}` : `${source.kind}:${source.id}`);
+  const tables = tableKey ?? (source === undefined ? `body${mounted}` : sourceTableKey(source));
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,

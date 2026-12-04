@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { installResizeObserver, layOutScrollBox } from "../__tests__/scroll-box";
@@ -9,7 +9,7 @@ import {
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
 import { MarkdownTableFrames } from "./MarkdownTableFrame";
-import { readMarkdownTable } from "./markdown-table-cells";
+import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { domTableFrameHost, frameTableElement } from "./markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 import { EMPTY_TABLE_VIEW, readTableView, updateTableView } from "./markdown-table-state";
@@ -32,12 +32,14 @@ const FRUIT = [
   "| banana | 2 | berry |",
 ].join("\n");
 
-/** A framed post table drawn from `markdown`. Given `widths`, each header is `widths[i]` px wide
- *  as the page lays it out, with a 10 px font and 6 px of padding each side, so its floor is
- *  42 px. */
+/** A framed post table drawn from `markdown`, its view kept under `stateKey`. Given `widths`,
+ *  each header is `widths[i]` px wide as the page lays it out - 34 px more while it holds its
+ *  filter, as the open row draws one in it - with a 10 px font and 6 px of padding each side, so
+ *  its floor is 42 px. */
 function framed(
   markdown: string,
-  widths: readonly number[] = []
+  widths: readonly number[] = [],
+  stateKey = `frame-${crypto.randomUUID()}`
 ): { readonly host: MarkdownTableFrameHost; readonly done: () => void } {
   const node = engine.parse(markdown, "space", "text")?.firstChild;
   if (node === null || node === undefined) throw new Error("no table");
@@ -51,8 +53,8 @@ function framed(
   document.body.append(holder);
   const table = holder.querySelector("table");
   if (table === null) throw new Error("the engine painted no table");
-  const stateKey = `frame-${crypto.randomUUID()}`;
   const host = domTableFrameHost(frameTableElement(table), {
+    columns: readTableColumns(node),
     id: stateKey,
     ownsScrollStop: true,
     readTable: () => readMarkdownTable(node),
@@ -64,7 +66,10 @@ function framed(
       cell.style.fontSize = "10px";
       cell.style.paddingLeft = "6px";
       cell.style.paddingRight = "6px";
-      cell.getBoundingClientRect = () => new DOMRect(0, 0, widths[index] ?? 50, 30);
+      cell.getBoundingClientRect = () => {
+        const filter = cell.querySelector('[data-control="column-filter"]') === null ? 0 : 34;
+        return new DOMRect(0, 0, (widths[index] ?? 50) + filter, 30);
+      };
     });
   }
   return {
@@ -260,6 +265,7 @@ test("Clear takes off the search, each filter and the sort, and keeps the widths
     expect(readTableView(host.stateKey)).toEqual({
       ...EMPTY_TABLE_VIEW,
       open: true,
+      starts: { Count: 80, Kind: 120, Name: 100 },
       widths: { Name: 124 },
     });
     expect(colWidths(host)).toEqual(["124px", "80px", "120px"]);
@@ -351,5 +357,35 @@ test("Default width of the last column set takes the cols, the attribute and the
   } finally {
     view.unmount();
     done();
+  }
+});
+
+// The start widths of the columns the reader left alone are kept in the view from the first width
+// set, so a frame drawn again over the same view - a repaint, an editor built again - while
+// Search and filter is open, whose filters widen the headers, lays every column out as before.
+test("a frame drawn again over its view keeps every column's width while Search and filter is open", async () => {
+  const user = userEvent.setup();
+  const stateKey = `frame-${crypto.randomUUID()}`;
+  const first = framed(FRUIT, [100, 80, 120], stateKey);
+  const second = framed(FRUIT, [100, 80, 120], stateKey);
+  const firstView = render(<MarkdownTableFrames hosts={[first.host]} />);
+  let secondView: RenderResult | undefined;
+  try {
+    await user.click(within(first.host.bar).getByRole("button", { name: "Columns" }));
+    await user.click(screen.getByRole("button", { name: "Make Count wider" }));
+    await user.click(within(first.host.bar).getByRole("button", { name: "Search and filter" }));
+    expect(first.host.frame.querySelector('[data-control="column-filter"]')).not.toBeNull();
+    expect(colWidths(first.host)).toEqual(["100px", "104px", "120px"]);
+    firstView.unmount();
+
+    secondView = render(<MarkdownTableFrames hosts={[second.host]} />);
+    expect(second.host.frame.querySelector('[data-control="column-filter"]')).not.toBeNull();
+    expect(colWidths(second.host)).toEqual(["100px", "104px", "120px"]);
+    expect(second.host.table.style.width).toBe("324px");
+  } finally {
+    if (secondView === undefined) firstView.unmount();
+    else secondView.unmount();
+    second.done();
+    first.done();
   }
 });

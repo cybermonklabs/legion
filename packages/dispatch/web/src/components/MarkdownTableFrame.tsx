@@ -34,6 +34,7 @@ import {
   useMarkdownTableModel,
 } from "./markdown-table-model";
 import {
+  clearedView,
   type MarkdownTableViewState,
   readTableView,
   tableViewActive,
@@ -108,36 +109,49 @@ function floorOf(cell: HTMLElement): number {
   );
 }
 
-/** Each header's width as the table lays its columns out with no width set, read in one layout
- *  pass: a table at fixed widths is put back to its own layout for the read, and to its fixed
- *  widths after it, before anything is drawn. */
-function measureColumns(host: MarkdownTableFrameHost): Measured {
-  const { colgroup, table } = host;
-  const resized = table.hasAttribute(RESIZED);
-  const width = table.style.width;
-  const cols = [...colgroup.childNodes];
-  if (resized) {
-    table.removeAttribute(RESIZED);
-    table.style.removeProperty("width");
-    colgroup.replaceChildren();
-  }
-  const starts = host.headers.map(({ cell }) => cell.getBoundingClientRect().width);
-  if (resized) {
-    table.setAttribute(RESIZED, "true");
-    table.style.width = width;
-    colgroup.replaceChildren(...cols);
+/**
+ * Each column's start width and its floor. The start widths are the ones the view keeps
+ * (`MarkdownTableViewState.starts`) while any width is set, so a frame drawn again - a repaint, an
+ * editor built again - reads none of them from headers that may hold more by then, as the open
+ * row's filters; only a column the view keeps none for, which a peer added, is measured. The
+ * measure reads each header's width as the table lays its columns out with no width set, in one
+ * layout pass: a table at fixed widths is put back to its own layout for the read, and to its
+ * fixed widths after it, before anything is drawn. The floors are read from the cells each time.
+ */
+function measureColumns(
+  host: MarkdownTableFrameHost,
+  stored: MarkdownTableViewState["starts"]
+): Measured {
+  const { colgroup, columns, table } = host;
+  let measured: readonly number[] = [];
+  if (stored === undefined || columns.some((column) => stored[column.key] === undefined)) {
+    const resized = table.hasAttribute(RESIZED);
+    const width = table.style.width;
+    const cols = [...colgroup.childNodes];
+    if (resized) {
+      table.removeAttribute(RESIZED);
+      table.style.removeProperty("width");
+      colgroup.replaceChildren();
+    }
+    measured = host.headers.map(({ cell }) => cell.getBoundingClientRect().width);
+    if (resized) {
+      table.setAttribute(RESIZED, "true");
+      table.style.width = width;
+      colgroup.replaceChildren(...cols);
+    }
   }
   return {
     floors: host.headers.map(({ cell }) => floorOf(cell)),
     host,
     revision: host.revision,
-    starts,
+    starts: columns.map((column, index) => stored?.[column.key] ?? measured[index] ?? 0),
   };
 }
 
-/** Writes one `<col>` per column with its width, and the table's width as their sum, at fixed
- *  layout; with `null`, the table's own layout again, with no `<col>`, no attribute and no style
- *  left on it. */
+/** Writes one `<col>` per column with its width - into the `<col>`s the colgroup holds while
+ *  there is one per column, so a drag moves no element - and the table's width as their sum, at
+ *  fixed layout; with `null`, the table's own layout again, with no `<col>`, no attribute and no
+ *  style left on it. */
 function layOutWidths(host: MarkdownTableFrameHost, widths: readonly number[] | null): void {
   const { colgroup, table } = host;
   if (widths === null) {
@@ -147,13 +161,20 @@ function layOutWidths(host: MarkdownTableFrameHost, widths: readonly number[] | 
     if (table.getAttribute("style") === "") table.removeAttribute("style");
     return;
   }
-  colgroup.replaceChildren(
-    ...widths.map((width) => {
-      const col = table.ownerDocument.createElement("col");
-      col.style.width = `${width}px`;
-      return col;
-    })
-  );
+  const cols = colgroup.children;
+  if (cols.length === widths.length) {
+    widths.forEach((width, index) => {
+      (cols[index] as HTMLTableColElement).style.width = `${width}px`;
+    });
+  } else {
+    colgroup.replaceChildren(
+      ...widths.map((width) => {
+        const col = table.ownerDocument.createElement("col");
+        col.style.width = `${width}px`;
+        return col;
+      })
+    );
+  }
   table.setAttribute(RESIZED, "true");
   table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
 }
@@ -175,11 +196,12 @@ interface ColumnWidths {
 /**
  * The widths of a frame's columns (R1, R2). At rest the table lays its columns out itself, with
  * no `<col>` and no inline style. The first width set reads every header's width in one layout
- * pass, and from then on the table takes one `<col>` per column, `data-markdown-table-resized`
- * and its width as their sum; when the last column is back at its start width, all three go. A
- * drag of the header's edge and the Columns menu's Narrower, Wider and Default width set the same
- * state. A column is never made narrower than its floor (`floorOf`), or than its start width
- * where that is narrower still.
+ * pass and keeps them in the view as the columns' start widths (`starts`), and from then on the
+ * table takes one `<col>` per column, `data-markdown-table-resized` and its width as their sum;
+ * when the last column is back at its start width, all three go, and the start widths with them.
+ * A drag of the header's edge and the Columns menu's Narrower, Wider and Default width set the
+ * same state; Default width puts a column back at its kept start width. A column is never made
+ * narrower than its floor (`floorOf`), or than its start width where that is narrower still.
  */
 function useColumnWidths(
   host: MarkdownTableFrameHost,
@@ -199,7 +221,7 @@ function useColumnWidths(
   const measure = useCallback((): Measured => {
     const known = measured.current;
     if (known !== null && known.host === host && known.revision === host.revision) return known;
-    const fresh = measureColumns(host);
+    const fresh = measureColumns(host, readTableView(host.stateKey).starts);
     measured.current = fresh;
     remeasured();
     return fresh;
@@ -234,11 +256,21 @@ function useColumnWidths(
     const known = measure();
     const start = known.starts[index] ?? width;
     const next = Math.max(bounds(index, known).floor, width);
+    // A width within half a pixel of the column's start is no width set.
+    const kept = Math.abs(next - start) < 0.5 ? undefined : next;
     update((view) => {
+      if (view.widths[key] === kept) return view;
       const { [key]: _, ...others } = view.widths;
+      const startsKept = host.columns.every((column) => view.starts?.[column.key] !== undefined);
       return {
         ...view,
-        widths: Math.abs(next - start) < 0.5 ? others : { ...others, [key]: next },
+        starts:
+          startsKept && view.starts !== undefined
+            ? view.starts
+            : Object.fromEntries(
+                host.columns.map((column, at) => [column.key, known.starts[at] ?? 0])
+              ),
+        widths: kept === undefined ? others : { ...others, [key]: kept },
       };
     });
   };
@@ -246,9 +278,9 @@ function useColumnWidths(
   const reset = (index: number): void => {
     const key = host.columns[index]?.key;
     if (key === undefined) return;
-    // The start widths are read again, from the table's own layout of its content now.
-    measured.current = null;
+    // The column goes back to its start width, which the view keeps while another width is set.
     update((view) => {
+      if (view.widths[key] === undefined) return view;
       const { [key]: _, ...others } = view.widths;
       return { ...view, widths: others };
     });
@@ -329,6 +361,8 @@ function useScrollStop(host: MarkdownTableFrameHost): void {
         unmark();
         return;
       }
+      // A box this observer marked already keeps its marks.
+      if (scrollBox.getAttribute("tabindex") === "0") return;
       scrollBox.setAttribute("tabindex", "0");
       scrollBox.setAttribute("role", "region");
       scrollBox.setAttribute("aria-label", TABLE_SCROLL_LABEL);
@@ -411,17 +445,17 @@ function MarkdownTableModelParts({
   const search = useRef<HTMLInputElement>(null);
 
   const shown = active ? model.order : null;
+  /** The host this part last drew its rows with. */
+  const drawnHost = useRef(host);
   useLayoutEffect(() => {
+    drawnHost.current = host;
     host.showRows(shown);
-    host.setActive(shown !== null);
   }, [host, shown]);
-  useLayoutEffect(
-    () => () => {
-      host.showRows(null);
-      host.setActive(false);
-    },
-    [host]
-  );
+  // Once this part goes, every row shows again, in the order of the document, and the table takes
+  // edits again. Only then: a new host of the same table - a peer's edit of an editor table, whose
+  // frame stays mounted - is drawn by the effect above alone, so the table is never let go and
+  // frozen again in one commit. A post's new paint is a new frame, which mounts its own part.
+  useLayoutEffect(() => () => drawnHost.current.showRows(null), []);
   useLayoutEffect(() => {
     if (focusAfter.current !== "search" || search.current === null) return;
     focusAfter.current = null;
@@ -437,7 +471,7 @@ function MarkdownTableModelParts({
         <ControlRow
           chips={filterChips(columnFilterChips(model.table.getAllLeafColumns()), "compact")}
           clearLabel="Clear"
-          onClear={() => update((current) => ({ ...current, filters: {}, search: "", sort: null }))}
+          onClear={() => update(clearedView)}
           search={
             <SearchBox
               label="Search this table"
@@ -455,13 +489,7 @@ function MarkdownTableModelParts({
             className={BAR_BUTTON}
             onClick={() => {
               focusAfter.current = "trigger";
-              update((current) => ({
-                ...current,
-                filters: {},
-                open: false,
-                search: "",
-                sort: null,
-              }));
+              update((current) => ({ ...clearedView(current), open: false }));
             }}
             type="button"
           >
@@ -520,21 +548,25 @@ export function MarkdownTableFrame({ host }: { readonly host: MarkdownTableFrame
     };
   }, [columns, headers, sortColumn, sortDesc]);
 
-  // A width, a filter or a sort of a column the table no longer has is let go, so it never comes
-  // back on another column of that name.
+  // A width, a start width, a filter or a sort of a column the table no longer has is let go, so
+  // it never comes back on another column of that name.
   useLayoutEffect(() => {
     if (columns.length === 0) return;
     const keys = new Set(columns.map((column) => column.key));
     update((current) => {
       const widthsKept = Object.entries(current.widths).filter(([key]) => keys.has(key));
+      const starts = Object.entries(current.starts ?? {});
+      const startsKept = starts.filter(([key]) => keys.has(key));
       const filtersKept = Object.entries(current.filters).filter(([key]) => keys.has(key));
       const sortGone = current.sort !== null && !keys.has(current.sort.column);
       return widthsKept.length === Object.keys(current.widths).length &&
+        startsKept.length === starts.length &&
         filtersKept.length === Object.keys(current.filters).length &&
         !sortGone
         ? current
         : {
             ...current,
+            ...(current.starts === undefined ? {} : { starts: Object.fromEntries(startsKept) }),
             filters: Object.fromEntries(filtersKept),
             sort: sortGone ? null : current.sort,
             widths: Object.fromEntries(widthsKept),

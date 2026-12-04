@@ -1,21 +1,30 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WaitingList } from "./WaitingList";
+
+// A decision's text is drawn on the page by the shared renderer, whose Markdown engine loads
+// lazily, and the rows run in random order, so the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // A stale approval of what waits (dispatch://INFRA-5702/spec#b-r-in-place, R5): the one approval
 // control, inside `NoTooltips`, in the page's words for the latest version. And an ask item on
@@ -180,5 +189,84 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
     expect(screen.getByTestId("focused-probe").textContent).toBe("");
   } finally {
     view.unmount();
+  }
+});
+
+// Every decision of an issue is a part of its one decisions document, so each keys its tables'
+// views apart from the others': a sort of one decision's table leaves another's in the order of
+// the document.
+test("a sort of one decision's table leaves another decision's table unsorted", async () => {
+  const user = userEvent.setup();
+  const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const decision = (blockId: string): Decision => ({
+    asks: [],
+    block_id: blockId,
+    changed_at: "2026-11-25T10:00:00Z",
+    changed_version: 2,
+    heading: `Decision ${blockId}`,
+    kept: null,
+    kind: "agent",
+    links: [],
+    ref: `dispatch://${ISSUE.key}/artifact/decisions-md#b-${blockId}`,
+    replaced: false,
+    text: "| Fruit |\n| --- |\n| cherry |\n| apple |\n| banana |",
+    text_sha256: `sum-${blockId}`,
+    unsure: false,
+    waiting_review: true,
+  });
+  const items: WaitingItem[] = ["d-1", "d-2"].map((id) => ({
+    at: "2026-11-25T10:00:00Z",
+    decision: decision(id),
+    id,
+    kind: "decision",
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // A closed issue draws each decision's card with no writes, which this row does not read.
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <WaitingList
+            decisionsDocument={documentId}
+            drawn={5}
+            issue={{ ...ISSUE, closed_at: "2026-11-26T10:00:00Z" }}
+            items={items}
+            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+            onMore={() => {}}
+            page="today"
+            viewer="alice"
+          />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  /** The first cell of each body row of `frame`, in the order they stand. */
+  const rows = (frame: HTMLElement) =>
+    [...frame.querySelectorAll("tbody[data-markdown-table-content] > tr")]
+      .slice(1)
+      .map((row) => row.firstElementChild?.textContent);
+  try {
+    const [first, second] = await waitFor(() => {
+      const frames = [
+        ...view.container.querySelectorAll<HTMLElement>("[data-markdown-table-frame]"),
+      ];
+      if (
+        frames.length !== 2 ||
+        frames.some((frame) => frame.querySelector("[data-markdown-table-bar] button") === null)
+      ) {
+        throw new Error("the two decisions' tables are not framed yet");
+      }
+      return frames;
+    });
+    if (first === undefined || second === undefined) throw new Error("no table is framed");
+    await user.click(within(first).getByRole("button", { name: "Sort by Fruit" }));
+    expect(rows(first)).toEqual(["apple", "banana", "cherry"]);
+    expect(rows(second)).toEqual(["cherry", "apple", "banana"]);
+    expect(second.querySelector("th")?.hasAttribute("aria-sort")).toBe(false);
+  } finally {
+    view.unmount();
+    for (const id of ["d-1", "d-2"]) {
+      updateTableView(`artifact:${documentId}:${id}:0`, () => EMPTY_TABLE_VIEW);
+    }
   }
 });

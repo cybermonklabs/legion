@@ -39,6 +39,11 @@
       "bun": "./src/raw-html.ts",
       "default": "./src/raw-html.ts"
     },
+    "./table-frame-dom": {
+      "types": "./src/table-frame-dom.ts",
+      "bun": "./src/table-frame-dom.ts",
+      "default": "./src/table-frame-dom.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./style.css": "./src/lib.css"
   },

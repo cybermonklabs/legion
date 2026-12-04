@@ -10,7 +10,11 @@ import {
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
 import { MarkdownTableFrames } from "./MarkdownTableFrame";
-import { type ParsedMarkdownTable, readMarkdownTable } from "./markdown-table-cells";
+import {
+  type ParsedMarkdownTable,
+  readMarkdownTable,
+  readTableColumns,
+} from "./markdown-table-cells";
 import { domTableFrameHost, frameTableElement } from "./markdown-table-dom-host";
 import {
   createMarkdownTableModel,
@@ -78,6 +82,7 @@ test("lazy model per table", async () => {
     const table = painted.querySelector("table");
     if (table === null) throw new Error("the engine painted no table");
     return domTableFrameHost(frameTableElement(table), {
+      columns: readTableColumns(node),
       id: `${run}-${index}`,
       ownsScrollStop: true,
       readTable: () => readMarkdownTable(node),
@@ -258,10 +263,10 @@ test("a cell reads without its marks, a Dispatch reference as its address and an
     )
   );
   expect(parsed.columns).toEqual([
-    { align: null, key: "Cell", label: "Cell" },
-    { align: "center", key: "Name", label: "Name" },
-    { align: "right", key: "Name#2", label: "Name" },
-    { align: "left", key: "#4", label: "Column 4" },
+    { key: "Cell", label: "Cell" },
+    { key: "Name", label: "Name" },
+    { key: "Name#2", label: "Name" },
+    { key: "#4", label: "Column 4" },
   ]);
   expect(parsed.rows.map((row) => row.cells[0])).toEqual([
     "Bold and slanted code gone",

@@ -14,6 +14,7 @@ import {
   getCoreRowModel,
   getFilteredRowModel,
   getSortedRowModel,
+  setHeadlessTableOptions,
 } from "./DataTable";
 import type { MarkdownTableRow, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableViewState } from "./markdown-table-state";
@@ -151,14 +152,21 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
   let changeFilters: MarkdownTableModelInput["onFiltersChange"] = () => {};
   let filtersNow: MarkdownTableViewState["filters"] = {};
   let shown: readonly number[] = [];
+  // The view's sort and filters the TanStack state was last built from, and that state: the same
+  // arrays while neither moved, so the row models, which TanStack keeps by the identity of what
+  // they read, are not built again at a draw that changed neither - a pointer move of a resize.
+  let sortRead: MarkdownTableViewState["sort"] = null;
+  let filtersRead: MarkdownTableViewState["filters"] = {};
+  let sorting: SortingState = [];
+  let columnFilters: ColumnFiltersState = [];
 
   const onColumnFiltersChange: OnChangeFn<ColumnFiltersState> = (update) => {
     const before = table?.getState().columnFilters ?? [];
     const after = typeof update === "function" ? update(before) : update;
-    const shown = new Set(columns.map((column) => column.id));
+    const modelKeys = new Set(columns.map((column) => column.id));
     changeFilters({
       // A filter on a column the table no longer has stays the view's, as the model never saw it.
-      ...Object.fromEntries(Object.entries(filtersNow).filter(([key]) => !shown.has(key))),
+      ...Object.fromEntries(Object.entries(filtersNow).filter(([key]) => !modelKeys.has(key))),
       ...Object.fromEntries(
         after.map(({ id, value }) => [id, value as readonly string[] | string])
       ),
@@ -183,20 +191,28 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
         : typeof filter === "string";
     });
     const kindsNow = textFilters.map((text) => (text ? "t" : "l")).join("");
-    if (reread || kindsNow !== kinds) columns = columnsOf(parsed, textFilters);
+    const rebuilt = reread || kindsNow !== kinds;
+    if (rebuilt) columns = columnsOf(parsed, textFilters);
     readFrom = parsed;
     kinds = kindsNow;
 
     // The view's sort and filters on a column the table no longer has are left out: TanStack
     // reports each such id as an error.
-    const keys = new Set(parsed.columns.map((column) => column.key));
-    const sorting: SortingState =
-      view.sort !== null && keys.has(view.sort.column)
-        ? [{ desc: view.sort.desc, id: view.sort.column }]
-        : [];
-    const columnFilters: ColumnFiltersState = Object.entries(view.filters)
-      .filter(([key]) => keys.has(key))
-      .map(([id, value]) => ({ id, value }));
+    if (reread || view.sort !== sortRead) {
+      const { sort } = view;
+      sorting =
+        sort !== null && parsed.columns.some((column) => column.key === sort.column)
+          ? [{ desc: sort.desc, id: sort.column }]
+          : [];
+      sortRead = sort;
+    }
+    if (rebuilt || view.filters !== filtersRead) {
+      const keys = new Set(parsed.columns.map((column) => column.key));
+      columnFilters = Object.entries(view.filters)
+        .filter(([key]) => keys.has(key))
+        .map(([id, value]) => ({ id, value }));
+      filtersRead = view.filters;
+    }
     const options: TableOptions<MarkdownTableModelRow> = {
       ...rowModels,
       columns,
@@ -211,12 +227,7 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
     if (table === undefined) {
       table = createHeadlessTable(options);
     } else {
-      const initial = table.initialState;
-      table.setOptions((previous) => ({
-        ...previous,
-        ...options,
-        state: { ...initial, ...options.state },
-      }));
+      setHeadlessTableOptions(table, options);
     }
 
     const rows = table.getRowModel().rows;

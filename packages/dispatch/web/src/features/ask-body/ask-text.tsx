@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import type { TextSource } from "../refs/text-references";
 
 /** The rows of the reading list (`DISPATCH_READING_SURFACES`) the ask body's texts are drawn on:
@@ -57,7 +57,7 @@ export const markdownText: AskTextRenderer = ({ place, ...fields }) => {
     tableKey:
       source === undefined
         ? undefined
-        : `${source.kind}:${source.id}:${surface}${place === undefined ? "" : `:${place}`}`,
+        : `${sourceTableKey(source)}:${surface}${place === undefined ? "" : `:${place}`}`,
   };
   switch (text.surface) {
     case "answered-ask":

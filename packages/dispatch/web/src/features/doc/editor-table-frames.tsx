@@ -1,22 +1,22 @@
 import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import {
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
-import {
-  cellText,
-  markdownTableColumns,
-  readMarkdownTable,
-} from "../../components/markdown-table-cells";
-import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
+import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
+import { type FramedTableCopy, withoutBlockIds } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
+import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { registerBodyReferences } from "../refs/copy-references";
-import {
-  collectPictureAnchors,
-  DispatchPicture,
-  type PictureAnchor,
-} from "../refs/DispatchPicture";
+import { collectPictureAnchors, type PictureAnchor } from "../refs/DispatchPicture";
 import {
   citedReferences,
   loadedEngine,
@@ -27,9 +27,8 @@ import {
   collectReferenceAnchors,
   linkifyDispatchRefs,
   type ReferenceAnchor,
-  RefLink,
 } from "../refs/RefLink";
-import { registerFramedTables } from "../refs/useRenderedMarkdown";
+import { anchorPortals, registerFramedTables } from "../refs/useRenderedMarkdown";
 import type { EditorOptions } from "./editor";
 
 /**
@@ -42,10 +41,6 @@ import type { EditorOptions } from "./editor";
  * writes what shows.
  */
 
-/** A row of the new issue page's outline, whose `RowText` owns the tab stop of each box in its
- *  words that scrolls, a table frame's among them. */
-const OUTLINE_ROW = "[data-node-row]";
-
 /** The marks a post paints of the words its author wrote: the formatting a table's Markdown
  *  writes. A copied row carries none of the editor's own - an authorship, a comment, a
  *  suggestion, an ask - as it carries none of its decorations or the cursors of other people. */
@@ -57,19 +52,23 @@ const SHOWN_MARKS: Readonly<Record<string, true>> = {
   strong: true,
 };
 
-/** `node` with only the marks a post paints (`SHOWN_MARKS`), on it and on all it holds. */
+/** `node` with only the marks a post paints (`SHOWN_MARKS`), on it and on all it holds: `node`
+ *  itself where it and all it holds carry no other mark. */
 function withShownMarks(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => SHOWN_MARKS[mark.type.name] === true);
   if (node.isText) return marks.length === node.marks.length ? node : node.mark(marks);
+  let same = marks.length === node.marks.length;
   const children: ProseMirrorNode[] = [];
   node.forEach((child) => {
-    children.push(withShownMarks(child));
+    const shown = withShownMarks(child);
+    if (shown !== child) same = false;
+    children.push(shown);
   });
-  return node.type.create(node.attrs, children, marks);
+  return same ? node : node.type.create(node.attrs, children, marks);
 }
 
 /** The references and pictures the reference pass found in a frame's copied rows, which the
- *  hook's portals draw into: what `useRenderedMarkdown` finds in a painted post. */
+ *  frames' portals draw into: what `useRenderedMarkdown` finds in a painted post. */
 interface Projection {
   readonly root: HTMLElement;
   readonly references: readonly ReferenceAnchor[];
@@ -102,10 +101,7 @@ function projectRows(
     if (row === null) continue;
     const drawn = engine.serializer.serializeNode(withShownMarks(row), { document });
     if (!(drawn instanceof HTMLElement)) continue;
-    drawn.removeAttribute("data-block-id");
-    for (const identified of drawn.querySelectorAll("[data-block-id]")) {
-      identified.removeAttribute("data-block-id");
-    }
+    withoutBlockIds(drawn);
     drawn.setAttribute("data-markdown-table-row", String(index));
     rows.push(drawn);
     words += `${row.textBetween(0, row.content.size, "\n", " ")}\n`;
@@ -120,12 +116,49 @@ function projectRows(
   };
 }
 
-/** One table's host, and what it was built from. */
+/** One table's host, and the editor's table it was built from. */
 interface Framed {
   readonly editorFrame: EditorTableFrame;
   readonly host: MarkdownTableFrameHost;
-  readonly stateKey: string;
-  readonly takesEdits: boolean;
+}
+
+/** What one editor's frames are drawn from: the tables each build of the editor reports, by the
+ *  build, and what the reference pass found in each frame's copied rows, by the table's `key`. */
+interface FramesState {
+  readonly reports: ReadonlyMap<object, readonly EditorTableFrame[]>;
+  readonly projections: ReadonlyMap<number, Projection>;
+}
+
+/**
+ * The hook's store of its `FramesState`, which the frames' own component reads
+ * (`EditorFrames`): a report of the editor - each keystroke in a cell - or a projection draws the
+ * frames again, never the document component that calls the hook.
+ */
+interface FramesStore {
+  readonly read: () => FramesState;
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Changes the state and tells the frames, unless `change` answers the state as it was. */
+  readonly change: (change: (state: FramesState) => FramesState) => void;
+}
+
+function createFramesStore(): FramesStore {
+  let state: FramesState = { projections: new Map(), reports: new Map() };
+  const listeners = new Set<() => void>();
+  return {
+    change: (change) => {
+      const next = change(state);
+      if (next === state) return;
+      state = next;
+      for (const listener of [...listeners]) listener();
+    },
+    read: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 /** What `useEditorTableFrames` frames: one editor's tables, and the store key they share. */
@@ -145,76 +178,35 @@ export interface EditorTableFramesOptions {
 
 export interface EditorTableFrames {
   /** What one build of the editor takes (`createEditor`): its `tableFrame`, which reports its
-   *  tables here, and the copy of a table frozen in it. A new one for each build, so the last
-   *  report of an editor torn down never takes away the tables of the one built after it. */
-  readonly editorOptions: () => Required<Pick<EditorOptions, "copyShownTables" | "tableFrame">>;
+   *  tables here. A new one for each build, so the last report of an editor torn down never takes
+   *  away the tables of the one built after it. */
+  readonly editorOptions: () => Required<Pick<EditorOptions, "tableFrame">>;
   /** The frames, and the names of the references in their copied rows: drawn under the same
    *  React tree as the document, so they have its providers. */
   readonly frames: ReactNode;
 }
 
 /**
- * Frames each table one editor draws (INFRA-1722, R1-R7): keeps the tables the editor reports
- * (`TableFrameOptions.onTablesChange`, one state update for each report, whatever the number of
- * tables), hands each to the frame as its host, and draws the frames. A table's view - its
- * widths, its sort, its search and filters - is kept in the page's store under
- * `${stateKeyPrefix}:${blockId}`, or `${stateKeyPrefix}:#${n}` for the n-th table where the block
- * ids are minted at each load, so it stays while the editor is built again.
+ * The frames of one editor's tables, drawn from the hook's store (`FramesStore`): a host for each
+ * table the editor reports, the frame of each, and a portal into each reference and picture of a
+ * frame's copied rows.
  */
-export function useEditorTableFrames({
-  stateKeyPrefix,
+function EditorFrames({
+  show,
   stableBlockIds,
+  stateKeyPrefix,
+  store,
   takesEdits,
-}: EditorTableFramesOptions): EditorTableFrames {
-  /** The tables each build of the editor reports, by the build. */
-  const [reports, setReports] = useState<ReadonlyMap<object, readonly EditorTableFrame[]>>(
-    () => new Map()
-  );
-  /** What the reference pass found in each frame's copied rows, by the table's `key`. */
-  const [projections, setProjections] = useState<ReadonlyMap<number, Projection>>(() => new Map());
-  /** The body rows each frozen table shows, in their order, by the table's `key`. */
-  const orders = useRef(new Map<number, readonly number[]>());
+}: EditorTableFramesOptions & {
+  readonly show: (
+    frame: EditorTableFrame,
+    table: ProseMirrorNode,
+    order: readonly number[] | null
+  ) => void;
+  readonly store: FramesStore;
+}): ReactNode {
+  const { projections, reports } = useSyncExternalStore(store.subscribe, store.read, store.read);
   const built = useRef(new Map<number, Framed>());
-  const framedNow = useRef<readonly Framed[]>([]);
-
-  const show = useCallback(
-    (frame: EditorTableFrame, table: ProseMirrorNode, order: readonly number[] | null): void => {
-      const forget = () =>
-        setProjections((current) => {
-          if (!current.has(frame.key)) return current;
-          const next = new Map(current);
-          next.delete(frame.key);
-          return next;
-        });
-      if (order === null) {
-        orders.current.delete(frame.key);
-        frame.projected.replaceChildren();
-        frame.projected.hidden = true;
-        forget();
-        return;
-      }
-      orders.current.set(frame.key, order);
-      const draw = (engine: MarkdownEngine) => {
-        const projection = projectRows(frame, table, order, engine);
-        setProjections((current) => new Map(current).set(frame.key, projection));
-      };
-      const engine = loadedEngine();
-      if (engine !== undefined) {
-        draw(engine);
-        return;
-      }
-      // The rows are painted as a post's are, by the engine, which loads apart from the editor:
-      // the rows show once it has, unless another order took this one's place meanwhile.
-      frame.projected.replaceChildren();
-      frame.projected.hidden = false;
-      forget();
-      void warmMarkdownRenderer().then(() => {
-        const loaded = loadedEngine();
-        if (loaded !== undefined && orders.current.get(frame.key) === order) draw(loaded);
-      });
-    },
-    []
-  );
 
   const framed = useMemo(() => {
     const kept = new Map<number, Framed>();
@@ -232,23 +224,19 @@ export function useEditorTableFrames({
         // something it reads moved, as a post's frame does at a repaint.
         const same =
           before !== undefined &&
-          before.stateKey === stateKey &&
-          before.takesEdits === takesEdits &&
+          before.host.stateKey === stateKey &&
+          before.host.takesEdits === takesEdits &&
           before.host.revision === revision &&
           before.host.headers.length === headers.length &&
           before.host.headers.every((slot, index) => slot === headers[index]);
         let one = before;
         if (!same || one === undefined) {
-          const labels: string[] = [];
-          node.firstChild?.forEach((cell) => {
-            labels.push(cellText(cell));
-          });
           one = {
             editorFrame,
             host: {
               bar: editorFrame.bar,
               colgroup: editorFrame.colgroup,
-              columns: markdownTableColumns(labels),
+              columns: readTableColumns(node),
               frame: editorFrame.frame,
               headers,
               id: `editor-table-${key}`,
@@ -261,14 +249,15 @@ export function useEditorTableFrames({
               revision,
               rowCount: Math.max(node.childCount - 1, 0),
               scrollBox: editorFrame.scrollBox,
-              setActive: editorFrame.setActive,
-              showRows: (order) => show(editorFrame, node, order),
+              // The table is frozen while it shows an order, and takes edits again with none.
+              showRows: (order) => {
+                show(editorFrame, node, order);
+                editorFrame.setActive(order !== null);
+              },
               stateKey,
               table: editorFrame.table,
               takesEdits,
             },
-            stateKey,
-            takesEdits,
           };
         }
         kept.set(key, one);
@@ -278,60 +267,7 @@ export function useEditorTableFrames({
     built.current = kept;
     return all;
   }, [reports, show, stableBlockIds, stateKeyPrefix, takesEdits]);
-
-  useLayoutEffect(() => {
-    framedNow.current = framed;
-  }, [framed]);
-
-  /**
-   * This editor's tables, for a copy whose selection covers a table frozen here, whole or in
-   * part: each with the rows that show, in their order (`copyFramedTables`: the header and the
-   * shown rows, no word of the frame). None for a selection that covers no frozen table, which is
-   * ProseMirror's to copy, as the document holds it. The page's one copy handler for framed tables
-   * reads it at each copy (`registerFramedTables`), with every post's, so a selection over tables
-   * of both kinds - or from inside a frame's copied rows, which ProseMirror never sees (the table
-   * view's `stopEvent`) - is written once, in the capture phase.
-   */
-  const readShownTables = useCallback((): readonly FramedTableCopy[] => {
-    const frozen = orders.current;
-    const tables = framedNow.current;
-    const selection = tables[0]?.host.frame.ownerDocument.getSelection();
-    const range =
-      selection === null || selection === undefined || selection.rangeCount === 0
-        ? undefined
-        : selection.getRangeAt(0);
-    const coversFrozen =
-      range !== undefined &&
-      !range.collapsed &&
-      tables.some(
-        ({ editorFrame }) => frozen.has(editorFrame.key) && range.intersectsNode(editorFrame.frame)
-      );
-    return coversFrozen
-      ? tables.map(({ editorFrame }) => ({
-          frame: editorFrame.frame,
-          order: frozen.get(editorFrame.key) ?? null,
-          readNode: () => withShownMarks(editorFrame.node),
-        }))
-      : [];
-  }, []);
-
-  useLayoutEffect(() => registerFramedTables(framedNow, readShownTables), [readShownTables]);
-
-  /**
-   * The editor's own copy (`EditorOptions.copyShownTables`, ProseMirror's `handleDOMEvents.copy`):
-   * answers whether the copy is written - by the page's handler for framed tables before it, or by
-   * this call, with what shows of the frozen tables the selection covers. A copy that covers none
-   * is ProseMirror's.
-   */
-  const copyShownTables = useCallback(
-    (event: ClipboardEvent): boolean => {
-      if (event.defaultPrevented) return true;
-      const tables = readShownTables();
-      const engine = loadedEngine();
-      return tables.length > 0 && engine !== undefined && copyFramedTables(event, tables, engine);
-    },
-    [readShownTables]
-  );
+  const hosts = useMemo(() => framed.map(({ host }) => host), [framed]);
 
   // Each reference in the copied rows goes to the page's copy handler, as a post's does, for a
   // copy inside one cell, which the browser writes.
@@ -344,49 +280,134 @@ export function useEditorTableFrames({
     };
   }, [projections]);
 
+  return (
+    <>
+      <MarkdownTableFrames hosts={hosts} />
+      {[...projections].flatMap(([tableKey, { pictures, references }]) =>
+        anchorPortals(references, pictures, "block", `${tableKey}:`)
+      )}
+    </>
+  );
+}
+
+/**
+ * Frames each table one editor draws (INFRA-1722, R1-R7): keeps the tables the editor reports
+ * (`TableFrameOptions.onTablesChange`, one change of the hook's store for each report, whatever
+ * the number of tables), hands each to the frame as its host, and draws the frames in a component
+ * of their own (`EditorFrames`), so neither a report nor a projection draws the document again. A
+ * table's view - its widths, its sort, its search and filters - is kept in the page's store under
+ * `${stateKeyPrefix}:${blockId}`, or `${stateKeyPrefix}:#${n}` for the n-th table where the block
+ * ids are minted at each load, so it stays while the editor is built again.
+ */
+export function useEditorTableFrames({
+  stateKeyPrefix,
+  stableBlockIds,
+  takesEdits,
+}: EditorTableFramesOptions): EditorTableFrames {
+  const [store] = useState(createFramesStore);
+  /** The body rows each frozen table shows, in their order, by the table's `key`. */
+  const orders = useRef(new Map<number, readonly number[]>());
+
+  const show = useCallback(
+    (frame: EditorTableFrame, table: ProseMirrorNode, order: readonly number[] | null): void => {
+      const forget = () =>
+        store.change((state) => {
+          if (!state.projections.has(frame.key)) return state;
+          const projections = new Map(state.projections);
+          projections.delete(frame.key);
+          return { ...state, projections };
+        });
+      if (order === null) {
+        orders.current.delete(frame.key);
+        frame.projected.replaceChildren();
+        frame.projected.hidden = true;
+        forget();
+        return;
+      }
+      orders.current.set(frame.key, order);
+      const draw = (engine: MarkdownEngine) => {
+        const projection = projectRows(frame, table, order, engine);
+        store.change((state) => ({
+          ...state,
+          projections: new Map(state.projections).set(frame.key, projection),
+        }));
+      };
+      const engine = loadedEngine();
+      if (engine !== undefined) {
+        draw(engine);
+        return;
+      }
+      // The rows are painted as a post's are, by the engine, which loads apart from the editor:
+      // the rows show once it has, unless another order took this one's place meanwhile.
+      frame.projected.replaceChildren();
+      frame.projected.hidden = false;
+      forget();
+      void warmMarkdownRenderer().then(() => {
+        const loaded = loadedEngine();
+        if (loaded !== undefined && orders.current.get(frame.key) === order) draw(loaded);
+      });
+    },
+    [store]
+  );
+
+  /**
+   * This editor's tables, for a copy whose selection covers a table frozen here, whole or in
+   * part: each with the rows that show, in their order (`copyFramedTables`: the header and the
+   * shown rows, no word of the frame). None for a selection that covers no frozen table, which is
+   * ProseMirror's to copy, as the document holds it. The page's one copy handler for framed tables
+   * reads it at each copy (`registerFramedTables`), with every post's, so a selection over tables
+   * of both kinds - or from inside a frame's copied rows, which ProseMirror never sees (the table
+   * view's `stopEvent`) - is written once, in the capture phase.
+   */
+  const readShownTables = useCallback((): readonly FramedTableCopy[] => {
+    const frozen = orders.current;
+    const tables = [...store.read().reports.values()].flat();
+    const selection = tables[0]?.frame.ownerDocument.getSelection();
+    const range =
+      selection === null || selection === undefined || selection.rangeCount === 0
+        ? undefined
+        : selection.getRangeAt(0);
+    const coversFrozen =
+      range !== undefined &&
+      !range.collapsed &&
+      tables.some(({ frame, key }) => frozen.has(key) && range.intersectsNode(frame));
+    return coversFrozen
+      ? tables.map((editorFrame) => ({
+          frame: editorFrame.frame,
+          order: frozen.get(editorFrame.key) ?? null,
+          readNode: () => withShownMarks(editorFrame.node),
+        }))
+      : [];
+  }, [store]);
+
+  useLayoutEffect(() => registerFramedTables(store, readShownTables), [readShownTables, store]);
+
   const editorOptions = useCallback(() => {
     const build = {};
     const onTablesChange = (tables: readonly EditorTableFrame[]) =>
-      setReports((current) => {
-        if (tables.length === 0 && !current.has(build)) return current;
-        const next = new Map(current);
-        if (tables.length === 0) next.delete(build);
-        else next.set(build, tables);
-        return next;
+      store.change((state) => {
+        if (tables.length === 0 && !state.reports.has(build)) return state;
+        const reports = new Map(state.reports);
+        if (tables.length === 0) reports.delete(build);
+        else reports.set(build, tables);
+        return { ...state, reports };
       });
     const tableFrame: TableFrameOptions = { onTablesChange };
-    return { copyShownTables, tableFrame };
-  }, [copyShownTables]);
+    return { tableFrame };
+  }, [store]);
 
-  const hosts = useMemo(() => framed.map(({ host }) => host), [framed]);
-  const frames = (
-    <>
-      <MarkdownTableFrames hosts={hosts} />
-      {[...projections].flatMap(([tableKey, { pictures, references }]) => [
-        ...references.map(({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
-          createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              marked={marked}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
-            host,
-            `${tableKey}:${key}`
-          )
-        ),
-        ...pictures.map(({ anchor, caption, key, route }) =>
-          createPortal(
-            <DispatchPicture caption={caption} route={route} variant="block" />,
-            anchor,
-            `${tableKey}:${key}`
-          )
-        ),
-      ])}
-    </>
+  // One element while what it reads stays, so a render of the document leaves the frames alone.
+  const frames = useMemo(
+    () => (
+      <EditorFrames
+        show={show}
+        stableBlockIds={stableBlockIds}
+        stateKeyPrefix={stateKeyPrefix}
+        store={store}
+        takesEdits={takesEdits}
+      />
+    ),
+    [show, stableBlockIds, stateKeyPrefix, store, takesEdits]
   );
   return { editorOptions, frames };
 }

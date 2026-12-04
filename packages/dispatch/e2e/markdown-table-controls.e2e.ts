@@ -58,66 +58,82 @@ const COLUMN_STEP = 24;
 
 type DragMode = "mouse" | "pen" | "touch";
 
-/** Reads trimmed visible text of column `colIndex` across every visible body row of `table`.
- *  Uses the projected tbody when active in an editor, otherwise the content tbody's body rows. */
-function visibleColumnValues(table: Locator, colIndex: number): Promise<string[]> {
-  return table.evaluate((element, index) => {
-    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
-    const useProjected = projected !== null && !projected.hidden;
-    const candidates = useProjected
-      ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
-      : [
-          ...element.querySelectorAll<HTMLTableRowElement>(
-            "tbody[data-markdown-table-content] > tr:not(:first-child)"
-          ),
-        ];
-    const rows = candidates.filter(
-      (row) => !row.hidden && getComputedStyle(row).display !== "none"
-    );
-    return rows.map((row) => {
-      const cell = row.cells[index];
-      if (cell === undefined) return "";
-      const clone = cell.cloneNode(true) as HTMLElement;
-      for (const hidden of clone.querySelectorAll(".dispatch-reference-text")) hidden.remove();
-      return (clone.textContent ?? "").replace(/\s+/gu, " ").trim();
-    });
-  }, colIndex);
+/**
+ * Reads column `colIndex` of each body row of `table` that shows - the projected tbody's rows
+ * while an editor's table is active, otherwise the content tbody's body rows - as `reading`
+ * names: `words`, a cell's trimmed visible text; `keys`, the canonical issue key (e.g. `CORE-1`)
+ * a cell references, by a bare reference (`data-dispatch-href`) or a worded Dispatch link;
+ * `lines`, the rendered text lines of the first such row's cell paragraph.
+ */
+function visibleCells(
+  table: Locator,
+  colIndex: number,
+  reading: "keys" | "words"
+): Promise<string[]>;
+function visibleCells(table: Locator, colIndex: number, reading: "lines"): Promise<number[]>;
+function visibleCells(
+  table: Locator,
+  colIndex: number,
+  reading: "keys" | "lines" | "words"
+): Promise<(number | string)[]> {
+  return table.evaluate(
+    (element, [index, read]) => {
+      const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
+      const useProjected = projected !== null && !projected.hidden;
+      const candidates = useProjected
+        ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
+        : [
+            ...element.querySelectorAll<HTMLTableRowElement>(
+              "tbody[data-markdown-table-content] > tr:not(:first-child)"
+            ),
+          ];
+      const rows = candidates.filter(
+        (row) => !row.hidden && getComputedStyle(row).display !== "none"
+      );
+      if (read === "lines") {
+        const paragraph = rows[0]?.cells[index]?.querySelector(":scope > p");
+        if (paragraph === null || paragraph === undefined) {
+          throw new Error(`body cell at column ${index} has no paragraph`);
+        }
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        return [new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size];
+      }
+      return rows.map((row) => {
+        const cell = row.cells[index];
+        if (cell === undefined) return "";
+        if (read === "words") {
+          const clone = cell.cloneNode(true) as HTMLElement;
+          for (const hidden of clone.querySelectorAll(".dispatch-reference-text")) hidden.remove();
+          return (clone.textContent ?? "").replace(/\s+/gu, " ").trim();
+        }
+        const refLink = cell.querySelector<HTMLAnchorElement>(
+          "a[data-dispatch-href], a[data-dispatch-ref]"
+        );
+        const dispatchHref =
+          refLink?.getAttribute("data-dispatch-href") ?? refLink?.getAttribute("data-dispatch-ref");
+        if (dispatchHref?.startsWith("dispatch://")) {
+          return dispatchHref.slice("dispatch://".length);
+        }
+        const anchor = cell.querySelector<HTMLAnchorElement>("a[href]");
+        const href = anchor?.getAttribute("href") ?? "";
+        const match = /\/issues\/([A-Z]+-\d+)/u.exec(href);
+        if (match?.[1] !== undefined) return match[1];
+        return (cell.textContent ?? "").replace(/\s+/gu, " ").trim();
+      });
+    },
+    [colIndex, reading] as const
+  );
 }
 
-/** Reads the canonical issue key (e.g. `CORE-1`) referenced in column `colIndex` across visible
- *  body rows, handling both bare references (`data-dispatch-href`) and worded Dispatch links. */
+/** Reads trimmed visible text of column `colIndex` across every visible body row of `table`. */
+function visibleColumnValues(table: Locator, colIndex: number): Promise<string[]> {
+  return visibleCells(table, colIndex, "words");
+}
+
+/** Reads the canonical issue key referenced in column `colIndex` across visible body rows. */
 function visibleReferenceKeys(table: Locator, colIndex: number): Promise<string[]> {
-  return table.evaluate((element, index) => {
-    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
-    const useProjected = projected !== null && !projected.hidden;
-    const candidates = useProjected
-      ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
-      : [
-          ...element.querySelectorAll<HTMLTableRowElement>(
-            "tbody[data-markdown-table-content] > tr:not(:first-child)"
-          ),
-        ];
-    const rows = candidates.filter(
-      (row) => !row.hidden && getComputedStyle(row).display !== "none"
-    );
-    return rows.map((row) => {
-      const cell = row.cells[index];
-      if (cell === undefined) return "";
-      const refLink = cell.querySelector<HTMLAnchorElement>(
-        "a[data-dispatch-href], a[data-dispatch-ref]"
-      );
-      const dispatchHref =
-        refLink?.getAttribute("data-dispatch-href") ?? refLink?.getAttribute("data-dispatch-ref");
-      if (dispatchHref?.startsWith("dispatch://")) {
-        return dispatchHref.slice("dispatch://".length);
-      }
-      const anchor = cell.querySelector<HTMLAnchorElement>("a[href]");
-      const href = anchor?.getAttribute("href") ?? "";
-      const match = /\/issues\/([A-Z]+-\d+)/u.exec(href);
-      if (match?.[1] !== undefined) return match[1];
-      return (cell.textContent ?? "").replace(/\s+/gu, " ").trim();
-    });
-  }, colIndex);
+  return visibleCells(table, colIndex, "keys");
 }
 
 /** Verifies the header row is the first visible `<tr>` inside `table` and carries `count` headers. */
@@ -132,28 +148,9 @@ async function expectHeaderFirst(table: Locator, count: number, place: string): 
 }
 
 /** Counts rendered text lines inside the first visible body row's cell at `colIndex`. */
-function firstBodyCellLines(table: Locator, colIndex: number): Promise<number> {
-  return table.evaluate((element, index) => {
-    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
-    const useProjected = projected !== null && !projected.hidden;
-    const candidates = useProjected
-      ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
-      : [
-          ...element.querySelectorAll<HTMLTableRowElement>(
-            "tbody[data-markdown-table-content] > tr:not(:first-child)"
-          ),
-        ];
-    const row = candidates.find(
-      (candidate) => !candidate.hidden && getComputedStyle(candidate).display !== "none"
-    );
-    const paragraph = row?.cells[index]?.querySelector(":scope > p");
-    if (paragraph === null || paragraph === undefined) {
-      throw new Error(`body cell at column ${index} has no paragraph`);
-    }
-    const range = document.createRange();
-    range.selectNodeContents(paragraph);
-    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
-  }, colIndex);
+async function firstBodyCellLines(table: Locator, colIndex: number): Promise<number> {
+  const [lines] = await visibleCells(table, colIndex, "lines");
+  return lines ?? 0;
 }
 
 /** Drags the right resize edge of header `colIndex` by `deltaX` CSS pixels using mouse, CDP pen,
@@ -235,8 +232,12 @@ async function dragResizeEdge(
 /** Captures the stored Markdown, version list, and (when `withCli` is true) `dispatch doc-read`
  *  output for an artifact so a row can assert zero writes after frame interactions. */
 async function snapshotDocument(artifactId: string, issueKey: string, withCli: boolean) {
-  const markdown = (await getArtifactText(artifactId)).markdown;
-  const versions = (await getArtifact(artifactId)).versions ?? [];
+  const [text, artifact] = await Promise.all([
+    getArtifactText(artifactId),
+    getArtifact(artifactId),
+  ]);
+  const markdown = text.markdown;
+  const versions = artifact.versions ?? [];
   let cliStdout: string | undefined;
   if (withCli) {
     const home = mkdtempSync(join(tmpdir(), "dispatch-cli-table-"));
@@ -362,24 +363,36 @@ async function expectDragResize(
     floor + COLUMN_STEP
   );
 
-  // Drag 80 px right -> 80 px wider (2 px); sibling columns and peer reader stay unchanged.
-  await dragResizeEdge(page, table, 1, 80, primaryMode);
-  const wider = await headerWidths(table);
-  expectPixels(wider[1], startWidths[1] + 80, `${place} (${primaryMode}): +80px drag`);
-  for (let col = 0; col < startWidths.length; col += 1) {
-    if (col === 1) continue;
-    expectPixels(wider[col], startWidths[col], `${place} (+80px): sibling column ${col} unchanged`);
-  }
-  if (options?.peerTable !== undefined && options.peerStartWidths !== undefined) {
+  /** Every column but the one dragged keeps its start width, after `step`. */
+  const expectSiblings = (widths: readonly number[], step: string) => {
+    for (let col = 0; col < startWidths.length; col += 1) {
+      if (col === 1) continue;
+      expectPixels(
+        widths[col],
+        startWidths[col],
+        `${place} (${step}): sibling column ${col} unchanged`
+      );
+    }
+  };
+  /** The peer reader's columns, where there is one, keep their start widths, after `step`. */
+  const expectPeer = async (step: string) => {
+    if (options?.peerTable === undefined || options.peerStartWidths === undefined) return;
     const peerWidths = await headerWidths(options.peerTable);
     for (let col = 0; col < options.peerStartWidths.length; col += 1) {
       expectPixels(
         peerWidths[col],
         options.peerStartWidths[col],
-        `${place} (+80px): peer reader column ${col} keeps start width`
+        `${place} (${step}): peer reader column ${col} keeps start width`
       );
     }
-  }
+  };
+
+  // Drag 80 px right -> 80 px wider (2 px); sibling columns and peer reader stay unchanged.
+  await dragResizeEdge(page, table, 1, 80, primaryMode);
+  const wider = await headerWidths(table);
+  expectPixels(wider[1], startWidths[1] + 80, `${place} (${primaryMode}): +80px drag`);
+  expectSiblings(wider, "+80px");
+  await expectPeer("+80px");
 
   // Drag 1,000 px left -> 3em floor + padding, text wraps, sibling columns and peer unchanged.
   await dragResizeEdge(page, table, 1, -1_000, primaryMode);
@@ -389,38 +402,15 @@ async function expectDragResize(
     await firstBodyCellLines(table, 1),
     `${place} (${primaryMode}): text wraps inside 3em column`
   ).toBeGreaterThan(1);
-  for (let col = 0; col < startWidths.length; col += 1) {
-    if (col === 1) continue;
-    expectPixels(
-      narrowed[col],
-      startWidths[col],
-      `${place} (-1000px): sibling column ${col} unchanged`
-    );
-  }
-  if (options?.peerTable !== undefined && options.peerStartWidths !== undefined) {
-    const peerWidths = await headerWidths(options.peerTable);
-    for (let col = 0; col < options.peerStartWidths.length; col += 1) {
-      expectPixels(
-        peerWidths[col],
-        options.peerStartWidths[col],
-        `${place} (-1000px): peer reader column ${col} keeps start width`
-      );
-    }
-  }
+  expectSiblings(narrowed, "-1000px");
+  await expectPeer("-1000px");
 
   // On desktop Chromium, also verify CDP pen input (`pointerType: "pen"`).
   if (!phone) {
     await dragResizeEdge(page, table, 1, 80, "pen");
     const penWider = await headerWidths(table);
     expectPixels(penWider[1], narrowed[1] + 80, `${place} (pen): +80px drag`);
-    for (let col = 0; col < startWidths.length; col += 1) {
-      if (col === 1) continue;
-      expectPixels(
-        penWider[col],
-        startWidths[col],
-        `${place} (pen): sibling column ${col} unchanged`
-      );
-    }
+    expectSiblings(penWider, "pen");
   }
 
   // Reload restores start widths.
