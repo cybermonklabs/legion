@@ -1245,6 +1245,28 @@ export interface CorpusRecord {
   texts(): readonly StoredText[];
 }
 
+/** How many bytes of texts the reader unpacks between two full collections (unpackTexts). */
+const UNPACKED_PER_COLLECTION = 64 << 20;
+let unpackedSinceCollection = 0;
+
+/**
+ * A line's gzipped texts, unpacked. Bun's collector does not count the strings made from an
+ * unpacked buffer, so a pass over a whole corpus kept them: measured over a 2.5 GB corpus of
+ * 233,774 lines (6.4 GB of markdown) on 2026-12-04, its memory grew past 1.5 GB by the 130,000th
+ * line and a census pass reached 5.3 GB before the pod's memory guard stopped it, where the
+ * same reader with a full collection after each 64 MiB unpacked stayed under 330 MB to the end.
+ */
+function unpackTexts(gzipped: string): StoredText[] {
+  const unpacked = Bun.gunzipSync(Buffer.from(gzipped, "base64"));
+  const texts = JSON.parse(new TextDecoder().decode(unpacked)) as StoredText[];
+  unpackedSinceCollection += unpacked.byteLength;
+  if (unpackedSinceCollection >= UNPACKED_PER_COLLECTION) {
+    unpackedSinceCollection = 0;
+    Bun.gc(true);
+  }
+  return texts;
+}
+
 /** Every line of a corpus file, in the order it was written: the one reader of a unit's texts,
  * gzipped or, on a line written before the census gzipped them, plain. */
 export function* corpusRecords(path: string): Generator<CorpusRecord> {
@@ -1252,12 +1274,7 @@ export function* corpusRecords(path: string): Generator<CorpusRecord> {
     const { texts, texts_gz: gzipped, ...summary } = line;
     yield {
       summary,
-      texts: () =>
-        gzipped === undefined
-          ? (texts ?? [])
-          : (JSON.parse(
-              new TextDecoder().decode(Bun.gunzipSync(Buffer.from(gzipped, "base64")))
-            ) as StoredText[]),
+      texts: () => (gzipped === undefined ? (texts ?? []) : unpackTexts(gzipped)),
     };
   }
 }
