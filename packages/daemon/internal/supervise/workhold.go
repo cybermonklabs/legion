@@ -227,7 +227,7 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 	if !m.claim.WorkHeld() {
 		return false, nil
 	}
-	if err := m.resumeRefusal(ctx, "work hold's end"); err != nil {
+	if err := m.resumeRefusal(ctx, "work hold's end", StartWork{}); err != nil {
 		return false, err
 	}
 	if task != nil {
@@ -258,7 +258,7 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 	// The hold's end is judged by nothing under the lock (the zero StartWork): its runner judged
 	// the start it ends the hold for (internal/daemon's outbox, record.Issue.HoldsStart), and a
 	// start of the opening whose phase the issue has left goes on as one of no phase.
-	if err := m.revive(ctx, false, nil, StartWork{}, nil); err != nil {
+	if err := m.revive(ctx, "work hold's end", false, nil, StartWork{}, "", nil); err != nil {
 		return false, err
 	}
 	return true, nil
