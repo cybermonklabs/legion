@@ -811,8 +811,7 @@ func carry(w *fakeWorker, s mergewindow.Snapshot) mergewindow.Snapshot {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
-		queued := p.Queued && !slices.Contains(p.Unread, mergewindow.UnreadQueue)
-		if queued || slices.ContainsFunc(p.Approvals, func(a mergewindow.Approval) bool { return a.Commit == p.Head }) {
+		if queuedAndRead(*p) || slices.ContainsFunc(p.Approvals, func(a mergewindow.Approval) bool { return a.Commit == p.Head }) {
 			continue
 		}
 		standing, unanswered := false, false

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
 	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 const (
@@ -231,11 +232,7 @@ func (r *ghGitHubReader) sendREST(ctx context.Context, path string) (json.RawMes
 	status, headers, body, parseErr := parseHTTPResponse(stdout.Bytes())
 	if parseErr != nil {
 		if runErr != nil {
-			detail := firstLine(stderr.String())
-			if detail != "" {
-				return nil, "", fmt.Errorf("gh api %s: %w: %s", path, runErr, detail)
-			}
-			return nil, "", fmt.Errorf("gh api %s: %w", path, runErr)
+			return nil, "", ghRunError("gh api "+path, runErr, stderr.String())
 		}
 		return nil, "", fmt.Errorf("gh api %s: %w", path, parseErr)
 	}
@@ -247,11 +244,7 @@ func (r *ghGitHubReader) sendREST(ctx context.Context, path string) (json.RawMes
 		return nil, "", fmt.Errorf("gh api %s: HTTP %d", path, status)
 	}
 	if runErr != nil {
-		detail := firstLine(stderr.String())
-		if detail != "" {
-			return nil, "", fmt.Errorf("gh api %s: %w: %s", path, runErr, detail)
-		}
-		return nil, "", fmt.Errorf("gh api %s: %w", path, runErr)
+		return nil, "", ghRunError("gh api "+path, runErr, stderr.String())
 	}
 
 	next, err := parseNextLink(headers.Values("Link"))
@@ -284,10 +277,10 @@ func (r *ghGitHubReader) waitOutRateLimit(ctx context.Context, resource string, 
 
 // waitForRateLimit waits for GitHub's rate limit on resource ("graphql" or "core") after GitHub
 // refused a read for a rate limit. It reads `gh api rate_limit`, which GitHub does not count against
-// the limit: where resource has no points remaining and its reset is ahead, it waits until the reset
-// plus rateLimitResetMargin; otherwise (a secondary limit, a limit already reset, or a rate_limit
-// read that failed) it waits rateLimitPause. It logs the wait in one line at INFO, and returns ctx's
-// error where ctx ends first.
+// the limit: where resource has no points remaining and its reset is ahead, it waits until the
+// reset, serverwait.MaxWait at most, plus rateLimitResetMargin; otherwise (a secondary limit, a
+// limit already reset, or a rate_limit read that failed) it waits rateLimitPause. It logs the wait
+// in one line at INFO, and returns ctx's error where ctx ends first.
 func (r *ghGitHubReader) waitForRateLimit(ctx context.Context, resource string) error {
 	limit, err := r.readRateLimit(ctx, resource)
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -302,7 +295,11 @@ func (r *ghGitHubReader) waitForRateLimit(ctx context.Context, resource string) 
 		reset := time.Unix(limit.Reset, 0).UTC()
 		attrs = append(attrs, "remaining", limit.Remaining, "reset", reset)
 		if limit.Remaining == 0 && reset.After(now) {
-			wait = reset.Add(rateLimitResetMargin).Sub(now)
+			// The wait a server names is held to serverwait.MaxWait, the module's one rule for
+			// such waits: GitHub's reset is at most an hour ahead, so a later one is a wrong
+			// answer, and a wait cut to the bound costs at most one more read, which a limit
+			// still in force answers with a fresh reset.
+			wait = min(reset.Sub(now), serverwait.MaxWait) + rateLimitResetMargin
 		}
 	}
 	r.log.Info("GitHub refused a read for its rate limit: waiting to send it again",
@@ -327,10 +324,7 @@ func (r *ghGitHubReader) readRateLimit(ctx context.Context, resource string) (ra
 		return cmd
 	})
 	if runErr != nil {
-		if detail := firstLine(stderr.String()); detail != "" {
-			return rateLimitResource{}, fmt.Errorf("gh api rate_limit: %w: %s", runErr, detail)
-		}
-		return rateLimitResource{}, fmt.Errorf("gh api rate_limit: %w", runErr)
+		return rateLimitResource{}, ghRunError("gh api rate_limit", runErr, stderr.String())
 	}
 	var answer struct {
 		Resources map[string]rateLimitResource `json:"resources"`
@@ -745,4 +739,13 @@ func firstLine(s string) string {
 		return strings.TrimSpace(line)
 	}
 	return s
+}
+
+// ghRunError is the error of a gh run named what that failed with runErr: runErr, and the first
+// line of stderr where it holds one.
+func ghRunError(what string, runErr error, stderr string) error {
+	if detail := firstLine(stderr); detail != "" {
+		return fmt.Errorf("%s: %w: %s", what, runErr, detail)
+	}
+	return fmt.Errorf("%s: %w", what, runErr)
 }

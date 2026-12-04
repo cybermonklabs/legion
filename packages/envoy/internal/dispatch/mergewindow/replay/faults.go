@@ -65,11 +65,10 @@ func UnreadLinkSucceeds(s mergewindow.Snapshot) mergewindow.Snapshot {
 }
 
 // QueueLeftOut leaves every pull request in the merge queue out of the snapshot the evaluator
-// judges. An evaluator that holds a pull request behind an entry already in the queue, at any
-// rank (R25), then sees no entry to hold one behind, and frees a pull request whose head adds a
-// conflict to one: the fixture's #10, whose head conflicts with the queued #9's. Today's
-// evaluator, which holds only behind ready work of higher rank, frees #10 with or without the
-// plant, which keeps the fault planted once the evaluator follows R25 (dispatch://INFRA-7805).
+// judges. The true evaluator holds a pull request behind an entry already in the queue, at any
+// rank (R25, dispatch://INFRA-7805): it holds the fixture's #10, whose head conflicts with the
+// queued #9's, behind #9. The plant hides the queued entries from it, so it sees no entry to hold
+// one behind and frees #10, which breaks (b).
 func QueueLeftOut(s mergewindow.Snapshot) mergewindow.Snapshot {
 	s.PullRequests = slices.DeleteFunc(slices.Clone(s.PullRequests), queuedAndRead)
 	return s

@@ -276,8 +276,8 @@ func judged(t *testing.T, rec *Record, opt Options) (*Result, Judgement, []Broke
 // hold #10 (P1) behind #9 (P3), an entry already in the merge queue whose head would receive a
 // conflict from #10's, and the judge decides that hold and finds no break in the replay (R25).
 //
-// Until the evaluator holds behind an entry already in the queue at any rank
-// (dispatch://INFRA-7805), the true evaluator frees #10 and breaks (b).
+// The true evaluator holds a pull request behind an entry already in the merge queue at any rank
+// (R25, dispatch://INFRA-7805): it holds #10 behind the queued #9 and breaks no rule.
 func TestReplayFindsAVerdictThatBreaksARule(t *testing.T) {
 	requireDatabaseInCI(t)
 	rec := fixture(t)

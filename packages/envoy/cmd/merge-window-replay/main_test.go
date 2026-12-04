@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
@@ -25,6 +26,8 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func requireDatabaseInCI(t *testing.T) string {
 	t.Helper()
@@ -607,15 +610,12 @@ exit 2
 	}()
 
 	wake := reset.Add(rateLimitResetMargin)
-	testwait.Until(t, "the reader's wait for the graphql limit's reset, armed for "+wake.Format(time.RFC3339), func() ([]time.Time, bool) {
-		select {
-		case a := <-answered:
-			t.Fatalf("GraphQL answered with no wait for the limit's reset: data %s, error %v", a.data, a.err)
-		default:
-		}
-		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, wake.Equal)
-	})
+	fake.AwaitArmedAt(t, "the reader's wait for the graphql limit's reset", wake)
+	select {
+	case a := <-answered:
+		t.Fatalf("GraphQL answered with no wait for the limit's reset: data %s, error %v", a.data, a.err)
+	default:
+	}
 	if got, want := readCalls(), "api graphql --input -\napi rate_limit\n"; got != want {
 		t.Fatalf("gh calls before the reset = %q, want %q", got, want)
 	}
@@ -1065,7 +1065,6 @@ func TestAnswerSubcommandSuppressesDefaultLogger(t *testing.T) {
 	})
 	missingQuestionSHA := "e1e2e3e4e5e6e7e8e9e0f1f2f3f4f5f6f7f8f9f0"
 	missingPairSHA := "d1d2d3d4d5d6d7d8d9d0c1c2c3c4c5c6c7c8c9c0"
-	allQuestionSHAs := []string{base, head, missingQuestionSHA, missingPairSHA}
 	hex40 := regexp.MustCompile(`[0-9a-f]{40}`)
 
 	tmp := t.TempDir()
@@ -1110,11 +1109,6 @@ func TestAnswerSubcommandSuppressesDefaultLogger(t *testing.T) {
 			t.Errorf("stderr missing count-and-time progress logs: %q", stderr)
 		}
 		for label, text := range map[string]string{"stdout": stdout, "stderr": stderr, "slog.Default": extra} {
-			for _, sha := range allQuestionSHAs {
-				if strings.Contains(text, sha) {
-					t.Errorf("%s leaked commit SHA %s:\n%s", label, sha, text)
-				}
-			}
 			if matches := hex40.FindAllString(text, -1); len(matches) > 0 {
 				t.Errorf("%s leaked 40-hex commit SHA(s) %v:\n%s", label, matches, text)
 			}
@@ -1149,14 +1143,7 @@ func TestAnswerSubcommandSuppressesDefaultLogger(t *testing.T) {
 	})
 
 	t.Run("compiled binary subprocess", func(t *testing.T) {
-		binPath := filepath.Join(tmp, "merge-window-replay")
-		buildCmd := exec.CommandContext(t.Context(), "go", "build",
-			"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit="+wantCommit,
-			"-o", binPath, ".",
-		)
-		if buildOut, err := buildCmd.CombinedOutput(); err != nil {
-			t.Fatalf("go build merge-window-replay: %v\n%s", err, buildOut)
-		}
+		binPath := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-replay", Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit=" + wantCommit}})
 
 		outPath := filepath.Join(tmp, "bin-answers.json.gz")
 		cmd := exec.CommandContext(t.Context(), binPath,
@@ -1237,7 +1224,6 @@ func TestCommitsSubcommand(t *testing.T) {
 		t.Fatalf("WriteNeeded: %v", err)
 	}
 
-	hex40 := regexp.MustCompile(`[0-9a-f]{40}`)
 	invoke := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		return run(t.Context(), args, &stdout, &stderr, slog.New(slog.DiscardHandler)), stdout.String(), stderr.String()
@@ -1271,9 +1257,6 @@ func TestCommitsSubcommand(t *testing.T) {
 	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard all)\n", len(wantAll)); out != wantStdout {
 		t.Errorf("commits(all) stdout = %q, want %q", out, wantStdout)
 	}
-	if hex40.MatchString(out) {
-		t.Errorf("commits(all) stdout leaked a 40-hex SHA: %q", out)
-	}
 
 	// --shard 0/2 selects base indices 0 and 2.
 	shard0Out := filepath.Join(tmp, "shard0.txt")
@@ -1288,9 +1271,6 @@ func TestCommitsSubcommand(t *testing.T) {
 	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard 0/2)\n", len(wantShard0)); out != wantStdout {
 		t.Errorf("commits(0/2) stdout = %q, want %q", out, wantStdout)
 	}
-	if hex40.MatchString(out) {
-		t.Errorf("commits(0/2) stdout leaked a 40-hex SHA: %q", out)
-	}
 
 	// --shard 1/2 selects base index 1.
 	shard1Out := filepath.Join(tmp, "shard1.txt")
@@ -1304,9 +1284,6 @@ func TestCommitsSubcommand(t *testing.T) {
 	}
 	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard 1/2)\n", len(wantShard1)); out != wantStdout {
 		t.Errorf("commits(1/2) stdout = %q, want %q", out, wantStdout)
-	}
-	if hex40.MatchString(out) {
-		t.Errorf("commits(1/2) stdout leaked a 40-hex SHA: %q", out)
 	}
 
 	// Empty shard (index 3 of 4 when only 3 bases exist) writes an empty file.

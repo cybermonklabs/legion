@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -185,9 +186,7 @@ func (r Report) Reasons() []string {
 // the fake GitHub what it does not know; that is, Reasons holds none.
 func (r Report) Ok() bool { return len(r.Reasons()) == 0 }
 
-// ExitCode is the exit status of the command that printed r: 0 where r is Ok, else 1. So the
-// replay exits non-zero where a verdict breaks a rule or an unchecked item names no unread fact
-// of the record (R3), and on each other reason Reasons gives.
+// ExitCode is the exit status of the command that printed r: 0 where r is Ok, else 1.
 func ExitCode(r Report) int {
 	if r.Ok() {
 		return 0
@@ -228,11 +227,7 @@ func (r Report) String() string {
 	}
 	line("Merge window replay of %s, from %s to %s: %s", r.Repo, stamp(r.From), stamp(r.To), result)
 	for _, s := range r.AnswerSets {
-		shard := s.Shard
-		if shard == "" {
-			shard = "all"
-		}
-		line("answers: %s method %d shard %s at %d bases", s.Commit, s.Method, shard, len(s.Bases))
+		line("answers: %s method %d shard %s at %d bases", s.Commit, s.Method, cmp.Or(s.Shard, "all"), len(s.Bases))
 	}
 	line("Posts: %d, of which %d matched no structured verdict", r.Posts, r.Unmatched)
 	counts := make([]string, len(verdictKinds))
@@ -279,7 +274,7 @@ func (r Report) String() string {
 	}
 	line("\nUnread facts of the record (%d):", len(r.Unread))
 	for _, u := range r.Unread {
-		line("- %s (%s, from %s to %s): posts that name it: %d", factOf(u.Unread), u.Kind, stamp(u.From), stamp(u.To), u.Posts)
+		line("- %s: posts that name it: %d", unreadSpan(u.Unread), u.Posts)
 	}
 	line("\nMerges that turned ready work of higher rank into a conflict (R4) (%d):", len(r.Merges))
 	for _, m := range r.Merges {
@@ -300,10 +295,15 @@ func (r Report) String() string {
 }
 
 // unreadText is the unread fact of the record an unchecked item names, in words: its fact, kind
-// and span; or that it names none.
+// and span (unreadSpan); or that it names none.
 func unreadText(u *Unread) string {
 	if u == nil {
 		return "names no unread fact of the record"
 	}
-	return fmt.Sprintf("unread fact: %s (%s, from %s to %s)", factOf(*u), u.Kind, stamp(u.From), stamp(u.To))
+	return "unread fact: " + unreadSpan(*u)
+}
+
+// unreadSpan is u in words: its fact, kind and span.
+func unreadSpan(u Unread) string {
+	return fmt.Sprintf("%s (%s, from %s to %s)", factOf(u), u.Kind, stamp(u.From), stamp(u.To))
 }

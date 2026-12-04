@@ -149,7 +149,7 @@ func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
 		m := j.moment(post.At)
 		previous, posted := last[post.Head]
 		last[post.Head] = post.Conclusion
-		j.fresh = post.Conclusion == "success" && (!posted || previous != "success")
+		j.isNewSuccess = post.Conclusion == "success" && (!posted || previous != "success")
 		j.queued(k, post, m)
 		j.newSuccess(k, post, m)
 		if post.Verdict == nil {
@@ -172,10 +172,10 @@ type judging struct {
 	// cur is the moment last rebuilt. A moment is the record's facts at its time alone, and the
 	// posts come in time order, so it is rebuilt only where a post's time differs.
 	cur *moment
-	// fresh is whether the post judged now is a new success: a success where its head's previous
-	// post was none or no success.
-	fresh bool
-	out   Judgement
+	// isNewSuccess is whether the post judged now is a new success: a success where its head's
+	// previous post was none or no success.
+	isNewSuccess bool
+	out          Judgement
 }
 
 func (j *judging) moment(at time.Time) *moment {
@@ -249,7 +249,7 @@ func (j *judging) decide(rule Rule, k int, post *Post, n int, c cond, context ..
 // unchecked records the check of rule on pull request n of post k as Unchecked, for why.
 func (j *judging) unchecked(rule Rule, k int, post *Post, n int, why lack) {
 	j.out.Unchecked = append(j.out.Unchecked, Unchecked{Rule: rule, Post: k, At: post.At, Head: post.Head, Conclusion: post.Conclusion,
-		NewSuccess: j.fresh, Pull: n, Reason: why.fact, Unread: why.unread})
+		NewSuccess: j.isNewSuccess, Pull: n, Reason: why.fact, Unread: why.unread})
 }
 
 // line checks one pull request line of post k: a Held line by (a) and (c), a Free line by (b).
@@ -330,9 +330,9 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 // entries already in the merge queue (R25). A line that only such entries hold keeps (c) whatever
 // p's readiness and place, so its holders are read first.
 func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewindow.PullRequestVerdict) {
-	// others is each holder that is no entry already in the queue; queueOpen, each holder whose
+	// others is how many holders are no entry already in the queue; queueOpen, each holder whose
 	// queue the record holds unread.
-	var others []string
+	others := 0
 	var queueOpen []lack
 	for _, h := range line.Holders {
 		entry, queueUnread := m.pull(h.Number).queueEntry()
@@ -340,10 +340,10 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 		case queueUnread.fact != "":
 			queueOpen = append(queueOpen, queueUnread.saying(fmt.Sprintf("whether the holder #%d is in the merge queue: %s", h.Number, queueUnread.fact)))
 		case !entry:
-			others = append(others, fmt.Sprintf("#%d", h.Number))
+			others++
 		}
 	}
-	if len(line.Holders) > 0 && len(others) == 0 && len(queueOpen) == 0 {
+	if len(line.Holders) > 0 && others == 0 && len(queueOpen) == 0 {
 		j.out.Checked++
 		return
 	}
@@ -377,7 +377,7 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 		}
 	}
 	switch {
-	case len(others) == 0 && len(queueOpen) > 0:
+	case others == 0 && len(queueOpen) > 0:
 		// Each holder whose queue is read is an entry in it, so the line keeps (c) unless one
 		// whose queue is unread is none.
 		c.open = append(c.open, queueOpen...)
@@ -448,10 +448,10 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
 		if !holds && rankUnread.fact == "" {
 			// One that ranks below r may yet be an entry in the queue, which the record cannot
 			// tell while it holds the queue unread.
+			if queueUnread.fact == "" {
+				continue
+			}
 			rankUnread = queueUnread
-		}
-		if !holds && rankUnread.fact == "" {
-			continue
 		}
 		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
 		if !conflict && answerUnread.fact == "" {
@@ -486,12 +486,12 @@ func (j *judging) queued(k int, post *Post, m *moment) {
 	}
 }
 
-// newSuccess checks (e) on post k where it is a new success (j.fresh): no pull request at the
-// head, a line of the verdict or one that may be a subject of it, has an unread fact or a rank not
-// read. A head where a pull request is queued keeps its success by (d). It checks every new
+// newSuccess checks (e) on post k where it is a new success (j.isNewSuccess): no pull request at
+// the head, a line of the verdict or one that may be a subject of it, has an unread fact or a rank
+// not read. A head where a pull request is queued keeps its success by (d). It checks every new
 // success, whatever rule of the post is unchecked.
 func (j *judging) newSuccess(k int, post *Post, m *moment) {
-	if !j.fresh {
+	if !j.isNewSuccess {
 		return
 	}
 	var pulls []*pullFacts
@@ -599,8 +599,8 @@ func (m *moment) open() []*pullFacts {
 }
 
 // hasLayerAbove is whether any pull request open at m is based on headRef (other than the default
-// branch). It reads each pull request's Opened, States and Bases directly so facts can call it
-// without recursing into open.
+// branch). It reads each pull request's Opened, state (Pull.stateAt) and base (Pull.baseAt)
+// directly so facts can call it without recursing into open.
 func (m *moment) hasLayerAbove(headRef string) bool {
 	if headRef == "" || headRef == m.rec.DefaultBranch {
 		return false
@@ -609,22 +609,14 @@ func (m *moment) hasLayerAbove(headRef string) bool {
 		m.openBases = map[string]bool{}
 		for i := range m.rec.Pulls {
 			p := &m.rec.Pulls[i]
-			if m.at.Before(p.Opened) || len(p.Bases) == 0 {
+			if m.at.Before(p.Opened) {
 				continue
 			}
-			state := "open"
-			if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, m.at); ok {
-				state = v.State
-			}
-			if state != "open" {
+			if state, _ := p.stateAt(m.at); state.State != "open" {
 				continue
 			}
-			base := p.Bases[0].Ref
-			if v, ok := last(p.Bases, func(v BaseAt) time.Time { return v.At }, m.at); ok {
-				base = v.Ref
-			}
-			if base != m.rec.DefaultBranch {
-				m.openBases[base] = true
+			if base, _ := p.baseAt(m.at); base.Ref != m.rec.DefaultBranch {
+				m.openBases[base.Ref] = true
 			}
 		}
 	}

@@ -30,6 +30,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -405,21 +406,16 @@ func runCommits(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	commits := slices.Sorted(maps.Keys(seen))
 
-	var buf strings.Builder
-	buf.Grow(len(commits) * 41)
+	buf := make([]byte, 0, len(commits)*41)
 	for _, c := range commits {
-		buf.WriteString(c)
-		buf.WriteByte('\n')
+		buf = append(buf, c...)
+		buf = append(buf, '\n')
 	}
-	if err := writeFileAtomic(outPath, []byte(buf.String())); err != nil {
+	if err := writeFileAtomic(outPath, buf); err != nil {
 		return fmt.Errorf("write commits %s: %w", outPath, err)
 	}
 
-	shardLabel := shard.String()
-	if shardLabel == "" {
-		shardLabel = "all"
-	}
-	_, _ = fmt.Fprintf(stdout, "Wrote %d commits for %s (shard %s)\n", len(commits), needed.Repo, shardLabel)
+	_, _ = fmt.Fprintf(stdout, "Wrote %d commits for %s (shard %s)\n", len(commits), needed.Repo, cmp.Or(shard.String(), "all"))
 	return nil
 }
 
@@ -507,13 +503,9 @@ func runAnswer(ctx context.Context, args []string, stdout io.Writer, log *slog.L
 			}
 		}
 	}
-	shardLabel := shard.String()
-	if shardLabel == "" {
-		shardLabel = "all"
-	}
 	elapsed := time.Since(started).Round(time.Millisecond)
 	_, _ = fmt.Fprintf(stdout, "Answered for %s (shard %s, elapsed %s): %d bases, %d conflict answers (%d errors), %d forward-merge answers (%d errors)\n",
-		answers.Repo, shardLabel, elapsed, len(answers.Bases), conflictCount, conflictErrors, pairCount, pairErrors)
+		answers.Repo, cmp.Or(shard.String(), "all"), elapsed, len(answers.Bases), conflictCount, conflictErrors, pairCount, pairErrors)
 	return nil
 }
 
@@ -606,10 +598,8 @@ func runFold(ctx context.Context, args []string, stdout io.Writer) error {
 
 // runReplay replays the record at --record through the evaluator in a database of its own, prints
 // the report (replay.Report.String) to stdout and to --report where set, and returns the exit
-// status replay.ExitCode gives it, with each of the report's reasons on stderr where it is 1: a
-// verdict that breaks a rule, an unchecked item that names no unread fact of the record or whose
-// verdict posts a new success, a question the record holds no answer for, or a request the fakes
-// do not serve. An unchecked item that names an unread fact of the record fails nothing (R3).
+// status replay.ExitCode gives it, with each of the report's reasons (replay.Report.Reasons) on
+// stderr where it is 1.
 func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) (int, error) {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	var recordPath, databaseURL, reportPath, windowRaw string

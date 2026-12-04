@@ -730,17 +730,18 @@ func (r *Record) PullAt(n int, t time.Time) (PullState, bool) {
 	if !ok || t.Before(p.Opened) {
 		return PullState{}, false
 	}
-	s := PullState{Number: n, State: "open", UpdatedAt: p.Opened}
+	s := PullState{Number: n, UpdatedAt: p.Opened}
 	seen := func(at time.Time) {
 		if at.After(s.UpdatedAt) {
 			s.UpdatedAt = at
 		}
 	}
-	if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, t); ok {
-		s.State = v.State
-		seen(v.At)
-		if v.State == "merged" {
-			s.MergedAt = v.At
+	state, ok := p.stateAt(t)
+	s.State = state.State
+	if ok {
+		seen(state.At)
+		if state.State == "merged" {
+			s.MergedAt = state.At
 		}
 	}
 	if v, ok := last(p.Heads, func(v HeadAt) time.Time { return v.At }, t); ok {
@@ -749,11 +750,10 @@ func (r *Record) PullAt(n int, t time.Time) (PullState, bool) {
 	} else {
 		s.Head = p.Heads[0].SHA
 	}
-	if v, ok := last(p.Bases, func(v BaseAt) time.Time { return v.At }, t); ok {
-		s.Base = v.Ref
-		seen(v.At)
-	} else {
-		s.Base = p.Bases[0].Ref
+	base, ok := p.baseAt(t)
+	s.Base = base.Ref
+	if ok {
+		seen(base.At)
 	}
 	if v, ok := last(p.Drafts, func(v DraftAt) time.Time { return v.At }, t); ok {
 		s.Draft = v.Draft
@@ -795,6 +795,24 @@ func (r *Record) PullAt(n int, t time.Time) (PullState, bool) {
 		s.Reviews = append(s.Reviews, latest[author])
 	}
 	return s, true
+}
+
+// stateAt is p's state at t: the States entry in force, true; or, where none is by t, the open
+// state with no time, false.
+func (p *Pull) stateAt(t time.Time) (StateAt, bool) {
+	if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, t); ok {
+		return v, true
+	}
+	return StateAt{State: "open"}, false
+}
+
+// baseAt is p's base at t: the Bases entry in force, true; or, where none is by t, the first
+// entry, false.
+func (p *Pull) baseAt(t time.Time) (BaseAt, bool) {
+	if v, ok := last(p.Bases, func(v BaseAt) time.Time { return v.At }, t); ok {
+		return v, true
+	}
+	return p.Bases[0], false
 }
 
 // AttributionAt is the issue Dispatch attributed pull request n to at t ("" for none), and false
