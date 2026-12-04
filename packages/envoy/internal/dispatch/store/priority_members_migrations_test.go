@@ -347,7 +347,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersFillVersion {
 				continue
 			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
+			err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 			attempts = append(attempts, attempt{migration.Name, err})
 			if err != nil {
 				break

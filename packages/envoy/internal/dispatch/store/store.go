@@ -35,12 +35,14 @@ type Store struct {
 	// returns, so this is the one place the session that applied the statement can be asked
 	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	// locking is the lock discipline the runner applies its migrations under: every runner call
-	// of the migrate path that the pgmigrate package offers as a method of pgmigrate.Locking
-	// (Pin, PinSession, Exec, ExecNonTransactional, RetryLockTimeouts and
-	// RetryVersionTableLockTimeouts) runs on it. Zero, as Open leaves it and as production runs,
-	// is pgmigrate's production discipline: LockTimeout, IndexBuildLockTimeout and the wall
-	// clock. Only a test sets it, to shorten a bound, such as a concurrent build's.
+	// locking is the lock discipline the runner applies its migrations under: a run of migrate
+	// takes its copy for the run (pgmigrate.Locking.ForRun), and every runner call of the migrate
+	// path that the pgmigrate package offers as a method of pgmigrate.Locking (Pin, PinSession,
+	// Exec, ExecNonTransactional, RetryLockTimeouts and RetryVersionTableLockTimeouts) runs on that
+	// copy, so the run's one retry budget and its deadline cover them all. Zero, as Open leaves it
+	// and as production runs, is pgmigrate's production discipline: LockTimeout,
+	// IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the wall clock. Only a test
+	// sets it, to shorten a bound, such as a concurrent build's, or the retries' budget.
 	locking pgmigrate.Locking
 }
 
@@ -273,7 +275,8 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	recorded, err := s.prepareVersionTable(ctx, migrations)
+	run := s.locking.ForRun()
+	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
@@ -285,13 +288,13 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 		// row of the table against this whole set, so this runner applies them no second time and
 		// would otherwise only recheck each one (applyMigrationOnce and
 		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
-		// read as recorded still goes through applyMigration, which judges the table again under
-		// the key before it applies anything, so a version another runner recorded in between is
-		// still found there.
+		// read as recorded still goes through applyMigrationWith, which judges the table again
+		// under the key before it applies anything, so a version another runner recorded in between
+		// is still found there.
 		if recorded[migration.Version] {
 			continue
 		}
-		if err := s.applyMigration(ctx, migrations, migration); err != nil {
+		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
@@ -484,15 +487,20 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 // resolve them, and lock_timeout at LockTimeout. A lock wait that outlasts it rolls the
 // transaction back and tries it again, as a migration is tried
 // (pgmigrate.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump or a census
-// holds the table waits it out within that bound rather than fail on its first wait.
+// holds the table waits it out within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in
+// production) rather than fail on its first wait.
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
+	return s.prepareVersionTableWith(ctx, s.locking, migrations)
+}
+
+func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
-	err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	err := locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		fixes = nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.locking.Pin(ctx, tx); err != nil {
+			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
@@ -532,27 +540,39 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 }
 
 // applyMigration applies one migration of migrations, the boot's whole set, trying it again while
-// its lock wait outlasts lock_timeout, up to pgmigrate.LockTimeoutAttempts times, holding nothing
-// between attempts. A concurrent build's retry first drops an INVALID index of the migration's own
-// name the previous attempt left on the migration's own table, then builds the index again; each
-// wait of the build and of that drop is bounded by pgmigrate.IndexBuildLockTimeout, not
-// pgmigrate.LockTimeout (IndexBuildLockTimeout says why). A migration that times out on every
-// attempt fails the runner and boot with it.
+// its lock wait outlasts lock_timeout, holding nothing between attempts, while the next attempt
+// would start within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in production) of
+// when the run began, whatever the attempt's number (pgmigrate.RetryLockTimeouts). A concurrent
+// build's retry first drops an INVALID index of the migration's own name the previous attempt
+// left on the migration's own table, then builds the index again; each wait of the build and of
+// that drop is bounded by pgmigrate.IndexBuildLockTimeout, not pgmigrate.LockTimeout
+// (IndexBuildLockTimeout says why). A migration that times out on its last attempt fails the
+// runner and boot with it.
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return s.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-		return s.applyMigrationOnce(ctx, migrations, migration)
+	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
+}
+
+// applyMigrationWith is applyMigration under locking, the run's (pgmigrate.Locking.ForRun) for a
+// boot's run: each attempt applies the migration under it too, so the lock watch of its Exec or
+// ExecNonTransactional cancels, from the run's deadline on, only a wait that holds readers (a wait
+// for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on
+// a committed relation); every other wait keeps its own lock_timeout. A migration due after the
+// run's deadline makes no attempt, and its error fails the boot, so the next boot applies it.
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+		return s.applyMigrationOnce(ctx, locking, migrations, migration)
 	})
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	if migration.NonTransactional {
-		return s.applyNonTransactionalMigration(ctx, migrations, migration)
+		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
 	// A migration is a transaction like any other, so it is marked like any other: nothing it
 	// runs may take a second pooled connection while it is open. The key is taken first, on the
 	// connection the transaction then runs on (inMigrationLockTx), so the migration and its
-	// version record still commit together, and it is released before RetryLockTimeouts pauses
-	// between attempts.
+	// version record still commit together, and it is released before RetryLockTimeouts
+	// diagnoses the holders of a timed-out attempt and pauses between attempts.
 	var fixes []pgmigrate.Fix
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The check below and the insert of the version name schema_migrations without its
@@ -561,7 +581,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		// connection brings, so the check reads the version table that the census read, and bounds
 		// it by LockTimeout. Exec pins the transaction again after the migration's statements, so
 		// the insert runs under the same values whatever the migration's own stored code set.
-		if err := s.locking.Pin(ctx, tx); err != nil {
+		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
 		// The key was released after prepareVersionTable judged the table, so another process may
@@ -576,8 +596,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		if applied {
 			return nil
 		}
-		if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
-			return fmt.Errorf("execute migration: %w", err)
+		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
@@ -587,6 +607,17 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 	pgmigrate.LogFixes(versionTable, fixes)
 	return nil
 }
+
+// executeError is a migration's failure to execute, read as "execute migration: <err>". It renders
+// that message when the message is read, not when the error is made: RetryLockTimeouts fills in a
+// lock timeout's holder diagnosis only after the attempt's transaction has rolled back
+// (pgmigrate.DiagnoseLockTimeout), after this wrap, and a message fmt.Errorf wrote here would leave
+// the diagnosis out of the boot's error and its WARN lines.
+type executeError struct{ err error }
+
+func (e executeError) Error() string { return "execute migration: " + e.err.Error() }
+
+func (e executeError) Unwrap() error { return e.err }
 
 // applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
 // return a session-level advisory lock to the pool. Session and transaction advisory locks on the
@@ -601,7 +632,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 //
 // The key is taken by polling here too (lockMigrations), and this is the site whose build the
 // polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -619,7 +650,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	// migration is recorded, so no later caller meets the pinned session. ExecNonTransactional
 	// gives the session back the values it found on return, which are these, so the insert after
 	// it runs under them too, whatever the build's own code set.
-	if err := s.locking.PinSession(ctx, conn); err != nil {
+	if err := locking.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("pin the runner's settings: %w", err)
 	}
 	// As in applyMigrationOnce. Each fill commits as its own statement here, so it is logged at
@@ -632,7 +663,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	if applied {
 		return nil
 	}
-	if err := s.locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
 	if s.afterNonTransactionalStatement != nil {
