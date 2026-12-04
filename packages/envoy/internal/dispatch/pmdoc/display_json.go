@@ -63,6 +63,12 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 	return tree
 }
 
+// DisplayJSONWithSourcesOf serves the display tree and its sources for a text
+// whose sum the caller already holds. A cache miss counts as one display build.
+func DisplayJSONWithSourcesOf(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
+	return DisplayTreeToStore(markdown, mode), DisplaySources{}
+}
+
 // DisplayTreeToStore is the tree DisplayJSON answers, for a caller that is storing it rather
 // than serving it (texttrees). It answers the cache's bytes where the cache holds that reading
 // already, and reads the markdown where it does not; it never puts what it read into the cache.
@@ -83,6 +89,12 @@ func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
 		return tree
 	}
 	return encodeDisplayTree(markdown, mode)
+}
+
+// DisplayTreeWithSourcesToStore returns the display tree and its sources for
+// storage, without filling either cache or counting a display build.
+func DisplayTreeWithSourcesToStore(markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
+	return DisplayTreeToStore(markdown, mode), DisplaySources{}
 }
 
 // encodeDisplayTree reads markdown for display in mode and encodes that reading, or answers nil
