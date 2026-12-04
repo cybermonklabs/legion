@@ -845,17 +845,24 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 
 // checkClaim is the claim a workspace check reads through and tells of unpushed work: the live
 // claim that works the first of the steps that take work of view's issue, in task id order
-// (workflow.IdleOpenSteps, record.WorkerClaim over view.Phases), and otherwise the own claim of
-// the first of live, the roles of the live claims, which it answers with no token. Two live claims
-// may hold one role, but only the claim the phases row gives the step does its work. Its role is
-// the claim's own (pods.IdleClaim.Role).
+// (workflow.IdleOpenSteps: on a plan of several tasks record.StepAgentClaim, else
+// record.WorkerClaim over view.Phases), and otherwise the own claim of the first of live, the
+// roles of the live claims, which it answers with no token. Two live claims may hold one role,
+// and only the claim of an open step does its work. Its role is the claim's own
+// (pods.IdleClaim.Role).
 func checkClaim(view pods.IdleView, live []claim.Role) pods.IdleClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		row := view.Phases[step.Role]
-		worker, err := record.WorkerClaim(view.Project, view.Issue, step.Role,
-			[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+		worker, ok, err := record.StepAgentClaim(view.Project, view.Issue, step)
 		if err != nil {
 			continue
+		}
+		if !ok {
+			row := view.Phases[step.Role]
+			worker, err = record.WorkerClaim(view.Project, view.Issue, step.Role,
+				[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+			if err != nil {
+				continue
+			}
 		}
 		if i := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() && c.Token == worker }); i >= 0 {
 			return view.Claims[i]
