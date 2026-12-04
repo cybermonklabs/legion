@@ -51,7 +51,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff):
 			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
 		case errors.Is(err, nats.ErrPermissionViolation):
-			wait = bus.CopiedBucketNoGrantBackoff
+			wait = bus.EffectiveCopiedBucketNoGrantBackoff()
 		}
 		s.armRepair(wait)
 	} else {

@@ -809,7 +809,9 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	env := []string{"NATS_NKEY_SEED=" + seed}
 	provisionListenerServer(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", env...)
+	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
+	// for the child to log that the bucket opened, not for the backoff to pass.
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

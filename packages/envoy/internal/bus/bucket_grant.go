@@ -10,8 +10,29 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// CopiedBucketNoGrantBackoff is how long scheduled bucket reads wait after a publish refusal.
+// CopiedBucketNoGrantBackoff is the default wait after a scheduled bucket read is refused.
 const CopiedBucketNoGrantBackoff = 10 * time.Minute
+
+// copiedBucketNoGrantBackoffBuild is set via -ldflags -X only in the listener test build
+// that waits for a grant to arrive without a reconnect.
+var copiedBucketNoGrantBackoffBuild string
+
+var copiedBucketNoGrantBackoff = parseCopiedBucketNoGrantBackoff()
+
+func parseCopiedBucketNoGrantBackoff() time.Duration {
+	if copiedBucketNoGrantBackoffBuild == "" {
+		return CopiedBucketNoGrantBackoff
+	}
+	d, err := time.ParseDuration(copiedBucketNoGrantBackoffBuild)
+	if err != nil || d <= 0 {
+		panic(fmt.Sprintf("bus.copiedBucketNoGrantBackoffBuild is %q, which is no positive duration", copiedBucketNoGrantBackoffBuild))
+	}
+	return d
+}
+
+// EffectiveCopiedBucketNoGrantBackoff returns the wait used by scheduled bucket reads after
+// a grant refusal, including the override in the listener test build.
+func EffectiveCopiedBucketNoGrantBackoff() time.Duration { return copiedBucketNoGrantBackoff }
 
 // ErrCopiedBucketGrantBackoff means a previous refusal is still in backoff; no request was sent.
 var ErrCopiedBucketGrantBackoff = fmt.Errorf("%w: copied bucket grant backoff", ErrPublishDenied)
@@ -60,7 +81,7 @@ func (c *Client) backOffBucketRefusal(denial error) {
 	if !ok || !c.tracksBucketSubject(subject) {
 		return
 	}
-	until := c.now().Add(CopiedBucketNoGrantBackoff)
+	until := c.now().Add(copiedBucketNoGrantBackoff)
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
 	if c.bucketRefusedUntil == nil {

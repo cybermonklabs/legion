@@ -66,7 +66,7 @@ const knownBucketServeWait = 10 * time.Second
 
 // knownBucketRetryFirst and knownBucketRetryMax bound the doubling delay for missing buckets,
 // unanswered opens and failed watcher moves. A permission refusal instead waits
-// bus.CopiedBucketNoGrantBackoff. A connection event can still wake the repair immediately.
+// bus.EffectiveCopiedBucketNoGrantBackoff(). A connection event can still wake the repair immediately.
 const (
 	knownBucketRetryFirst = time.Second
 	knownBucketRetryMax   = 5 * time.Minute
@@ -429,7 +429,7 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
 			continue
 		case errors.Is(err, nats.ErrPermissionViolation):
-			wait = bus.CopiedBucketNoGrantBackoff
+			wait = bus.EffectiveCopiedBucketNoGrantBackoff()
 			continue
 		case err != nil:
 			wait = min(2*wait, s.retryMax)
@@ -1050,7 +1050,7 @@ func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
 		if !bus.RunEnded(ctx, conn) {
 			wait := s.retryFirst
 			if errors.Is(err, nats.ErrPermissionViolation) {
-				wait = bus.CopiedBucketNoGrantBackoff
+				wait = bus.EffectiveCopiedBucketNoGrantBackoff()
 			}
 			s.armRepairWithin(ctx, wait)
 		}
