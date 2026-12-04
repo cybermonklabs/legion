@@ -58,13 +58,18 @@ func artifactsShadow(cut string) string {
 // project document's name the document alone (artifact_id) and are read through
 // events_artifact_id_seq_key. The two reads are the arms of one UNION ALL, each with its own order
 // and limit. Their owner conditions exclude each other, the issue's arm needing a.issue_key and
-// the project's arm needing it null, so the union holds at most one row. The limit in an arm
-// stops it early where its index scan supplies the order, as the role read's seq does; an arm
-// without its own limit reads every keyed event of the owner. The caller still orders the union
-// by the same order and limits it to one row: with these, Postgres reads the role read's arms as a
-// Merge Append of their ordered index scans, and with no order above the union, it read the
-// issue's arm of the long history in TestTheShadowsUseTheirIndexes through a bitmap of all 501 of
-// the owner's indexed events and sorted them.
+// the project's arm needing it null, so the union holds at most one row. Each arm's order and
+// limit let it stop at its first match where its index scan supplies the order, as the role read's
+// seq does through events_issue_key_seq_key and events_artifact_id_seq_key. The caller still
+// orders the union by the same order and limits it to one row, because the plan depends on it:
+// TestTheShadowsUseTheirIndexes requires the role read of a document whose owner holds 500 events
+// after its retirement to read at most roleReadBound (2) rows of the owner's events. With the
+// outer order and limit, Postgres reads the role read's arms as a Merge Append of their ordered
+// index scans, and reads 2. Without them, it reads the issue's arm through a bitmap scan of
+// events_issue_activity (issue_key, created_at), which leaves out issue.created, so it fetches
+// the 501 other events of the owner, filters 500 of them out and sorts the one left, and the test
+// fails at 501. With an order and a limit above the union and none in the arms (the form before),
+// it reads 501 and 502 rows and fails too.
 func documentRetiredOnOwner(where, order string) string {
 	arm := func(owner string) string {
 		return `(select * from public.events
