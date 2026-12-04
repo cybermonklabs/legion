@@ -62,15 +62,20 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined) {
  * `maxDirectiveNesting` (32) deep: an opener inside that many open directive containers is
  * already text from the tokenizer (./directive-container), so it reaches this transform as a line
  * of the paragraph it stands in and is drawn as that line. A typed block kept typed loses its
- * server attributes (`dropServerAttributes` says why). The lines are cut from the file without
+ * server attributes (`dropServerAttributes` says why) unless `keepServerAttributes` is set for
+ * Markdown stored by the document service. The lines are cut from the file without
  * one leading U+FEFF, which micromark drops before it counts the offsets the tree carries.
  */
-export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
+export function remarkReadOnlyDirectives(
+  blockSchema: BlockSchema | undefined,
+  schema: Schema,
+  { keepServerAttributes = false }: { keepServerAttributes?: boolean } = {}
+) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
   const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema));
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);
-    if (blockSchema !== undefined && tree.children !== undefined) {
+    if (!keepServerAttributes && blockSchema !== undefined && tree.children !== undefined) {
       dropServerAttributes(tree.children, blockSchema);
     }
   };
@@ -83,15 +88,14 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  * itself, its lines joined, so a directive the block schema refuses is drawn as its lines and a
  * paragraph line that opens like a directive stays text, as in the read-only parse.
  *
- * Unlike the read-only parse it keeps every `server` attribute. A paste carries a document the
+ * Unlike the default read-only parse it keeps every `server` attribute. A paste carries a document the
  * server wrote, and that text can carry an answered ask block's `state`, `answered_by` and
  * `selected`, which the pasted block keeps as the live editor always did. Settlement owns them:
  * while two builds serve it writes each block's from its ask's row (`rollWindowAskAttributes`), so
  * a pasted `state="answered"` is put back to the row's state once the paste settles, and once the
  * fleet is one build it takes them off the live tree, since the answer is held on the ask's node
- * alone. (A past version is drawn from the tree its server read, through `setDocumentJSON`, and
- * parses here no longer.) It must be registered after the mark plugins, so a block-level mark span
- * is a mark node when the fit check reads it.
+ * alone. This step must run after the mark plugins so the fit check reads a block-level mark
+ * span as a mark node.
  */
 export function liveTypedBlocksRemarkPlugin(blockSchema: BlockSchema) {
   validateBlockSchema(blockSchema);

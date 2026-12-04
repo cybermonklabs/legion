@@ -112,8 +112,14 @@ export interface MarkdownEngine {
    * attribute the block schema marks `server` on a typed block, so it reads at its schema
    * default: outside a document no server wrote it, so a body's `:::ask{state="answered" …}`
    * reads as the open decision its author wrote, never as an answer nobody recorded.
+   * Pass `keepServerAttributes` only for Markdown saved by the document service.
    */
-  parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
+  parse(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    keepServerAttributes?: boolean
+  ): ProseMirrorNode | undefined;
 }
 
 type HeadlessModule = typeof import("@legion/proof-editor/headless");
@@ -124,7 +130,7 @@ let headlessModule: Promise<HeadlessModule> | undefined;
  *  when the page fetched a schema from whichever server answered and two versions could meet. */
 let loadingEngine: Promise<MarkdownEngine> | undefined;
 /** The engine the newest resolved load produced: what a body renders with synchronously. The
- *  engine serves every pair of parse policies (each is a parse argument), and a parse that
+ *  engine serves every set of parse policies (each is a parse argument), and a parse that
  *  throws no longer evicts it - the headless editor drops only its own refused parser. */
 let readyEngine: MarkdownEngine | undefined;
 

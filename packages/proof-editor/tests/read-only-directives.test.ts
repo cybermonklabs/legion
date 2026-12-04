@@ -438,6 +438,30 @@ test("read-only reads a kept typed block without any of its server attributes", 
   }
 });
 
+test("read-only can keep the answer recorded in a saved version", async () => {
+  const proof = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
+  const markdown =
+    ':::ask{#a1 state="answered" answered_by="bob" answered_at="2026-01-01T00:00:00Z" ' +
+    'selected=\'["Hold"]\' answer="Hold for the review."}\nWhich?\n\n- Hold: wait\n:::\n';
+  const expected = {
+    state: "answered",
+    answered_by: "bob",
+    answered_at: "2026-01-01T00:00:00Z",
+    selected: ["Hold"],
+    answer: "Hold for the review.",
+  };
+
+  expect(proof.parseMarkdown(markdown, undefined, undefined, true).child(0).attrs).toMatchObject(
+    expected
+  );
+  const ordinary = proof.parseMarkdown(markdown).child(0);
+  expect(ordinary.type.name).toBe("ask");
+  for (const name of Object.keys(expected)) expect(ordinary.attrs[name]).toBeUndefined();
+  expect(proof.parseMarkdown(markdown, undefined, undefined, true).child(0).attrs).toMatchObject(
+    expected
+  );
+});
+
 test("read-only still draws a typed block whose forged server attribute the schema refuses", async () => {
   for (const opening of [':::ask{state="bogus"}', ":::ask{selected='nope'}"]) {
     const doc = await readOnlyServerParse(`${opening}\nWhich?\n:::\n`);

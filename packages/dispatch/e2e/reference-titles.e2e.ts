@@ -276,13 +276,16 @@ for (const kind of KINDS) {
 
       // The past version: the same document, read-only, before the second version was written.
       await page.goto(`/issues/${world.host.key}/artifacts/spec?v=2`);
-      const past = page.getByTestId("version-view");
-      await expect(past.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-        "contenteditable",
-        "false"
-      );
+      const past = page.getByTestId("version-view").getByRole("article", { name: "Document" });
+      await expect(past).toHaveAttribute("data-document-drawn", "true");
+      await expect(past).toHaveAttribute("data-read-only", "true");
       await expect(past).not.toContainText("A second version.");
-      await expectDrawnTitles(past, world, kind);
+      for (const form of ["bare", "linked"]) {
+        const line = await paragraph(past, `${kind} ${form}`);
+        const title = line.locator(`a[data-dispatch-ref="${target.address}"]`);
+        await expectReadAs(title, 1, world, kind);
+        await expect(title).toBeVisible();
+      }
 
       // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
       // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the

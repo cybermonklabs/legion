@@ -75,7 +75,7 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
-  connection: ConnectionState;
+  connection: ConnectionState | undefined;
   pending: PendingState | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
@@ -160,14 +160,11 @@ export function ProofDocument({
     editorRef.current = handle;
     onEditorHandleRef.current?.(handle);
   }, []);
-  const [{ admission, connection, loadError, pending, schemaReadOnly }, setLiveState] =
-    useState<LiveDocumentStatus>({
-      admission: undefined,
-      connection: "connecting",
-      loadError: undefined,
-      pending: undefined,
-      schemaReadOnly: false,
-    });
+  // A past-version address opens no room. Once opened, keep the room and its unsent edits.
+  const [hasShownCurrent, setHasShownCurrent] = useState(version === undefined);
+  if (version === undefined && !hasShownCurrent) setHasShownCurrent(true);
+  const [liveState, setLiveState] = useState<LiveDocumentStatus>();
+  const { admission, connection, loadError, pending, schemaReadOnly } = liveState ?? {};
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const queryClient = useQueryClient();
@@ -560,30 +557,32 @@ export function ProofDocument({
       )}
       {/* The editor paints the body and draws references as decorations; see the reading list's
           `document-body` surface. */}
-      <LiveDocumentBody
-        anchoredThread={anchoredThread}
-        artifactId={artifact.id}
-        blockAsks={blockAsks}
-        blockMarks={specMarks.marks}
-        cancelEditorFocus={cancelEditorFocus}
-        documentRef={documentRef}
-        focusInEditor={focusInEditor}
-        highlightTerm={highlightTerm}
-        isClosed={isClosed}
-        login={user.login}
-        onAskAnswered={blockAnswered}
-        onEditorConstructed={onEditorConstructed}
-        onEditorHandle={onBodyEditorHandle}
-        onFollowBlockHash={followBlockHashOnBind}
-        onLiveState={setLiveState}
-        onQuoteRefused={setQuoteRefusal}
-        onUnavailable={onUnavailable}
-        owner={owner}
-        page={page}
-        pastVersion={version !== undefined}
-        servedAsk={servedAsk}
-        textSource={textSource}
-      />
+      {hasShownCurrent ? (
+        <LiveDocumentBody
+          anchoredThread={anchoredThread}
+          artifactId={artifact.id}
+          blockAsks={blockAsks}
+          blockMarks={specMarks.marks}
+          cancelEditorFocus={cancelEditorFocus}
+          documentRef={documentRef}
+          focusInEditor={focusInEditor}
+          highlightTerm={highlightTerm}
+          isClosed={isClosed}
+          login={user.login}
+          onAskAnswered={blockAnswered}
+          onEditorConstructed={onEditorConstructed}
+          onEditorHandle={onBodyEditorHandle}
+          onFollowBlockHash={followBlockHashOnBind}
+          onLiveState={setLiveState}
+          onQuoteRefused={setQuoteRefusal}
+          onUnavailable={onUnavailable}
+          owner={owner}
+          page={page}
+          pastVersion={version !== undefined}
+          servedAsk={servedAsk}
+          textSource={textSource}
+        />
+      ) : null}
       {version === undefined ? null : (
         <DocumentVersionPanel
           artifact={artifact}

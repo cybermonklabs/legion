@@ -22,6 +22,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
+import { readDocumentCounts } from "./document-counters";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -727,10 +728,9 @@ test("ProofDocument compares a selected version with the current settled text wh
     summary: null,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+  const { view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {
-    await sync();
     await waitFor(() => {
       const diff = within(view.container).getByTestId("change-view");
       expect(diff.querySelector("del")?.textContent).toBe("SQLite");
@@ -764,6 +764,55 @@ test("ProofDocument shows the current document when Version changes back to Curr
     );
   } finally {
     view.unmount();
+  }
+});
+
+test.each([
+  ["T3: a page opened at a past version opens one connection only on turning to Current", false],
+  ["T4: turning back to a past version keeps that body, connection and editor", true],
+] as const)("%s", async (_name, turnBack) => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const loadTransport = spyOn(fake.runtime, "loadTransport");
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "Past text",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const { rerender, sync, toolbar, view } = renderProofDocument({ fake, queryClient, version: 1 });
+  try {
+    expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+    expect(view.container.querySelector("[data-live-document]")).toBeNull();
+    expect(toolbar.current).toBeDefined();
+    expect(toolbar.current?.connection).toBeUndefined();
+    expect(loadTransport).not.toHaveBeenCalled();
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+
+    rerender({ version: undefined });
+    await sync();
+    act(() => fake.status("connected"));
+    const editor = await within(view.container).findByRole("textbox", { name: "Document editor" });
+    const body = view.container.querySelector("[data-live-document]");
+    expect(body).toContainElement(editor);
+    expect(body).not.toHaveAttribute("hidden");
+    await waitFor(() => expect(toolbar.current?.connection).toBe("connected"));
+    expect(readDocumentCounts()).toEqual({ sockets: 1, ydocs: 1, editors: 1 });
+
+    if (turnBack) {
+      rerender({ version: 1 });
+      expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+      expect(view.container.querySelector("[data-live-document]")).toBe(body);
+      expect(body).toHaveAttribute("hidden");
+      expect(body).toContainElement(editor);
+      expect(toolbar.current?.connection).toBe("connected");
+      expect(readDocumentCounts()).toEqual({ sockets: 1, ydocs: 1, editors: 1 });
+    }
+  } finally {
+    view.unmount();
+    loadTransport.mockRestore();
   }
 });
 
@@ -817,13 +866,14 @@ test("ProofDocument links to the current version when a historic version is unav
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("version not found")
   );
-  const { view } = renderProofDocument({ version: 9 });
+  const { connections, view } = renderProofDocument({ version: 9 });
 
   try {
     await within(view.container).findByText("No version 9 of spec.md.");
     expect(
       within(view.container).getByRole("link", { name: "View current version" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec");
+    expect(connections).toHaveLength(0);
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();

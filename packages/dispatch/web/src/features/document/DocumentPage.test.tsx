@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
@@ -9,7 +9,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { pick, pickNamed } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -66,14 +66,14 @@ const artifact: Artifact = {
 
 /** The document page at `design-notes`, with `beside` drawn next to its routes: a way to another
  *  address, for a case that moves the page while it stays mounted. */
-function renderDocumentPage(beside: ReactNode = null) {
+function renderDocumentPage(beside: ReactNode = null, search = "") {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/documents/design-notes"]}>
+    <MemoryRouter initialEntries={[`/projects/CORE/documents/design-notes${search}`]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <MarginProvider>
@@ -158,6 +158,46 @@ test("renders the header, the document, versions, and Referenced by for an unlin
   } finally {
     view.unmount();
     getProjectDocumentSummary.mockRestore();
+    getArtifactText.mockRestore();
+    getArtifactSubscribers.mockRestore();
+    getArtifact.mockRestore();
+    getProjectArtifact.mockRestore();
+  }
+});
+
+test("a project document opened at a past version opens a connection only on choosing Current", async () => {
+  const user = userEvent.setup();
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Design notes",
+    version: 2,
+    unsettled: false,
+    token: "sha256:design-notes",
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    ...artifact.versions?.[0],
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-10T00:00:00Z",
+    markdown: "# Earlier design",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const { runtime, view } = renderDocumentPage(null, "?version=1");
+  try {
+    const version = await screen.findByTestId("version-view");
+    expect(await within(version).findByRole("heading", { name: "Earlier design" })).toBeVisible();
+    expect(runtime.connections).toHaveLength(0);
+    expect(view.container.querySelector("[data-live-document]")).toBeNull();
+    await pick(user, "Version", "Current");
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
     getArtifactText.mockRestore();
     getArtifactSubscribers.mockRestore();
     getArtifact.mockRestore();

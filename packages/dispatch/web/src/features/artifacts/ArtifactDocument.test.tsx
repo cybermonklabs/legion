@@ -1,9 +1,9 @@
-import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -12,6 +12,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pick } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -27,6 +28,7 @@ import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture
 import type { MarginOwner } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDocument } from "./ArtifactDocument";
+import { ArtifactHeader } from "./ArtifactHeader";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -250,6 +252,54 @@ function renderDocument({
 function route(): string {
   return screen.getByTestId("current-route").textContent ?? "";
 }
+
+test("T2: the artifact header at a past version has version controls but no connection dot", async () => {
+  const user = userEvent.setup();
+  const onShowDiffChange = mock();
+  const requestNamedVersion = mock();
+  const path = "/projects/CORE/documents/plan-md";
+  render(
+    <MemoryRouter initialEntries={[`${path}?version=1`]}>
+      <QueryClientProvider client={createQueryClient()}>
+        <CurrentRoute />
+        <ArtifactHeader
+          artifact={projectDocument}
+          highlight={false}
+          onShowDiffChange={onShowDiffChange}
+          showVersionPicker
+          toolbar={{
+            connection: undefined,
+            copyBlockLink: async () => false,
+            isNamingVersion: false,
+            pending: undefined,
+            requestNamedVersion,
+            versions: [
+              {
+                authors: [{ id: "alice", kind: "user" }],
+                created_at: "2026-09-09T00:00:00Z",
+                named: false,
+                number: 1,
+                summary: null,
+              },
+            ],
+          }}
+          version={1}
+        >
+          <p>Saved plan</p>
+        </ArtifactHeader>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const header = within(screen.getByTestId("artifact-header"));
+  expect(header.queryByRole("status")).toBeNull();
+  expect(header.getByRole("button", { name: /^Copy reference/ })).toBeEnabled();
+  await user.click(header.getByRole("button", { name: "Name version" }));
+  expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+  await user.click(header.getByRole("button", { name: "Diff vs current" }));
+  expect(onShowDiffChange).toHaveBeenCalledWith(true);
+  await pick(user, "Version", "Current");
+  expect(route()).toBe(path);
+});
 
 test("a `?comment=` that writes its id whole selects the comment with nothing resolved", async () => {
   const comment = anchoredComment(WHOLE_COMMENT);

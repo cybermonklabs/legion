@@ -52,6 +52,7 @@ export interface HeadlessProofEditor {
    * Parses markdown into a document whose every block carries a `blockId`, reading a soft
    * break as `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says
    * (`'refuse'` by default).
+   * In read-only mode, `keepServerAttributes` retains answers recorded in a saved version.
    *
    * Throws for a source the schema has no node for: a mark span of a kind this schema does not
    * carry. Outside read-only mode, with a `blockSchema`, it also
@@ -64,7 +65,12 @@ export interface HeadlessProofEditor {
    * which would make the next parses of unrelated text throw too, so the parser of that
    * policy is dropped and the next parse through it starts on a fresh one.
    */
-  parseMarkdown(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode;
+  parseMarkdown(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    keepServerAttributes?: boolean,
+  ): ProseMirrorNode;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
 
@@ -79,8 +85,8 @@ export interface HeadlessProofOptions {
    *  its literal fence lines around its formatted content, as is an accepted typed block whose
    *  content breaks its content rule (both through `remarkReadOnlyDirectives`), the
    *  paragraph-line directive refusals are not applied, and a typed block kept typed loses the
-   *  block schema's `server` attributes, so they read at their defaults. The live (browser)
-   *  editor's typed-block step makes the same drawing decision but keeps those attributes
+   *  block schema's `server` attributes unless `keepServerAttributes` is passed to `parseMarkdown`.
+   *  The live (browser) editor's typed-block step makes the same drawing decision but keeps them
    *  (`liveTypedBlocksRemarkPlugin`). The default, false, with a `blockSchema` keeps the parser's
    *  directive refusals listed at `parseMarkdown`, which the pmdoc fixture generators rely on to
    *  refuse what the document service refuses, and draws a typed block whose content breaks its
@@ -148,12 +154,12 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   // Match the browser editor's GFM features (tables, task lists, strikethrough,
   // autolinks, ...), plus proof span and dispatchAsk span parsing. The schema and plugin list
-  // above are policy-independent and built once; only the soft-break and raw-HTML transforms
-  // differ, so a parser per pair of policies is built the first time that pair is parsed with
-  // and reused.
+  // above are policy-independent and built once; a parser per set of policies is built on
+  // first use and reused.
   const buildParser = (
     softBreaks: SoftBreaks,
     rawHtml: RawHtml,
+    keepServerAttributes: boolean,
   ): ((markdown: string) => ProseMirrorNode) => {
     const parseProcessor = unified()
       .use(remarkParse)
@@ -193,8 +199,9 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // lines with a space or splits them around a `break` node, which the commonmark preset's
     // hardbreak parser takes.
     parseProcessor.use(softBreaks === 'line' ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);
-    if (options.readOnly) parseProcessor.use(remarkReadOnlyDirectives, options.blockSchema, schema);
-    else if (options.blockSchema) {
+    if (options.readOnly) {
+      parseProcessor.use(remarkReadOnlyDirectives, options.blockSchema, schema, { keepServerAttributes });
+    } else if (options.blockSchema) {
       parseProcessor.use(remarkTypedBlocks, options.blockSchema).use(remarkUnfitTypedBlocks, schema);
     }
     return ParserState.create(schema as never, parseProcessor as never) as unknown as (
@@ -202,19 +209,19 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     ) => ProseMirrorNode;
   };
 
-  /** The parsers built so far, one per pair of policies: both decide what a parse reads, so a
-   *  parser built for one pair must never serve the other. */
-  const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
+  const parsers = new Map<`${SoftBreaks} ${RawHtml} ${boolean}`, (markdown: string) => ProseMirrorNode>();
   const mint = options.blockId ?? mintBlockId;
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks = 'space',
     rawHtml: RawHtml = 'refuse',
+    keepServerAttributes = false,
   ): ProseMirrorNode => {
-    const policy = `${softBreaks} ${rawHtml}` as const;
+    const keepAttributes = options.readOnly === true && keepServerAttributes;
+    const policy = `${softBreaks} ${rawHtml} ${keepAttributes}` as const;
     let parse = parsers.get(policy);
     if (parse === undefined) {
-      parse = buildParser(softBreaks, rawHtml);
+      parse = buildParser(softBreaks, rawHtml, keepAttributes);
       parsers.set(policy, parse);
     }
     try {

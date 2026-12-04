@@ -310,10 +310,10 @@ test("named versions, the version picker, and the diff stay current across users
     await versionPicker.selectOption("1");
     const versionView = page.getByTestId("version-view");
     await expect(versionView).toContainText("Use SQLite");
-    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-      "contenteditable",
-      "false"
-    );
+    const versionBody = versionView.getByRole("article", { name: "Document" });
+    await expect(versionBody).toHaveAttribute("data-document-drawn", "true");
+    await expect(versionBody).toHaveAttribute("data-read-only", "true");
+    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
     await expect.poll(sockets).toBe(1);
 
     await page.getByRole("button", { name: "Diff vs current" }).click();
@@ -736,7 +736,7 @@ test("the Conversation tab downloads no editor transport; the Spec tab loads it 
   }
 });
 
-test("a version deep link renders the comment's original quote highlighted in a read-only editor", async ({
+test("a version deep link renders the comment's original quote highlighted in the drawn version", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "LINK", name: "Linked documents" });
@@ -762,10 +762,11 @@ test("a version deep link renders the comment's original quote highlighted in a 
     const highlight = versionView.locator(`[data-id="${comment.id}"]`);
     await expect(highlight).toHaveText("SQLit");
     await expect(versionView.locator(".dispatch-mark-pulse")).toHaveCount(1);
-    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-      "contenteditable",
-      "false"
-    );
+    await expect(highlight).toHaveCSS("animation-name", "dispatch-mark-pulse");
+    const versionBody = versionView.getByRole("article", { name: "Document" });
+    await expect(versionBody).toHaveAttribute("data-document-drawn", "true");
+    await expect(versionBody).toHaveAttribute("data-read-only", "true");
+    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
     await page.screenshot({
       path: testInfo.outputPath("spec-deep-link-highlight.png"),
       fullPage: true,

@@ -12,6 +12,7 @@ import {
   documentEditor,
   markSpan,
   openVersions,
+  pickVersion,
   selectEditorText,
 } from "./editor";
 import { askCard as inboxAskCard, inboxRow } from "./inbox-pane";
@@ -302,8 +303,15 @@ test("a document's connection dot stays beside its version actions on a narrow s
     await expectDotBeside(page, "Name version");
     await page.setViewportSize({ height: 800, width: 320 });
     await expectDotBeside(page, "Name version");
-    await page.goto(`${path}?version=1`);
+    await pickVersion(page, 1);
     await expectDotBeside(page, "Diff vs current");
+
+    await page.goto(`${path}?version=1`);
+    const version = page.getByTestId("version-view").getByRole("article", { name: "Document" });
+    await expect(version).toHaveAttribute("data-document-drawn", "true");
+    const header = page.getByTestId("artifact-header");
+    await expect(header.getByRole("button", { name: "Diff vs current" })).toBeVisible();
+    await expect(header.getByRole("status")).toHaveCount(0);
   } finally {
     await context.close();
   }

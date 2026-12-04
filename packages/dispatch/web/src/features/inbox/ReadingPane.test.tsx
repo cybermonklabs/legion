@@ -1,6 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { ChangeDecorations } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -33,8 +31,9 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
-import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
+import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
+import { readDocumentCounts } from "../doc/document-counters";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -150,109 +149,13 @@ function seedDocument(
   }
 }
 
-/** The document the headless engine builds for `markdown`: what the editor would hold, which is
- *  what the version marks its baseline against. */
-function renderedDocument(markdown: string): ProseMirrorNode {
-  const parsed = loadedEngine()?.parse(markdown);
-  if (parsed === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
-  return parsed;
-}
-
-/** The reading of `markdown` the server sends beside it, which is what the pane marks against
- *  and what the version view draws rather than parsing the markdown again. */
-function treeOf(markdown: string): DisplayTree {
-  return renderedDocument(markdown).toJSON() as DisplayTree;
-}
-
-/** The baseline the pane carries into the version it draws: the approved version's own stored
- *  text, with the reading the server sent of it. */
-function baselineOf(markdown: string): ChangeBaseline {
-  return { markdown, tree: treeOf(markdown) };
-}
-
-/** The same baseline as a pod of the build before this one answers it: the stored text, and no
- *  reading at all. */
-function baselineWithoutTree(markdown: string): ChangeBaseline {
-  return { markdown, tree: undefined };
-}
-
-/** The first question block of `markdown`, as the engine parses it: the node the editor's own
- *  `ask` node view is constructed from. */
-function askNodeOf(markdown: string): ProseMirrorNode {
-  let found: ProseMirrorNode | undefined;
-  renderedDocument(markdown).descendants((node) => {
-    if (found === undefined && node.type.name === "ask") {
-      found = node;
-    }
-    return found === undefined;
+async function drawnApprovalVersion(): Promise<HTMLElement> {
+  const version = await screen.findByRole("region", { name: "Document version 4" });
+  return waitFor(() => {
+    const body = within(version).getByRole("article", { name: "Document" });
+    expect(body).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
+    return body;
   });
-  if (found === undefined) throw new Error(`the engine parsed no question block in "${markdown}"`);
-  return found;
-}
-
-/** Draws the question block of `markdown` in the version's editor, as the real editor draws one
- *  for every `ask` node of the text it holds: the fake editor installs the host's node views but
- *  constructs none itself, so the test constructs the one the version needs (`Inbox.test.tsx`
- *  does the same for a live document). The block is appended as the text lands, under whichever
- *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
- *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
- *  fallback this change gives the version view. Either replaces everything in the editor's
- *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
- *  version, which the server's reading carries and the read-only parse of the markdown drops. */
-function drawAskBlock(
-  markdown: string,
-  serverAttrs: Readonly<Record<string, unknown>> = {}
-): (inner: CreateEditor) => CreateEditor {
-  const drawnNode = (): ProseMirrorNode => {
-    const node = askNodeOf(markdown);
-    return node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks);
-  };
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    const nodeViews = handle.view.props.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    const writtenMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (text: string) => {
-      writtenMarkdown(text);
-      root.append(construct(drawnNode()).dom);
-    };
-    const writtenDocument = handle.setDocumentJSON;
-    handle.setDocumentJSON = (json) => {
-      writtenDocument(json);
-      root.append(construct(drawnNode()).dom);
-    };
-    return handle;
-  };
-}
-
-/** Records what the version draws over its rendered document, and gives the fake handle the
- *  document the real editor would hold: the fake view's state carries none (`VersionView.test`).
- *  With `paintMarks`, it also puts a marked block into the editor's root where the version drew
- *  any, as the real editor's decorations would: the head reads the drawn document to decide
- *  whether there is a change to step to. */
-function recordMarks(
-  markdown: string,
-  drawn: ChangeDecorations[],
-  { paintMarks = false }: { paintMarks?: boolean } = {}
-): (inner: CreateEditor) => CreateEditor {
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    const state = handle.view.state as unknown as { doc: ProseMirrorNode };
-    state.doc = renderedDocument(markdown);
-    handle.setChangeDecorations = (decorations) => {
-      drawn.push(decorations);
-      if (!paintMarks || decorations.text.length === 0) return;
-      const block = globalThis.document.createElement("p");
-      block.className = CHANGED_BLOCK_CLASS;
-      block.textContent = "The plan ships behind a canary today.";
-      root.append(block);
-    };
-    return handle;
-  };
 }
 
 /** Gives the fake editor the blocks a real one would draw, each stamped with its block id as
@@ -489,10 +392,8 @@ test("an approval draws the latest version marked against the version it follows
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -507,12 +408,10 @@ test("an approval draws the latest version marked against the version it follows
   try {
     expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Request changes" })).toBeDefined();
-    // The latest version, which is the version Approve approves.
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    const marks = changeMarksAgainst(baselineOf(baseline), renderedDocument(latest));
-    expect(marks.text.length).toBeGreaterThan(0);
-    expect(drawn[0]).toEqual(marks);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
+    expect(drawn.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent("The old note.");
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
   } finally {
     view.unmount();
   }
@@ -526,10 +425,8 @@ test("an approval marks the version against a baseline answered with no reading"
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
     seed: (client) => {
       seedDocument(
         client,
@@ -547,11 +444,9 @@ test("an approval marks the version against a baseline answered with no reading"
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    const marks = changeMarksAgainst(baselineWithoutTree(baseline), renderedDocument(latest));
-    expect(marks.text.length).toBeGreaterThan(0);
-    expect(drawn[0]).toEqual(marks);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
+    expect(drawn.querySelector(`.${REMOVED_BLOCK_CLASS}`)).toHaveTextContent("The old note.");
     // The marked blocks are what the head offers to step through.
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
@@ -562,10 +457,8 @@ test("an approval marks the version against a baseline answered with no reading"
 test("an approval of a document nobody has approved marks nothing and offers no Next change", async () => {
   await warmMarkdownRenderer();
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -578,9 +471,9 @@ test("an approval of a document nobody has approved marks nothing and offers no 
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(screen.queryByText("Loading version…")).not.toBeInTheDocument());
-    expect(drawn).toEqual([]);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn).toHaveTextContent("The plan ships behind a canary today.");
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`)).toBeNull();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -596,10 +489,8 @@ test("an approval whose version drew marks offers Next change", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
     seed: (client) =>
       seedDocument(
         client,
@@ -612,6 +503,8 @@ test("an approval whose version drew marks offers Next change", async () => {
   });
 
   try {
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
@@ -622,29 +515,33 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
+  const logged = quietConsoleError();
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    // The marks are computed and handed over, and nothing of them reaches the drawn document.
-    createEditor: recordMarks(latest, drawn),
-    seed: (client) =>
+    seed: (client) => {
       seedDocument(
         client,
         document({
           approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
-        { 3: baseline, 4: latest }
-      ),
+        { 4: latest }
+      );
+      client.setQueryData(["artifact", "artifact-1", "version", 3], {
+        ...versionText(3, baseline),
+        markdown_tree: { type: "doc", content: [{ type: "future_baseline_block" }] },
+      } satisfies ArtifactVersionText);
+    },
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    expect(drawn[0]?.text.length).toBeGreaterThan(0);
+    const drawn = await drawnApprovalVersion();
+    expect(drawn).toHaveTextContent("The plan ships behind a canary today.");
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`)).toBeNull();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    logged.mockRestore();
   }
 });
 
@@ -652,10 +549,8 @@ test("an approved document shows the approval it follows in place of the actions
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn),
     seed: (client) =>
       seedDocument(
         client,
@@ -668,7 +563,8 @@ test("an approved document shows the approval it follows in place of the actions
   });
 
   try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    const drawn = await drawnApprovalVersion();
+    expect(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     expect(screen.getByText(/Approved at version 3 on/)).toBeDefined();
   } finally {
@@ -1260,6 +1156,11 @@ test("a stopped approval says it may have been recorded", async () => {
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // The answer refreshes each reviewed document's reads, the drawn version among them, as the
+  // other rows that approve this request answer it.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
+    versionText(4, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
 
@@ -1276,6 +1177,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     view.unmount();
     answer.resolve({} as Ask);
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -1725,11 +1627,13 @@ test("an approval whose version cannot be read leaves the column where the reade
  *  markdown again. The page's own reading of that text is the same document, so a row that
  *  needs no reading of its own takes this one. */
 function versionText(number: number, markdown: string): ArtifactVersionText {
+  const parsed = loadedEngine()?.parse(markdown, undefined, undefined, true);
+  if (parsed === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
   return {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-10-02T00:00:00Z",
     markdown,
-    markdown_tree: treeOf(markdown),
+    markdown_tree: parsed.toJSON() as DisplayTree,
     named: false,
     number,
     summary: null,
@@ -1810,7 +1714,6 @@ test("an approval draws the ask card of a question block in the version it shows
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
     seed: (client) =>
       seedDocument(
         client,
@@ -1820,11 +1723,11 @@ test("an approval draws the ask card of a question block in the version it shows
   });
 
   try {
-    const drawn = await screen.findByLabelText("Document version 4");
-    // The card the block's own node view hosts, drawn as a stored version draws it: the urgency
-    // the block carries, with no composer under it.
+    const drawn = await drawnApprovalVersion();
+    // The stored decision's card shows the block's urgency and no answer form.
     expect(await within(drawn).findByText("Decision")).toBeDefined();
     expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
+    expect(within(drawn).queryByRole("button", { name: "Answer" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -1888,11 +1791,6 @@ test.each([
     const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
     const { view } = renderPane({
       ask: approvalAsk(),
-      createEditor: drawAskBlock(latest, {
-        answered_at: "2026-11-16T09:00:00Z",
-        answered_by: "bob",
-        state: "answered",
-      }),
       seed: (client) => {
         seedDocument(
           client,
@@ -1905,7 +1803,7 @@ test.each([
     });
 
     try {
-      const drawn = await screen.findByLabelText("Document version 4");
+      const drawn = await drawnApprovalVersion();
       expect(await within(drawn).findByText("Answered by bob")).toBeDefined();
       await waitFor(() =>
         expect(drawn.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
@@ -1930,7 +1828,6 @@ test("an approval draws the ask card of a version answered with no reading", asy
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
     seed: (client) => {
       seedDocument(
         client,
@@ -1944,7 +1841,7 @@ test("an approval draws the ask card of a version answered with no reading", asy
   });
 
   try {
-    const drawn = await screen.findByLabelText("Document version 4");
+    const drawn = await drawnApprovalVersion();
     expect(await within(drawn).findByText("Decision")).toBeDefined();
     expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
     expect(screen.queryByText("Could not load this document version.")).toBeNull();

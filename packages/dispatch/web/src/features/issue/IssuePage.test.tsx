@@ -13,7 +13,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "rea
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
-import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
@@ -1987,20 +1987,23 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
+  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
 
   try {
-    await waitFor(() =>
-      expect(
-        view.runtime.editors.some((editor) =>
-          markedText(editor.documentJSON, "proofComment").includes("SQLit")
-        )
-      ).toBe(true)
-    );
-    expect(view.runtime.editors.some((editor) => editor.focused.includes("comment-1"))).toBe(true);
+    const mark = await waitFor(() => {
+      const element = view.container.querySelector(
+        '[data-testid="version-view"] span[data-id="comment-1"]'
+      );
+      expect(element).toHaveTextContent("SQLit");
+      return element;
+    });
+    expect(scroll.mock.contexts).toContain(mark);
+    expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
     expect(
       within(within(view.container).getByRole("tabpanel", { name: "Spec" })).getAllByRole("article")
     ).toHaveLength(1);
   } finally {
+    scroll.mockRestore();
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
@@ -2064,13 +2067,21 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
+  const scroll = spyOn(HTMLElement.prototype, "scrollIntoView");
 
   try {
     await within(view.container).findByText(
       "Text changed. The selected range no longer exists in this document."
     );
-    expect(view.container.querySelector("mark.dispatch-anchor-history")).toBeNull();
+    const version = within(view.container).getByTestId("version-view");
+    expect(version.querySelector('span[data-id="comment-1"], .dispatch-mark-pulse')).toBeNull();
+    expect(
+      scroll.mock.contexts.some(
+        (element) => element instanceof Element && version.contains(element)
+      )
+    ).toBe(false);
   } finally {
+    scroll.mockRestore();
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
@@ -2403,6 +2414,34 @@ test("IssuePage encodes primary-document version selection in the artifact route
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage opened at a past spec version opens a connection only on choosing Current", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "The original spec",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1");
+  try {
+    const version = await screen.findByTestId("version-view");
+    expect(await within(version).findByText("The original spec")).toBeVisible();
+    expect(view.runtime.connections).toHaveLength(0);
+    expect(view.container.querySelector("[data-live-document]")).toBeNull();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Version" }), "");
+    await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+    act(view.syncOpenedDocuments);
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
     restore();
   }
 });

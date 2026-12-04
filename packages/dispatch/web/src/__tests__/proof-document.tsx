@@ -211,6 +211,7 @@ export function renderProofDocument({
     margin.current = useMargin();
     return null;
   };
+  let shownVersion = version;
   const renderDocument = (
     next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
   ) => (
@@ -233,7 +234,7 @@ export function renderProofDocument({
               showDiff={next.showDiff ?? showDiff}
               surface={surface}
               user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={next.version ?? version}
+              version={shownVersion}
             />
             <RefPreviewHost />
           </MarginProvider>
@@ -263,11 +264,13 @@ export function renderProofDocument({
       showDiff?: boolean;
       version?: number;
     }) {
+      if ("version" in next) shownVersion = next.version;
       view.rerender(renderDocument(next));
     },
     // The server's sync can only follow the connection, which exists once the lazy transport
     // has resolved.
     async sync() {
+      if (shownVersion !== undefined) return;
       await waitFor(() => expect(fake.connections).toHaveLength(1));
       await act(async () => {
         fake.sync();

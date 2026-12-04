@@ -204,6 +204,45 @@ test("live control: the same runtime counts a socket, a Y.Doc and an editor", as
   expect(readDocumentCounts()).toEqual({ sockets: 1, ydocs: 1, editors: 1 });
 });
 
+test.each([
+  ["short", ""],
+  ["long", `${"Earlier text. ".repeat(170)}\n\n`],
+])("V22: %s past Markdown keeps the recorded answer", async (_length, prefix) => {
+  const parseWorker = installFakeParseWorker();
+  try {
+    const served: Ask = {
+      ...openAsk,
+      answer: {
+        at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        text: "Ship on Friday.",
+        user: "bob",
+      },
+      state: "answered",
+    };
+    const markdown =
+      `${prefix}:::ask{#q1 urgency="high" state="answered" answered_by="bob" ` +
+      'answered_at="2026-11-15T09:00:00Z" selected="[&#x22;Hold&#x22;]" answer="Hold for the review."}\n' +
+      "Should we ship?\n\n- Ship: Release it\n- Hold\n:::\n";
+    renderDisplay({
+      blockAsks: [served],
+      keepServerAttributes: true,
+      readOnly: true,
+      servedAsk: () => ({ ask: served }),
+      text: { markdown },
+    });
+    const card = within(await drawn());
+    expect(await card.findByText("Hold for the review.")).toBeVisible();
+    const selected = await card.findByText("Hold", { selector: '[data-selected="true"] *' });
+    expect(selected).toBeVisible();
+    expect(card.queryByText("Ship on Friday.")).not.toBeInTheDocument();
+    expect(parseWorker.requests).toHaveLength(0);
+    expect(readDocumentCounts()).toEqual(none);
+  } finally {
+    restoreParseWorker();
+  }
+});
+
 test("V2: the tree wins, otherwise main-thread Markdown keeps only typed block ids", async () => {
   const parseWorker = installFakeParseWorker();
   try {

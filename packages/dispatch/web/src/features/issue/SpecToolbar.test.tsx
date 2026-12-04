@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, mock, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -48,4 +48,47 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
       view.unmount();
     }
   }
+});
+
+test("T1: a past version has version controls but no connection dot", async () => {
+  const user = userEvent.setup();
+  const onVersionChange = mock();
+  const onShowDiffChange = mock();
+  const requestNamedVersion = mock();
+  render(
+    <SpecToolbar
+      isClosed={false}
+      onShowDiffChange={onShowDiffChange}
+      onVersionChange={onVersionChange}
+      reference={{ key: "CORE-1", kind: "spec" }}
+      showDiff={false}
+      toolbar={{
+        connection: undefined,
+        copyBlockLink: async () => false,
+        isNamingVersion: false,
+        pending: undefined,
+        requestNamedVersion,
+        versions: [
+          {
+            authors: [{ id: "alice", kind: "user" }],
+            created_at: "2026-09-09T00:00:00Z",
+            named: false,
+            number: 1,
+            summary: null,
+          },
+        ],
+      }}
+      version={1}
+    />
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  const picker = screen.getByRole("combobox", { name: "Version" });
+  expect(picker).toHaveValue("1");
+  await user.selectOptions(picker, "Current version");
+  expect(onVersionChange).toHaveBeenCalledWith(null);
+  await user.click(screen.getByRole("button", { name: "Name version" }));
+  expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Diff vs current" }));
+  expect(onShowDiffChange).toHaveBeenCalledWith(true);
+  expect(screen.getByRole("button", { name: /^Copy reference/ })).toBeEnabled();
 });

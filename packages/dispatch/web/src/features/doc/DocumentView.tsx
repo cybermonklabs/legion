@@ -333,11 +333,12 @@ function prepareDocument(
   engine: MarkdownEngine,
   markdown: string,
   served: DisplayTree | undefined,
-  highlight: Highlight | undefined
+  highlight: Highlight | undefined,
+  keepServerAttributes: boolean | undefined
 ): Prepared {
   let tree = served as DocumentJSON | undefined;
   if (tree === undefined) {
-    const parsed = engine.parse(markdown);
+    const parsed = engine.parse(markdown, undefined, undefined, keepServerAttributes);
     if (parsed === undefined) throw new Error("The document's Markdown could not be parsed.");
     tree = stripMintedIds(parsed.toJSON() as DocumentJSON);
   }
@@ -351,13 +352,19 @@ function prepareDocument(
 }
 
 export function DocumentView(props: DocumentViewProps): ReactNode {
-  const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string }>();
+  // If the shell already warmed the engine, draw the text in the same commit that receives it.
+  const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string } | undefined>(
+    () => {
+      const engine = loadedEngine();
+      return engine === undefined ? undefined : { engine };
+    }
+  );
   useEffect(() => {
     let mounted = true;
     void Promise.all([loadEditorStyles(), warmMarkdownRenderer()]).then(
       () => {
         const engine = loadedEngine();
-        if (mounted && engine !== undefined) setLoaded({ engine });
+        if (mounted && engine !== undefined) setLoaded((previous) => previous ?? { engine });
       },
       (error: unknown) => {
         if (mounted) setLoaded({ reason: error instanceof Error ? error.message : String(error) });
@@ -367,18 +374,21 @@ export function DocumentView(props: DocumentViewProps): ReactNode {
       mounted = false;
     };
   }, []);
-  const { markdown, tree } = props.text;
+  const {
+    keepServerAttributes,
+    text: { markdown, tree },
+  } = props;
   const { id, by, quote } = props.highlight ?? {};
   const prepared = useMemo(() => {
     if (loaded === undefined || "reason" in loaded) return loaded;
     const highlight =
       id === undefined || by === undefined || quote === undefined ? undefined : { id, by, quote };
     try {
-      return prepareDocument(loaded.engine, markdown, tree, highlight);
+      return prepareDocument(loaded.engine, markdown, tree, highlight, keepServerAttributes);
     } catch (error) {
       return { reason: error instanceof Error ? error.message : String(error) };
     }
-  }, [loaded, markdown, tree, id, by, quote]);
+  }, [loaded, markdown, tree, id, by, quote, keepServerAttributes]);
   const onRefused = useRef(props.onRefused);
   onRefused.current = props.onRefused;
   useLayoutEffect(() => {

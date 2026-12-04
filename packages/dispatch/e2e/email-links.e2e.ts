@@ -8,12 +8,11 @@ import { asUser } from "./users";
 // a line an agent inserts - is an autolink, and the server stores it as a link to the address
 // with the mail scheme: `[a@b.test](mailto:a@b.test)`. This family has no past-version reading
 // row of its own: its one browser row reads the stored document in a browser, and what it reads
-// is a link's href, which no paragraph reading holds. The editor and a past version's read-only
-// view render that link with the same href, and the editor's link opener (proof-sdk's
-// markdown-link-click.ts) hands it to `window.open`: on a modifier click in the editable editor,
-// on a plain click in the read-only view. The document is the one fixture table's
-// `email-autolinks-in-a-spec`, whose `pm_json` pins the two `mailto:` link marks without a
-// browser and whose paragraphs `web/src/features/refs/fixture-table-readings.test.ts` reads in a
+// is a link's href, which no paragraph reading holds. The editor and the drawn version use the
+// same href. The editor hands it to `window.open` on a modifier click; in the drawn version
+// the browser follows the mail link on a plain click without leaving the version.
+// The `email-autolinks-in-a-spec` fixture pins both `mailto:` link marks in `pm_json`.
+// `web/src/features/refs/fixture-table-readings.test.ts` reads its paragraphs in a
 // DOM.
 
 declare global {
@@ -89,8 +88,7 @@ test("an email address written into a spec is a mailto link in the editor and in
     await second.click({ modifiers: ["ControlOrMeta"] });
     await expect.poll(opened).toEqual(["mailto:second@b.test"]);
 
-    // The past version renders the same links through the read-only view, which opens one on a
-    // plain click.
+    // The past version draws the same links. Clicking a mail link leaves this page in place.
     await page.getByRole("combobox", { name: "Version" }).selectOption(String(written));
     const versionView = page.getByTestId("version-view");
     const first = versionView.getByRole("link", { name: "first@b.test" });
@@ -99,8 +97,10 @@ test("an email address written into a spec is a mailto link in the editor and in
       "href",
       "mailto:second@b.test"
     );
+    const address = page.url();
     await first.click();
-    await expect.poll(opened).toEqual(["mailto:second@b.test", "mailto:first@b.test"]);
+    await expect(versionView).toBeVisible();
+    await expect(page).toHaveURL(address);
   } finally {
     await alice.close();
   }
