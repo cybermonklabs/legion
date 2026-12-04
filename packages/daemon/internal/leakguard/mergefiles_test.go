@@ -24,9 +24,11 @@ import (
 // the whole of what each push adds. Each case holds the whole report, the record, the class, the
 // match, the line and its text, so a report of a parent's line in place of the merge's own does
 // not pass. A line the resolution adds to the shared file stands at line n+2 of the merge's file:
-// the shared file's first line, then the n parents' lines, then the resolution's.
+// the shared file's first line, then the n parents' lines, then the resolution's. A file the merge
+// adds is read as a path too, so a path rule and a word in its path refuse it.
 func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 	const host, class = leakguardtest.RulesHost, leakguardtest.RulesHostClass
+	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	for _, parents := range []int{2, 33, 52, 64, 65} {
 		t.Run("a merge of "+strconv.Itoa(parents)+" parents", func(t *testing.T) {
 			named := "the runner of parent " + strconv.Itoa(min(17, parents)) + " answers at " + host
@@ -39,17 +41,25 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 			}{
 				{
 					name: "the resolution adds a line to the file every parent changes",
-					head: octopus(every+"the resolution answers at "+host+"\n", ""),
+					head: octopus(every+"the resolution answers at "+host+"\n", nil),
 					want: []string{leakguardtest.ReportLine("shared.md", class, host, parents+2, "the resolution answers at "+host)},
 				},
 				{
 					name: "the host is one parent's line and the merge adds none",
-					head: octopus(every, ""),
+					head: octopus(every, nil),
 				},
 				{
 					name: "the resolution adds a file",
-					head: octopus(every, "the runner answers at "+host+"\n"),
+					head: octopus(every, map[string]string{"resolution.md": "the runner answers at " + host + "\n"}),
 					want: []string{leakguardtest.ReportLine("resolution.md", class, host, 1, "the runner answers at "+host)},
+				},
+				{
+					name: "the resolution adds a file whose path a rule refuses",
+					head: octopus(every, map[string]string{notes: "a line of ordinary prose\n"}),
+					want: []string{
+						notes + ": " + leakguardtest.WordPathClass + ": matched the path",
+						leakguardtest.ReportLine(notes, leakguardtest.WordClass, "/"+leakguardtest.Word+"-", 1, notes),
+					},
 				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -70,12 +80,14 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 // its own, so a merge of them is the whole of what a push of it adds. octopusRepo answers the
 // repository, the base, every, the destination's path and octopus. every is shared.md holding every
 // parent's line in the parents' order, which each merge's shared file starts from. octopus writes a
-// merge of every parent, in their order, whose shared.md is shared and whose resolution.md, a file
-// no parent has, is added where added is not empty. It fails the test unless the merge has parents
-// parents and a push of it adds the merge alone, so the test that made the fixture calls it, never
-// a subtest of that test. Each commit but the base is written with commit-tree over the working
-// tree's tree, so each file is the fixture's own and no merge strategy resolves the heads.
-func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, destination string, octopus func(shared, added string) string) {
+// merge of every parent, in their order, whose shared.md is shared and which adds the files added,
+// each path to its content, at paths no parent has, a directory a path names made where it is not
+// there. It first removes each file the call before it added, so a merge adds its own call's files
+// alone. It fails the test unless the merge has parents parents and a push of it adds the merge
+// alone, so the test that made the fixture calls it, never a subtest of that test. Each commit but
+// the base is written with commit-tree over the working tree's tree, so each file is the fixture's
+// own and no merge strategy resolves the heads.
+func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, destination string, octopus func(shared string, added map[string]string) string) {
 	t.Helper()
 	home, root := t.TempDir(), t.TempDir()
 	repo = filepath.Join(root, "repo")
@@ -83,7 +95,11 @@ func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, de
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
 	write := func(name, content string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,14 +127,20 @@ func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, de
 		held = append(held, parent+":refs/heads/parent-"+n)
 	}
 	destination = destinationAt(t, fixture, repo, held...)
-	octopus = func(shared, added string) string {
+	// previous is each path the call of octopus before this one added, which this one removes.
+	var previous []string
+	octopus = func(shared string, added map[string]string) string {
 		t.Helper()
 		write("shared.md", shared)
-		if err := os.RemoveAll(filepath.Join(repo, "resolution.md")); err != nil {
-			t.Fatal(err)
+		for _, name := range previous {
+			if err := os.RemoveAll(filepath.Join(repo, name)); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if added != "" {
-			write("resolution.md", added)
+		previous = previous[:0]
+		for name, content := range added {
+			write(name, content)
+			previous = append(previous, name)
 		}
 		head := fixture.Run(repo, append([]string{"git", "commit-tree", tree(), "-m", "the merge"}, merged...)...)
 		if listed := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(listed)) != parents+1 {
