@@ -1,4 +1,4 @@
-// The one-holder rule of Envoy's role claims, as a fencing guarantee (INFRA-7348).
+// The one-holder rule of Envoy's role claims, as a fencing guarantee.
 module role_epoch {
   pure val ROLES = Set("r1", "r2")
   pure val SESSIONS = Set("s1", "s2")
@@ -429,9 +429,9 @@ module role_epoch {
     }
   }
 
-  // The gap R4 allows: a former holder's effect commits at a destination after Envoy answered the
-  // new claim, in a request that read Envoy before that claim landed and before the new holder's
-  // first effect committed there.
+  // The gap the properties allow: a former holder's effect commits at a destination after Envoy
+  // answered the new claim, in a request that read Envoy before that claim landed and before the
+  // new holder's first effect committed there.
   observation formerHolderCommitsInsideOneRead = {
     val q = lastCommit.request
     all {

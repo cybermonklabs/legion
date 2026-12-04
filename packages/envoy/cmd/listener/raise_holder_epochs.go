@@ -4,7 +4,7 @@ package main
 // `envoy-listener raise-holder-epochs`, the raise of the holder epoch of every standing role claim
 // (store.Registry.RaiseHolderEpochs) that a restore of the role bucket runs before any listener
 // serves the restored store, so no epoch a listener answered before the restore is answered again
-// or passed (decision P10 of INFRA-7348's plan).
+// or passed.
 
 import (
 	"context"

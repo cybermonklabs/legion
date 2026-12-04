@@ -1,4 +1,4 @@
-// The holder epoch on the role answers (inventory I-A of INFRA-7348's plan): each answer that
+// The holder epoch on the role answers: each answer that
 // names a holder carries holder_epoch, the epoch of the claim it names as the role bucket stream's
 // leader holds it, and each answer that names no holder, or a claim that carries no epoch, carries
 // no holder_epoch key at all. The role read's 200 and its 404 for a lapsed holder also carry

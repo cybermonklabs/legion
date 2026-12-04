@@ -16,7 +16,7 @@ import (
 // The listener's 404 to a send marked with a role that kept nothing carries the code role_not_kept
 // (listenerwire.CodeRoleNotKept), and the client reads it as ErrRoleNotKept, its text the
 // listener's own reason, word for word, so a delivery records what it recorded before. A 404 that
-// names a lapsed holder carries that claim's holder_epoch too (INFRA-7348), which the client
+// names a lapsed holder carries that claim's holder_epoch too, which the client
 // ignores: it reads the same ErrRoleNotKept with the same text. The controls are the same 404 with
 // no code, which a role publish's refusal and a listener of an earlier release answer, and a 404
 // for a session the listener does not know: each is the plain refusal it was, never

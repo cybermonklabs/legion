@@ -10,7 +10,7 @@ The fixtures come from live listeners: every answer the listener at
 `receipt_timeout` 504 of the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which
 waited for its holder's receipt, and `404-lapsed-unresponsive` and `404-lapsed-gone` of the
 listener at `0bdf1e8475c6e5afae05aadeb98c6021bd01b981`, which names the lapsed holder's epoch
-(`holder_epoch`) and the moment of the grant that wrote its claim (`claimed_at`, INFRA-7348): 20 answers, each answer the route's code can give that request (the files and functions
+(`holder_epoch`) and the moment of the grant that wrote its claim (`claimed_at`): 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).

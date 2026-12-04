@@ -333,8 +333,8 @@
   - TestEdgeSessionEntryRecordsTheRegisteringTokensProjects  # 0.4 s
   - TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent  # 0.0 s
   - TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo  # 0.2 s
-  - TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded  # new (INFRA-7348)
-  - TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch  # new (INFRA-7348)
+  - TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded  # new
+  - TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch  # new
   - TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics  # 0.0 s
   - TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment  # 0.0 s
   - TestFullMux_StartingState  # 0.0 s
@@ -527,7 +527,7 @@
   - TestTheNakDelayClimbsWithTheMessagesDeliveryCount  # 0.0 s
   - TestThePublishRouteRefusesDispatchAndGitHubLanes  # 1.1 s
   - TestThePublishRouteRefusesTheLegionWakeTopic  # 0.0 s
-  - TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft  # new (INFRA-7348)
+  - TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft  # new
   - TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked  # 0.3 s
   - TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked  # 0.4 s
   - TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor  # 0.0 s
@@ -578,7 +578,7 @@
   - TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut  # 2.0 s
   - TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400  # 0.4 s
   - TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord  # 1.1 s
-  - TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing  # new (INFRA-7348)
+  - TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing  # new
   - TestACleanStopDeletesTheStoppedSessionsConsumer  # 0.4 s
   - TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt  # 0.4 s
   - TestACleanStopReportsNoFilterLeftOnTheSessionItTookAway  # 0.3 s
@@ -831,7 +831,7 @@
   - TestEdgeRetryOfAProofAfterAPreAuth503IsServed  # 0.0 s
   - TestEdgeSendsOnlyToSessionsOfTheTokensProjects  # 0.4 s
   - TestEveryAdmittedRequestCountsItsCredential  # 0.1 s
-  - TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim  # new (INFRA-7348)
+  - TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim  # new
   - TestEveryWakeReportCrossesTheBusAsAValidEnvelope  # 0.0 s
   - TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget  # 6.0 s
   - TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer  # 0.6 s

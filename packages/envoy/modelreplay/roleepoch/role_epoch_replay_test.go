@@ -258,7 +258,7 @@ func (r *replayer) step(before, after decodedState) error {
 			return fmt.Errorf("read %s: %w", role, err)
 		}
 	case "writePresence", "routeEffect", "destinationRead", "destinationCommit":
-		// No presence write exists at main (INFRA-7055 R3), and an effect's route or destination
+		// No presence write exists at main, and an effect's route or destination
 		// is not the store: the step changes no role record, which compare checks.
 	default:
 		return fmt.Errorf("unrecognized action %q", after.action)

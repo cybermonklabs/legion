@@ -1,6 +1,6 @@
 # Role epoch
 
-This model states Envoy's one-holder rule for role claims as a fencing guarantee (INFRA-7348, spec R1 and R4).
+This model states Envoy's one-holder rule for role claims as a fencing guarantee.
 Each role claim carries a holder epoch, a reading of one clock that only goes forward.
 Only a change of holder raises it: a claim by another session, by another process of the holder's session, a claim that names no process, a claim over one that names none, and an adoption of such a claim by a process of its session.
 A claim by the holder itself, a renewal, a presence write, a read and a hand-back mark keep it.
@@ -29,7 +29,7 @@ Witnesses:
 - `holderChanged`: a role passed from one holder to another.
 - `restoredAndRaised`: the raise lifted a restored claim from an epoch below one given after the copy.
 - `refusedByTheEpochItRead`: a destination still stores the former holder's epoch, the former holder's request read the new epoch from Envoy, no effect of the new epoch has committed there, and the destination refuses the former holder's effect.
-- `formerHolderCommitsInsideOneRead`: the one gap R4 allows, a former holder's effect that commits at a destination after Envoy answered the new claim, in a request that read Envoy before that claim landed and before the new holder's first effect committed there.
+- `formerHolderCommitsInsideOneRead`: the one gap the properties above allow, a former holder's effect that commits at a destination after Envoy answered the new claim, in a request that read Envoy before that claim landed and before the new holder's first effect committed there.
 
 The `run` definitions in `role_epoch.qnt` reach each witness with a fixed sequence of actions.
 
@@ -49,5 +49,5 @@ Install the pinned Quint tools as described in [Tools](../README.md#tools), then
 go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt|TestTheRoleEpochCodeFollowsTheOneHolderModel)$' ./modelreplay/roleepoch/
 ```
 
-The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket that the spec leaves open.
+The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket, which is left open.
 An Envoy route's effect is recorded as committed or refused and does not change the claim; the claim's own renewal, hand-back mark and release are separate actions.

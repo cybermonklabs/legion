@@ -1,4 +1,4 @@
-// The raise operation (decision P10 of INFRA-7348's plan): `envoy-listener raise-holder-epochs`
+// The raise operation: `envoy-listener raise-holder-epochs`
 // gives each standing claim of the role bucket a raise in one conditional write, as the rehearsed
 // restore runs it before a listener serves the restored store, prints one line of what it raised
 // and what it left, and exits 0 only when it left nothing.
@@ -27,12 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// raiseHelpPhrase is what the command's help says of when it runs (P10), compared without case.
+// raiseHelpPhrase is what the command's help says of when it runs, compared without case.
 const raiseHelpPhrase = "while no listener serves the bucket"
 
 // raiseWaitReads is how many readings of its clock the registry makes, once a raise has started,
 // before a row ends the raise's context: a raise waiting on a claim ahead of the clock reads the
-// clock again at least every 10 ms (P3), and a raise of a claim behind the clock reads it once or
+// clock again at least every 10 ms, and a raise of a claim behind the clock reads it once or
 // twice, so at this count the raise is waiting on the claim ahead.
 const raiseWaitReads = 50
 
@@ -89,7 +89,7 @@ func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, 
 	}
 }
 
-// The raise operation, P10. The command runs through the real built binary, against the test's
+// The raise operation. The command runs through the real built binary, against the test's
 // NATS with the settings the listener reads for it (NATS_URLS, ENVOY_MACHINE_ID), and raises
 // every standing claim; the rows of what it leaves run its body in process (raiseHolderEpochs)
 // over a registry whose bucket or clock the row holds.

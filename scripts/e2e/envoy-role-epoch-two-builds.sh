@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The live proof that the holder epoch of a role claim never goes down or repeats while two
-# listener builds write one role bucket, as a rolling release runs them (c-epoch-two-builds of
-# dispatch://INFRA-7348). Two real `envoy-listener` binaries serve one NATS
+# listener builds write one role bucket, as a rolling release runs them.
+# Two real `envoy-listener` binaries serve one NATS
 # (internal/testnats/cmd/natsd): the one built from the commit `--base-commit` names, a build
 # before the holder epoch, and the one built from this checkout.
 #
@@ -64,7 +64,7 @@
 # A failed check prints what it expected and what it saw, and the run's last line is FAIL; a run
 # that passed every step prints PASS with its time and exits 0 (lib/run-verdict.sh).
 #
-# Negative control (c-epoch-two-builds): run it on a copy of the head that keeps the epoch of a
+# Negative control: run it on a copy of the head that keeps the epoch of a
 # grant in a field of its own in the claim record. The base build's renewal drops the field, and
 # the check of that renewal, the second registration of the first order, fails.
 set -euo pipefail

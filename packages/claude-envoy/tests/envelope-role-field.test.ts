@@ -92,9 +92,9 @@ test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a fra
   })
 })
 
-// A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's holder
-// on the holder's own agent subject. A frame with the epoch is written, listed and identified as
-// the same frame without it: no reader here names the field.
+// A listener of this release writes `holder_epoch` on each role message it stores for a role's
+// holder on the holder's own agent subject. A frame with the epoch is written, listed and
+// identified as the same frame without it: no reader here names the field.
 const { holder_epoch: _epoch, ...withoutEpoch } = withRole
 const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
 

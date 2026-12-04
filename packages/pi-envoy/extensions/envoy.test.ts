@@ -23214,7 +23214,7 @@ describe("an envelope that carries the role field", () => {
     ]);
   });
 
-  // A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's
+  // A listener of this release writes `holder_epoch` on each role message it stores for a role's
   // holder on the holder's own agent subject; no reader here names the field either.
   test("the relay's frame reader: a role frame with the holder epoch is shown the card and the inbox entry a frame without it is shown", async () => {
     const { holder_epoch: _epoch, ...withoutEpoch } = withRole;

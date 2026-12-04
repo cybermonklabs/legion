@@ -445,7 +445,7 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 
 				advance(beat)
 				if adopter.now().UnixMicro() <= int64(claimed.HolderEpoch()) {
-					// Adoption raises the holder epoch (P3, P5) and must wait for the clock to pass E.
+					// Adoption raises the holder epoch and must wait for the clock to pass E.
 					row := registeredRow(t, adopter, holder)
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 					_, err := adopter.RenewRoleClaims(ctx, holder, roleClaimInstance, row, nil, nil)

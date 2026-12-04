@@ -1,4 +1,4 @@
-// The holder epoch on the role frames (inventory I-F of INFRA-7348's plan): each role message a
+// The holder epoch on the role frames: each role message a
 // listener stores for a role's holder on the holder's own agent subject carries holder_epoch, the
 // epoch of the claim the forward that stored it read, and the session relay hands the holder the
 // bytes the stream holds, with the holder's own agent subject as Envoy-Subject. A copy a listener
@@ -425,9 +425,8 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 
 	// The setup of TestAClaimWithoutSoftFromASecondProcessOfOneSessionIdTakesTheRole
 	// (role_claim_process_test.go) over the crash rig's relay: a second process of the holder's own
-	// session claims the role between two role sends. A new process is a change of holder (spec,
-	// "The same holder"), so its claim's epoch is raised, and the second frame carries it, above
-	// the first frame's.
+	// session claims the role between two role sends. A new process is a change of holder, so its
+	// claim's epoch is raised, and the second frame carries it, above the first frame's.
 	t.Run("I-F10 a new process of the same session claiming between two forwards raises the second frame's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)

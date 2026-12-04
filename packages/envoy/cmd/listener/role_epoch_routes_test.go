@@ -1,7 +1,7 @@
-// The holder epoch at each Envoy route on INFRA-7055's list of role effects (inventory I-E of
-// INFRA-7348's plan): an effect a holder's request makes on a role it names in holder_epochs is
-// refused superseded where the claim its conditional write would be made over carries a later
-// epoch, and writes nothing for that role, while the request's other effects go on.
+// The holder epoch at each Envoy route on the list of role effects: an effect a holder's request
+// makes on a role it names in holder_epochs is refused superseded where the claim its conditional
+// write would be made over carries a later epoch, and writes nothing for that role, while the
+// request's other effects go on.
 
 package main
 
@@ -293,7 +293,7 @@ func requireNotRemoved(t *testing.T, what string, answer epochRouteAnswer, topic
 
 // epochRouteEffect is one Envoy route on the list, as the holder's request makes its effect.
 type epochRouteEffect struct {
-	// id is the row id of the route in inventory I-E.
+	// id is the row id of the route.
 	id string
 	// send makes the effect on roles, stating epochs; ordinary adds the request's ordinary
 	// topic, which the request's other effects then act on.
@@ -332,7 +332,7 @@ func requireFreed(t *testing.T, rig *epochRouteRig, answer epochRouteAnswer, rol
 	}
 }
 
-// epochRouteEffects is inventory I-E: the renewal of POST /v1/interests/subscribe, the release of
+// epochRouteEffects is the list: the renewal of POST /v1/interests/subscribe, the release of
 // POST /v1/interests/unsubscribe naming a process, its hand-back mark stating none, and its
 // deregistration with no topics, which releases each claim of the process.
 func epochRouteEffects() []epochRouteEffect {
@@ -798,9 +798,8 @@ func epochRouteNullBody(t *testing.T, id, role string) (string, map[string]any) 
 }
 
 // An effect at an Envoy route on the list whose holder_epochs names its role with no epoch, as
-// JSON null or as 0, carries no epoch, and gets today's checks of session and process: the spec's
-// "An effect with no epoch ... gets today's checks" (dispatch://INFRA-7348/spec@v7, "The list of
-// effects"). 0 is no epoch anywhere else this change reads one: no raise gives it, a claim whose
+// JSON null or as 0, carries no epoch, and gets today's checks of session and process.
+// 0 is no epoch anywhere else this change reads one: no raise gives it, a claim whose
 // RoleClaim.HolderEpoch is 0 carries none, and every answer leaves holder_epoch out for it. So the
 // holder's own renewal, release, hand-back and deregistration over its own claim, which no change
 // of holder followed, commit as they do with no holder_epochs at all; none is refused superseded.

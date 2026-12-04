@@ -3496,7 +3496,7 @@ describe("an envelope that carries the role field", () => {
 });
 
 /**
- * A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's
+ * A listener of this release writes `holder_epoch` on each role message it stores for a role's
  * holder on the holder's own agent subject, and on each role answer that names a holder
  * (`GET /v1/roles/<role>`, `POST /v1/roles/set`); `GET /v1/roles/<role>` also writes
  * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. These rows read each
