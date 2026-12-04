@@ -22,7 +22,10 @@ body: |-
   spending the source address's rate bucket and writing no frame after the cancel. A broker
   token's check waits for the broker at most one check past the verifier's kept answer: a
   not-live answer closes the socket `1008`, and no answer by then closes it `4001`, on which the
-  client reopens it.
+  client reopens it. Concurrent introspections of one broker token share one that runs on a
+  context of its own (`ciphertoken.Verifier.known`, bounded at 5 s), so a caller that gives up
+  ends only its own wait: a request joined to a socket check's introspection gets the broker's
+  answer, and the answer is kept.
 
   `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
   (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with
