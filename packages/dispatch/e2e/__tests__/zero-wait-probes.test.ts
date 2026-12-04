@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { minimumReasonWords, reasonWords, suiteFiles } from "../fixed-waits";
 import { specFiles } from "../no-browser-rows";
+import { minimumReasonWords, reasonWords, suiteFiles } from "../reason-comments";
 import { type DecidingProbe, probesOfFiles, refusedProbes } from "../zero-wait-probes";
 
-// Like e2e/__tests__/fixed-waits.test.ts, this file imports no Playwright config and starts no
-// subprocess: it reads the suite from its own source, so the whole file is a parse of the suite.
+// This file imports no Playwright config and starts no subprocess: it reads the suite from its
+// own source, so the whole file is a parse of the suite.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
 const scannedFiles = suiteFiles(e2eDirectory);
@@ -36,7 +36,7 @@ test("the scan reads files of the real suite", () => {
   expect(scannedFiles.length).toBeGreaterThan(0);
 });
 
-// The files are `suiteFiles`' of e2e/fixed-waits.ts, so what they cover is asserted rather than
+// The files are `suiteFiles`' of e2e/reason-comments.ts, so what they cover is asserted rather than
 // assumed: every spec e2e/no-browser-rows.ts reads for the row rule is read here too, and so are
 // the helpers beside them, where most probes and every wrapper of the suite stand. The two sets it
 // leaves are asserted as well: `__tests__`, whose controls are written to be refused, and
