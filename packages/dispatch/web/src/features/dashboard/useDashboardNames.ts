@@ -37,8 +37,10 @@ const NO_REFERENCES: readonly string[] = [];
  * Dashboard's names (dispatch://INFRA-5702/spec#b-r-chunk, choice 4): every reference its texts
  * cite and every reference it draws as a link, read in one batched `GET /api/v1/reference-targets`
  * and published into the provider the app mounts around the router
- * (`refs/reference-names.tsx`), named by the page's one rule (`targetNaming`). Every reference
- * is published as asked from the first render that holds it, so `RowText` and the plain-text
+ * (`refs/reference-names.tsx`), each answered target named by its chip, as the page names it
+ * (`targetNaming`), and each issue published with the status the read answered for it, which
+ * its chip carries and a `RowText` draws as the mark before the issue's key. Every reference is
+ * published as asked from the first render that holds it, so `RowText` and the plain-text
  * projection wait on this read rather than reading each reference themselves (R8). A spec named
  * whole is titled by its issue, which is asked for beside it, as the tree asks for it
  * (`useIssueTree.ts`).
@@ -69,8 +71,8 @@ export function useDashboardNames(
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   }).data?.targets;
-  // Each answered target named by its chip, as the page names it (`targetNaming`), from the one
-  // context the excerpts are read from too.
+  // Each answered target named by its chip, as the page names it (`targetNaming`), with the
+  // status the read answered for each issue, from the one context the excerpts are read from too.
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
     const context = treeContext({ issue, targets });

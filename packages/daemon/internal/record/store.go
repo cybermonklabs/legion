@@ -1156,15 +1156,19 @@ const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
 // The statements that pick that row among many issues' rows order each issue's rows of a role by
-// it. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
+// it, and so does the fold of a new generation (clearGeneration), which keeps that row of each
+// role. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
 // compares two tasks in: the database's own collation (en_US.utf8 in CI) passes over a hyphen at
 // its first level, so it would put `a-c` above `ab` where Go puts it below, and the statements and
 // PhaseRowOf would pick different rows.
 const phaseRowNowOrder = `entry desc, step_task collate "C" desc, step_place desc`
 
+// Phases is every phases row of issue: one row for each step a role ran of the issue's plan and
+// the implementer's retro row beside them, and for an issue with no plan rows one row for each
+// role, in the order of role, task and place.
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
-		where issue = $1 order by role`, issue)
+		where issue = $1 order by role, step_task, step_place`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("list phases for %s: %w", issue, err)
 	}
@@ -1190,14 +1194,14 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
-// are the rows Phases answers for that issue, in the same order (by role), with the columns the
-// state route reads (listedPhaseColumns): the issue, the role, the claim, the handoff commit, the
-// pass, the handoff record and its version, the rounds, the counts of the moves back, the review
-// decision, the entry and the step the row runs, its task and its place, which with the claim name
-// the worker on the role's step (WorkerClaim), whose given entry and handshake an issue's view
-// shows. Every other field of a row is zero. An issue with no row has no entry, which reads as the
-// empty list Phases answers for it. The state route reads it in place of one statement for each
-// issue it lists.
+// are the rows Phases answers for that issue, in the same order (by role, task and place), with
+// the columns the state route reads (listedPhaseColumns): the issue, the role, the claim, the
+// handoff commit, the pass, the handoff record and its version, the rounds, the counts of the
+// moves back, the review decision, the entry and the step the row runs, its task and its place,
+// which with the claim name the worker on the role's step (WorkerClaim), whose given entry and
+// handshake an issue's view shows. Every other field of a row is zero. An issue with no row has no
+// entry, which reads as the empty list Phases answers for it. The state route reads it in place of
+// one statement for each issue it lists.
 //
 // The database is shared by every project's daemon, and a row is keyed by an issue, so the
 // project of a row is the project of the issue record it is keyed by: the statement keeps the
@@ -1205,7 +1209,7 @@ const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_re
 // project's issue.
 func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from phases
-		where issue in (select key from issues where project = $1) order by issue, role`, project)
+		where issue in (select key from issues where project = $1) order by issue, role, step_task, step_place`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
 	}
@@ -1261,6 +1265,8 @@ func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string)
 	return entries, nil
 }
 
+// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace), the
+// key of a phases row, so the run of each step a role runs keeps a row of its own.
 func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error {
 	if phase.Given.Generation > maxInt64 {
 		return fmt.Errorf("put %s phase on %s: the generation %d of its given task does not fit a bigint", phase.Role, phase.Issue, phase.Given.Generation)
@@ -1302,7 +1308,7 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 	tag, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
 		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-		on conflict (issue, role) do update set claim = excluded.claim,
+		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
 		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
@@ -1312,7 +1318,7 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
 		entry_raised_at = excluded.entry_raised_at, entry_moved_back = excluded.entry_moved_back, entry_from = excluded.entry_from,
 		entry_given_task = excluded.entry_given_task, entry_given_entry = excluded.entry_given_entry, entry_given_generation = excluded.entry_given_generation,
-		reviewed_head = excluded.reviewed_head, step_task = excluded.step_task, step_place = excluded.step_place`,
+		reviewed_head = excluded.reviewed_head`,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
 		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
 		phase.Entry, phase.EntryTask, awaiting, raisedAt, phase.EntryMovedBack, from, phase.Given.Task, phase.Given.Entry, int64(phase.Given.Generation),
@@ -1320,6 +1326,21 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// MovePhaseToStep writes task and place on role's row of no step on issue, where the role has one,
+// and writes nothing where it has none. Where a row of that step stands beside it, which no entry
+// leaves, the primary key refuses the move, so the entry fails rather than leave a second row of
+// the role beside the step's.
+func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error {
+	tag, err := tx.Exec(ctx, `update phases set step_task = $3, step_place = $4
+		where issue = $1 and role = $2 and step_task = '' and step_place = 0`,
+		issue, string(role), task, place)
+	if err != nil {
+		return fmt.Errorf("move the %s's row of no step on %s to step %d of task %s: %w", role, issue, place, task, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -2831,6 +2852,14 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key st
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null where " + where,
+		// The step goes from each row below, and a role keeps a row for each step it ran, the
+		// implementer one for its retro beside them, so the rows of one role fold first into the one
+		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's
+		// next entry rises above, which is never reset. The other rows are the last generation's
+		// steps, whose reports go with the generation.
+		"delete from phases where " + where + " and (issue, role, step_task, step_place) not in " +
+			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + where +
+			" order by issue, role, " + phaseRowNowOrder + ")",
 		// The entry's task goes with the run, and the entry itself stays where it stands: the
 		// number is never reset, so a worker still holding the old entry's task is behind the row
 		// rather than level with it, and the first run of the re-admitted tree — its promotion, or
