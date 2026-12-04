@@ -3149,7 +3149,9 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 	case overCoreNATS:
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	case refusedUndeployed:
-		return StoredAck{}, subjectNotDeployed(item.Topic)
+		// FAULT F2 (INFRA-7863, planted, reverted in the next commit): a publish the deployed stream
+		// does not capture goes out over core NATS instead of the refusal.
+		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	}
 	return c.publishJetStream(ctx, item)
 }
