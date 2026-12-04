@@ -319,11 +319,12 @@ func (w *worker) checkProse(prose string) (bool, *checkCost, error) {
 // flagged and passes, given the words and the reply (checkText), with no tool, at low effort,
 // through the agent's pacer, under the watchdog as a step's call is. Its tokens are charged to the
 // pacer and its output tokens to the run's tokens, and its time is added to the run's working
-// time; it is no model call of the run's level, and adds nothing to the run's model time. It
-// answers whether the call answered flagged, what the call took (checkCost) wherever the call was
-// made and the run kept, whatever it answered, and an error where no answer came: a run with no
-// working time left, which makes no call, a call that failed, was refused or timed out, or an
-// answer that does not read.
+// time; it is no model call of the run's level, and adds nothing to the run's model time. A wait
+// agentloop's transport makes on a 429 before it makes the call again is sent as the run's wait
+// frame (waiting). It answers whether the call answered flagged, what the call took (checkCost)
+// wherever the call was made and the run kept, whatever it answered, and an error where no answer
+// came: a run with no working time left, which makes no call, a call that failed, was refused or
+// timed out, or an answer that does not read.
 func (w *worker) checkCall(system string, schema json.RawMessage, flagged, passes, prose string) (bool, *checkCost, error) {
 	left := w.level.Time - time.Duration(w.used.WorkingMS)*time.Millisecond
 	if left <= 0 {
@@ -340,6 +341,7 @@ func (w *worker) checkCall(system string, schema json.RawMessage, flagged, passe
 		StreamLimit: runStreamLimit,
 		ReplyLimit:  runReplyLimit,
 		NoCache:     true,
+		OnWait:      w.waiting,
 	}
 	estimate := going.PromptChars(request.System, request.Input, nil)/charsPerToken + checkOutputTokens + checkReasoningTokens
 	call := &modelCall{asked: time.Now()}

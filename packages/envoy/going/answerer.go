@@ -477,8 +477,11 @@ type Request struct {
 // and the run asked the model again, such a 400 or such a reply ends the run as a reply the
 // server's own rules refuse does, with the server's sentence beside no block after a replace frame
 // where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
-// the run asks for none (Answerer.refusedAgain). However it ends, the run says the time of each
-// of its steps in one log line as it returns (answerSteps.log).
+// the run asks for none (Answerer.refusedAgain). Where agentloop waits out a 429 before it makes
+// a model call again, the run writes a wait frame with the moment the wait ends as the wait
+// begins, and one with none once it ended (answerRun.waiting); neither changes any other frame.
+// However it ends, the run says the time of each of its steps in one log line as it returns
+// (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
@@ -909,9 +912,10 @@ type answerRun struct {
 	// step (OnStep). attempt clears it as each answer call begins, and charge where the pacer
 	// refuses an attempt. A window that ends while it is set ends the run ANSWER_DID_NOT_ARRIVE,
 	// and one that ends while it is clear ends it SERVER_BUSY (faultCode). It stays set while
-	// agentloop waits to make a call again after a 429 or another outage status, a wait agentloop
-	// tells its caller nothing of; agentloop enters that wait only where the run's deadline lies
-	// past the wait's end (its waitable), so the window never ends a run there, and only a stop does.
+	// agentloop waits to make a call again after a 429 or another outage status, a wait the reader
+	// is told of on a 429 alone (waiting); agentloop enters that wait only where the run's deadline
+	// lies past the wait's end (its waitable), so the window never ends a run there, and only a stop
+	// does.
 	callOut atomic.Bool
 	// pacer is the answerer's pacer, nil where the deployment names no quota, and drawn the
 	// tokens it drew for the HTTP attempts of the model call in flight, which that call is
@@ -945,7 +949,8 @@ type answerRun struct {
 // (settle): agentloop gives it to OnStep before the next call is paced, and a call it gives
 // none, one whose reply passed its limit or that came after a callback failed, is charged as Run
 // returns. Each model call joins the run's steps as it ends (answerSteps.toolBegins, stepGiven,
-// attemptEnded).
+// attemptEnded), and the reader is told of each wait on a 429 that agentloop makes before it
+// makes a model call again (waiting).
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	r.callOut.Store(false)
@@ -1019,6 +1024,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		r.steps.stepGiven(time.Now())
 		return nil
 	}
+	call.OnWait = func(until time.Time) { r.waiting(ctx, until) }
 	r.steps.beginAttempt()
 	result, err := r.loop(ctx, call)
 	for _, step := range result.Steps[min(int(settled.Load()), len(result.Steps)):] {
@@ -1026,6 +1032,23 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	}
 	r.steps.attemptEnded(result, err, time.Now(), int(r.drawn.Load()))
 	return result, err
+}
+
+// waiting tells the reader that the model call waits out a 429 the model service answered
+// (agentloop.Request.OnWait): a wait event with until, the moment the wait ends, as the wait
+// begins, and one with none once it ended (Wait). It is sent under mu, as every frame the filter
+// writes during a call is, so it falls between two of them and changes none. A call whose context
+// ended sends none: the run ends with its terminal frame, at which the reader drops the words
+// too. A writer that fails on the event stops the run's calls, as a failed replace frame does.
+func (r *answerRun) waiting(ctx context.Context, until time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.send(Wait(until)) != nil {
+		r.stop()
+	}
 }
 
 // charge keeps what the pacer did with one HTTP attempt of the model call in flight

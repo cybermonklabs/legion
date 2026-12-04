@@ -62,6 +62,10 @@ const (
 	// frameBlock is the block a draw_block call drew, as the server answered it
 	// (going.BlockData), shown beside the run's answer.
 	frameBlock = "block"
+	// frameWait is the run's wait on a 429 the model service answered (waiting): going.WaitData,
+	// {"until": "<RFC 3339 UTC time>"} as the wait begins, the moment it ends, and {} once it
+	// ended, which the bar shows as the run waiting for the model service until that time.
+	frameWait = "wait"
 )
 
 // callFrame is the data of a call frame, which a tool call sends as it starts (callStarted): the
@@ -314,11 +318,13 @@ func (w *worker) endGrant(reason string) {
 // own where the guard reads it (readWords), which work ends and waits for as it returns. A step
 // made again (stepOutcome.retry) waits first: the wait the model service named on the 429 that
 // held its model call back (faulted), and else a second, which doubles at each such wait until a
-// step goes on, up to 30 s. Only the run's context ending cuts a wait short, and a wait is no
-// working time of the run's. The run's context ends as work returns, however the turn ended: a
-// context left live stays among the children of the agent's, with all made from it, until the
-// agent's process exits. Nothing of the run outlives work but the failed end agent.work makes
-// after a panic, which end makes on the run's context without its cancel.
+// step goes on, up to 30 s. Before a named wait the run sends its wait frame with the moment the
+// wait ends, and once the wait ended, before the next step, one with none (waiting); its own wait
+// sends none. Only the run's context ending cuts a wait short, and a wait is no working time of
+// the run's. The run's context ends as work returns, however the turn ended: a context left live
+// stays among the children of the agent's, with all made from it, until the agent's process
+// exits. Nothing of the run outlives work but the failed end agent.work makes after a panic,
+// which end makes on the run's context without its cancel.
 func (w *worker) work() {
 	defer w.cancel()
 	level, known := Levels[w.run.Level]
@@ -386,15 +392,22 @@ func (w *worker) work() {
 			return
 		case outcome.retry:
 			wait := outcome.wait
-			if wait == 0 {
+			named := wait > 0
+			if !named {
 				wait, retry = retry, min(2*retry, 30*time.Second)
 			}
 			timer := time.NewTimer(wait)
+			if named {
+				w.waiting(time.Now().Add(wait))
+			}
 			select {
 			case <-w.ctx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
+			}
+			if named {
+				w.waiting(time.Time{})
 			}
 			continue
 		case outcome.state != "":
@@ -689,10 +702,12 @@ const lastCallNote = "This is the last model call this run's level allows, and i
 // to its last token to the run's model time: the time agentloop.Run took, where no token marked
 // its end (modelCall); and the time the pacer held its HTTP attempts to the run's pace time. The
 // tokens the call spent past those the pacer drew for it are charged to the pacer as it returns
-// (going.Pacer.Owe), the run given up or not.
+// (going.Pacer.Owe), the run given up or not. A wait agentloop's transport makes on a 429 before
+// it makes the call again is sent as the run's wait frame (waiting).
 func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, error) {
 	stepCtx, cancel := context.WithCancel(w.ctx)
 	defer cancel()
+	request.OnWait = w.waiting
 	finished := w.agent.watch(w, request.Bounds.Time+watchdogGrace)
 	call := &modelCall{asked: time.Now()}
 	w.inFlight.Store(call)
@@ -977,7 +992,7 @@ func (w *worker) toolRun(base int, tool string, do func(ctx context.Context, ste
 // it runs; the first call frame of a step carries the prose its model call streamed so far
 // (modelCall.first). A send that fails is logged, and the run goes on: the call's tool frame still
 // ends its step. A run no longer held sends nothing, and a send the server refuses as no longer
-// held loses the run, as a step's save does.
+// held loses the run, as a step's save does (sendFrame).
 func (w *worker) callStarted(call callFrame) {
 	if w.lost.Load() {
 		return
@@ -986,17 +1001,48 @@ func (w *worker) callStarted(call callFrame) {
 		call.Text = model.first()
 	}
 	frame, _ := json.Marshal(call)
-	request := agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{{Name: frameCall, Data: frame}}}
-	if _, err := w.agent.client.Frames(w.ctx, request); err != nil {
-		var refused *agentwire.Error
-		if errors.As(err, &refused) && refused.Code == agentwire.CodeStaleLease {
-			w.lose()
-			return
-		}
-		if w.ctx.Err() == nil {
-			slog.Warn("agent: send a call's frame", "run", w.run.ID, "step", call.Step, "error", err)
-		}
+	if err := w.sendFrame(frameCall, frame); err != nil {
+		slog.Warn("agent: send a call's frame", "run", w.run.ID, "step", call.Step, "error", err)
 	}
+}
+
+// waiting sends the run's wait frame (frameWait) as callStarted sends a call's frame: with until,
+// the moment a wait on a 429 the model service answered ends, as the run begins to wait it out,
+// and with the zero time, which carries no until, once that wait ended. agentloop's transport
+// tells it of a wait it makes before it makes a model call again (agentloop.Request.OnWait, which
+// runModel and checkCall set), and work of the named wait it makes between two steps. A run whose
+// context ended sends nothing; a send that fails is logged, and the run goes on.
+func (w *worker) waiting(until time.Time) {
+	if w.ctx.Err() != nil {
+		return
+	}
+	frame, _ := json.Marshal(going.Wait(until).Data)
+	if err := w.sendFrame(frameWait, frame); err != nil {
+		slog.Warn("agent: send a wait frame", "run", w.run.ID, "error", err)
+	}
+}
+
+// sendFrame appends one frame, name with data, to the run's events and saves no step
+// (agentwire.FramesRequest), on the run's context, so a send never holds the run past it. It
+// answers the send's failure for its caller to log, and nil where there is none to log: a run no
+// longer held sends nothing, a send the server refuses as no longer held loses the run, as a
+// step's save does, and a send that failed once the run's context ended failed because the run
+// is over.
+func (w *worker) sendFrame(name string, data json.RawMessage) error {
+	if w.lost.Load() {
+		return nil
+	}
+	request := agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{{Name: name, Data: data}}}
+	_, err := w.agent.client.Frames(w.ctx, request)
+	var refused *agentwire.Error
+	if errors.As(err, &refused) && refused.Code == agentwire.CodeStaleLease {
+		w.lose()
+		return nil
+	}
+	if w.ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // charge adds the pacing of one HTTP attempt to the model call in flight (going.Pacer.Paced):

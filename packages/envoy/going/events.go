@@ -10,7 +10,11 @@
 // apart; nothing here declares a second copy of one.
 package going
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // Event is one frame of an answer's stream. Data is one of the payload types below, and the
 // stream's writer marshals it as the frame's data.
@@ -68,6 +72,14 @@ type NoneData struct{}
 // and is a type of its own so a replace frame is written the same way as every other.
 type ReplaceData struct{}
 
+// WaitData says the answer waits for the model service: the model service answered the run's
+// model call with a 429, which the run waits out before it makes the call again. Until is the
+// moment that wait ends, in RFC 3339 and UTC, while the run waits, and is left out once the wait
+// ended. The agent's runs write it as the data of their wait frame too (going/agent).
+type WaitData struct {
+	Until string `json:"until,omitempty"`
+}
+
 // EndData ends a stream that answered, with what the answer came to.
 type EndData struct {
 	Words int `json:"words"`
@@ -120,6 +132,17 @@ func None() Event {
 // answer from its first word.
 func Replace() Event {
 	return Event{Name: contracts.GoingEventReplace, Data: ReplaceData{}}
+}
+
+// Wait says the run's model call waits for the model service up to the moment until, when its
+// wait on a 429 ends, or, given the zero time, that the wait ended and the call is made again. It
+// changes the meaning of no other frame.
+func Wait(until time.Time) Event {
+	var data WaitData
+	if !until.IsZero() {
+		data.Until = until.UTC().Format(time.RFC3339)
+	}
+	return Event{Name: contracts.GoingEventWait, Data: data}
 }
 
 // End ends a stream that answered.

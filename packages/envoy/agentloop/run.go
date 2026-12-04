@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/output"
@@ -75,6 +76,16 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	r := &run{
 		req: req, kind: kind, history: len(history), bound: req.Bounds.Calls,
 		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
+	}
+	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
+	// recover every callback is called under.
+	if req.OnWait != nil {
+		transport.onWait = func(until time.Time) {
+			r.callback("OnWait", func() error {
+				req.OnWait(until)
+				return nil
+			})
+		}
 	}
 	opts := []aisdk.StreamOption{
 		aisdk.WithMaxOutputTokens(req.Bounds.OutputTokens),

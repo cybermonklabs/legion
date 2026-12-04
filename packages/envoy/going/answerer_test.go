@@ -3659,6 +3659,53 @@ type windowRun struct {
 	end func()
 }
 
+// TestTheShortAnswerSaysItWaitsForTheModelService: a short answer whose model call the model
+// service answers with a 429 that names 2 s, which agentloop waits out before it makes the call
+// again, tells its reader so: the stream carries a wait frame whose until, an RFC 3339 UTC time,
+// is the moment the wait ends, 2 s after the 429, then a wait frame with no until once it ended,
+// and then the answer's text, of which the wait frames change nothing.
+func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
+	t.Parallel()
+	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "2"}, answer("Nobody owns the broadcast order yet."))
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	asked := time.Now()
+	if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	answered := time.Now()
+	stream.ended(t)
+	names := stream.names()
+	var waits []going.WaitData
+	text := -1
+	for at, event := range stream.events {
+		switch event.Name {
+		case contracts.GoingEventWait:
+			data, ok := event.Data.(going.WaitData)
+			if !ok || text >= 0 {
+				t.Fatalf("stream %v holds the wait frame %+v, want one of going.WaitData, before the answer's text", names, event.Data)
+			}
+			waits = append(waits, data)
+		case contracts.GoingEventText:
+			if text < 0 {
+				text = at
+			}
+		}
+	}
+	if len(waits) != 2 || waits[0].Until == "" || waits[1].Until != "" || text < 0 {
+		t.Fatalf("stream %v holds the wait frames %+v, want one with until, then one with none, then the answer's text", names, waits)
+	}
+	// The 429 came after asked and its wait ended before answered, and until is written to the
+	// second, so it lies between a second after asked and answered.
+	until, err := time.Parse(time.RFC3339, waits[0].Until)
+	if err != nil || !strings.HasSuffix(waits[0].Until, "Z") || until.Before(asked.Add(time.Second)) || until.After(answered) {
+		t.Errorf("the wait frame's until is %q (%v), want an RFC 3339 UTC time 2 s after the 429, between %s and %s", waits[0].Until, err, asked.Add(time.Second), answered)
+	}
+	if got := stream.answer(); !strings.Contains(got, "broadcast order") {
+		t.Errorf("the reader is shown the answer %q, want the model's answer after the wait", got)
+	}
+}
+
 // TestRunEndsAStoppedRunWithItsStopsCode: a run whose caller cancels its context while the model
 // holds the call ends with the code the cancel's cause names (going.Stop), ANSWER_STOPPED where
 // the cause names none, and a run whose context passes its deadline ends with

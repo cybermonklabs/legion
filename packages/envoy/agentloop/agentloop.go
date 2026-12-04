@@ -342,6 +342,17 @@ type Request struct {
 	OnText    func(delta string) error
 	OnPartial func(call int, snapshot json.RawMessage) error
 	OnStep    func(Step) error
+	// OnWait is told of each wait the run makes itself on a 429 the model service answered,
+	// before it makes that model call again (doc.go, "The retry"): it is given the moment the wait
+	// ends, Clock's now plus the wait the 429 named, or plus a second where it named none, as the
+	// wait begins, and the zero time once the wait has ended and the call is made again, or once
+	// the run's context cut the wait short. A wait of none calls it neither time, and so do a wait
+	// on any other outage status or on a transport error and a 429 the run does not wait out,
+	// whose wait Result.RetryAfter carries. It is called on the goroutine that makes the model
+	// call, one of the SDK's own, after the wait is armed, so the time it takes comes out of the
+	// wait and does not lengthen it. A panic in it ends the run with an error naming it, as a
+	// panic in OnText does. A nil OnWait is not called.
+	OnWait func(until time.Time)
 	// Log takes the warning for a call whose Final schema could not be put back in Final's order
 	// (doc.go, "The structured reply"), and no other: a 429 the model service answers is logged on
 	// slog.Default() whatever Log is. A nil Log logs to slog.Default().

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
@@ -81,7 +83,10 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 // TestA429IsLoggedOnceForTheAttemptItAnswered: a 429 the model service answers is logged at WARN
 // for the attempt it answered, once, with the deployment the request names, the attempt, the wait
 // before the retry, here the Retry-After of 1 the service gave, and that the call is made again;
-// the retry's answer is the call's. The test runs alone, not in parallel, so the default logger it
+// the retry's answer is the call's. The run's OnWait is told of the wait the transport makes: the
+// moment it ends, the run's clock's now plus the 1 s, as it begins, and the zero time once it
+// ended, each before the retry is sent. The pause runs on a fake clock, which the test moves past
+// the 1 s once the pause is armed. The test runs alone, not in parallel, so the default logger it
 // reads holds no other test's lines.
 func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	logs := &logtest.Recorder{}
@@ -93,9 +98,36 @@ func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
 	f := newFixture(t, s, OpenAIChat, 1)
 	f.req.Model.ID = "chat-deployment-standin"
-	result, err := Run(context.Background(), f.req)
-	if err != nil || result.Fault != "" || result.Text != "The note says plum." {
-		t.Fatalf("after a 429: result %+v, %v; want the retry's answer", result, err)
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	f.req.Clock = fake
+	// told is one call of OnWait: the moment it was given, and how many attempts the stand-in had
+	// heard by then.
+	type told struct {
+		until time.Time
+		heard int
+	}
+	var mu sync.Mutex
+	var tolds []told
+	f.req.OnWait = func(until time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		tolds = append(tolds, told{until: until, heard: len(s.attempts())})
+	}
+	type ran struct {
+		result Result
+		err    error
+	}
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(context.Background(), f.req)
+		done <- ran{result, err}
+	}()
+	fake.AwaitArmedAt(t, "the retry's pause after the 429", start.Add(time.Second))
+	fake.Advance(time.Second)
+	got := testwait.Receive(t, "the run to return", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The note says plum." {
+		t.Fatalf("after a 429: result %+v, %v; want the retry's answer", got.result, got.err)
 	}
 	if n := len(s.attempts()); n != 2 {
 		t.Errorf("a 429 then an answer took %d requests, want 2", n)
@@ -118,6 +150,11 @@ func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(warned, want) {
 		t.Errorf("the run logged the warnings %v, want the one line of its 429 %v", warned, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []told{{until: start.Add(time.Second), heard: 1}, {heard: 1}}; !reflect.DeepEqual(tolds, want) {
+		t.Errorf("OnWait was told %+v, want the end of the 1 s wait as it began and the zero time once it ended, each before the retry: %+v", tolds, want)
 	}
 }
 

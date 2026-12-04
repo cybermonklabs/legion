@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `src/going.ts` declares `GOING_EVENT_WAIT` (`wait`, written into Go as
+  `contracts.GoingEventWait`) and its frame, `GoingWaitEvent`, a member of `GoingEvent`: while the
+  short answer's model call waits out a 429 the model service answered, the stream carries `wait`
+  with `{"until": "<RFC 3339 UTC time>"}`, the moment the wait ends, as the wait begins, and `wait`
+  with `{}` once it ended. It changes the meaning of no other frame: a reader drops the words it
+  shows for the wait at a `wait` with no `until` and at any later `text`, `replace`, `none`,
+  `block`, `end` or `error` frame. `schemas/dispatch-openapi.json` names it in the description of
+  `GET /api/v1/going/requests/{id}/stream`.

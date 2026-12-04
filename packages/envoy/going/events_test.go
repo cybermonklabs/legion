@@ -3,6 +3,7 @@ package going_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -10,7 +11,8 @@ import (
 
 // TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError checks each constructor against the
 // generated vocabulary: the frame's name, the JSON its data is written as, and whether a reader
-// stops on it.
+// stops on it. A wait frame writes the moment its wait ends in RFC 3339 and UTC, whatever zone
+// it was given in, and nothing for the zero time, the wait having ended.
 func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	hit := going.Hit{Kind: "issue", ID: "INFRA-1279", Title: "Answer a question", Href: "/issues/INFRA-1279"}
 	for _, tc := range []struct {
@@ -30,6 +32,8 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 		{going.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
 		{going.None(), contracts.GoingEventNone, `{}`, false},
 		{going.Replace(), contracts.GoingEventReplace, `{}`, false},
+		{going.Wait(time.Date(2026, 12, 4, 11, 5, 1, 0, time.FixedZone("UTC+1", 3600))), contracts.GoingEventWait, `{"until":"2026-12-04T10:05:01Z"}`, false},
+		{going.Wait(time.Time{}), contracts.GoingEventWait, `{}`, false},
 		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
 			going.Fault(contracts.GoingErrorAnswerFailed),

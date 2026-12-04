@@ -2177,11 +2177,12 @@ func TestARequestTheLoopCannotRunIsAnError(t *testing.T) {
 	}
 }
 
-// A callback that panics is recovered, and the process goes on: the SDK runs the tools, OnStep and
-// the endpoint's Token on goroutines of its own, where a panic would end the test binary. A tool
-// that panics answers the model a refusal naming the panic, and the run goes on to an answer;
-// OnText, OnPartial and OnStep end the run with an error naming the panic and the steps that
-// finished; a Token that panics fails the call before it reaches the endpoint.
+// A callback that panics is recovered, and the process goes on: the SDK runs the tools, OnStep,
+// OnWait and the endpoint's Token on goroutines of its own, where a panic would end the test
+// binary. A tool that panics answers the model a refusal naming the panic, and the run goes on to
+// an answer; OnText, OnPartial and OnStep end the run with an error naming the panic and the steps
+// that finished, and OnWait, told of the wait on a 429, ends it so before the retry; a Token that
+// panics fails the call before it reaches the endpoint.
 func TestAPanicInACallbackIsRecovered(t *testing.T) {
 	t.Parallel()
 	t.Run("a tool", func(t *testing.T) {
@@ -2234,6 +2235,20 @@ func TestAPanicInACallbackIsRecovered(t *testing.T) {
 			}
 		})
 	}
+	t.Run("OnWait", func(t *testing.T) {
+		t.Parallel()
+		limited := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+			body: []byte(`{"error":{"message":"rate limited; retry after 1 s","type":"rate_limit_error"}}`)}
+		s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 1}, "never read"))
+		f := newFixture(t, s, OpenAIChat, 1)
+		f.req.OnWait = func(time.Time) { panic("OnWait's own bug") }
+		if _, err := Run(context.Background(), f.req); err == nil || !strings.Contains(err.Error(), "the OnWait callback panicked") || !strings.Contains(err.Error(), "OnWait's own bug") {
+			t.Fatalf("Run returned %v, want an error naming the OnWait callback's panic", err)
+		}
+		if n := len(s.attempts()); n != 1 {
+			t.Errorf("%d attempts reached the endpoint, want the 429's alone: the panic ends the run before the retry", n)
+		}
+	})
 	t.Run("the endpoint's Token", func(t *testing.T) {
 		t.Parallel()
 		s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 1}, "never read"))

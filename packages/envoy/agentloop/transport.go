@@ -32,7 +32,8 @@ import (
 // body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry, on an
 // outage status (a 408, a 429, a 5xx) or a transport error, within the run's time. It logs each
 // 429 at WARN, once for the attempt it answered (rateLimited), which is the one place a caller's
-// 429 is logged: the agent's runs and the server's short answers each make their calls here. It
+// 429 is logged: the agent's runs and the server's short answers each make their calls here; and
+// it tells the run's OnWait of each wait on a 429 it waits out before the retry (pause). It
 // keeps the status of the last response it handed back, which is how a provider error is given
 // the HTTP status the provider answered with and the wait an outage's response named, whether
 // that response's body names the provider's content filter and what the body says of the
@@ -81,6 +82,9 @@ type modelTransport struct {
 	// end is the run's end on clock, which the retry's pause must come before (waitable), and
 	// zero for a decision, whose context reports its own deadline.
 	end time.Time
+	// onWait is the run's Request.OnWait, which the retry's pause tells of a wait on a 429
+	// (pause), and nil for a run with none and for a decision.
+	onWait func(until time.Time)
 }
 
 // filterPeek is how many bytes of a refused response's body the transport reads for whether it
@@ -302,7 +306,8 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		wait, retry := retryable(resp, err, t.clock)
 		retry = retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
-		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+		limited := err == nil && resp.StatusCode == http.StatusTooManyRequests
+		if limited {
 			t.rateLimited(attempt, wait, retry)
 		}
 		if retry {
@@ -310,12 +315,10 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-			select {
-			case <-t.clock.After(wait):
-				continue
-			case <-ctx.Done():
+			if !t.pause(ctx, wait, limited) {
 				return nil, ctx.Err()
 			}
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -334,6 +337,25 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}
 		}
 		return resp, nil
+	}
+}
+
+// pause waits out wait on the run's clock before the retry, and reports false where ctx ended
+// first. A wait of more than none on a 429 (limited) is told to onWait: the moment it ends as it
+// begins, and the zero time once it ended or ctx cut it short, before the retry is sent. The
+// wait is armed before onWait is called, so the time onWait takes comes out of the wait.
+func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited bool) bool {
+	until := t.clock.Now().Add(wait)
+	elapsed := t.clock.After(wait)
+	if limited && wait > 0 && t.onWait != nil {
+		t.onWait(until)
+		defer t.onWait(time.Time{})
+	}
+	select {
+	case <-elapsed:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

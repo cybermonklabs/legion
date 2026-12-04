@@ -80,7 +80,10 @@
 // refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
 // first. Each 429 is logged at WARN as the transport reads it, once for each attempt, with the
 // deployment the request names, the attempt, the wait before the retry and whether the call is
-// made again, so every caller's 429 is logged in this one place.
+// made again, so every caller's 429 is logged in this one place. A 429 the run waits out itself
+// is told to Request.OnWait twice: with the moment the wait ends as it begins, and with the zero
+// time once it ended, before the retry, so a caller can say that the call waits for the model
+// service, and until when.
 //
 // # The provider's own chunks
 //
@@ -337,9 +340,9 @@
 //
 // # Panics
 //
-// The SDK runs the tools and calls OnStep and the endpoint's Token on goroutines of its own,
-// where a panic would end the whole process. Every callback is called under a recover: a tool
-// that panics answers the model a refusal naming the panic and the run goes on; OnText,
-// OnPartial and OnStep end the run with an error naming it, as an error they returned would; and
-// a Token that panics fails the attempt. Each panic is logged with its stack.
+// The SDK runs the tools and calls OnStep, OnWait and the endpoint's Token on goroutines of its
+// own, where a panic would end the whole process. Every callback is called under a recover: a
+// tool that panics answers the model a refusal naming the panic and the run goes on; OnText,
+// OnPartial and OnStep end the run with an error naming it, as an error they returned would, and
+// so does OnWait; and a Token that panics fails the attempt. Each panic is logged with its stack.
 package agentloop

@@ -872,7 +872,8 @@ func requireTheLevelsBudgets(t *testing.T) {
 // up to 512 KiB, past which the run fails and says why; a 429 of the model is tried again after
 // the time it names, which agentloop's transport waits out where a model call has time for it,
 // and the run's loop waits where it has none, a wait past ModelCallTime, with no model call before
-// it; and the agent and the API each pace to their share of the quota, which a server of its own
+// it, the run working and its events holding the wait frame that says until when, 400 s after the
+// 429; and the agent and the API each pace to their share of the quota, which a server of its own
 // on each form reads off their lines: the agent's start line names 75% of
 // DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE or DISPATCH_CHAT_TOKENS_PER_MINUTE, and a short answer's
 // steps line 25%. That a refused call spends none of the run's model calls is going/agent's
@@ -924,6 +925,10 @@ func requireOneModelCallsBounds(t *testing.T) {
 		if calls, row := len(server.fake.Asking(words)), server.run(t, run); calls != 1 || row.state != "working" {
 			t.Errorf("5 s after a 429 that names 400 s the model got %d calls and the run is %s with %q, want 1 call and the run working, waiting out the 400 s",
 				calls, row.state, row.reason)
+		}
+		limitedAt := server.fake.Asking(words)[0].At
+		if waits := server.waitFrames(t, run); len(waits) != 1 || waits[0].IsZero() || waits[0].Sub(limitedAt.Add(400*time.Second)).Abs() > 5*time.Second {
+			t.Errorf("5 s after a 429 that names 400 s the run's wait frames say %v, want one that says the wait ends 400 s after the 429 at %s", waits, limitedAt)
 		}
 		if answer := server.send(t, http.MethodPost, "/api/v1/going/runs/"+run+"/stop", "", asUser("alice")); answer.status != http.StatusOK {
 			t.Fatalf("stop the run answered %s", answer)
@@ -986,6 +991,43 @@ func requireOneModelCallsBounds(t *testing.T) {
 			})
 		}
 	})
+}
+
+// waitFrames is the until of each wait frame of run's events, in order (going/agent's frameWait):
+// the moment its wait on a 429 ends, and the zero time for a frame that says the wait ended.
+func (s agentServer) waitFrames(t *testing.T, run string) []time.Time {
+	t.Helper()
+	rows, err := s.database.Pool.Query(context.Background(), `
+		select data from going_run_events where run_id = $1::uuid and name = 'wait' order by sequence
+	`, run)
+	if err != nil {
+		t.Fatalf("read run %s's wait frames: %v", run, err)
+	}
+	defer rows.Close()
+	var waits []time.Time
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		var frame struct {
+			Until string `json:"until"`
+		}
+		if err := json.Unmarshal(data, &frame); err != nil {
+			t.Fatalf("run %s's wait frame %s does not read: %v", run, data, err)
+		}
+		var until time.Time
+		if frame.Until != "" {
+			if until, err = time.Parse(time.RFC3339, frame.Until); err != nil {
+				t.Fatalf("run %s's wait frame %s names no RFC 3339 time: %v", run, data, err)
+			}
+		}
+		waits = append(waits, until)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return waits
 }
 
 // requireOneReadToTheModel: the model is given at most 32 KiB of a read and a note that names the

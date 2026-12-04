@@ -67,6 +67,16 @@ export const GOING_EVENT_NONE = "none";
  *  Generated into Go as `contracts.GoingEventReplace`. */
 export const GOING_EVENT_REPLACE = "replace";
 
+/** The frame saying the answer waits for the model service: the model service answered the run's
+ *  model call with a 429, and the server waits out the time it named, or a second where it named
+ *  none, before it makes the call again. Its data is `{"until": "<RFC 3339 UTC time>"}`, the
+ *  moment that wait ends, as the wait begins, and `{}`, with no `until`, once the wait ended and
+ *  the call is made again. It changes the meaning of no other frame: a reader says the answer
+ *  waits for the model service until that time, and drops those words at a `wait` frame with no
+ *  `until` and at any later `text`, `replace`, `none`, `block`, `end` or `error` frame.
+ *  Generated into Go as `contracts.GoingEventWait`. */
+export const GOING_EVENT_WAIT = "wait";
+
 export const GOING_EVENT_END = "end";
 
 /** The frame ending a stream that failed, carrying one of the `GOING_ERROR_*` codes.
@@ -238,6 +248,13 @@ export interface GoingReplaceEvent {
   readonly data: Record<string, never>;
 }
 
+/** The answer waits for the model service, after a 429, until `until`, an RFC 3339 UTC time; a
+ *  `wait` frame with no `until` says the wait ended (`GOING_EVENT_WAIT`). */
+export interface GoingWaitEvent {
+  readonly event: typeof GOING_EVENT_WAIT;
+  readonly data: { readonly until?: string };
+}
+
 /** The stream ended with an answer, of `words` words citing `items` things. */
 export interface GoingEndEvent {
   readonly event: typeof GOING_EVENT_END;
@@ -364,6 +381,7 @@ export type GoingEvent =
   | GoingChangedEvent
   | GoingNoneEvent
   | GoingReplaceEvent
+  | GoingWaitEvent
   | GoingDecisionEvent
   | GoingBlockEvent
   | GoingRosterEvent
