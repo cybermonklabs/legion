@@ -466,10 +466,14 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // it takes the size exemptions from every pending migration after it too, and the releases that
 // hold the type migrations 20261129151022_graph_supertags_decision_reading and
 // 20261201075933_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
-// pr5542-block-schema-12 and plan-role-reader of packages/envoy say so). A deployment meets each
-// type migration numbered above one of these over a store where it is applied already, and the
-// census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+// pr5542-block-schema-12 and plan-role-reader of packages/envoy say so).
+// 20261202010918_pull_request_link_reads, first in legion-envoy-v35.108.0, holds a `create
+// sequence` too, so it takes the size exemptions from every pending migration after it, and the
+// release that holds 20261203182500_backlink_counts follows legion-envoy-v35.108.0 (the change
+// entry pr6552-Added-20261201-014601 of packages/envoy says so). A deployment meets each type
+// migration numbered above one of these over a store where it is applied already, and the census
+// judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
