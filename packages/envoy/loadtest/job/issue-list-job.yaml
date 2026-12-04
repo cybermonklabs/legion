@@ -3,8 +3,12 @@
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
 # v2-explain for R7's measurement at ten times the data, check-stream for c-stream, v1-same for
 # c-v1-same, lint-counts for c-quality's counts), at the base and at the head. The script's header
-# says what each mode does. It is agent-infra's catalog template build-warm with every EDIT line
-# edited.
+# says what each mode does: heap-only, for one, runs load's step with the database's write
+# counters snapshotted around it, and then its kinds phase, each kind of write (an append, an
+# issue's create, a status change and a rank change) alone through Dispatch's HTTP API with
+# pg_stat_wal read around it, and writes both to heap-only.json, which the submitter's
+# heap-only-judge reads from the bucket for each of four runs. It is agent-infra's catalog template
+# build-warm with every EDIT line edited.
 #
 # Never create this file as it stands: `issue-list-run.sh render <mode>` fills each ${NAME} below
 # with yq's envsubst (only the string values that hold one, so the container's own $NAME words are

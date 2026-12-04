@@ -3661,16 +3661,33 @@ mode, which the script's header describes in full:
   with which `run-step.sh` runs `vacuum (analyze)` after its reset and the probe and writes `stats-before.json`,
   and writes `stats-after.json` once the load is over and Dispatch has stopped:
   `pg_stat_user_tables` and `pg_relation_size` of `issues` and of `issue_last_event`,
-  `pg_stat_user_indexes` of each of their indexes, `pg_stat_wal` and `pg_current_wal_lsn()`,
+  `pg_stat_user_indexes` of each of their indexes with its `pg_get_indexdef`, `pg_stat_wal` and `pg_current_wal_lsn()`,
   with nulls for a table the build has not, as the base has no `issue_last_event`
   (`step.tgz` carries both files).
-  From those and the step's `dispatch.log` it writes `heap-only.json` and, as tables, `heap-only.md`:
+  Then the kinds phase, which tells the kinds of write apart:
+  `stack.sh reset` starts Dispatch again, which the step stopped, on a fresh clone of the seeded template,
+  and with no load each kind of write runs alone, `ISSUE_LIST_KIND_WRITES` times (default 200), one kind after another,
+  through Dispatch's HTTP API with `person-0`'s identity header, as the mix's writes by a person send it,
+  on issues of the corpus's largest project:
+  `append`, a comment on an issue (an event append and its update of `issues`);
+  `create`, an issue;
+  `status`, an open issue's status back and forth between `todo` and `backlog`;
+  and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
+  It reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`) and `pg_current_wal_lsn()`
+  around a quiet window of 60 s with no request before the kinds (Dispatch's own loops),
+  and around each kind, just before its first write and 12 s after its last,
+  once every backend has reported its WAL to `pg_stat_wal`.
+  A kind's records, full-page images and bytes for each write are its own, raw,
+  and corrected: less the quiet window's rate over the kind's span, divided by its writes.
+  A write not answered 2xx fails the run, naming its kind.
+  From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
   of the access log's `msg="dispatch: request"` lines between the two snapshots,
   the WAL bytes (the LSN difference) and records, each per write request too, and its full-page images,
-  and for each table its updates, its heap-only (HOT) updates and their share,
-  and its heap's, its indexes' and each index's size at both snapshots.
+  for each table its updates, its heap-only (HOT) updates and their share,
+  and its heap's, its indexes' and each index's size at both snapshots and each index's definition,
+  and `kinds`, the kinds phase's object (`kinds.json`: the quiet window, and each kind's request, issues, writes, answers, span and WAL).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
   before c-v2-tenfold's run, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
@@ -3737,12 +3754,20 @@ mode, which the script's header describes in full:
   whose `heap-only.json` it reads with `gcloud storage cat`.
   It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
   its HOT share of `issues` updates at least the lower base share;
-  its WAL records per write request at most the higher base value;
-  and the heap of `issues` and each index of `issues` at its first snapshot
+  the WAL records of each append of the kinds phase, less the quiet window, at most the higher base value
+  (the WAL records per write request of the step's window stay in the tables, unjudged);
+  the heap of `issues` and each index of `issues` that the base has at its first snapshot
   at most the larger base value plus the two base runs' difference of it
-  (an index a run has not counts 0 there).
-  Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1);
-  four runs it cannot read, or a run with no write request or no update of `issues` to judge, are refused (exit 2).
+  (an index a run has not counts 0 there);
+  each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
+  and failed when its definition names a column the append writes
+  (`last_seq`, `last_event_at`, `last_event_at_seq` or `updated_at`, which `QueueAppendWithLogins` in `internal/dispatch/events/broker.go` writes);
+  and the WAL records of each create, status change and rank change of the kinds phase, less the quiet window,
+  at most the larger base value plus one for each index of `issues` that the head run has and the base lacks.
+  Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1).
+  It refuses (exit 2) four runs it cannot read, a run with no write request or no update of `issues` to judge,
+  a run without the kinds phase's object (any run before the phase),
+  and a head run whose snapshots hold no definition of an index the base lacks.
   It touches no cluster.
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
@@ -3774,7 +3799,7 @@ the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
-`heap-only` likewise with a 2-hour deadline,
+`heap-only` likewise with a 2-hour deadline, which holds two runs of about 38 minutes with the kinds phase among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
 and the other modes on Spot.
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:

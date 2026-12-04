@@ -368,10 +368,11 @@ stats_psql() {
 # stats_snapshot FILE: with LOADTEST_STATS_SNAPSHOT=1 (the header), one JSON object of the dispatch
 # database into FILE: at, the time; wal_lsn, pg_current_wal_lsn(); wal, pg_stat_wal; issues, the
 # table's pg_stat_user_tables counters with the pg_relation_size of its heap (heap_bytes) and its
-# pg_indexes_size (indexes_bytes); indexes, each index of issues with its pg_relation_size (bytes)
-# and idx_scan; and issue_last_event and issue_last_event_indexes, the same of that table. A build
-# without that table, as the base is, gets null for both: to_regclass names no relation, which is
-# no error. Without the variable it does nothing.
+# pg_indexes_size (indexes_bytes); indexes, each index of issues with its pg_relation_size (bytes),
+# idx_scan and its pg_get_indexdef (definition), from which c-heap-only's judge reads the columns
+# an index the base lacks names; and issue_last_event and issue_last_event_indexes, the same of
+# that table. A build without that table, as the base is, gets null for both: to_regclass names no
+# relation, which is no error. Without the variable it does nothing.
 stats_snapshot() {
   [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ] || return 0
   local table indexes
@@ -380,8 +381,8 @@ stats_snapshot() {
         last_vacuum, last_autovacuum, vacuum_count, autovacuum_count,
         pg_relation_size(relid) as heap_bytes, pg_indexes_size(relid) as indexes_bytes
       from pg_stat_user_tables where relid = to_regclass('public.%s')) s)"
-  indexes="(select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan)
-      order by indexrelname) from pg_stat_user_indexes where relid = to_regclass('public.%s'))"
+  indexes="(select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan,
+      'definition', pg_get_indexdef(indexrelid)) order by indexrelname) from pg_stat_user_indexes where relid = to_regclass('public.%s'))"
   # shellcheck disable=SC2059 # the formats are the two subqueries above, each filled with a table's name
   stats_psql -c "select json_build_object(
       'at', clock_timestamp(),
