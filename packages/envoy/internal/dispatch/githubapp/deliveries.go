@@ -429,10 +429,10 @@ const shownBodyRunes = 512
 // ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
 // shownBodyRunes runes long, and otherwise its first shownBodyRunes runes and `… (<n> bytes)`, n
 // the length of the whole body. A line that logs an error writes the error's text whole, and a
-// body may be as long as a response may be (responseLimit, 1 MiB), which put 1,048,697 bytes into
-// one field of a WARN line (review of cybermonklabs/legion#4209 at def907052c, H3). So the errors
-// of this package cut each text of GitHub's once, where it enters an error, and n is the size of
-// the text that was cut:
+// body may be as long as its call's bound (1 MiB by responseLimit, 16 MiB for a token mint or a
+// polled read), which put 1,048,697 bytes into one field of a WARN line (review of
+// cybermonklabs/legion#4209 at def907052c, H3). So the errors of this package cut each text of
+// GitHub's once, where it enters an error, and n is the size of the text that was cut:
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the

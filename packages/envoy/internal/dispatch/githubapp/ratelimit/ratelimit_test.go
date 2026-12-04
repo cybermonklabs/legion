@@ -87,7 +87,7 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 
-	// An hour and a minute with no strike, which is also an hour past the limit this run left.
+	// An hour and a minute with no strike, and the limit this run left ended a minute ago.
 	quiet(t, store, StrikeReset+time.Minute)
 	if _, err := store.pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 minute' where scope = $1`, scope); err != nil {
 		t.Fatalf("let the last limit pass: %v", err)

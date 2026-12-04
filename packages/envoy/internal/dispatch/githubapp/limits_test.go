@@ -921,7 +921,7 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	}
 }
 
-// The webhook redelivery sweep's own backoff doubles to an hour under its own scope; the App's
+// The webhook redelivery sweep's own backoff doubles to 64 minutes under its own scope; the App's
 // token mints obey only GitHub's own wait, so a strike against redelivery never holds them.
 func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	fake := startLimitGitHub(t)

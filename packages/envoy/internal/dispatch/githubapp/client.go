@@ -76,9 +76,10 @@ var (
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
 )
 
-// responseLimit caps a GitHub API response body; a blob response is read
-// through blobResponseLimit instead, since base64 with GitHub's line wrapping
-// inflates notes.MaxFileSize bytes past responseLimit.
+// responseLimit is the bound a GitHub API response body is read within when its call names no
+// other. A blob response is read within blobResponseLimit, since base64 with GitHub's line
+// wrapping inflates notes.MaxFileSize bytes past responseLimit; a token mint's answer within
+// mintResponseLimit, and a polled CI read or commit page within PollResponseLimit, both 16 MiB.
 const (
 	responseLimit     = 1 << 20
 	blobResponseLimit = 2 << 20
@@ -516,15 +517,20 @@ func (c *Client) callTimeout() time.Duration {
 	return RequestTimeout
 }
 
-// Shared fetch deadlines budget 2,000 entries and one extra page request for either listing.
-// The 100,000-entry cap bounds memory, not the time callers wait.
+// These are the call budgets for cached lookups' shared fetch deadlines (sharedFetchTimeout).
+// A listing's deadline covers listingDeadlinePages pages, each at the full bound of one call: the
+// deadline a listing had when it stopped at 2,000 entries, 20 pages of 100 and the page past them
+// that found the list too long. A listing that takes longer ends at that deadline. A faster
+// listing goes on up to maxInstallationEntries entries, which bounds memory, not the wait.
 const (
 	// A repository's installation (installation) and an installation's grant (installationGrant).
-	installationLookupCalls     = 1
-	installationDeadlineEntries = 2_000
-	installationListCalls       = installationDeadlineEntries/installationsPerPage + 1
-	// A grant lookup, a mint, and the repository pages.
-	installationRepositoriesCalls = installationLookupCalls + 1 + installationDeadlineEntries/installationRepositoriesPerPage + 1
+	installationLookupCalls = 1
+	listingDeadlinePages    = 21
+	// Every page of the App's installations that the deadline covers (listInstallations).
+	installationListCalls = listingDeadlinePages
+	// The installation's grant and its token's mint (token), then every page of its repositories
+	// that the deadline covers (listInstallationRepositories).
+	installationRepositoriesCalls = installationLookupCalls + 1 + listingDeadlinePages
 )
 
 // sharedFetchTimeout is the deadline of one cached lookup's shared fetch (ttlCache.get) that

@@ -351,9 +351,9 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 }
 
 // A rate limit, met minting the installation token or answered to the read itself, is 503
-// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait rounded up to at
-// least one whole second. The proxy never answers with a 502 that reads as GitHub failing, or
-// GitHub's own 403, which reads as a refusal.
+// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait in whole seconds
+// using ratelimit.RetryAfterSeconds. The proxy never answers with a 502 that reads as GitHub
+// failing, or GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	for _, tc := range []struct {
@@ -372,8 +372,8 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		}}, nil, "75", "75s"},
 		{"the token mint reset is beyond the largest wait", &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.AddDate(300, 0, 0).Unix(), 10)},
-		}}, nil, "9223372037", "9223372037s"},
-		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372037", "9223372037s"},
+		}}, nil, "9223372036", "9223372036s"},
+		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372036", "9223372036s"},
 		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		// With no header GitHub asks for a minute.
