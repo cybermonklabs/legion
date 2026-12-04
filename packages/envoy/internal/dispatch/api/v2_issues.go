@@ -634,14 +634,18 @@ type retractResultStateInput struct {
 }
 
 // listIssuesV2 answers GET /api/v2/issues: one page of readable issues across the projects named
-// (or every readable project), intersected with ref=, key= and ancestor= where given.
+// (or every readable project), intersected with ref=, key= and ancestor= where given. The refusals
+// of its continuation keys come before ref= is resolved (issueListContinuationRefused).
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[issueListV2Query](r)
+	if issueListContinuationRefused(w, r, query.issueFiltersV2) {
+		return
+	}
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
@@ -660,14 +664,15 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2, requestKeyLogin(caller, human))
 }
 
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, answering 404 PROJECT_NOT_FOUND when
-// the project does not exist or the reader may not see it.
+// the project does not exist or the reader may not see it, before the refusals of its continuation
+// keys (issueListContinuationRefused).
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -682,15 +687,20 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	filters := v2Query[projectIssuesV2Query](r).issueFiltersV2
+	if issueListContinuationRefused(w, r, filters) {
+		return
+	}
+	s.answerIssueListV2(w, r, viewer, []string{key}, nil, filters, requestKeyLogin(caller, human))
 }
 
 // answerIssueListV2 answers one page of the readable issues of projects — every project viewer sees
 // where projects names none — that filters keep, intersected with refKeys (ref=), filters.Key
 // (key=) and filters.Ancestor (ancestor=), and under filters.ChangedAfter the cursor page of the
-// issues changed after it (answerChangedAfterIssueListV2). The caller has already been
-// authenticated and resolved to viewer once per request.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
+// issues changed after it (answerChangedAfterIssueListV2). A first page with continuation=true
+// keeps the whole list for owner, the caller's key owner (answerContinuedIssueListV2). The caller
+// has already been authenticated and resolved to viewer once per request.
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
 	login := ""
 	if filters.Pinned {
 		actor, ok := s.actingPerson(w, r)
@@ -780,17 +790,20 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
 	}
-	if filterSet.hasFilter() {
-		read := v2IssueListRead{
-			filters: filterSet, common: common,
-			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
-			moved: filters.Moved, pinned: filters.Pinned, login: login,
-			routeStatus: routeStatus, page: filters.pageQuery,
-		}
-		if filterSet.ChangedAfter {
-			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
-			return
-		}
+	read := v2IssueListRead{
+		filters: filterSet, common: common,
+		anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+		moved: filters.Moved, pinned: filters.Pinned, login: login,
+		routeStatus: routeStatus, page: filters.pageQuery,
+	}
+	switch {
+	case filterSet.ChangedAfter:
+		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+		return
+	case filters.Continuation && filters.PageToken == nil:
+		s.answerContinuedIssueListV2(w, r, read, owner)
+		return
+	case filterSet.hasFilter():
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
@@ -804,7 +817,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	listQuery := v2IssueListBuiltByKey[v2IssueListTextKey{pinned: filters.Pinned, routes: !inSQL}]
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
-		items, total, err := s.scanIssuePageV2(r.Context(), listQuery, arguments)
+		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, listQuery, arguments)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

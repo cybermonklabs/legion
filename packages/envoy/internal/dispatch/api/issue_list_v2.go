@@ -136,15 +136,23 @@ func (f v2IssueFilterSet) prefix() string {
 
 // v2IssueListTextKey identifies one compiled statement text in v2IssueListTexts. examined is a
 // changed_after set's second statement, which counts the issues its read examined
-// (issueChangedAfterExaminedV2Query) and takes neither pinned nor routes.
+// (issueChangedAfterExaminedV2Query) and takes neither pinned nor routes. continued is the key
+// statement of a first page with continuation=true, which keeps the list's whole set of keys
+// (dispatch://INFRA-7641): one for each set without changed_after, pinned or not, that reads the
+// list's filtered text (issueContinuedListingV2Query), and one with routes, for every route_status
+// read, that keeps the keys its roster chose (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
-	filters  v2IssueFilterSet
-	pinned   bool
-	routes   bool // for plain: unpaged (route_status); for filtered: keys-and-routes only
-	examined bool
+	filters   v2IssueFilterSet
+	pinned    bool
+	routes    bool // for plain: unpaged (route_status); for filtered: keys-and-routes only
+	examined  bool
+	continued bool
 }
 
 func (k v2IssueListTextKey) name() string {
+	if k.continued && k.routes {
+		return "route_status_continued"
+	}
 	name := k.filters.prefix()
 	if k.examined {
 		return name + "_examined"
@@ -153,6 +161,8 @@ func (k v2IssueListTextKey) name() string {
 		name += "_pinned"
 	}
 	switch {
+	case k.continued:
+		name += "_continued"
 	case !k.filters.hasFilter() && k.routes:
 		name += "_unpaged"
 	case k.routes:
@@ -186,7 +196,8 @@ const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
 // reads it by. A set with none of the list's own filters is a plain text, issueListingQuery over
 // the /api/v2 filters with the reader's access, answering each issue's last_event_id after its
-// summary.
+// summary. Beside the texts of each set without changed_after it writes the key statements that
+// keep a first page's whole list, so the access inventory names them too.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	var sets []v2IssueFilterSet
@@ -203,6 +214,9 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
 		}
 		for _, pinned := range []bool{false, true} {
+			if !set.ChangedAfter {
+				texts[v2IssueListTextKey{filters: set, pinned: pinned, continued: true}] = issueContinuedListingV2Query(set, pinned)
+			}
 			for _, routes := range []bool{false, true} {
 				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
 				switch {
@@ -217,6 +231,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			}
 		}
 	}
+	texts[v2IssueListTextKey{routes: true, continued: true}] = issueRouteStatusContinuedV2Query()
 	return texts
 }
 
@@ -397,17 +412,21 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 	return baseMatched + `, ` + filterChainTerms + `, ` + filtered
 }
 
+// issueMovedTypeGuard holds $14 (moved) to its type in a text that reads no move (issueMovedJoin):
+// a constant arm, so the text binds the same parameter types ($1..$19) as the paged text of its
+// set, which reads the move for its page's summaries.
+const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
+
 // issueFilteredRowFilter is the filters of a filtered /api/v2 text that one issue row (aliased i)
 // decides alone: the project, the reader's access ($19), the statuses, the parent, the windows, the
 // labels and open, each the arm the plain texts read (issueListStatusFilter and those beside it).
 // base_matched holds its rows to it, and a changed_after page's walk counts the examined issues
 // that pass it (issueChangedCandidatesTerm), so the two never disagree. A routes text leaves out
-// the move read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter
-// types ($1..$19) of the paged and the routes texts the same.
+// the move read (issueMovedJoin), so it holds $14 to its type alone (issueMovedTypeGuard).
 func issueFilteredRowFilter(routes bool) string {
 	movedTypeGuard := ""
 	if routes {
-		movedTypeGuard = "\n\t\t  and ($14::boolean or true)"
+		movedTypeGuard = issueMovedTypeGuard
 	}
 	return issueListProjectFilterV2 + `
 		  and ` + issueListAccessFilterV2 + `
@@ -748,9 +767,11 @@ func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, argu
 	return issues, rows.Err()
 }
 
-// scanIssuePageV2 runs a paged /api/v2 listing query and returns the page's rows and total count.
-func (s *server) scanIssuePageV2(ctx context.Context, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+// scanIssuePageV2 runs a paged /api/v2 listing query through q and returns the page's rows and
+// total count: q is the pool on every read but a first page with continuation=true, whose
+// statements all run on its transaction (readContinuedFirstPage).
+func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -838,26 +859,35 @@ func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request,
 // enrichIssueListV2 attaches Envoy route reach to routed rows of items (if any) and, when
 // routeStatus is non-empty, drops rows whose route does not stand in routeStatus.
 func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, routeStatus string) ([]issueListItemV2, bool) {
+	var roster routeRoster
 	if slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
-		roster, ok := s.resolveRosterForListing(w, r, routeStatus)
-		if !ok {
+		var ok bool
+		if roster, ok = s.resolveRosterForListing(w, r, routeStatus); !ok {
 			return nil, false
 		}
-		for i := range items {
-			items[i].IssueRouteReach = roster.reach(items[i].Route)
-		}
+	}
+	return applyRouteRoster(items, roster, routeStatus), true
+}
+
+// applyRouteRoster attaches roster's route reach to each of items, none to an item with no route,
+// and, when routeStatus is non-empty, keeps in their order only the items whose route stands in
+// routeStatus.
+func applyRouteRoster(items []issueListItemV2, roster routeRoster, routeStatus string) []issueListItemV2 {
+	for i := range items {
+		items[i].IssueRouteReach = roster.reach(items[i].Route)
 	}
 	if routeStatus != "" {
 		items = slices.DeleteFunc(items, func(item issueListItemV2) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != routeStatus
 		})
 	}
-	return items, true
+	return items
 }
 
-// v2IssueListRead is one /api/v2 issue-list request with at least one of the list's own filters,
-// as its texts bind it: the set of filters its texts are built for, the parameters $1 to $19 every
-// such text binds first (common, issueFilteredListingV2Query's), and what the texts bind after them.
+// v2IssueListRead is one /api/v2 issue-list request as its texts bind it: the set of filters its
+// texts are built for (none of the list's own filters for the plain list, whose texts a first page
+// with continuation=true reads through it too), the parameters $1 to $19 every such text binds
+// first (common, issueFilteredListingV2Query's), and what the texts bind after them.
 type v2IssueListRead struct {
 	filters     v2IssueFilterSet
 	common      []any
@@ -919,11 +949,12 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 	return append(arguments, cursor, horizon)
 }
 
-// readPageSummaries reads the summaries of pageKeys alone through the key-set text, the second
-// step of a route_status read beside one of the list's own filters: every filter and the reader's
-// access already ran in its first step, and the key-set text holds the access clause again, so
-// every statement enforces it.
-func (s *server) readPageSummaries(ctx context.Context, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
+// readPageSummaries reads, through q, the summaries of pageKeys alone through the key-set text, the
+// second step of a route_status read beside one of the list's own filters: every filter and the
+// reader's access already ran in its first step, and the key-set text holds the access clause
+// again, so every statement enforces it. q is the pool on every read but a first page with
+// continuation=true, whose statements all run on its transaction (readContinuedFirstPage).
+func readPageSummaries(ctx context.Context, q queryer, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
 	arguments := []any{
 		[]string{}, []string{}, "",
 		(*time.Time)(nil), []string{}, false,
@@ -936,7 +967,7 @@ func (s *server) readPageSummaries(ctx context.Context, read v2IssueListRead, pa
 		pageKeys,
 		len(pageKeys), 0,
 	}
-	items, _, err := s.scanIssuePageV2(ctx, v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}], arguments)
+	items, _, err := scanIssuePageV2(ctx, q, v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}], arguments)
 	return items, err
 }
 
@@ -962,7 +993,7 @@ func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster,
 // page's keys, and reads full summaries for the page's keys alone through the key-set text.
 func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	if read.routeStatus == "" {
-		items, total, err := s.scanIssuePageV2(r.Context(), read.text(false), read.arguments(false, 0, 0))
+		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, read.text(false), read.arguments(false, 0, 0))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1001,7 +1032,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Step 2: read full summaries of the page's keys alone through the key-set text.
-	items, err := s.readPageSummaries(r.Context(), read, pageKeys)
+	items, err := readPageSummaries(r.Context(), s.deps.Store.Pool, read, pageKeys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1024,6 +1055,16 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 	return largest, false
 }
 
+// writeChangedAfterPageV2 answers a changed_after page (newChangedAfterPageV2) and, while it is
+// not complete, adds Link: <its next target>; rel="next" (changedAfterNextLink) with Header().Add,
+// so a Link value another layer set stays beside it.
+func writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, query pageQuery, through int64, complete bool) {
+	if !complete {
+		w.Header().Add("Link", changedAfterNextLink(r, through))
+	}
+	WriteJSON(w, http.StatusOK, newChangedAfterPageV2(items, query, through, complete))
+}
+
 // answerChangedAfterIssueListV2 runs a changed_after read from cursor (the cursor's contract,
 // spec v8 to v11). It reads the commit-safe horizon H first (sinceHorizon), so no statement
 // examines an issue above it, and answers a cursor at or above H, or a key set left empty, with no
@@ -1031,7 +1072,9 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 // not fill, the examined count run in one `repeatable read, read only` transaction, so both read
 // one snapshot. A page that filled answers its last item's last_event_id as changed_through,
 // complete only when that is H; any other answers changedAfterCursor. total is null: a count would
-// read each issue changed after the cursor.
+// read each issue changed after the cursor. A page that is not complete links its next cursor
+// (writeChangedAfterPageV2), and writes no continuation: a changed_after read keeps its own cursor
+// (dispatch://INFRA-7641/spec R1).
 //
 // With route_status, the routes text reads every candidate of the examined that the other filters
 // and the reader's access keep, and the examined count, in the transaction; the roster is read only
@@ -1046,7 +1089,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) {
-		WriteJSON(w, http.StatusOK, newChangedAfterPageV2(nil, read.page, horizon, true))
+		writeChangedAfterPageV2(w, r, nil, read.page, horizon, true)
 		return
 	}
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
@@ -1087,7 +1130,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		if !ok {
 			return
 		}
-		WriteJSON(w, http.StatusOK, newChangedAfterPageV2(items, read.page, through, complete))
+		writeChangedAfterPageV2(w, r, items, read.page, through, complete)
 		return
 	}
 
@@ -1120,7 +1163,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		complete = through >= horizon
 	}
 	if len(kept) == 0 {
-		WriteJSON(w, http.StatusOK, newChangedAfterPageV2(nil, read.page, through, complete))
+		writeChangedAfterPageV2(w, r, nil, read.page, through, complete)
 		return
 	}
 	pageKeys := make([]string, len(kept))
@@ -1129,7 +1172,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		pageKeys[index] = candidate.key
 		position[candidate.key] = index
 	}
-	items, err := s.readPageSummaries(ctx, read, pageKeys)
+	items, err := readPageSummaries(ctx, s.deps.Store.Pool, read, pageKeys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1138,7 +1181,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	for i := range items {
 		items[i].IssueRouteReach = roster.reach(items[i].Route)
 	}
-	WriteJSON(w, http.StatusOK, newChangedAfterPageV2(items, read.page, through, complete))
+	writeChangedAfterPageV2(w, r, items, read.page, through, complete)
 }
 
 // checkV2KeyBound enforces the raw-occurrence bound on repeated `key=` parameters.

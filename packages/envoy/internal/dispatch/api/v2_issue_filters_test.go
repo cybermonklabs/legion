@@ -1179,10 +1179,13 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member.
+// a negative control showing it leaks PB's issues to the non-member. A text that keeps a first
+// page's whole list (dispatch://INFRA-7641) is read through a first page with continuation=true,
+// and the keys its continuation kept are held to the oracle.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
-// are 400 QUERY_KEY_UNKNOWN, and /api/v2/projects/PB/issues answers 200 to non-member).
+// are 400 QUERY_KEY_UNKNOWN, /api/v2/projects/PB/issues answers 200 to non-member, and the builder
+// writes no text that keeps a first page's whole list).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1356,7 +1359,11 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		// changedAfter reads target's changed_after pages from changedCursor, each from the page
 		// before's changed_through, and expected is in the order of last_event_id, then key.
 		changedAfter bool
-		expected     func(c accessCred) []storedIssueMeta
+		// continued reads target, a first page with continuation=true and limit=1, and the keys
+		// its continuation kept (readContinuedList), which are its whole list where rows stay after
+		// that page and its page where none do.
+		continued bool
+		expected  func(c accessCred) []storedIssueMeta
 	}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
 		var out []storedIssueMeta
@@ -1522,6 +1529,40 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
+	// The texts that keep a first page's whole list (dispatch://INFRA-7641 plan section 4): one for
+	// each set of filters other than changed_after, pinned or not, and one that keeps the keys a
+	// route_status read's roster chose. Each row reads a first page of one issue, so every list of
+	// two or more keeps the rest, and its kept keys are held to the oracle.
+	for _, set := range []struct {
+		prefix, query string
+		keep          func(storedIssueMeta) bool
+	}{
+		{"plain", "", func(storedIssueMeta) bool { return true }},
+		{"key", keyPair, isKeyPair},
+		{"ancestor", "ancestor=" + corpus.Root, func(m storedIssueMeta) bool { return rootSub[m.Key] }},
+		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
+	} {
+		for _, pinned := range []bool{false, true} {
+			name, target := set.prefix, withQuery("/api/v2/issues", "continuation=true&limit=1")
+			if set.query != "" {
+				target = withQuery(target, set.query)
+			}
+			if pinned {
+				name, target = name+"_pinned", withQuery(target, "pinned=true")
+			}
+			inventory = append(inventory, textRow{
+				name: name + "_continued", target: target, pinned: pinned, continued: true,
+				expected: func(c accessCred) []storedIssueMeta {
+					return filterOracle(c, func(m storedIssueMeta) bool { return set.keep(m) && (!pinned || isPinned(c, m)) })
+				},
+			})
+		}
+	}
+	inventory = append(inventory, textRow{
+		name: "route_status_continued", target: "/api/v2/issues?continuation=true&limit=1&route_status=live", continued: true,
+		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
+	})
+
 	// Read every text the /api/v2 builder writes via reflection so the test compiles at base too.
 	builtTexts := map[string]string{}
 	if method := reflect.ValueOf(rig.served).MethodByName("V2IssueListTexts"); method.IsValid() {
@@ -1562,6 +1603,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						got, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
 							return decodeChangedAfterPage(t, cred.send(target))
 						}, row.target, changedCursor)
+					} else if row.continued {
+						got, total = readContinuedList(t, database, cred.send(row.target))
 					} else {
 						got, total = fetchAllV2IssuePages(t, cred.send, row.target, 250)
 					}
