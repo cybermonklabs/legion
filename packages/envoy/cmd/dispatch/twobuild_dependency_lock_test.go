@@ -103,7 +103,7 @@ func startDependencyRace(t *testing.T, builds *twoBuilds) dependencyLockPairing 
 	return pairing
 }
 
-const earlierDependencyModeLine = "dependency writes now take the earlier protocol's locks too"
+const earlierDependencyModeLine = "an earlier dependency-lock build is live or arriving: the dependency writes it locks take its locks too, and priority_members recomputes take their key exclusively"
 
 var (
 	dependencyEventInsert       = regexp.MustCompile(`insert into events\b`)
@@ -310,13 +310,12 @@ func TestTwoBuildsCommitOneOfTwoCrossingReparents(t *testing.T) {
 
 // Read the previous build's tree, not the lane database: the lane already runs this
 // build's migrations, even when the previous build shipped neither trigger.
-func previousPriorityMembersMigrations(t *testing.T, build previousBuild) (triggers, sharedLock bool) {
+func previousHasPriorityMembersTriggers(t *testing.T, build previousBuild) bool {
 	t.Helper()
 	const dir = "packages/envoy/internal/dispatch/store/migrations/"
 	const parent = dir + "20261203101732_priority_members.up.sql"
 	const tuples = dir + "20261203101733_priority_members_tuples.up.sql"
-	const shared = dir + "20261204022000_priority_members_lock_shared.up.sql"
-	cmd := exec.CommandContext(t.Context(), "git", "ls-tree", "--full-tree", "--name-only", build.commit, "--", parent, tuples, shared)
+	cmd := exec.CommandContext(t.Context(), "git", "ls-tree", "--full-tree", "--name-only", build.commit, "--", parent, tuples)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("read priority members migrations at %s: %v: %s", build.commit, err, out)
@@ -329,11 +328,9 @@ func previousPriorityMembersMigrations(t *testing.T, build previousBuild) (trigg
 			hasParent = true
 		case tuples:
 			hasTuples = true
-		case shared:
-			sharedLock = true
 		}
 	}
-	return hasParent && hasTuples, sharedLock
+	return hasParent && hasTuples
 }
 
 func pausePreviousPriorityMembersRecompute(t *testing.T, database *store.Store) pgx.Tx {
@@ -358,12 +355,11 @@ func pausePreviousPriorityMembersRecompute(t *testing.T, database *store.Store) 
 
 func TestTwoBuildsOrderPriorityMembersRecomputes(t *testing.T) {
 	forEachDependencyBuild(t, func(t *testing.T, builds *twoBuilds) {
-		triggers, sharedLock := previousPriorityMembersMigrations(t, builds.build)
-		if !triggers {
-			t.Skipf("the %s at %s lacks the priority members trigger migrations; TestAnUnmarkedWriteTakesThePriorityMembersKeyExclusively covers the exclusive/shared pairing",
+		if !previousHasPriorityMembersTriggers(t, builds.build) {
+			t.Skipf("the %s at %s lacks the priority members trigger migrations; TestBesideAnEarlierBuildTheReviewsRaceLeavesThePriorityMembersEqualToTheWalk covers the exclusive pairing",
 				builds.previousName(), builds.build.commit)
 		}
-		startDependencyRace(t, builds)
+		pairing := startDependencyRace(t, builds)
 		testwait.Eventually(t, "the boot fill of priority members to finish", func() bool {
 			return priorityMembersFillDone(t, builds)
 		})
@@ -382,7 +378,7 @@ func TestTwoBuildsOrderPriorityMembersRecomputes(t *testing.T) {
 		previousPID, _ := queuedBackend(t, builds.database, pause, previousApplication, regexp.MustCompile(`(?i)^commit$`), 20*time.Second)
 		second := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + root,
 			body: fmt.Sprintf(`{"advances":[%q]}`, priority)}.send()
-		requirePriorityMembersCrossBuildWait(t, builds.database, previousPID, root, sharedLock)
+		requirePriorityMembersCrossBuildWait(t, builds.database, previousPID, root, pairing)
 		release(t, pause)
 
 		if answer := answerWithin(t, first, answerBound, "the previous build's reparent"); answer.status != http.StatusOK {
@@ -398,15 +394,16 @@ func TestTwoBuildsOrderPriorityMembersRecomputes(t *testing.T) {
 	})
 }
 
-func requirePriorityMembersCrossBuildWait(t *testing.T, database *store.Store, previousPID uint32, root string, sharedLock bool) {
+func requirePriorityMembersCrossBuildWait(t *testing.T, database *store.Store, previousPID uint32, root string, pairing dependencyLockPairing) {
 	t.Helper()
-	heldMode, waitMode := "ExclusiveLock", "ShareLock"
-	if sharedLock {
+	heldMode, waitKey := "ExclusiveLock", "the priority members key at commit"
+	sameProtocol := pairing == treeLockPairing
+	if sameProtocol {
 		// The same-build CI lane marks both transactions, so the tree lock orders them
 		// before the second recompute can acquire the common key in shared mode.
-		heldMode, waitMode = "ShareLock", "ExclusiveLock"
+		heldMode, waitKey = "ShareLock", "the tree lock"
 	}
-	testwait.Eventually(t, fmt.Sprintf("this build to wait in %s behind previous backend %d", waitMode, previousPID), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("this build to wait in ExclusiveLock for %s behind previous backend %d", waitKey, previousPID), func() bool {
 		var held []string
 		var waited bool
 		err := database.Pool.QueryRow(t.Context(), `
@@ -415,12 +412,12 @@ func requirePriorityMembersCrossBuildWait(t *testing.T, database *store.Store, p
 				  and classid = hashtext('dispatch-priority-members')::oid and objid = 0),
 			exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
 				where a.datname = current_database() and a.application_name = $2
-				  and not l.granted and l.locktype = 'advisory' and l.objsubid = 2 and l.mode = $3
+				  and not l.granted and l.locktype = 'advisory' and l.objsubid = 2 and l.mode = 'ExclusiveLock'
 				  and $1 = any(pg_blocking_pids(l.pid))
-				  and (case when $4 then l.classid = $5::oid and l.objid = hashtext($6)::oid
+				  and (case when $3 then l.classid = $4::oid and l.objid = hashtext($5)::oid
 					else l.classid = hashtext('dispatch-priority-members')::oid and l.objid = 0
 					     and lower(a.query) = 'commit' end))`,
-			previousPID, currentApplication, waitMode, sharedLock, uint32(advisorystore.DependencyTreeLockNamespace), root).Scan(&held, &waited)
+			previousPID, currentApplication, sameProtocol, uint32(advisorystore.DependencyTreeLockNamespace), root).Scan(&held, &waited)
 		if err != nil {
 			t.Fatalf("read priority members lock modes behind previous backend %d: %v", previousPID, err)
 		}
@@ -429,10 +426,10 @@ func requirePriorityMembersCrossBuildWait(t *testing.T, database *store.Store, p
 		}
 		return waited
 	})
-	if sharedLock {
-		t.Log("the previous build held the priority members key shared; this build waited for its tree lock")
+	if sameProtocol {
+		t.Log("the previous build held the priority members key shared; this build waited for its tree lock in exclusive mode")
 	} else {
-		t.Log("the previous build held the priority members key exclusive; this build's commit waited for it in shared mode")
+		t.Log("the previous build held the priority members key exclusive; this build's commit waited for it in exclusive mode")
 	}
 }
 
