@@ -22,6 +22,7 @@ import {
   claimIssue,
   createAsk,
   createIssue,
+  createProject,
   getLegionBoard,
   getLegionWorkTimeItems,
   getMyState,
@@ -1305,6 +1306,54 @@ test("a Closed window the list route would refuse draws no failed read: To befor
   } finally {
     await context.close();
     await daemon.close();
+  }
+});
+
+// R5, the Design's Loading and its date range filter, found by INFRA-3221's tester: Done holds the
+// clock a rolling window is read against while the Closed filter stays, so its page read keeps
+// its key (`issues-tab-reads.ts`), but the table filters each page it is given again against the
+// clock of that moment (`inRange` in `issues-table-columns.tsx`). So once the clock has moved on,
+// the next page Done reads, which the live socket brings when another reader closes an issue,
+// draws fewer rows than the page and its count hold. On a project of its own, Done with the last
+// 7 days lists an issue closed 7 days less 2 hours ago and one closed an hour ago; the page's
+// clock moves on 3 hours; another reader closes a third issue. Done then lists all three, and
+// its tab counts the rows it lists.
+// SLOW(>=2s): a project and three done issues written, and Done read twice.
+test("a rolling Closed window lists every row its page read holds after the clock moves on and a live write reads the page again", async ({
+  browser,
+}) => {
+  const project = "ROLL";
+  await createProject({ key: project, name: "Rolling window" });
+  const edge = await createIssue({ project, title: "Closed seven days less two hours ago" });
+  const recent = await createIssue({ project, title: "Closed an hour ago" });
+  for (const key of [edge.key, recent.key]) await patchIssue(key, { status: "done" });
+  await sql(
+    `UPDATE issues SET closed_at = now() - interval '7 days' + interval '2 hours' WHERE key = '${edge.key}'`
+  );
+  await sql(`UPDATE issues SET closed_at = now() - interval '1 hour' WHERE key = '${recent.key}'`);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    await page.goto(`/projects/${project}/issues?view=done&f.closed=7d`);
+    const table = issuesTable(page);
+    await expect
+      .poll(async () => (await rowKeys(table)).sort(), { message: "Done lists both closes" })
+      .toEqual([edge.key, recent.key].sort());
+
+    await page.clock.fastForward("03:00:00");
+    const late = await createIssue({ project, title: "Closed after the clock moved on" });
+    await patchIssue(late.key, { status: "done" });
+    await expect
+      .poll(async () => rowKeys(table), { message: "the live write reads Done's page again" })
+      .toContain(late.key);
+    expect(
+      (await rowKeys(table)).sort(),
+      "Done lists every row of the page its held window reads"
+    ).toEqual([edge.key, late.key, recent.key].sort());
+    expect(await tabCount(page, "Done"), "Done's tab counts the rows it lists").toBe(3);
+  } finally {
+    await context.close();
   }
 });
 
