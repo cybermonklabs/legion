@@ -3,17 +3,17 @@ import type { MouseEventHandler, ReactNode } from "react";
 import { QueryError } from "../../components/QueryError";
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
-import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import { awayKey } from "./ComposerKeptDrafts";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
+import type { DraftHomes } from "./useDraftHomes";
 
-interface SendStateProps {
+interface SendStateProps extends Pick<DraftHomes, "landedElsewhere" | "pastedElsewhere"> {
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
-  readonly landedElsewhere: readonly { readonly key: string; readonly text: string }[];
   readonly notice: ReactNode;
   readonly onDiscard: () => void;
   readonly onDiscardMouseDown?: MouseEventHandler<HTMLButtonElement>;
@@ -26,12 +26,11 @@ interface SendStateProps {
     readonly uploading: string;
   };
   readonly outlineReason: string | undefined;
-  readonly pastedElsewhere: string | undefined;
   readonly quietTone: string;
   readonly refusalText: string | undefined;
   readonly retry: (() => void) | undefined;
   readonly sending: boolean;
-  readonly upload: DraftUpload<number> | undefined;
+  readonly upload: DraftHomes["upload"] | undefined;
 }
 
 /** An upload refused for another owner shows that owner's refusal without a Retry. */

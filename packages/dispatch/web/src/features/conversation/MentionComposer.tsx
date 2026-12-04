@@ -100,7 +100,7 @@ import {
   composerWords,
   composerWrites,
   isComposerDormant,
-  refusedKind as isRefusedKind,
+  isRefusedKind,
   type TONES,
 } from "./composer-look";
 import type {
@@ -926,14 +926,11 @@ export function MentionComposer({
     replacement,
     setConfirmingDiscard,
   });
-  // The Escape listener below reads it as it stands, so it is not re-bound each render for it.
+  // The Escape listener (`useComposerEscape`) reads the latest callbacks from these refs.
   const cancelReplyNow = useRef(cancelReply);
   cancelReplyNow.current = cancelReply;
-  // The Escape listener below reads it as it stands, as it reads `cancelReplyNow`.
   const endTargetNow = useRef(endTarget);
   endTargetNow.current = endTarget;
-  // The Escape listener below reads it as it stands, as it reads `cancelReplyNow`, so it is not
-  // re-bound each render for it.
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
   const appendToField = useAppendToField(setBody, previousBody);
@@ -1307,7 +1304,6 @@ export function MentionComposer({
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
-          setConfirmingDiscard={setConfirmingDiscard}
           setKindRefusal={setKindRefusal}
           setReplacement={setReplacement}
           standing={standing}
@@ -1988,7 +1984,6 @@ function ComposerControls({
   sendBusy,
   sending,
   sendState,
-  setConfirmingDiscard,
   setKindRefusal,
   setPickerOpen,
   setReplacement,
@@ -2016,7 +2011,6 @@ function ComposerControls({
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactNode;
-  readonly setConfirmingDiscard: (confirming: boolean) => void;
   readonly setKindRefusal: (refusal: KindRefusal | undefined) => void;
   readonly setReplacement: (replacement: string) => void;
   readonly standing: boolean;
@@ -2073,7 +2067,7 @@ function ComposerControls({
           label="Replacement"
           onChange={(change) => {
             setReplacement(change.body);
-            setConfirmingDiscard(false);
+            dismissDiscardPrompt();
           }}
           onKeyDown={submitOnModifiedEnter}
           project={pickerProject}

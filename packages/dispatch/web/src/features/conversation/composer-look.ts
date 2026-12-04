@@ -31,19 +31,19 @@ export const TONES = {
   },
 } as const;
 
-export function refusedKind(closed: boolean, kind: ComposerKind): boolean {
+export function isRefusedKind(closed: boolean, kind: ComposerKind): boolean {
   return closed && kind !== "comment";
 }
 
 /** A closed or finishing composer stays visible while it has a send, refusal or offered draft. */
 export function isComposerDormant(
-  kindRefused: boolean,
+  refusedKind: boolean,
   finishing: boolean,
   sending: boolean,
   refusal: Error | undefined,
   offered: OfferedDraft | undefined
 ): boolean {
-  return (kindRefused || finishing) && !sending && refusal === undefined && offered === undefined;
+  return (refusedKind || finishing) && !sending && refusal === undefined && offered === undefined;
 }
 
 type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
@@ -108,12 +108,11 @@ export function composerPickerScope(owner: ComposerOwner) {
 
 export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
   const tones = TONES[palette];
-  const textMutedOnSurfaceMuted = tones.foot;
   return {
     tones,
-    textMutedOnSurfaceMuted,
+    textMutedOnSurfaceMuted: tones.foot,
     mutedTone: outlined ? pageMutedText : textMutedOnSurface,
-    quietTone: outlined ? pageMutedText : textMutedOnSurfaceMuted,
+    quietTone: outlined ? pageMutedText : tones.foot,
     failedTone: outlined ? pageFailedText : dangerText,
   };
 }

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import type { MessageDeliveryMode } from "../../api/types";
 import { oneOrMany } from "./composer-delivery";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import { MODE_LABELS, noDeliveryReasons, TITLES_JOINER } from "./delivery";
@@ -7,7 +8,6 @@ import { DELIVERY_COMMANDS } from "./send-words";
 
 type NamedSession = { readonly title: string };
 type DeliverySession = NamedSession & { readonly capabilities: readonly string[] };
-type DeliveryMode = keyof typeof MODE_LABELS;
 type AlternativeMode = keyof ComposerWords["delivery"]["unsupported"]["instead"]["article"];
 
 function titlesOf(named: readonly NamedSession[]): string {
@@ -44,8 +44,8 @@ export function ComposerDeliveryNotices({
   readonly failedTone: string;
   readonly hasOutlineAnswers: boolean;
   readonly mutedTone: string;
-  readonly outboundMode: DeliveryMode | undefined;
-  readonly plainMode: DeliveryMode;
+  readonly outboundMode: MessageDeliveryMode | undefined;
+  readonly plainMode: MessageDeliveryMode;
   readonly plainNotice: readonly NamedSession[];
   readonly unsupported: boolean;
   readonly unsupportedOptions: readonly DeliverySession[];

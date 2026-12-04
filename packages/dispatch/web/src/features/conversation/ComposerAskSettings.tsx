@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import type { AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { checkboxAccent, focusRing } from "../../theme/classes";
 import {
@@ -9,8 +10,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
-
-type Urgency = (typeof ASK_URGENCIES_ASCENDING)[number];
 
 /** The settings wait with the read-only question while an offered draft could replace them. */
 export function ComposerAskSettings({
@@ -28,9 +27,9 @@ export function ComposerAskSettings({
   readonly multiple: boolean;
   readonly onAddOption: () => void;
   readonly onMultipleChange: (multiple: boolean) => void;
-  readonly onUrgencyChange: (urgency: Urgency) => void;
+  readonly onUrgencyChange: (urgency: AskUrgency) => void;
   readonly sending: boolean;
-  readonly urgency: Urgency;
+  readonly urgency: AskUrgency;
 }): ReactNode {
   return (
     <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={disabled}>
