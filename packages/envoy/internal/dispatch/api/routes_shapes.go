@@ -355,6 +355,9 @@ type referencesQuery struct {
 	From string `query:"from"`
 	// Kind keeps only these edge kinds, comma-separated.
 	Kind string `query:"kind"`
+	// DependencyKind keeps the depends_on edges of this kind alone, build or runtime, and no
+	// edge of another kind; any other value is 400 INVALID_QUERY.
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
 	// Since reads the mentions above this events.id, up to the event log's safe horizon.
 	Since int64 `query:"since"`
 }

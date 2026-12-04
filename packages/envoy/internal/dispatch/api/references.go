@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -60,13 +61,14 @@ const referencesSinceWait = time.Second
 
 // getReferences reads one node's edges in the reference graph: ?to= lists every edge pointing
 // at the node (backlinks), ?from= every edge it writes; exactly one is required. ?kind= narrows
-// edge types and ?since= keeps mentions introduced after an events.id, which excludes
-// structural edges. Cross-project by design: no project filter. A block reference names a
-// block node carrying its whole current text; one pinned to a version of its document, or a
-// revision of its ask's parts or of its comment, also reads the block as that version or revision
-// recorded it (blockReferenceNode, itemBlockReferenceNode). A ?kind= this build does not emit - a
-// newer build's, during a release - has no edges here, and the answer lists it in unknown_kinds
-// rather than refusing the read.
+// edge types, ?dependency_kind= (build or runtime) keeps the depends_on edges of that kind alone,
+// each depends_on edge answering its kind as dependency_kind, and ?since= keeps mentions
+// introduced after an events.id, which excludes structural edges. Cross-project by design: no
+// project filter. A block reference names a block node carrying its whole current text; one
+// pinned to a version of its document, or a revision of its ask's parts or of its comment, also
+// reads the block as that version or revision recorded it (blockReferenceNode,
+// itemBlockReferenceNode). A ?kind= this build does not emit - a newer build's, during a release -
+// has no edges here, and the answer lists it in unknown_kinds rather than refusing the read.
 //
 // A since read keeps only mentions whose event is at or below the safe horizon
 // (events.Horizon), at or below which every event is final. A poller passes the highest
@@ -888,17 +890,25 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 	return ref, nil
 }
 
-// parseReferencesQuery turns ?to=|?from=, ?kind=, and ?since= into an edge query addressed the
-// way graph_edges stores the node (refs.TargetOf): text.TargetID for the to side (ref_key for
-// artifacts; an ask's part and a comment's or message's block under its storage kind), the
-// item id for the from side (the caller swaps an artifact's ref_key for its uuid). The reference
-// itself is read by parseRequestRef, as the batched read reads each of its own. It returns apart
-// the ?kind= values that are no edge kind of this build.
+// parseReferencesQuery turns ?to=|?from=, ?kind=, ?dependency_kind= and ?since= into an edge
+// query addressed the way graph_edges stores the node (refs.TargetOf): text.TargetID for the to
+// side (ref_key for artifacts; an ask's part and a comment's or message's block under its storage
+// kind), the item id for the from side (the caller swaps an artifact's ref_key for its uuid). The
+// reference itself is read by parseRequestRef, as the batched read reads each of its own. It
+// returns apart the ?kind= values that are no edge kind of this build. A ?dependency_kind= that
+// is neither build nor runtime is 400 INVALID_QUERY, as the /api/v2 decoder refuses it.
 func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	values := r.URL.Query()
 	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
+	}
+	if kind := strings.TrimSpace(values.Get("dependency_kind")); kind != "" {
+		if !slices.Contains(dependencyKinds, kind) {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind takes %s; %q is none of them", strings.Join(dependencyKinds, ", "), kind)
+		}
+		query.DependencyKind = kind
 	}
 	if since := strings.TrimSpace(values.Get("since")); since != "" {
 		value, err := strconv.ParseInt(since, 10, 64)
@@ -909,6 +919,11 @@ func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, te
 	}
 	return query, ref, unknownKinds, nil
 }
+
+// dependencyKinds are the values dependency_kind takes on the references read: the kinds of a
+// depends_on edge (notes.DependencyKind), each the enum of the parameter's declarations
+// (referencesQuery, referencesV2Query).
+var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
 // referencesQueryFor is the edge query parseReferencesQuery describes, from the values a request
 // gave to, from and kind (a comma list), with no since: each version of the references route

@@ -135,14 +135,19 @@ type architectureTreeNoneRead struct {
 }
 
 // loadTreeComponents reads the project's current model — every source's components — in id
-// order, each component with its source repository, its dependency ids and an empty issue list.
+// order, each component with its source repository, its dependencies in target order (each
+// target's id in DependsOn, and with the edge's kind, null where the row holds none, in
+// Dependencies) and an empty issue list.
 func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*model.ArchitectureTreeComponent, map[string]*model.ArchitectureTreeComponent, error) {
 	rows, err := q.Query(ctx, `
 		select c.id, s.repo, c.title, c.parent, c.external, c.paths, c.prose,
-		       coalesce((select array_agg(d.to_id order by d.to_id) from component_depends d
-		                 where d.project_key = c.project_key and d.from_id = c.id), '{}'::text[])
+		       coalesce(edges.targets, '{}'::text[]), coalesce(edges.kinds, '{}'::text[])
 		from components c
 		join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id
+		left join lateral (
+			select array_agg(d.to_id order by d.to_id) as targets, array_agg(d.kind order by d.to_id) as kinds
+			from component_depends d where d.project_key = c.project_key and d.from_id = c.id
+		) edges on true
 		where c.project_key = $1 order by c.id
 	`, project)
 	if err != nil {
@@ -153,11 +158,16 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 	byID := map[string]*model.ArchitectureTreeComponent{}
 	for rows.Next() {
 		component := &model.ArchitectureTreeComponent{Issues: []model.ArchitectureTreeIssue{}}
-		if err := rows.Scan(&component.ID, &component.Source, &component.Title, &component.Parent, &component.External, &component.Paths, &component.Prose, &component.DependsOn); err != nil {
+		var kinds []*string
+		if err := rows.Scan(&component.ID, &component.Source, &component.Title, &component.Parent, &component.External, &component.Paths, &component.Prose, &component.DependsOn, &kinds); err != nil {
 			return nil, nil, err
 		}
 		if component.Paths == nil {
 			component.Paths = []string{}
+		}
+		component.Dependencies = make([]model.ArchitectureTreeDependency, len(component.DependsOn))
+		for index, target := range component.DependsOn {
+			component.Dependencies[index] = model.ArchitectureTreeDependency{ID: target, Kind: kinds[index]}
 		}
 		components = append(components, component)
 		byID[component.ID] = component

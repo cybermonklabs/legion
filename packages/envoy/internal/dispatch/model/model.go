@@ -1594,21 +1594,34 @@ type ArchitectureTreeTotals struct {
 
 // ArchitectureTreeComponent is one component with its counts and the issues
 // counted, each saying how it qualified. Source is the repository of the
-// source whose files define it.
+// source whose files define it. DependsOn is the ids of the components it
+// depends on, sorted, as clients from before the kinds read them; Dependencies
+// is the same edges in the same order, each with its kind.
 type ArchitectureTreeComponent struct {
-	ID        string                  `json:"id"`
-	Source    string                  `json:"source"`
-	Title     string                  `json:"title"`
-	Parent    *string                 `json:"parent"`
-	DependsOn []string                `json:"depends_on"`
-	Paths     []string                `json:"paths"`
-	External  bool                    `json:"external"`
-	Prose     string                  `json:"prose"`
-	Done      int                     `json:"done"`
-	Total     int                     `json:"total"`
-	OwnDone   int                     `json:"own_done"`
-	OwnTotal  int                     `json:"own_total"`
-	Issues    []ArchitectureTreeIssue `json:"issues"`
+	ID           string                       `json:"id"`
+	Source       string                       `json:"source"`
+	Title        string                       `json:"title"`
+	Parent       *string                      `json:"parent"`
+	DependsOn    []string                     `json:"depends_on"`
+	Dependencies []ArchitectureTreeDependency `json:"dependencies"`
+	Paths        []string                     `json:"paths"`
+	External     bool                         `json:"external"`
+	Prose        string                       `json:"prose"`
+	Done         int                          `json:"done"`
+	Total        int                          `json:"total"`
+	OwnDone      int                          `json:"own_done"`
+	OwnTotal     int                          `json:"own_total"`
+	Issues       []ArchitectureTreeIssue      `json:"issues"`
+}
+
+// ArchitectureTreeDependency is one depends_on edge of a component: the id of
+// the component it depends on, and the edge's kind, build where the
+// component's code imports the target's and runtime where it reaches the
+// target only as it runs (notes.DependencyKind). Kind is null for an edge a
+// build from before the kinds stored, until its source is imported again.
+type ArchitectureTreeDependency struct {
+	ID   string  `json:"id"`
+	Kind *string `json:"kind" enum:"build,runtime"`
 }
 
 // ArchitectureTreeIssue is an issue counted for a component. Attached is how:
@@ -4734,17 +4747,20 @@ var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is the events.id that introduced a mention; nil for structural edges.
-// Block, on a document's read, names the document's block at the queried end: the block an
-// inbound edge points at, or the block that holds an outbound link.
+// it writes. DependencyKind is the kind of a depends_on edge between components, build or
+// runtime (graph_edges.dependency_kind), and absent on an edge a build from before the kinds
+// stored and on every edge of another kind. SourceSeq is the events.id that introduced a mention;
+// nil for structural edges. Block, on a document's read, names the document's block at the
+// queried end: the block an inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {
-	Kind      string        `json:"kind"`
-	Direction string        `json:"direction"`
-	Node      GraphNode     `json:"node"`
-	Block     *GraphNode    `json:"block,omitempty"`
-	Excerpt   *GraphExcerpt `json:"excerpt,omitempty"`
-	CreatedAt time.Time     `json:"created_at"`
-	SourceSeq *int64        `json:"source_seq"`
+	Kind           string        `json:"kind"`
+	DependencyKind string        `json:"dependency_kind,omitempty" enum:"build,runtime"`
+	Direction      string        `json:"direction"`
+	Node           GraphNode     `json:"node"`
+	Block          *GraphNode    `json:"block,omitempty"`
+	Excerpt        *GraphExcerpt `json:"excerpt,omitempty"`
+	CreatedAt      time.Time     `json:"created_at"`
+	SourceSeq      *int64        `json:"source_seq"`
 }
 
 // GraphReferences is the read of one node's edges, newest first. UnknownKinds lists the edge kinds

@@ -12,7 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
-			"does not emit is listed in unknown_kinds beside the page rather than refused. With no kind, an ask's backlinks " +
+			"does not emit is listed in unknown_kinds beside the page rather than refused. dependency_kind=build or runtime " +
+			"keeps the depends_on edges of that kind alone, and each depends_on edge between components answers its kind as " +
+			"dependency_kind. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
 			"Position: source_seq, the id of the event that introduced a mention. after=<source_seq> keeps the mentions above " +
 			"it, structural edges carrying none, read up to the event log's safe horizon: the mentions committed before the " +
