@@ -49,12 +49,14 @@ type Config struct {
 	// refused as expired, and a token of an audience the setting does not list is refused as before,
 	// expired or not. With BROKER_K8S_OIDC_ISSUER set, the broker refuses to start on a value of white
 	// space alone, naming the setting; on an audience listed twice, naming the setting and the
-	// audience; and on a listed audience that BROKER_EXCHANGE_K8S_AUDIENCE,
+	// audience; on a listed audience that BROKER_EXCHANGE_K8S_AUDIENCE,
 	// BROKER_POD_REGISTRATION_AUDIENCE or BROKER_NATS_K8S_AUDIENCE names too, one listed alone
-	// included, naming both settings, since a token of it would be spendable on both settings' routes.
-	// A deployment lists a second audience only while it moves its callers from one audience to
-	// another, and removes the old one once no pod projects a token of it. Held in the order given;
-	// nil with neither setting.
+	// included, naming both settings, since a token of it would be spendable on both settings'
+	// routes; and on a listed audience equal to BROKER_K8S_OIDC_ISSUER, a trailing / on either
+	// aside, naming both settings, since the Kubernetes API server takes a token whose audience is
+	// its issuer. A deployment lists a second audience only while it moves its callers from one
+	// audience to another, and removes the old one once no pod projects a token of it. Held in the
+	// order given; nil with neither setting.
 	Audiences []string
 	// Keys is the issuer's one key set, shared with every verifier of this issuer; the identity
 	// registry reads it at boot (identity/boot's Open).
@@ -64,7 +66,9 @@ type Config struct {
 	// told about, BROKER_K8S_OIDC_ISSUER, which this needs; the audience is its own because an
 	// exchanging pod projects a token for it beside the one it enrolls with, of an audience
 	// BROKER_K8S_OIDC_AUDIENCE lists, so neither token is spendable where the other is: an audience
-	// that list holds too refuses the start, naming both settings. Unset, no pod exchanges.
+	// that list holds too refuses the start, naming both settings. So does the issuer itself, a
+	// trailing / on either aside, naming this setting and BROKER_K8S_OIDC_ISSUER, since the
+	// Kubernetes API server takes a token whose audience is its issuer. Unset, no pod exchanges.
 	ExchangeAudience string
 	// BROKER_EXCHANGE_ACCOUNTS: the Kubernetes service accounts whose pods exchange their projected
 	// token, whitespace-separated <service account>=<project>=<person>[=<session>] entries, such as
@@ -122,7 +126,9 @@ type Config struct {
 	// trimmed. Refused at start, naming it and the other setting, when it equals an audience
 	// BROKER_K8S_OIDC_AUDIENCE lists, BROKER_EXCHANGE_K8S_AUDIENCE or BROKER_NATS_K8S_AUDIENCE, each
 	// compared when it is set, since a token of it would then be spendable on that setting's routes
-	// too. Unset, the route accepts the listed audiences alone.
+	// too; and refused naming it and BROKER_K8S_OIDC_ISSUER when it equals that issuer, a trailing /
+	// on either aside, since the Kubernetes API server takes a token whose audience is its issuer.
+	// Unset, the route accepts the listed audiences alone.
 	PodRegistrationAudience string
 }
 

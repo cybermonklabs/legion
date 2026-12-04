@@ -749,7 +749,7 @@ place func server.relatedOtherProjects sites=1 writes=
 place func server.relatedSearch sites=1 writes=
 place func server.releaseMentionClaims sites=1 writes=comment_deliveries
 place func server.releaseRequestKey sites=1 writes=request_keys
-place func server.removeArtifact sites=2 writes=artifacts
+place func server.removeArtifact sites=3 writes=artifacts
 place func server.renameArtifactTo sites=1 writes=artifacts
 place func server.renewRequestKey sites=1 writes=request_keys
 place func server.reopenCommentAs sites=1 writes=comments
