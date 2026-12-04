@@ -109,9 +109,10 @@ func TestACreateIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing
 }
 
 // A parent or a blocked_by target of another project: its project is read before any lock
-// (foreignDependencyTargets), and again under the dependency locks (readCreateParent,
+// (foreignDependencyTargets), and again under the write's locks (readCreateParent,
 // validateIssueParent, writeBlockedBy), so a create or a PATCH that names one whose project
-// turned private meanwhile is refused as naming an issue that does not exist.
+// turned private meanwhile is refused as naming an issue that does not exist. Each case holds the
+// lock its write waits on before that second read (holdBeforeTheSecondRead).
 func runDependencyVisibilityRace(t *testing.T, write string) {
 	t.Helper()
 	for _, field := range []string{"parent", "blocked_by"} {
@@ -134,7 +135,7 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 				own = rig.issueIn(t, "BETA", "An issue of the token's own project")
 				path = "/api/v1/issues/" + own
 			}
-			hold := holdDependencyLock(t, rig, "ALPHA")
+			hold := holdBeforeTheSecondRead(t, rig, write, field, target)
 			answered := rig.asBeta(t, method, path, body)
 			awaitLockWaiters(t, rig.database, 1)
 			makePrivate(t, hold.Tx, "ALPHA")
@@ -155,14 +156,27 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 	}
 }
 
-// holdDependencyLock holds project's dependency lock, the lock a write that names a parent or a
-// blocked_by target takes before it reads them again (lockIssueDependencyWrite), in a transaction
-// of its own.
-func holdDependencyLock(t *testing.T, rig scopedRig, project string) *lockstep.Hold {
+// holdBeforeTheSecondRead holds, in a transaction of its own, the lock that a write naming target
+// waits on before it reads target's project again. A PATCH and a create under a parent take
+// target's tree lock in their dependency rounds (dependencyRounds), so an exclusive hold of it
+// parks either one; target is a root, so its tree is its own key. A create with blockers and no
+// parent takes no tree lock (dependencyCreateWithBlockerOnly) and reads its blockers again in
+// writeBlockedBy, after its project's owner lock (createIssueFrom), so the hold is BETA's owner
+// lock.
+func holdBeforeTheSecondRead(t *testing.T, rig scopedRig, write, field, target string) *lockstep.Hold {
 	t.Helper()
-	hold := &lockstep.Hold{Name: project + "'s dependency lock"}
+	if write == "create" && field == "blocked_by" {
+		return lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "BETA's owner lock"}, store.ProjectOwner("BETA"))
+	}
+	return holdTree(t, rig, target)
+}
+
+// holdTree holds root's dependency tree lock exclusively in a transaction of its own.
+func holdTree(t *testing.T, rig scopedRig, root string) *lockstep.Hold {
+	t.Helper()
+	hold := &lockstep.Hold{Name: root + "'s dependency tree lock"}
 	lockstep.Begin(t, rig.database, hold)
-	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(context.Background(), hold.Tx); err != nil {
+	if _, err := advisorystore.LockDependencyTree(root, advisorystore.Exclusive).Exec(context.Background(), hold.Tx); err != nil {
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
@@ -179,14 +193,16 @@ func TestAPatchIsRefusedWhenItsTargetsProjectTurnsPrivateBetweenItsTwoReads(t *t
 }
 
 // A create's inherited P0 check: a new issue with no priority under a parent is checked first on
-// the pool and again under the dependency locks (refuseNewChildP0WithoutScope in createIssueFrom),
-// so a parent whose priority becomes P0 meanwhile refuses a caller with no p0 scope.
+// the pool and again under the write's locks (refuseNewChildP0WithoutScope in createIssueFrom), so
+// a parent whose priority becomes P0 meanwhile refuses a caller with no p0 scope. The priority
+// PATCH takes the parent's tree exclusively and the create takes it shared (dependencyRounds), so
+// a hold of that tree queues the PATCH first and the create behind it.
 func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	rig := newScopedRig(t)
 	parent := rig.issueIn(t, "BETA", "Parent that turns P0")
 
-	hold := holdDependencyLock(t, rig, "BETA")
+	hold := holdTree(t, rig, parent)
 	patchAnswered := rig.asPersonAsync(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 0})
 	awaitLockWaiters(t, rig.database, 1)
 
