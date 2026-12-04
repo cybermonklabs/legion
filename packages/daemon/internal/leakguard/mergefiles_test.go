@@ -14,17 +14,17 @@ import (
 )
 
 // An octopus merge is read from its files, as every merge is. Git's combined diff misreads a merge
-// of 33 parents or more: from 33 parents a parent's mark lands on parent n-32, and from 64 a line
-// only the merge adds is not written at all. The fork's release merges have 51, 73 and 95 parents
-// (the tags v18.18.6-sami.20261117-013345, v18.18.6-sami.20261119-162325 and
-// v18.18.6-sami.20261122-091943 of cybermonklabs/oh-my-pi). So a merge of 2, 33, 52, 64 and 65
-// parents is each read here, each count's fixture built once (octopusRepo). Each merge's shared
-// file holds every parent's line, and one parent's line names a host: the destination holds every
-// parent, so that line is text it already has, and the merge is the whole of what each push adds.
-// Each case holds the whole report, the record, the class, the match, the line and its text, so a
-// report of a parent's line in place of the merge's own does not pass. A line the resolution adds
-// to the shared file stands at line n+2 of the merge's file: the shared file's first line, then
-// the n parents' lines, then the resolution's.
+// of 33 parents or more: from 33 parents a parent's mark lands on parent n-32, and at 64 a line
+// only the merge adds is not written at all (git 2.47.3 writes it again at 65). The fork's release
+// merges have 51, 73 and 95 parents (the tags v18.18.6-sami.20261117-013345,
+// v18.18.6-sami.20261119-162325 and v18.18.6-sami.20261122-091943 of cybermonklabs/oh-my-pi). So
+// a merge of 2, 33, 52, 64 and 65 parents is each read here, each count's fixture built once
+// (octopusRepo). Each merge's shared file holds every parent's line, and one parent's line names a
+// host: the destination holds every parent, so that line is text it already has, and the merge is
+// the whole of what each push adds. Each case holds the whole report, the record, the class, the
+// match, the line and its text, so a report of a parent's line in place of the merge's own does
+// not pass. A line the resolution adds to the shared file stands at line n+2 of the merge's file:
+// the shared file's first line, then the n parents' lines, then the resolution's.
 func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 	const host, class = leakguardtest.RulesHost, leakguardtest.RulesHostClass
 	for _, parents := range []int{2, 33, 52, 64, 65} {

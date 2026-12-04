@@ -45,10 +45,10 @@ import (
 //
 // A merge is not read from its combined diff (git diff-tree -c), which would be its resolution
 // but for a defect: combine-diff.c marks the parent a line was lost from as 1<<parent in an int,
-// so from 33 parents a mark lands on parent n-32, and from 64 a line only the merge adds is not
-// written. Merges that wide are pushed: the fork's tagged release merges on cybermonklabs/oh-my-pi,
-// v18.18.6-sami.20261117-013345, v18.18.6-sami.20261119-162325 and
-// v18.18.6-sami.20261122-091943, have 51, 73 and 95 parents.
+// so from 33 parents a mark lands on parent n-32, and at 64 a line only the merge adds is not
+// written (git 2.47.3 writes it again at 65 and 66). Merges that wide are pushed: the fork's
+// tagged release merges on cybermonklabs/oh-my-pi, v18.18.6-sami.20261117-013345,
+// v18.18.6-sami.20261119-162325 and v18.18.6-sami.20261122-091943, have 51, 73 and 95 parents.
 func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []string, emit func(Record) error) error {
 	var asked strings.Builder
 	asked.Grow(len(parents) * (2*len(merge) + 2))
