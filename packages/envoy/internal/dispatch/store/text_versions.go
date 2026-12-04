@@ -218,10 +218,11 @@ const textVersionsStartQuery = `select clock_timestamp(), current_setting('trans
 // The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
 // (the fence dispatch/access uses too), so the aggregate reads the primary key's range
 // ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Without the fence, Postgres plans
-// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). The plan at
-// risk is the generic one pgx's cached statement settles on: knowing no value of the range, the
-// planner prices that read as a hit within a few entries of the index, and for a cursor near the
-// newest event it reads the index from its start.
+// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). Either plan
+// can take that read, the plan made for the values and the generic one pgx's cached statement
+// settles on, and the generic one most of all: knowing no value of the range, the planner prices
+// that read as a hit within a few entries of the index, and for a cursor near the newest event it
+// reads the index from its start.
 // TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
 const textVersionsUnwrittenQuery = `
 select n.near,
