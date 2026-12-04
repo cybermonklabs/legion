@@ -62,7 +62,7 @@ beforeAll(
     delete process.env.PLAYWRIGHT_DATABASE_URL;
   },
   // This hook makes the run's own database with `sqlAt`, whose psql e2e/psql.ts starts for
-  // e2e/harness-postgres.ts and e2e/local-instance.ts as well, so that child is bounded nowhere
+  // e2e/local-instance.ts as well, so that child is bounded nowhere
   // and the minute here is what stops a create that hangs.
   60_000
 );

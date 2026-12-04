@@ -1,19 +1,16 @@
-/** What `e2e/local-instance.ts`, `e2e/harness-start.ts` and `e2e/harness-bus.ts` run on: the
- *  processes they start and stop, the reading of a started process's output and the wait for it to
- *  come up (`watchOutput`, `startCheck`, `startRefusal`), the refusal of a database the command
- *  must not truncate, the quoting of the commands it prints and the hand-over it prints
- *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
- *  fact they read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`),
- *  the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
- *  (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the live view's
- *  first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e modules
- *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
+/** What `e2e/local-instance.ts` and `e2e/harness-launcher.ts` run on: the processes they start
+ *  and stop (`Supervisor`), the refusal of a database the command must not truncate, the quoting
+ *  of the commands it prints and the hand-over it prints (`handOverMessage`); and the waits the
+ *  command and the seed (`e2e/workspace.ts`) make for the fact they read next, each until a bound
+ *  its caller sets: the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed
+ *  declares (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the
+ *  live view's first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e
+ *  modules only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
  *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Ask, InboxRow } from "../web/src/api/types";
+import type { Ask, InboxRow } from "@legion/contracts";
 import { splitDatabaseUrl } from "./pg-url";
 
 export class Interrupted extends Error {}
@@ -21,7 +18,7 @@ export class Interrupted extends Error {}
 /** `step`, or Interrupted as soon as `signal` aborts; `step` itself with no signal. `step`'s own
  *  outcome is always handled, so a step the abort outruns settles later into nothing rather than
  *  an unhandled rejection. */
-function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(new Interrupted("interrupted"));
@@ -69,9 +66,9 @@ export class Supervisor {
   }
 
   /** Starts `argv` as the leader of a process group of its own, so stopping it reaches what it
-   *  starts in turn: run-server.sh's `flock … go build` before it execs the server, and the vite
-   *  process `bun run build:web` runs. A terminal's Ctrl-C reaches only the command, which stops
-   *  them in order. Their output is the command's. */
+   *  starts in turn: `go run ./cmd/dispatch-stack build`, and the vite process
+   *  `bun run build:web` runs. A terminal's Ctrl-C reaches only the command, which stops them in
+   *  order. Their output is the command's. */
   start(name: string, argv: readonly string[], cwd: string): Running {
     return this.#spawn(name, argv, cwd, process.env, "inherit");
   }
@@ -167,100 +164,6 @@ export class Supervisor {
     clearTimeout(forceKill);
     return forced;
   }
-}
-
-/** How many of a process's last lines a refusal quotes. */
-const tailLines = 20;
-
-/** A process started by `startPiped`, whose output `watchOutput` reads. */
-export interface WatchedOutput {
-  readonly child: ChildProcess;
-  /** The file its output goes to, or undefined when it goes to this process's stderr. */
-  readonly log: string | undefined;
-  /** Its last lines of output. */
-  readonly tail: readonly string[];
-  /** Settles once the process has closed its output and all of it is written. */
-  readonly drained: Promise<void>;
-}
-
-/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
- *  line to `see`, which reads it for what its caller waits on: a listener's report
- *  (e2e/harness-start.ts), natsd's client port and its readiness (e2e/harness-bus.ts). */
-export function watchOutput(
-  running: PipedRunning,
-  log: string | undefined,
-  see: (line: string) => void
-): WatchedOutput {
-  const file = log === undefined ? undefined : createWriteStream(log);
-  const tail: string[] = [];
-  const read = (line: string) => {
-    tail.push(line);
-    if (tail.length > tailLines) tail.shift();
-    see(line);
-  };
-  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, which is what finds what the caller waits on. The
-  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
-  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
-  const pump = async (stream: Readable) => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) read(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") read(partial);
-  };
-  const { child } = running;
-  // Both streams write the one file, so it ends only once the process has closed both.
-  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
-    const ended = Promise.withResolvers<void>();
-    if (file === undefined) ended.resolve();
-    else file.end(ended.resolve);
-    return ended.promise;
-  });
-  return { child, drained, log, tail };
-}
-
-/** The refusal for a process of the harness that did not come up: `head` names it and what it
- *  did, and the refusal names its log file, where it has one, and quotes its last lines. */
-export function startRefusal(watched: WatchedOutput, head: string): Error {
-  const where = watched.log === undefined ? "" : ` (${watched.log})`;
-  return new Error(
-    `The Dispatch e2e harness cannot start: ${head}${where}. Its last lines:\n` +
-      watched.tail.join("\n")
-  );
-}
-
-/** The check a wait for a starting process makes between two looks at whether it is up, bounded
- *  by `boundMs` from this call. Once the process has exited it throws `refuse`'s refusal for
- *  "exited <code or signal> <before>", so a process whose build failed is reported at once rather
- *  than when the wait runs out; once the bound has passed it throws the refusal for "did not
- *  <toDo> within <seconds> s"; otherwise it sleeps 100 ms, or throws Interrupted as soon as
- *  `supervisor` stops. */
-export function startCheck(
-  watched: WatchedOutput,
-  supervisor: Supervisor,
-  boundMs: number,
-  refuse: (reason: string) => Error
-): (before: string, toDo: string) => Promise<void> {
-  const { child } = watched;
-  const deadline = Date.now() + boundMs;
-  return async (before, toDo) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      // The last lines are the reason; let the output reach the tail first.
-      await Promise.race([watched.drained, sleep(1000)]);
-      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
-    }
-    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
-    // A starter's pause before it reads the output of the process it launched again, which the
-    // deadline above bounds and no row of the suite spends.
-    await supervisor.untilInterrupted(sleep(100));
-  };
 }
 
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
@@ -499,35 +402,6 @@ export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
       });
     }
   }
-}
-
-/** One attempt of `awaitPostgres`: runs `query` and answers what psql printed, or fails with
- *  psql's error. It ends its psql once `limitMs` have passed, so an attempt against a server
- *  that takes the connection and never answers ends within the time the wait left it. */
-export type PostgresProbe = (query: string, limitMs: number) => Promise<string>;
-
-/** Runs `probe` until PostgreSQL at `address` answers `select 1`, as a server that has just
- *  started does once it takes connections, and throws naming the address, the query and psql's
- *  last error once `boundMs` has passed. `address` is what a failure names; the probe holds the
- *  connection string. */
-export async function awaitPostgres(
-  address: string,
-  probe: PostgresProbe,
-  boundMs: number,
-  signal?: AbortSignal
-): Promise<void> {
-  const query = "select 1";
-  await awaitFact({
-    boundMs,
-    fact: `PostgreSQL at ${address} answers \`${query}\``,
-    holds: (printed) => printed === "1",
-    // Half a second between attempts while the container starts, so the wait sees the server
-    // within about half a second of its taking connections.
-    intervalMs: 500,
-    read: (leftMs) => probe(query, leftMs),
-    show: (printed) => JSON.stringify(printed),
-    signal,
-  });
 }
 
 const BunWebSocket = WebSocket as unknown as new (

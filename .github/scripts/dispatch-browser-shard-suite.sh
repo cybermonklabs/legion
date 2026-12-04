@@ -5,7 +5,7 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs>
+#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs>
 #
 # <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
@@ -13,15 +13,12 @@
 # workflow's own `lane` input, `pull-request`, `full` or `references`: it decides which projects
 # run, whether the run is held to the `@pr` rows and whether it is held to the references lane's
 # spec files, and an unknown one ends this script below.
-# <connections> is the connection limit each stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
 # <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
 # denominator below. The job's matrix is the one place the count is written, and this argument
 # is how it reaches Playwright
 # (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
 #
-# All four are arguments rather than keys of the step's `env:`, for the reason
+# All three are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out
 # of check-ci-filters.sh's reduction of what a go command compiles.
@@ -34,24 +31,23 @@
 # and the stacks' binaries are read from.
 #
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
+#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane and the job's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
-    "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
+    "<shard> <pull-request|full|references> <legs>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 4 ] || usage "$@"
+[ "$#" -eq 3 ] || usage "$@"
 shard=$1
 lane=$2
-connections=$3
-legs=$4
+legs=$3
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
   echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
     "whole number, not '$legs'"
@@ -81,18 +77,15 @@ mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
 "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true' EXIT
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
+# This image's own PostgreSQL 18 with pgvector, through dispatch-stack's
+# binaries provider (packages/envoy/internal/dispatchstack/postgres.go): initdb and pg_ctl
+# live in that directory alone, and a job inside a container has no docker to run the image
+# provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh, run-signin-issuer.sh and run-broker.sh
-# execute instead of building: the server and the sign-in issuer by their paths, the broker's
-# three by the directory that holds them.
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatchd-test"
-export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+# What the binaries job built (`go run ./cmd/dispatch-stack build`), which e2e/harness-launcher.ts
+# starts directly instead of building: dispatch-stack, dispatchd-test, dev-oidc-issuer, cipherd
+# and requestseed.
+export DISPATCH_E2E_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-bin"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"

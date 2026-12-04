@@ -278,6 +278,7 @@ packages/envoy:
       - internal/cipher/oauthwire
       - internal/cipher/netaddr
       - cipherclient
+      - cipherfake
       - internal/cipher/ciphertest/requestseed
       - internal/cipher/ciphertest/podclient
       - internal/cipher/dispatchread
@@ -457,6 +458,9 @@ packages/envoy:
       - internal/bus/bustest
       - internal/docnumbers
       - internal/dpopproof
+      - internal/fakeanswers
+      - internal/fakecontract
+      - internal/fakehttp
       - internal/fixtureenv
       - internal/githubappjwt
       - internal/githubtest
@@ -472,6 +476,10 @@ packages/envoy:
       - internal/testnats/cmd/refillrig
       - internal/testnats/hooktest
       - internal/testpg
+      - internal/testpg/testpgimage
+      - internal/dispatchstack
+      - cmd/dispatch-stack
+      - listenerfake
       - internal/tests3
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest

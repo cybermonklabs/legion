@@ -72,17 +72,19 @@ machine 100000
 102 500 runner
 103 0 dispatch
 104 300 bun
+106 1000 launcher
 machine 140000
 101 21000 browser
 102 4500 runner
 103 2000 dispatch
 104 300 bun
 105 2000 postgres
+106 3000 launcher
 SAMPLES
 run_report "$dir" "shard 1"
 check "exits 0" "$(is "$status" 0)"
 check "the busy total, the sample count, every group and what is left" \
-  "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used 400 CPU-seconds over 2 samples: browser 200 (50%), runner 40 (10%), dispatch 20 (5%), postgres 20 (5%), bun 0 (0%), everything else 120 (30%)$')"
+  "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used 400 CPU-seconds over 2 samples: browser 200 (50%), runner 40 (10%), dispatch 20 (5%), launcher 20 (5%), postgres 20 (5%), bun 0 (0%), everything else 100 (25%)$')"
 
 echo "case: a process the first tick already saw is counted from that tick on, not from zero"
 # The one reading the first tick holds is the CPU that process spent before the step; counting
@@ -185,7 +187,7 @@ check "the first CPU line of a tick is the machine's busy total" \
 # half written when this reads.
 check "every CPU line of the first tick is a pid, its ticks and its group" \
   "$(is "$(awk '/^machine / { n++ } n == 1' "$dir/cpu-samples.txt" |
-    grep -cEv '^(machine [0-9]+|[0-9]+ [0-9]+ (browser|runner|dispatch|postgres|bun))$')" 0)"
+    grep -cEv '^(machine [0-9]+|[0-9]+ [0-9]+ (browser|runner|dispatch|launcher|postgres|bun))$')" 0)"
 check "the stale memory sample is gone" "$(is "$(grep -c stale "$dir/memory-samples.txt" || true)" 0)"
 check "and the stale CPU sample with it" "$(is "$(grep -c 999999999 "$dir/cpu-samples.txt" || true)" 0)"
 # The reading over what it just wrote: the numbers are the machine's, so what is asserted is
@@ -197,42 +199,49 @@ check "and prints the memory reading" \
 check "and the CPU reading, with its groups" \
   "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used [0-9][0-9]* CPU-seconds over [0-9][0-9]* samples: browser .*everything else .*$')"
 
-echo "case: the Dispatch server is counted under dispatch, by the program it runs"
-# Stand-ins named as run-server.sh execs the server, dispatchd-test: the path the browser jobs'
-# DISPATCH_E2E_SERVER_BIN names, which the pattern before this case fell through to `everything
-# else`, and the `./dispatchd-test` a local run builds. The first is a copy of bash spinning, so the
-# reading has CPU to give it; the broker's `cipherd` beside it in the same directory is not the
-# server and must stay out. The case waits until both servers are in two ticks, the second five
-# seconds after the first, so the spinner's second reading is a difference over a whole tick. It
-# waits on the file rather than a clock, since awk writes a tick's lines when it exits and a fixed
-# sleep could read a tick half written; the 30 s bound only ends a wait for lines that never come,
-# which the checks then report.
+echo "case: the Dispatch server and launcher are counted under dispatch and launcher, by the program each runs"
+# Stand-ins named as dispatch-stack runs them: dispatchd-test and dispatch-stack under the
+# browser jobs' DISPATCH_E2E_BIN_DIR (`.../out/dispatch-e2e-bin/`), and a local `./dispatchd-test`.
+# The first is a copy of bash spinning, so the reading has CPU to give it; the broker's `cipherd`
+# beside them in the same directory is neither and must stay out. The case waits until all three
+# matched processes are in two ticks, the second five seconds after the first, so the spinner's
+# second reading is a difference over a whole tick. It waits on the file rather than a clock,
+# since awk writes a tick's lines when it exits and a fixed sleep could read a tick half written;
+# the 30 s bound only ends a wait for lines that never come, which the checks then report.
 dir=$(fixture dispatch-server)
-mkdir -p "$dir/out/dispatch-e2e-broker"
-cp "$(command -v bash)" "$dir/out/dispatch-e2e-broker/dispatchd-test"
-cp "$(command -v sleep)" "$dir/out/dispatch-e2e-broker/cipherd"
+mkdir -p "$dir/out/dispatch-e2e-bin"
+cp "$(command -v bash)" "$dir/out/dispatch-e2e-bin/dispatchd-test"
+cp "$(command -v sleep)" "$dir/out/dispatch-e2e-bin/dispatch-stack"
+cp "$(command -v sleep)" "$dir/out/dispatch-e2e-bin/cipherd"
 cp "$(command -v sleep)" "$dir/dispatchd-test"
-"$dir/out/dispatch-e2e-broker/dispatchd-test" -c 'while :; do :; done' &
+"$dir/out/dispatch-e2e-bin/dispatchd-test" -c 'while :; do :; done' &
 server=$!
-"$dir/out/dispatch-e2e-broker/cipherd" 60 &
+"$dir/out/dispatch-e2e-bin/dispatch-stack" 60 &
+launcher=$!
+"$dir/out/dispatch-e2e-bin/cipherd" 60 &
 broker=$!
 (cd "$dir" && exec ./dispatchd-test 60) &
 local_server=$!
 "$samples_script" sample "$dir" &
 sampler=$!
-# lines_of <pid>: how many dispatch lines the samples hold for that process so far.
-lines_of() { grep -c "^$1 [0-9][0-9]* dispatch$" "$dir/cpu-samples.txt" 2>/dev/null || true; }
+# lines_of <pid> <group>: how many lines of that group the samples hold for that process so far.
+lines_of() { local n; n=$(grep -c "^$1 [0-9][0-9]* $2$" "$dir/cpu-samples.txt" 2>/dev/null || true); echo "${n:-0}"; }
 for _ in $(seq 150); do
-  [ "$(lines_of "$server")" -ge 2 ] && [ "$(lines_of "$local_server")" -ge 2 ] && break
+  if [ "$(lines_of "$server" dispatch)" -ge 2 ] && [ "$(lines_of "$local_server" dispatch)" -ge 2 ] &&
+    [ "$(lines_of "$launcher" launcher)" -ge 2 ]; then
+    break
+  fi
   sleep 0.2
 done
-kill "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
-wait "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
+kill "$sampler" "$server" "$launcher" "$broker" "$local_server" 2>/dev/null || true
+wait "$sampler" "$server" "$launcher" "$broker" "$local_server" 2>/dev/null || true
 check "the server at the browser jobs' path is a dispatch line of two ticks" \
-  "$(is "$([ "$(lines_of "$server")" -ge 2 ] && echo yes)" yes)"
+  "$(is "$([ "$(lines_of "$server" dispatch)" -ge 2 ] && echo yes)" yes)"
 check "and so is the server a local run builds" \
-  "$(is "$([ "$(lines_of "$local_server")" -ge 2 ] && echo yes)" yes)"
-check "and the broker's command beside it is no line at all" \
+  "$(is "$([ "$(lines_of "$local_server" dispatch)" -ge 2 ] && echo yes)" yes)"
+check "the launcher at the browser jobs' path is a launcher line of two ticks" \
+  "$(is "$([ "$(lines_of "$launcher" launcher)" -ge 2 ] && echo yes)" yes)"
+check "and the broker's command beside them is no line at all" \
   "$(is "$(grep -c "^$broker " "$dir/cpu-samples.txt" || true)" 0)"
 # The reading over the machine's lines and the spinning server's alone: on a machine that runs
 # other Dispatch servers, as a workstation does, the whole reading's `dispatch` would be theirs
@@ -242,7 +251,7 @@ mkdir -p "$dir/server-only"
 grep -E "^(machine |$server )" "$dir/cpu-samples.txt" > "$dir/server-only/cpu-samples.txt" || true
 run_report "$dir/server-only" "shard 1"
 check "the reading gives dispatch the CPU the server spent" \
-  "$(contains "$out" 'samples: browser 0 (0%), runner 0 (0%), dispatch [1-9][0-9]* ([0-9]*%), postgres 0 ')"
+  "$(contains "$out" 'samples: browser 0 (0%), runner 0 (0%), dispatch [1-9][0-9]* ([0-9]*%), launcher 0 (0%), postgres 0 ')"
 
 echo "case: a call the script cannot read"
 set +e

@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "dir": "/workspaces/core",
+      "last_seen": 1767225600000,
+      "machine_id": "test-machine",
+      "session_id": "ses_contract",
+      "topics": [
+        "notifications.agent.ses_contract",
+        "notifications.role.reviewer",
+        "notifications.team.contract"
+      ],
+      "updated_at": 1767225600000
+    }
+  ]
+}

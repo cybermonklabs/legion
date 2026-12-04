@@ -1,0 +1,7 @@
+{
+  "status": 403,
+  "body": {
+    "code": "NOT_APPROVER",
+    "error": "only the record's approver, a member of the group that is its approver, or anyone signed in for a request whose approver is anyone, may dismiss it"
+  }
+}

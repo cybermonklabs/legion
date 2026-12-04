@@ -1,4 +1,4 @@
-import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
+import { getSentMessages, type SessionSeed, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
   createIssue,
   createMessage,
@@ -34,12 +34,12 @@ import { asUser } from "./users";
 
 const spec = "The quick brown fox jumps over the lazy dog.";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   session_id: "e2e-closed-planner",
   title: "planner",
 };
-const tester: FakeSession = {
+const tester: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   session_id: "e2e-closed-tester",
   title: "tester",

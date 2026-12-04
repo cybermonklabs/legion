@@ -1,10 +1,9 @@
-import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
+import { DISPATCH_TEXT_REFERENCES, type Issue } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { Issue } from "../web/src/api/types";
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -145,7 +144,7 @@ export const ROLE_TOKEN = "reference-reviewer";
 export const ROLE_REFERENCE = `dispatch://role/${ROLE_TOKEN}`;
 
 /** The session the world's live list holds, which a row that sets the list again keeps in it. */
-export const referenceSession: FakeSession = {
+export const referenceSession: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reference",
   machine_id: "box-reference",

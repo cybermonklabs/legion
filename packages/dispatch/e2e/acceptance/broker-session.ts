@@ -2,7 +2,7 @@
  *  the secrets broker proved a person's. Dispatch records such a session as that person's (an
  *  alias_of tuple, graphstore's aliases) only for an access token the broker scoped to the person,
  *  presented under RFC 9449's DPoP scheme with a fresh ES256 proof on every request
- *  (packages/envoy/internal/ciphertoken). The harness's broker is e2e/fake-broker.ts, which calls
+ *  (packages/envoy/internal/ciphertoken). The harness's broker is packages/envoy/cipherfake, which calls
  *  a token minted by e2e/fake-broker-token.ts live with the answer it carries, so this mints one
  *  bound to a key of its own and signs each request's proof with that key, as
  *  packages/broker-client/src/dpop.ts signs a real session's.
@@ -18,6 +18,7 @@
  *  Neither prints the key or, beyond what mint answers on standard output, the token. */
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { brokerCredentialRequest, holding } from "@legion/test-fixtures/broker-credential-request";
 
 import { fakeBrokerToken } from "../fake-broker-token";
 
@@ -97,15 +98,15 @@ async function send(
 ) {
   // The file is mint's own export of the key, and importKey refuses any JWK that is not one.
   const key = JSON.parse(readFileSync(keyFile, "utf8")) as JsonWebKey;
-  const token = readFileSync(tokenFile, "utf8").trim();
-  const response = await fetch(url, {
+  const accessToken = readFileSync(tokenFile, "utf8").trim();
+  const response = await brokerCredentialRequest({
     body,
-    headers: {
-      Authorization: `DPoP ${token}`,
-      DPoP: await proof(key, method, url, token),
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
     method,
+    presenter: holding({
+      accessToken,
+      key: { proof: ({ method, url }) => proof(key, method, url, accessToken) },
+    }),
+    url,
   });
   writeFileSync(out, new Uint8Array(await response.arrayBuffer()));
   process.stdout.write(String(response.status));

@@ -1,7 +1,6 @@
+import type { Actor, InboxRow, Message } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { Actor, InboxRow, Message } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
   answerAsk,
@@ -38,7 +37,7 @@ import { sessionIds } from "./session-ids";
 
 /** The session every seeded thread is answered by: live, and taking all three delivery modes, so
  *  a thread's composer has somewhere to send and a Send is a Send. */
-export const THREAD_SESSION: FakeSession = {
+export const THREAD_SESSION: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   roles: [],
   session_id: sessionIds.planner,
@@ -47,7 +46,7 @@ export const THREAD_SESSION: FakeSession = {
 
 /** A second session, for a row that must stay the other session's: its reply is unread in the
  *  Agents page's own count whatever the Inbox marks read. */
-export const OTHER_SESSION: FakeSession = {
+export const OTHER_SESSION: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   roles: [],
   session_id: sessionIds.reviewer,
@@ -55,12 +54,12 @@ export const OTHER_SESSION: FakeSession = {
 };
 
 /** The session as an author: what a write of its own names itself. */
-export function sessionActor(session: FakeSession = THREAD_SESSION): Actor {
+export function sessionActor(session: SessionSeed = THREAD_SESSION): Actor {
   return { id: session.session_id, kind: "session" };
 }
 
 /** The options a write made as the session carries. */
-export function asSession(session: FakeSession = THREAD_SESSION) {
+export function asSession(session: SessionSeed = THREAD_SESSION) {
   return { actor: sessionActor(session), as: "agent" as const };
 }
 
@@ -69,7 +68,7 @@ export async function seedCommentThread(
   issueKey: string,
   root: string,
   reply: string,
-  session: FakeSession = THREAD_SESSION
+  session: SessionSeed = THREAD_SESSION
 ): Promise<string> {
   const head = await createComment(issueKey, { body: root });
   await createComment(issueKey, { body: reply, reply_to: head.id }, asSession(session));
@@ -81,7 +80,7 @@ export async function seedMessageThread(
   issueKey: string,
   root: string,
   reply: string,
-  session: FakeSession = THREAD_SESSION
+  session: SessionSeed = THREAD_SESSION
 ): Promise<string> {
   const head = await createMessage(issueKey, { body: root });
   await createMessage(issueKey, { body: reply, in_reply_to: head.id }, asSession(session));
@@ -97,7 +96,7 @@ export async function seedAskThread(
   issueKey: string,
   question: string,
   reply: string,
-  session: FakeSession = THREAD_SESSION
+  session: SessionSeed = THREAD_SESSION
 ): Promise<string> {
   const ask = await createAsk(
     issueKey,
@@ -113,7 +112,7 @@ export async function seedAskThread(
 async function sessionReply(
   messageId: string,
   body: string,
-  session: FakeSession,
+  session: SessionSeed,
   followUp: boolean
 ): Promise<void> {
   await replyToMessageDelivery(
@@ -138,7 +137,7 @@ export async function seedAgentThread({
   body: string;
   delivery?: "aside" | "btw" | "steer";
   replies: readonly string[];
-  session?: FakeSession;
+  session?: SessionSeed;
 }): Promise<string> {
   const sent = await createAgentMessage(session.session_id, { body, delivery });
   for (const [index, reply] of replies.entries()) {
@@ -155,7 +154,7 @@ export async function seedBroadcastThread({
 }: {
   body: string;
   reply: string;
-  session?: FakeSession;
+  session?: SessionSeed;
 }): Promise<string> {
   const broadcast = await createBroadcast({
     body,
@@ -184,7 +183,7 @@ export async function seedAcceptedSend({
 }: {
   body: string;
   reply: string;
-  session?: FakeSession;
+  session?: SessionSeed;
 }): Promise<string> {
   const sent = await createAgentMessage(session.session_id, { body, delivery: "steer" });
   await acceptAgentDelivery(sent.id, 1, sessionActor(session));
@@ -232,7 +231,7 @@ export async function seedBulkReplyThreads({
   olderThan?: number;
   /** What each root and reply says, before its number: `<prefix> root 7`, `<prefix> reply 7`. */
   prefix: string;
-  session?: FakeSession;
+  session?: SessionSeed;
 }): Promise<void> {
   await sql(`
     with roots as (
@@ -266,7 +265,7 @@ export async function seedBulkAgentThreads({
   login?: string;
   /** What each message and reply says, before its number: `<prefix> ask 7`, `<prefix> answer 7`. */
   prefix: string;
-  session?: FakeSession;
+  session?: SessionSeed;
 }): Promise<void> {
   await sql(`
     with roots as (

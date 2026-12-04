@@ -97,7 +97,6 @@
         "e2e/acceptance/broker-session.ts",
         // e2e/acceptance/ci-check.sh.
         "e2e/acceptance/socket-scope.ts",
-        "e2e/fake-github.ts",
         // e2e/visual-run.sh.
         "e2e/harness-up.ts",
         "e2e/visual-seed.ts",
@@ -112,9 +111,8 @@
         "e2e/tools/row-map.ts",
         // web/src/__tests__/act-warnings.test.ts runs each under bun test.
         "web/src/__tests__/act-rule*.fixture.tsx",
-        // package.json's test:web:cold and test:web:late-reads preload them.
-        "web/src/__tests__/hold-lazy-loads.ts",
-        "web/src/__tests__/hold-read-answers.ts"
+        // package.json's test:web:cold preloads it.
+        "web/src/__tests__/hold-lazy-loads.ts"
       ],
       "playwright": {
         // package.json's e2e scripts run `playwright test --config e2e/playwright.config.ts`, whose

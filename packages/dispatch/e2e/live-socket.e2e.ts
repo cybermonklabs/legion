@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createComment,
   createIssue,
@@ -21,7 +21,7 @@ import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
 
-const agent: FakeSession = {
+const agent: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/live-socket",
   machine_id: "live-socket-host",

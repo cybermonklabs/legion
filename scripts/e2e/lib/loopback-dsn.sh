@@ -168,6 +168,44 @@ run_database_url_env() {
   run_database_url "$1" "$2" "${!2-}" "$3" "$4"
 }
 
+# postgres_url_from_dsn DSN prints DSN unchanged when it is already a postgres:// or postgresql://
+# URL, or rewrites a libpq keyword/value string (run_database_url) as a postgres:// URL for
+# dispatch-stack, which refuses keyword/value DSNs. Xtrace is disabled so no password is traced.
+# Uses quote_via=urllib.parse.quote so spaces encode as %20 rather than + (which pgx reads literally,
+# breaking parameters such as options='-c search_path=x').
+postgres_url_from_dsn() {
+  local -
+  set +x
+  case $1 in
+    postgres://* | postgresql://*)
+      printf '%s\n' "$1"
+      return 0
+      ;;
+  esac
+  KW_DSN=$1 python3 -c '
+import os, re, urllib.parse
+kv = {m.group(1): re.sub(r"\\([\\\x27])", r"\1", m.group(2))
+      for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=\x27((?:\\.|[^\x27\\])*)\x27", os.environ["KW_DSN"])}
+host = kv.pop("host", "")
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+port = kv.pop("port", "")
+user = kv.pop("user", None)
+password = kv.pop("password", None)
+dbname = kv.pop("dbname", "")
+auth = ""
+if user is not None:
+    auth = urllib.parse.quote(user, safe="")
+    if password is not None:
+        auth += ":" + urllib.parse.quote(password, safe="")
+    auth += "@"
+netloc = auth + host + (f":{port}" if port else "")
+path = "/" + urllib.parse.quote(dbname, safe="") if dbname else ""
+query = urllib.parse.urlencode(sorted(kv.items()), quote_via=urllib.parse.quote)
+print(f"postgres://{netloc}{path}" + (f"?{query}" if query else ""))
+'
+}
+
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
 # returns psql's status. The DSN is read here rather than at the call, for the reason
 # require_loopback_env above gives. envoy-session-delivery.sh and dispatch-session-settings.sh

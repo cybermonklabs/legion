@@ -77,6 +77,11 @@
 import { randomUUID } from "node:crypto";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
+import {
+  brokerCredentialRequest,
+  brokerProofHeaders,
+  holding,
+} from "@legion/test-fixtures/broker-credential-request";
 
 // Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM
 // WebSocket type does not.
@@ -135,11 +140,13 @@ async function headersFor(
   url: string,
   traded?: TradedToken
 ): Promise<Record<string, string>> {
+  return await brokerProofHeaders(await credentialOf(traded), method, url);
+}
+
+/** The session's token and the key it is bound to, or `traded`'s. */
+async function credentialOf(traded?: TradedToken) {
   const { token: broker, key } = traded ?? (await token());
-  return {
-    Authorization: `DPoP ${broker.accessToken}`,
-    DPoP: await key.proof({ method, url, accessToken: broker.accessToken }),
-  };
+  return { accessToken: broker.accessToken, key };
 }
 
 interface Answer {
@@ -155,14 +162,15 @@ async function call(
   body?: unknown,
   traded?: TradedToken
 ): Promise<Answer> {
-  const headers = await headersFor(method, url, traded);
+  const credential = await credentialOf(traded);
   let response: Response;
   try {
-    response = await fetch(url, {
-      method,
-      headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    response = await brokerCredentialRequest({
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(callMs),
+      deadline: AbortSignal.timeout(callMs),
+      method,
+      presenter: holding(credential),
+      url,
     });
   } catch (error) {
     throw new Unreadable(

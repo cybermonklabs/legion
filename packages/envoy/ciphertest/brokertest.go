@@ -5,10 +5,10 @@
 // under github.com/sjawhar/envoy/internal/..., which blocks a foreign module from importing
 // internal/cipher/ciphertest directly, however workspace-linked the two modules are. This facade
 // changes no behavior — Rig, Option and Introspection are type aliases for the internal packages'
-// own types, and NewRig and WithAccessLifetime simply forward to it — so every exported field and
-// method internal/cipher/ciphertest.Rig carries (Req, UI, Introspect, MintPodToken, Store,
-// Operator, ...) stays reachable exactly as documented there; that file remains the one place the
-// rig's own behavior is described and changed.
+// own types, and NewRig, WithAccessLifetime and WithoutDeviceGrant simply forward to it — so every
+// exported field and method internal/cipher/ciphertest.Rig carries (Req, UI, Introspect,
+// MintPodToken, Store, Operator, ...) stays reachable exactly as documented there; that file
+// remains the one place the rig's own behavior is described and changed.
 package ciphertest
 
 import (
@@ -72,4 +72,10 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 // access token the Rig's broker issues lasts, fifteen minutes unless a test says otherwise.
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
+}
+
+// WithoutDeviceGrant forwards to internal/cipher/ciphertest.WithoutDeviceGrant: a broker started
+// with BROKER_MACHINE_LOGIN_URL unset, whose RFC 8414 metadata names no device grant.
+func WithoutDeviceGrant() Option {
+	return internal.WithoutDeviceGrant()
 }

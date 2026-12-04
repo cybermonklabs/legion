@@ -9,8 +9,8 @@ DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
+    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, census:tests, build, check:classes and check:asset-sizes in packages/dispatch"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it; packages/dispatch's census:tests, which {at('dispatch-ui', 'Test dispatch dashboard')} runs, reads its test files"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).
@@ -59,8 +59,9 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                        "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
                                        f"{DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#corpus` reads it at a new URL"),
-    ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#serverSignIns` runs packages/dispatch/e2e/run-server.sh, "
-                                     f"which holds its server's port through it (`packages/dispatch/e2e/run-server.sh#held_port`); {DISPATCH_UI_HARNESS} runs that file"),
+    (f"{ENVOY}/internal/dispatchstack/fsyncstall/fsync-stall.c", f"`packages/dispatch/e2e/__tests__/fsync-stall.test.ts#fsyncstall/fsync-stall.c` reads and compiles it, and {DISPATCH_UI_HARNESS} runs that suite"),
+    (f"{ENVOY}/internal/dispatchstack/testdata/switches.json", f"`packages/dispatch/e2e/__tests__/harness-switches.test.ts#switches.json` reads the shared switch corpus, and {DISPATCH_UI_HARNESS} runs that suite"),
+    (f"{ENVOY}/internal/dispatchstack/fakes.json", f"`packages/dispatch/e2e/tools/census/files.ts#fakesRegistryPath` names it, the registry whose fakes the census's `fakes` rule lists, and packages/dispatch's census:tests, which {at('dispatch-ui', 'Test dispatch dashboard')} runs, runs that rule"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and `packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch` import @legion/envoy-client/test/fake-dispatch, and {DISPATCH_UI_HARNESS} runs both"),
     (TEST_FIXTURES_SRC, f"packages/dispatch's web and e2e/__tests__ suites import @legion/test-fixtures, and {at('dispatch-ui', 'Test dispatch dashboard')} and {DISPATCH_UI_HARNESS} run them; packages/proof-editor/tests/build-upstream-tarball.test.ts imports its temporary-directories fixture, and {at('dispatch-ui', 'Test proof editor')} runs it"),
 ) + envoy_client_dep("`packages/envoy-client/test/fake-dispatch.ts#DispatchServiceError` imports ../src/dispatch-http, which the two suites "

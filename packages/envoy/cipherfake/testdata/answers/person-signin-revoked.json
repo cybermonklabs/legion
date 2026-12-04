@@ -1,0 +1,7 @@
+{
+  "status": 200,
+  "body": {
+    "state": "revoked",
+    "tokens_ended": 0
+  }
+}

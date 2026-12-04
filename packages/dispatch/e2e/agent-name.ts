@@ -3,7 +3,7 @@
  *  (`agent-name.stub.e2e.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
+import { type SessionSeed, setLiveSessions, setSessionLive } from "./agents";
 import {
   claimIssue,
   createAsk,
@@ -42,7 +42,7 @@ export function writer(id: string, title?: string) {
   };
 }
 
-export const liveSessions: FakeSession[] = [
+export const liveSessions: SessionSeed[] = [
   { session_id: runId, title: runCurrent },
   { session_id: stopId, title: stopStamped },
   { session_id: untitledId, title: "" },

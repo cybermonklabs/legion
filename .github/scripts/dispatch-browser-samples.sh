@@ -86,11 +86,12 @@ case "$mode" in
       # BEGIN block, so it is always this tick's first line, and the reading below counts a tick
       # by it.
       #
-      # `dispatch` is the Dispatch server, told by the program it runs, `$2`, the first word of
-      # its arguments: run-server.sh execs it as the path DISPATCH_E2E_SERVER_BIN names, which in
-      # both browser jobs is the binaries job's build, `.../out/dispatch-e2e-broker/dispatchd-test`,
-      # and as `./dispatchd-test` where it builds its own. The broker's commands sit in the same
-      # directory (`.../dispatch-e2e-broker/cipherd`) and are not the server, which is why the
+      # `dispatch` is the Dispatch server and `launcher` is dispatch-stack (which serves the four
+      # Go fakes and the in-process NATS bus), each told by the program it runs, `$2`, the first
+      # word of its arguments: in both browser jobs they are the binaries job's build under
+      # `.../out/dispatch-e2e-bin/dispatchd-test` and `.../out/dispatch-e2e-bin/dispatch-stack`,
+      # and in a local run under `packages/envoy/out/dispatch-e2e/`. The broker's commands sit in
+      # the same directory (`.../dispatch-e2e-bin/cipherd`) and are neither, which is why each
       # program's own name is read rather than its directory.
       ps -eo pid=,args= | awk '
         function group(args, program) {
@@ -98,6 +99,7 @@ case "$mode" in
           if (args ~ /(^|\/)bun( |$)/)    return "bun"
           if (args ~ /playwright/)        return "runner"
           if (program ~ /(^|\/)dispatchd-test$/) return "dispatch"
+          if (program ~ /(^|\/)dispatch-stack$/) return "launcher"
           if (args ~ /postgres|psql/)     return "postgres"
           return ""
         }
@@ -149,8 +151,8 @@ case "$mode" in
       { if (samples > 1) group[$3] += $2; seen[$1, $3] = $2 }
       END {
         if (!samples) { print "::warning::the browser step took no CPU sample"; exit }
-        split("browser runner dispatch postgres bun", names, " ")
-        for (i = 1; i <= 5; i++) {
+        split("browser runner dispatch launcher postgres bun", names, " ")
+        for (i = 1; i <= 6; i++) {
           named += group[names[i]]
           split_up = split_up sprintf("%s %.0f (%.0f%%), ", names[i], group[names[i]] / 100, busy ? 100 * group[names[i]] / busy : 0)
         }

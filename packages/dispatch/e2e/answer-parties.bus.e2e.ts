@@ -2,7 +2,7 @@
  * Every row here reads what Dispatch's outbox published on each session's agent subject, which
  * the fake Envoy listener reads off its stack's own JetStream server (`GET /__fixture/bus-frames`),
  * and the outbox runs only for a server that has that bus; so these rows run in `chromium-bus`
- * alone, whose stack starts one (e2e/harness-bus.ts), and a recording of the API could hold
+ * alone, whose stack starts one (`dispatch-stack --bus`, `packages/envoy/internal/dispatchstack/bus.go`), and a recording of the API could hold
  * none of what they read.
  *
  * What they hold: a person's answer to an ask goes to each agent its text names, as well as to
@@ -16,7 +16,7 @@
  * A stack with no bus answers the read of the frames 409, and `getBusFrames` throws on it, so a
  * row here on such a stack fails, at its first line, and never passes by reading no frame.
  */
-import { type FakeSession, getBusEvents, getBusFrames, setLiveSessions } from "./agents";
+import { getBusEvents, getBusFrames, type SessionSeed, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, listSessionAnswers } from "./api";
 import { askCard } from "./inbox-pane";
 import { watchWrites } from "./keyed-writes";
@@ -36,7 +36,7 @@ const PICKED = {
   roles: [],
   session_id: sessionIds.planner,
   title: "Planner",
-} satisfies FakeSession;
+} satisfies SessionSeed;
 
 /** The session that asks: another than the one the answer names, so the copy the picked agent
  *  gets is the one its name in the answer sends it, never the one the ask's follower route sends
@@ -46,7 +46,7 @@ const ASKER = {
   dir: "/workspaces/reviewer",
   session_id: sessionIds.reviewer,
   title: "Reviewer",
-} satisfies FakeSession;
+} satisfies SessionSeed;
 
 /** A live session the answer does not name and that does not follow the ask, which no copy of
  *  the answer may reach. */
@@ -55,7 +55,7 @@ const BYSTANDER = {
   dir: "/workspaces/observer",
   session_id: sessionIds.observer,
   title: "Observer",
-} satisfies FakeSession;
+} satisfies SessionSeed;
 
 const PICKED_MENTION = `[@${PICKED.title}](dispatch://agent/${PICKED.session_id})`;
 

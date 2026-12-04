@@ -1,7 +1,12 @@
-import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
+import {
+  type BroadcastCreated,
+  type CreateBroadcastInput,
+  DELIVERY_CAPABILITIES,
+  type LegionRole,
+  roleToken,
+  type TmuxPlace,
+} from "@legion/contracts";
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
-
-import type { BroadcastCreated, CreateBroadcastInput, TmuxPlace } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import {
@@ -18,13 +23,13 @@ import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
 import { sessionIds } from "./session-ids";
 import { expandedState } from "./settled";
 
-export interface FakeSession {
+export interface SessionSeed {
   session_id: string;
   title: string;
   dir?: string;
   machine_id?: string;
   // The session's real machine; the real listener falls back to machine_id when the session's
-  // plugin predates this field, which the fake Envoy's asSeen mirrors (fake-envoy.ts).
+  // plugin predates this field, which the fake Envoy mirrors (packages/envoy/listenerfake).
   host?: string;
   /** Where this session sits in tmux, which `GET /api/v1/agents` answers unchanged and the
    *  machine pages draw. Absent is a session in no pane, as it is on the wire. */
@@ -36,8 +41,8 @@ export interface FakeSession {
   topics?: string[];
 }
 
-/** A request to a fake Envoy, by default this process's own stack's. The harness
- *  (e2e/harness-start.ts) starts that listener for local and deployed runs, so fixture state
+/** A request to a fake Envoy, by default this process's own stack's. `dispatch-stack`
+ *  starts that fake for local and deployed runs, so fixture state
  *  reaches whichever Dispatch server the suite targets; `port` is for the one process that
  *  addresses every stack's rather than its own (e2e/global-setup.ts). */
 async function fixtureRequest(
@@ -62,14 +67,14 @@ export async function resetFakeEnvoy(port?: number): Promise<void> {
   await fixtureRequest("/__fixture/reset", "PUT", undefined, port);
 }
 
-export async function setLiveSessions(rows: FakeSession[], port?: number): Promise<void> {
+export async function setLiveSessions(rows: SessionSeed[], port?: number): Promise<void> {
   await fixtureRequest("/__fixture/sessions", "PUT", rows, port);
 }
 
 /** A live session for the Agents page to list, seen 5 s ago. Its id is a UUID, which Dispatch's
  *  agent routes require. `last_seen` is taken when the row seeds, never at a module's scope,
  *  which a worker evaluates once and every later spec of that worker ages. */
-export function listedSession(sessionID: string, title: string): FakeSession {
+export function listedSession(sessionID: string, title: string): SessionSeed {
   return {
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${title.toLowerCase()}`,
@@ -110,12 +115,21 @@ export async function setSessionSendStatus(
   });
 }
 
-/** Holds every send to the session `ms` before the fake Envoy answers it, as a listener slow to
- *  take it would; 0 answers at once again. Dispatch's listener client gives up on an answer at
- *  5 s, so a hold that is to end in a delivery stays under that. */
-export async function setSessionSendDelay(sessionID: string, ms: number): Promise<void> {
+/** Holds every later send to the session open once it is recorded (`GET /__fixture/sends` lists
+ *  it `held: true`) until `releaseSessionSends` (or a reseed or reset) releases it. Dispatch's
+ *  listener client gives up on an answer at 5 s, so a hold that is to end in a delivery is
+ *  released inside that window. */
+export async function holdSessionSends(sessionID: string): Promise<void> {
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
-    send_delay_ms: ms,
+    send_hold: true,
+  });
+}
+
+/** Releases every send held for the session and turns the hold off, so held and later sends
+ *  answer as any other. */
+export async function releaseSessionSends(sessionID: string): Promise<void> {
+  await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
+    send_hold: false,
   });
 }
 
@@ -294,15 +308,19 @@ export async function setLegionRegistryState(state: RegistryState): Promise<void
   await fixtureRequest("/__fixture/legion-registry", "PUT", { state });
 }
 
-export async function getSentMessages(): Promise<Record<string, unknown>[]> {
-  return (await fixtureRequest("/__fixture/sends", "GET")).json() as Promise<
-    Record<string, unknown>[]
-  >;
+/** One send `GET /__fixture/sends` lists (`listenerfake.SentMessage`), oldest first: the send
+ *  as Dispatch sent it, and `held`, true while the fake holds it open (`holdSessionSends`). */
+export type SentMessage = Record<string, unknown> & {
+  held?: boolean;
+};
+
+export async function getSentMessages(): Promise<SentMessage[]> {
+  return (await fixtureRequest("/__fixture/sends", "GET")).json() as Promise<SentMessage[]>;
 }
 
 /** One message the outbox published on a session's agent subject, as the fake listener read it
- *  off its stack's bus (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts): the subject, the session
- *  it names and the envelope it carried. */
+ *  off its stack's bus (`GET /__fixture/bus-frames`, packages/envoy/listenerfake): the subject,
+ *  the session it names and the envelope it carried. */
 export interface BusFrame {
   readonly subject: string;
   readonly session: string;
@@ -321,7 +339,7 @@ export async function getBusFrames(session?: string): Promise<BusFrame[]> {
       `GET ${path} answered 409 ${await response.text()}: this row's stack started with no ` +
         "bus, so nothing the outbox sends can reach it. Run it in `chromium-bus` (`bun run " +
         "e2e:bus` in packages/dispatch), whose stack starts a JetStream server of its own " +
-        "(e2e/harness-bus.ts)."
+        "(`dispatch-stack --bus`)."
     );
   }
   if (!response.ok) {
@@ -476,7 +494,7 @@ export async function getUnsubscribeCalls(): Promise<{ session_id: string; topic
 // here would: this module is evaluated once per Playwright worker, at the first spec that
 // imports it, and the time would age with every spec the worker runs after that, until the
 // sessions fell under `Quiet`.
-export const plannerSession: FakeSession = {
+export const plannerSession: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/srv/planner",
   machine_id: "box-1",
@@ -484,7 +502,7 @@ export const plannerSession: FakeSession = {
   session_id: sessionIds.planner,
   title: "Planner",
 };
-export const reviewerSession: FakeSession = {
+export const reviewerSession: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/srv/reviewer",
   machine_id: "box-1",

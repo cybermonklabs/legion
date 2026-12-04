@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "code": "PERSON_REQUIRED",
+    "error": "person is required"
+  }
+}

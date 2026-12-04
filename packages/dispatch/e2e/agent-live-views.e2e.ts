@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createAgentMessage,
   publishAgentStreamFrame,
@@ -54,7 +54,7 @@ const TURNS = 40;
 
 /** A live session for the rail to pin. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function rig(index: number): FakeSession {
+function rig(index: number): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/rig-${index + 1}`,

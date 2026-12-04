@@ -74,14 +74,15 @@ interface RoundRobinSocket extends RelaySocket {
 }
 
 // DISPATCH_E2E_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads. A's and B's ports are set by then: the harness
-// holds them before it starts this proxy (`heldAhead` in e2e/harness-listeners.ts).
+// port bound, which `dispatch-stack` (`packages/envoy/internal/dispatchstack/proxies.go`) reads.
+// A's and B's ports are set by then: the launcher holds their listening sockets before starting
+// this proxy.
 const ports = harnessPorts();
 for (const upstream of [ports.dispatchA, ports.dispatchB]) {
   if (upstream.port === 0) {
     throw new Error(
       `The round-robin proxy cannot start: ${upstream.variable} is unset, so it has no process ` +
-        "to forward to. e2e/harness-start.ts sets it before it starts this proxy."
+        "to forward to. `dispatch-stack` sets it before it starts this proxy."
     );
   }
 }

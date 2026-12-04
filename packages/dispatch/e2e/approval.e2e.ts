@@ -1,8 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { WriteAdvice } from "@legion/contracts";
+import type { Artifact, WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
-import type { Artifact } from "../web/src/api/types";
 
 import {
   answerAsk,
@@ -47,7 +46,10 @@ function drawer(page: Page) {
  * width: it opens over whatever page is showing, so this navigates to one.
  */
 async function approvalCard(page: Page, askId: string): Promise<Locator> {
+  // The key waits for the page's heading: pressed as the page loads, before the shell has
+  // registered its keys, it can open nothing.
   await page.goto("/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press("i");
   await expect(drawer(page)).toBeVisible();
@@ -561,7 +563,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       await requestApproval(issue.primary_artifact_id, { summary }, session)
     );
     expect(handedBack.ask.id).toBe(requested.ask.id);
-    await expect(page.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await page.reload();
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(row).toContainText(`Approve spec.md (version 1)? ${summary}`);
@@ -769,7 +771,7 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
 });
 
 // A settlement that writes no version is proved by outlasting the window it would run in: the
-// harness holds it to 250 ms (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`), so a second of
+// harness holds it to 250 ms (`DISPATCH_TEST_SETTLE_DELAY`, `packages/envoy/internal/dispatchstack/settings.go`), so a second of
 // real time covers four of them. It is the server's own timer, which no page clock reaches.
 const SETTLED_MS = 1_000;
 
@@ -816,7 +818,7 @@ test("reading an approved spec and moving the caret through its numbered list le
     }
     await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote for either update would leave the approval
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote for either update would leave the approval
     // pinned to an older one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
@@ -858,7 +860,7 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
       session
     );
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote would leave the approval pinned to an older
     // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
@@ -905,7 +907,7 @@ test("rejecting a suggestion on part of an identifier in an approved spec leaves
 
     await rejectSuggestion(suggestion.id, { login: "bob" });
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote would leave the approval pinned to an older
     // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     expect((await getArtifact(artifactID, { login: "alice" })).approval).toMatchObject({

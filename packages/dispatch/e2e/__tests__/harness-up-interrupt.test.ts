@@ -15,17 +15,16 @@ import { rowLimit, watch, whether } from "./bounded-subprocess";
 // stopped its Postgres under a Dispatch server that was still shutting down. It must stop the
 // stack once.
 //
-// The pool runs for real, under Bun, with a stand-in for e2e/harness-start.ts loaded in that
-// module's place by a preload, and on a DATABASE_URL it is given, so no Postgres starts. The
-// stand-in harness's stop prints a line as it begins, waits until this process has had SIGUSR2,
-// and prints a line as it ends. The rows send SIGINT, SIGTERM and SIGUSR2 one after another once
-// the stack is up. Linux hands a process the standard signals that are pending together lowest
-// number first, SIGINT, SIGUSR2, SIGTERM, so the SIGTERM can be handled after the SIGUSR2; the
-// stand-in therefore releases its stops one turn of the event loop after the SIGUSR2
-// (`setImmediate`), which comes after every signal handled in that turn, so every stop the first
-// two signals start has begun before any ends. Without that turn the stop the SIGINT began could
-// end before the SIGTERM's began, and a harness that stops twice would show one stop. The
-// stand-in harness puts this process's pid among the stack's variables, which harness-up prints,
+// The pool runs for real, under Bun, with a stand-in for e2e/harness-launcher.ts loaded in that
+// module's place by a preload. The stand-in launcher's stop prints a line as it begins, waits until
+// this process has had SIGUSR2, and prints a line as it ends. The rows send SIGINT, SIGTERM and
+// SIGUSR2 one after another once the stack is up. Linux hands a process the standard signals that
+// are pending together lowest number first, SIGINT, SIGUSR2, SIGTERM, so the SIGTERM can be handled
+// after the SIGUSR2; the stand-in therefore releases its stops one turn of the event loop after the
+// SIGUSR2 (`setImmediate`), which comes after every signal handled in that turn, so every stop the
+// first two signals start has begun before any ends. Without that turn the stop the SIGINT began
+// could end before the SIGTERM's began, and a launcher that stops twice would show one stop. The
+// stand-in launcher puts this process's pid among the stack's variables, which harness-up prints,
 // so each signal goes to harness-up itself. Each run is under a shell that sets the core size to
 // 0.
 //
@@ -38,23 +37,23 @@ const withoutMasks = skipWithoutIgnoreMasks(
 );
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const stubs = temporaryDirectory("harness-up-interrupt-");
-const start = join(stubs, "harness-start.ts");
+const launcherStub = join(stubs, "harness-launcher.ts");
 const preload = join(stubs, "preload.ts");
 
 beforeAll(() => {
   writeFileSync(
-    start,
+    launcherStub,
     `const released = Promise.withResolvers<void>();
 process.on("SIGUSR2", () => setImmediate(() => released.resolve()));
-export async function startHarness() {
+export async function startLauncher() {
   return {
-    env: { STAND_IN_PID: String(process.pid) },
-    processes: [],
+    stacks: [{ index: 0, env: { STAND_IN_PID: String(process.pid) }, processes: [] }],
+    exited: undefined,
     firstExit: () => new Promise<never>(() => {}),
     async stop() {
-      console.log("stand-in harness: stop begun");
+      console.log("stand-in launcher: stop begun");
       await released.promise;
-      console.log("stand-in harness: stopped");
+      console.log("stand-in launcher: stopped");
     },
   };
 }
@@ -66,10 +65,10 @@ export async function startHarness() {
 import { readFileSync } from "node:fs";
 
 plugin({
-  name: "harness-start stand-in",
+  name: "harness-launcher stand-in",
   setup(build) {
-    build.onLoad({ filter: /\\/e2e\\/harness-start\\.ts$/ }, () => ({
-      contents: readFileSync(${JSON.stringify(start)}, "utf8"),
+    build.onLoad({ filter: /\\/e2e\\/harness-launcher\\.ts$/ }, () => ({
+      contents: readFileSync(${JSON.stringify(launcherStub)}, "utf8"),
       loader: "ts",
     }));
   },
@@ -167,8 +166,8 @@ for (const row of [
         const lines = stdout.split("\n");
         expect(
           {
-            begun: lines.filter((line) => line === "stand-in harness: stop begun").length,
-            stopped: lines.filter((line) => line === "stand-in harness: stopped").length,
+            begun: lines.filter((line) => line === "stand-in launcher: stop begun").length,
+            stopped: lines.filter((line) => line === "stand-in launcher: stopped").length,
           },
           `harness-up did not stop its stack exactly once:\n${stdout}\n${await stderr}`
         ).toEqual({ begun: 1, stopped: 1 });

@@ -5,8 +5,8 @@
  * `DATABASE_URL`, behind `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, so `baseUrl` and every
  * helper still address one origin. Any other value is refused naming the allowed ones, rather
  * than read as one of them: a run that meant two processes and got one passes every spec that
- * cannot tell them apart. `e2e/run-server.sh` refuses it the same way.
- *
+ * cannot tell them apart. `dispatch-stack` (`packages/envoy/internal/dispatchstack/settings.go`)
+ * refuses it the same way.
  * Like `e2e/harness-ports.ts`, which imports it, this module reads only the environment, so every
  * process in `e2e/` may import it and each refuses a bad value alike. Two of its helpers read a
  * file as well: `webDistOf` names a build's dist and `entryChunkOf` reads the entry chunk that
@@ -40,14 +40,13 @@ export const apiPinCookie = "dispatch-e2e-api";
 /** packages/envoy, which a path in `DISPATCH_E2E_BINARY_B` is read from. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
-/** The envoy-dispatch Dispatch B runs in place of the one e2e/run-server.sh builds from this tree,
+/** The envoy-dispatch Dispatch B runs in place of the one `dispatch-stack` builds from this tree,
  *  when `DISPATCH_E2E_BINARY_B` names one (a path from packages/envoy): a previous release's build
  *  (packages/envoy/scripts/build-dispatch-build.sh), so a run drives two builds of the server. Such
  *  a build must be legion-envoy-v30.11.0 or later: it serves on the socket the harness holds for it
  *  and signs cookies with the run's shared key, as a build from this tree does.
  *
- *  It is made absolute here, against packages/envoy, because run-server.sh takes the path it is
- *  handed (`DISPATCH_E2E_SERVER_BIN`) from its own caller's directory, which is not that one.
+ *  It is made absolute here, against packages/envoy, where the launcher runs the server.
  *  Every reader of this value then names one file, whoever resolves it. */
 export const binaryB = process.env.DISPATCH_E2E_BINARY_B
   ? resolve(envoyDirectory, process.env.DISPATCH_E2E_BINARY_B)
@@ -57,11 +56,11 @@ export const binaryB = process.env.DISPATCH_E2E_BINARY_B
  *  A's is always this tree's `web/dist`. B's is the `web/` beside `binaryB` when a previous build
  *  runs, which build-dispatch-build.sh wrote into that build's one directory; with no previous
  *  build it is what the harness was told to serve (`DISPATCH_E2E_WEB_DIST_B`, a path from
- *  packages/envoy, as e2e/harness-listeners.ts hands it to run-server.sh), and A's dist where that
- *  is unset, which is the default run-server.sh itself takes. One place decides this, so a spec
+ *  packages/envoy, as `dispatch-stack` reads it), and A's dist where that
+ *  is unset, which is the default the launcher itself takes. One place decides this, so a spec
  *  that reads a page's own build reads the same answer as the one the harness was told, where the
  *  caller gave the harness that same value: it is the rule both follow, not a check that they
- *  agree, and a caller that hands run-server.sh some other dist is what the cross-build spec's own
+ *  agree, and a caller that hands the launcher some other dist is what the cross-build spec's own
  *  assertion catches. */
 export function webDistOf(target: DispatchProcess): string {
   if (target === "a") return resolve(envoyDirectory, "../dispatch/web/dist");
@@ -85,8 +84,8 @@ export function pinnedTo(target: DispatchProcess): Record<string, string> {
   return { [processPinHeader]: target };
 }
 
-function resolveProcessCount(): 1 | 2 {
-  const requested = process.env.DISPATCH_E2E_PROCESSES;
+export function resolveProcessCount(env: NodeJS.ProcessEnv = process.env): 1 | 2 {
+  const requested = env.DISPATCH_E2E_PROCESSES;
   if (requested === undefined || requested === "" || requested === "1") return 1;
   if (requested === "2") return 2;
   throw new Error(

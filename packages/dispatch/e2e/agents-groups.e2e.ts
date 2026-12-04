@@ -2,10 +2,10 @@ import {
   agentFilter,
   agentGroupToggle,
   agentRow,
-  type FakeSession,
   openAgentFilter,
   openAgentFilters,
   pickAgentFilter,
+  type SessionSeed,
   setLiveSessions,
   setSessionLive,
   shownAgentRows,
@@ -81,7 +81,7 @@ async function boxOf(locator: Locator): Promise<{ bottom: number; height: number
 
 /** A live session for a row to group. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function session(sessionID: string, title: string, silentFor = 5_000): FakeSession {
+function session(sessionID: string, title: string, silentFor = 5_000): SessionSeed {
   return {
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${title.toLowerCase()}`,

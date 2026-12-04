@@ -5,18 +5,15 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections>
+#   .github/scripts/dispatch-browser-alone-suite.sh <project>
 #
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
 # blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
-# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
-# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# readings. `chromium-bus`'s stack starts a JetStream server inside dispatch-stack
+# (packages/envoy/internal/dispatchstack/bus.go).
 #
-# Both are arguments rather than keys of the step's `env:`, for the reason
+# It is an argument rather than a key of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out of
 # check-ci-filters.sh's reduction of what a go command compiles.
@@ -29,21 +26,19 @@
 # and the stack's binaries are read from.
 #
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone 100
+#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone
 # CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
 # (${{ matrix.project }})".
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and the" \
-    "stack's connection limit: .github/scripts/dispatch-browser-alone-suite.sh <project>" \
-    "<connections>. It was given: $*"
+  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project:" \
+    ".github/scripts/dispatch-browser-alone-suite.sh <project>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 1 ] || usage "$@"
 project=$1
-connections=$2
 
 # $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
@@ -62,17 +57,15 @@ mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
 "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true' EXIT
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
+# This image's own PostgreSQL 18 with pgvector, through dispatch-stack's
+# binaries provider (packages/envoy/internal/dispatchstack/postgres.go): initdb and pg_ctl
+# live in that directory alone, and a job inside a container has no docker to run the image
+# provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh and run-broker.sh
-# execute instead of building: the server by its path, the broker's three by the
-# directory that holds them.
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatchd-test"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+# What the binaries job built (`go run ./cmd/dispatch-stack build`), which e2e/harness-launcher.ts
+# starts directly instead of building: dispatch-stack, dispatchd-test, dev-oidc-issuer, cipherd
+# and requestseed.
+export DISPATCH_E2E_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-bin"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"

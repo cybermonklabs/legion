@@ -7,7 +7,7 @@ everything needed to record them again.
 
 | File | What it is |
 | --- | --- |
-| `harness.ts` | Boots Dispatch the way its e2e suite does (`packages/dispatch/e2e/run-server.sh` with the fake Envoy, fake GitHub and fake secrets broker, each browser signed in at the server's dev sign-in route), seeds example data, and checks a page is ready and clean before a capture. |
+| `harness.ts` | Boots Dispatch the way its e2e suite does (`packages/envoy/cmd/dispatch-stack` through `packages/dispatch/e2e/harness-launcher.ts` with the fake Envoy, fake GitHub and fake secrets broker, each browser signed in at the server's dev sign-in route), seeds example data, and checks a page is ready and clean before a capture. |
 | `shot-runner.ts` | Takes a set of declared screenshots against the harness. |
 | `shots.config.ts` | The Dispatch set. |
 | `legion/` | The Legion section's set (`shots.config.ts`), and the example issues its screenshots and its walkthrough follow through Legion (`journey.ts`). |
@@ -28,15 +28,14 @@ bun install
 ```
 
 The first command installs the workspace, the second builds the dashboard the harness serves and
-the browser it is captured in. You also need Go, Python 3, `psql`, and a Postgres database the run may
-truncate, named by `DATABASE_URL`.
-The harness starts the e2e suite's harness through `packages/dispatch/e2e/harness-start.ts`, on
+the browser it is captured in. You also need Go (or `DISPATCH_E2E_BIN_DIR` pointing at built
+binaries), `psql`, and a Postgres database the run may truncate, named by `DATABASE_URL`.
+The harness starts the e2e suite's stack through `packages/dispatch/e2e/harness-launcher.ts`, on
 ports the OS chooses, so it never collides with an e2e run or another docs run; `DISPATCH_E2E_PORT`,
 `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT` and `PLAIN_HTTP_PORT` pin one, and an
 occupied pinned port fails with `address already in use`. Its processes' output goes to
-`.work/harness/<name>.log`. Every
-row it writes is example data; nothing here reaches a real Dispatch, Envoy, GitHub or secrets
-broker.
+`.work/harness/<name>.log`. Every row it writes is example data; nothing here reaches a real
+Dispatch, Envoy, GitHub or secrets broker.
 
 ## Screenshots
 

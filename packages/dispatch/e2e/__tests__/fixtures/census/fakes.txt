@@ -1,0 +1,105 @@
+Job: the planted inputs of the fakes rows of census-rules.test.ts, kept in a text file so that no
+census rule reads a planted registry of fakes, or a planted Go file, as a file of the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under. Its lines run to the next such line. A row of the fakes rule
+hands all its cases to the rule as one tree, the registry first, since the rule reads whether each
+fake and contract test file the registry names stands beside it.
+
+=== R-F1 packages/envoy/internal/dispatchstack/fakes.json
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake", "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"},
+    {"product": "github", "fake": "packages/envoy/internal/githubtest", "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"},
+    {"product": "broker", "fake": "packages/envoy/cipherfake", "contractTestFile": "packages/envoy/cipherfake/conformance_test.go", "dir": "packages/envoy", "env": {"BROKER_TEST_DATABASE_URL": "the broker's Postgres"}, "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"},
+    {"product": "embedder", "fake": "packages/envoy/internal/dispatch/embed/embedtest", "contractTestFile": "packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/"}
+  ]
+}
+=== R-F1 packages/envoy/listenerfake/fake.go
+package listenerfake
+=== R-F1 packages/envoy/cmd/listener/fake_listener_contract_test.go
+package main
+=== R-F1 packages/envoy/internal/githubtest/fake.go
+package githubtest
+=== R-F1 packages/envoy/internal/githubtest/contract_test.go
+package githubtest
+=== R-F1 packages/envoy/cipherfake/fake.go
+package cipherfake
+=== R-F1 packages/envoy/cipherfake/conformance_test.go
+package cipherfake
+=== R-F1 packages/envoy/internal/dispatch/embed/embedtest/bedrock.go
+package embedtest
+=== R-F1 packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go
+package embed
+=== R-F2 packages/envoy/internal/dispatchstack/fakes.json
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake", "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"},
+    {"product": "github", "fake": "packages/envoy/internal/githubtest", "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"},
+    {"product": "broker", "fake": "packages/envoy/cipherfake", "contractTestFile": "packages/envoy/cipherfake/conformance_test.go", "dir": "packages/envoy", "env": {"BROKER_TEST_DATABASE_URL": "the broker's Postgres"}, "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"}
+  ]
+}
+=== R-F2 packages/envoy/listenerfake/fake.go
+package listenerfake
+=== R-F2 packages/envoy/cmd/listener/fake_listener_contract_test.go
+package main
+=== R-F2 packages/envoy/internal/githubtest/fake.go
+package githubtest
+=== R-F2 packages/envoy/internal/githubtest/contract_test.go
+package githubtest
+=== R-F2 packages/envoy/cipherfake/fake.go
+package cipherfake
+=== R-F2 packages/envoy/cipherfake/conformance_test.go
+package cipherfake
+=== R-F3 packages/envoy/internal/dispatchstack/fakes.json
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake", "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"},
+    {"product": "github", "fake": "packages/envoy/internal/githubtest", "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"},
+    {"product": "broker", "fake": "packages/envoy/cipherfake", "contractTestFile": "packages/envoy/cipherfake/conformance_test.go", "dir": "packages/envoy", "env": {"BROKER_TEST_DATABASE_URL": "the broker's Postgres"}, "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"},
+    {"product": "embedder", "fake": "packages/envoy/internal/dispatch/embed/embedtest", "contractTestFile": "packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/"}
+  ]
+}
+=== R-F3 packages/envoy/listenerfake/fake.go
+package listenerfake
+=== R-F3 packages/envoy/internal/githubtest/fake.go
+package githubtest
+=== R-F3 packages/envoy/internal/githubtest/contract_test.go
+package githubtest
+=== R-F3 packages/envoy/cipherfake/fake.go
+package cipherfake
+=== R-F3 packages/envoy/cipherfake/conformance_test.go
+package cipherfake
+=== R-F3 packages/envoy/internal/dispatch/embed/embedtest/bedrock.go
+package embedtest
+=== R-F3 packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go
+package embed
+=== R-F4 packages/envoy/internal/dispatchstack/fakes.json
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake", "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"},
+    {"product": "github", "fake": "packages/envoy/internal/githubtest", "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"},
+    {"product": "broker", "fake": "packages/envoy/cipherfake", "contractTestFile": "packages/envoy/cipherfake/conformance_test.go", "dir": "packages/envoy", "env": {"BROKER_TEST_DATABASE_URL": "the broker's Postgres"}, "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"},
+    {"product": "embedder", "fake": "packages/envoy/internal/dispatch/embed/embedtest", "contractTestFile": "packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/"}
+  ]
+}
+=== R-F4 packages/envoy/listenerfake/fake.go
+package listenerfake
+=== R-F4 packages/envoy/cmd/listener/fake_listener_contract_test.go
+package main
+=== R-F4 packages/envoy/internal/githubtest/contract_test.go
+package githubtest
+=== R-F4 packages/envoy/internal/githubtest/fixtures/recorded.go
+package fixtures
+=== R-F4 packages/envoy/cipherfake/fake.go
+package cipherfake
+=== R-F4 packages/envoy/cipherfake/conformance_test.go
+package cipherfake
+=== R-F4 packages/envoy/internal/dispatch/embed/embedtest/bedrock.go
+package embedtest
+=== R-F4 packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go
+package embed
+=== R-F5 packages/envoy/internal/dispatchstack/fakes.json
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake",

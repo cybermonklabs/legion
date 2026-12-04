@@ -1,11 +1,11 @@
 import {
   agentRow,
-  type FakeSession,
   issueOption,
   openAgents,
   pickAgentFilter,
   plannerSession,
   reviewerSession,
+  type SessionSeed,
   seedAgents,
   setLiveSessions,
   shownAgentRows,
@@ -33,9 +33,9 @@ const silentMention = "[@Silent](dispatch://agent/silent-session)";
 /** `seedAgents`, plus `Quiet` and `Silent`: live sessions with no Dispatch activity, which the
  *  page lists under `Idle` - the rows a pin moves within - and any `others` a row needs beside
  *  them. */
-async function seedWithFold(others: readonly FakeSession[] = []): Promise<void> {
+async function seedWithFold(others: readonly SessionSeed[] = []): Promise<void> {
   await seedAgents();
-  const folded = (id: string, title: string): FakeSession => ({
+  const folded = (id: string, title: string): SessionSeed => ({
     capabilities: ["aside", "btw"],
     dir: `/srv/${id}`,
     machine_id: "box-1",
@@ -413,7 +413,7 @@ test.describe("agents page pins", () => {
   // would fold those exchanges away behind `Show N older` in front of the reader.
   test("Shift+P keeps the exchanges the row opened unread on screen", async ({ browser }) => {
     await seedAgents();
-    const stale: FakeSession = {
+    const stale: SessionSeed = {
       // Steer, so the message the row sends is delivered and the list holds only what is read.
       capabilities: ["aside", "btw", "steer"],
       dir: "/srv/stale",
@@ -480,7 +480,7 @@ test.describe("agents page pins", () => {
     browser,
   }) => {
     await seedAgents();
-    const stale: FakeSession = {
+    const stale: SessionSeed = {
       capabilities: ["aside", "btw", "steer"],
       dir: "/srv/stale",
       // Unseen for ten minutes, so the row is `Quiet` once its replies are read.
@@ -576,7 +576,7 @@ test.describe("agents page pins", () => {
   // list, which is the path the read mark is written on.
   test("an open row a filter hides marks nothing read there", async ({ browser }) => {
     await seedAgents();
-    const stale: FakeSession = {
+    const stale: SessionSeed = {
       capabilities: ["aside", "btw", "steer"],
       dir: "/srv/stale",
       // Unseen for ten minutes with nothing waiting on the reader, so the row is `Quiet`.

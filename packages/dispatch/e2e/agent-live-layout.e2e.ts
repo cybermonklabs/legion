@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { getAgentStates, publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
@@ -41,7 +41,7 @@ const LONG_DIR =
 
 /** A live session for a row to open. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function session(sessionID: string, title: string): FakeSession {
+function session(sessionID: string, title: string): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: LONG_DIR,

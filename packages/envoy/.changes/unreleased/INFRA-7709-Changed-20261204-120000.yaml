@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch's browser harness and acceptance drivers now start their stacks through one Go launcher,
+  `packages/envoy/cmd/dispatch-stack` (over `packages/envoy/internal/dispatchstack`), replacing the
+  shell starters, TypeScript stack orchestrators and TypeScript fakes. `dispatch-stack build --out
+  <dir>` builds `dispatch-stack`, `dispatchd-test`, `dev-oidc-issuer`, `cipherd` and `requestseed`
+  with `CGO_ENABLED=0`; CI builds that directory once and passes it via `DISPATCH_E2E_BIN_DIR`.
+  The launcher serves four contract-tested Go fakes in its own process (`cipherfake`,
+  `listenerfake`, `internal/githubtest.Fake` and `internal/dispatch/embed/embedtest.BedrockServer`),
+  runs JetStream in-process under `--bus`, creates and drops stack databases in Go (`create-db`,
+  `drop-db`) with no `psql` dependency, and reads the PostgreSQL image digest from the leaf package
+  `internal/testpg/testpgimage` (re-exported by `internal/testpg`) without linking
+  `testcontainers-go`.
+time: 2026-12-04T12:00:00Z
+custom:
+    Issue: INFRA-7709

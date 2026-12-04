@@ -155,8 +155,9 @@ jobs:
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends $PACKAGES
 
-      # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
-      # both import this repository's packages.
+      # dispatch-claimant-delivery.sh runs its driver with bun (the fake Envoy listener is the Go
+      # launcher's, packages/envoy/cmd/dispatch-stack), and the driver imports this repository's
+      # packages.
       - if: matrix.bun
         uses: ./.github/actions/setup-bun
       - if: matrix.bun
@@ -190,6 +191,9 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       - name: Run the proof

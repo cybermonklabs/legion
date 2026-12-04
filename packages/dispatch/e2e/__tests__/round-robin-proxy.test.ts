@@ -1,11 +1,8 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
@@ -31,10 +28,6 @@ const { WebSocket: WsClient } = require("ws") as {
 
 const proxyScript = fileURLToPath(new URL("../round-robin-proxy.ts", import.meta.url));
 const harnessPortsModule = fileURLToPath(new URL("../harness-ports.ts", import.meta.url));
-const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
-// run-server.sh runs the server from packages/envoy, without the trailing slash `pwd` drops.
-const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
-
 /** What an upstream saw of one request. */
 interface Seen {
   readonly body: string;
@@ -139,16 +132,6 @@ let proxyPort = 0;
 let origin = "";
 /** A home for every child this file starts, so none of them reads the caller's. */
 const childHome = temporaryDirectory("round-robin-proxy-home");
-/** One link, `python3`, to python3 itself, first on the PATH of each run-server.sh run below:
- *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
- *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
- *  or find no version, and exit 1 before the server starts (`hostTool`). */
-const realPython = temporaryDirectory("round-robin-proxy-python");
-const python3 = hostTool("python3");
-beforeAll(() => {
-  if (python3 !== null) symlinkSync(python3, join(realPython, "python3"));
-});
-
 afterAll(() => {
   a.server.stop(true);
   b.server.stop(true);
@@ -465,14 +448,13 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       argv,
       bound: "short",
       env: {
-        PATH: `${realPython}${delimiter}${process.env.PATH ?? ""}`,
+        PATH: process.env.PATH ?? "",
         HOME: childHome,
         TMPDIR: tmpdir(),
         ...env,
       },
       from: import.meta.url,
     });
-  // A process of its own per import: the refusal is the module's evaluation, which runs once.
   const importPorts = (env: Record<string, string>) =>
     run(["bun", "-e", `await import(${JSON.stringify(harnessPortsModule)})`], env);
 
@@ -494,100 +476,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       }
     },
     rowLimit(...[...refusedProcesses, ...acceptedProcesses].map(() => "short" as const))
-  );
-
-  test(
-    "run-server.sh refuses it too, and two processes without one cookie key",
-    async () => {
-      const database = { DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened" };
-      const unknown = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "3" });
-      expect(unknown.code).toBe(1);
-      expect(unknown.stderr).toContain("DISPATCH_E2E_PROCESSES must be 1, 2 or unset, not '3'");
-      const keyless = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "2" });
-      expect(keyless.code).not.toBe(0);
-      expect(keyless.stderr).toContain(
-        "DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes"
-      );
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
-    "run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds",
-    async () => {
-      const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
-      try {
-        const binary = join(directory, "envoy-dispatch");
-        // The binary stands for a build from before the testhooks tag, which mounts its hooks only
-        // with the switch run-server.sh gives it (test_hooks_env). It reports the directory it runs
-        // in, the settings run-server.sh sweeps the environment down to, and how it was told to
-        // listen: the socket it inherited, or the port it was handed.
-        writeFileSync(
-          binary,
-          [
-            "#!/usr/bin/env bash",
-            'fd="$DISPATCH_LISTEN_FD"',
-            "socket=none",
-            'if [ -n "$fd" ] && [ -S "/dev/fd/$fd" ]; then',
-            "  socket=listening",
-            "fi",
-            '[ -n "$fd" ] || fd=none',
-            // A build from before the testhooks tag needs this setting to turn its hooks on.
-            'echo "given binary in $PWD with DISPATCH_TEST_HOOKS=$DISPATCH_TEST_HOOKS' +
-              " DISPATCH_WEB_DIST=$DISPATCH_WEB_DIST DISPATCH_LISTEN_FD=$fd socket=$socket" +
-              ' DISPATCH_PORT=$DISPATCH_PORT DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL"',
-            "",
-          ].join("\n"),
-          { mode: 0o755 }
-        );
-        // run-server.sh reads the fakes' ports, and binds the port it is given.
-        const environment = {
-          DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
-          DISPATCH_E2E_PORT: "8777",
-          DISPATCH_E2E_SERVER_BIN: binary,
-          DISPATCH_E2E_SERVER_WEB_DIST: "/given/web",
-          FAKE_BROKER_PORT: "9024",
-          FAKE_ENVOY_PORT: "9021",
-          FAKE_GITHUB_PORT: "9022",
-        };
-        const { code, stdout } = await run(["bash", runServer], environment);
-        expect(code).toBe(0);
-        expect(stdout).toBe(
-          `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
-            "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
-            "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
-        );
-
-        const missing = await run(["bash", runServer], {
-          ...environment,
-          DISPATCH_E2E_SERVER_BIN: join(directory, "absent"),
-        });
-        expect(missing.code).not.toBe(0);
-        expect(missing.stderr).toContain(
-          `DISPATCH_E2E_SERVER_BIN=${join(directory, "absent")} is not an executable file`
-        );
-
-        // With no port of its own the given binary serves on the socket held for it, as a build
-        // from this tree does: held-port.py hands it the listening socket as DISPATCH_LISTEN_FD
-        // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
-        // two-build run holds B's port like A's and sets none.
-        const { DISPATCH_E2E_PORT: _, ...portless } = environment;
-        if (python3 === null)
-          throw new Error("this host has no python3 on PATH that is no mise shim");
-        const held = await run(["bash", runServer], portless);
-        expect(held.code, held.stderr).toBe(0);
-        const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];
-        expect(port).toBeDefined();
-        expect(held.stdout).toBe(
-          `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
-            `DISPATCH_LISTEN_FD=3 socket=listening DISPATCH_PORT=${port} ` +
-            `DISPATCH_SERVER_URL=http://127.0.0.1:${port}\n`
-        );
-      } finally {
-        rmSync(directory, { force: true, recursive: true });
-      }
-    },
-    rowLimit("short", "short", "short")
   );
 
   test(

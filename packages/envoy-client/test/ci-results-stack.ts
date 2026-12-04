@@ -109,7 +109,8 @@ export const CLUSTER_RANGES = "198.18.0.0/15";
 const BROKER_COUNT = 2;
 
 /** Dispatch's own service account at the broker (BROKER_API_ACCOUNTS), the audience its token
- *  carries, and the broker's sign-in client at the issuer, as run-broker.sh names them. */
+ *  carries, and the broker's sign-in client at the issuer, as the browser harness's real broker
+ *  names them (packages/envoy/internal/dispatchstack/realbroker.go). */
 const DISPATCH_ACCOUNT = "system:serviceaccount:example-ns:example-dispatch";
 const CLUSTER_AUDIENCE = "example-broker-pod";
 const SIGNIN_CLIENT = "ci-results-broker";
@@ -550,8 +551,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     // Dispatch first, on a port of its own: each broker's private destination is that port.
     const dispatchWork = path.join(work, "dispatch");
     mkdirSync(dispatchWork);
-    // A throwaway App key, as packages/dispatch/e2e/run-server.sh makes one: every App call goes
-    // to the stand-in on this machine.
+    // A throwaway App key, as packages/envoy/internal/dispatchstack's mintAppKey makes one: every
+    // App call goes to the stand-in on this machine.
     const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
       type: "pkcs8",
       format: "pem",

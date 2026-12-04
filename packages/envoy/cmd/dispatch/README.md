@@ -94,7 +94,7 @@ Each item below names a variable, then its purpose.
   Set to `1` to mount `GET /auth/_dev/signin?login=<email>&next=<path>`, which signs any person in by the email it names, with no sign-in pool, so a browser or test harness can be signed in to a local instance.
   Boot refuses it unless identity is `cookie`, no `DISPATCH_SIGNIN_*` setting is set, the listen address is a loopback IP literal, the dashboard origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) names `127.0.0.1`, `[::1]` or `localhost`, every `DATABASE_URL` host is loopback or a unix socket, `DISPATCH_SIGNING_KEY` is unset, `ENVOY_ALLOW_REMOTE_NATS=1` is not set while NATS is on, `DISPATCH_AGENT_SECRETS_URL`, when set, names a loopback host, `ENVOY_URL` names a loopback host, and a loaded GitHub App private key comes from `DISPATCH_APP_PEM_B64` with `DISPATCH_GITHUB_API_BASE` naming a loopback host, never from the `pem` in `app.json`, where a developer keeps the real App's key:
   a signed-in session can have the App probe and import any repository it is installed on, and read GitHub through the App's proxy.
-  That key must be a throwaway, as `packages/dispatch/e2e/run-server.sh` generates one, since every App call hands a signed App JWT to whatever listens at that base.
+  That key must be a throwaway, as the one `packages/envoy/cmd/dispatch-stack` mints for each browser-suite stack (`mintAppKey`, `internal/dispatchstack/dispatch.go`), since every App call hands a signed App JWT to whatever listens at that base.
   While it is on every request must carry the dashboard origin as its `Host` (else `421 HOST_MISMATCH`).
   The session cookie is signed with a key generated for that process alone, so it is worthless on any other server, unless `DISPATCH_DEV_SIGNIN_SHARED_KEY` (below) gives the processes of one local harness one key;
   what a signed-in session writes to the database is not.
@@ -110,7 +110,7 @@ Each item below names a variable, then its purpose.
 
   Only with `DISPATCH_DEV_SIGNIN=1`, which every fence above still applies to; boot refuses it otherwise.
   Every process given the same value signs session cookies with one key, so a person signed in on one of them stays signed in on the others:
-  the browser suite's two-process mode (`packages/dispatch/e2e/run-server.sh`) gives both of its servers one random value per run.
+  the browser suite's two-process mode (`packages/envoy/cmd/dispatch-stack`, `dispatchInput` in `internal/dispatchstack/dispatch.go`) gives both of a stack's servers one random value per run.
   The key is not the value but the base64url of HMAC-SHA256 keyed by it over the fixed label `dispatch dev sign-in` (`devSignInSharedSigningKey`), so a production `DISPATCH_SIGNING_KEY` placed here signs no cookie, and seals no refresh token, that the production server accepts, and that server's cookies sign nobody in here.
   `DISPATCH_SIGNING_KEY` stays refused beside it.
   Unset, each dev-sign-in process generates a key of its own.
@@ -637,7 +637,7 @@ see that component's README for its inputs, the IAM grant it writes and the one 
 
 `dispatchd-test` is this server built with the Go tag `testhooks`: `go build -tags testhooks -o dispatchd-test ./cmd/dispatch`, run from `packages/envoy`.
 Every launcher of the test hooks starts it:
-the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
+the browser suite (`packages/envoy/cmd/dispatch-stack`, whose `build` subcommand builds it), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
 The production build, `go build ./cmd/dispatch` with no tag, compiles neither:
 it mounts no hook, and it refuses to start when any of the 31 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
@@ -2889,7 +2889,7 @@ A release boots on a database a later release filled, since a fill records the v
 That is the same row a development database leaves when it ran another branch's edit, and refusing it is what this check is for.
 A production database is created once and booted by every later release, so a rollback onto it to a release it ran, and a rolling update over it, still boot: a later release applies no version the earlier one holds, and leaves each row's applied text as it was.
 A fill records the file of the build that boots, not the text the database ran, so an edited text a database ran before the runners recorded identities is not detected: the first boot of this runner records its own file's identity for that version, and refuses nothing.
-The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
+The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`startDispatchServers`, `internal/dispatchstack/dispatch.go`).
 So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses).
 
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.

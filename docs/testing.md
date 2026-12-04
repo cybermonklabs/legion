@@ -46,6 +46,13 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
+  For Dispatch's browser harness and multi-route GitHub tests, `Fake` (`NewFake`) serves the 16 GitHub App routes Dispatch's clients call, seeded through `PUT /__fixture/repos` (holding a check-runs read on `{"hold": true}` rather than a fixed wait), and is held to Dispatch's real readers by `contract_test.go`; it verifies no App JWT and serves no repository until seeded.
+
+- A fake Envoy listener is `packages/envoy/listenerfake`'s `Fake` (`New`): it serves the `/v1` routes Dispatch's listener client calls from `listenerwire` types, seeded through `/__fixture/` (holding sends via `send_hold` rather than a fixed delay, and reading bus frames and role claims when given `Config.NATSURLs`), and is held to the real listener by `cmd/listener/fake_listener_contract_test.go`; it verifies no bearer token and runs no relay consumer of its own.
+
+- A fake secrets broker is `packages/envoy/cipherfake`'s `Fake` (`New`): it serves the broker routes Dispatch's server calls from `internal/cipher/wire` and `internal/cipher/oauthwire` types (with self-describing `fake-broker-token.` introspection from `Token`), seeded through `/__fixture/`, and is held to `ciphertest.NewRig` by `cipherfake/conformance_test.go`; it verifies no ServiceAccount token and does not serve the two approver-revoke routes.
+
+- A fake Bedrock embedder is `packages/envoy/internal/dispatch/embed/embedtest`'s `BedrockServer` (`NewBedrockServer`): it serves `POST /model/{modelId}/invoke` with deterministic 1536-width Cohere Embed v4 vectors and call and marker fixtures under `/__fixture/`, and is held to `embed.BedrockClient` by `embed/bedrock_fake_contract_test.go`; it verifies no AWS signature and computes no real model embeddings.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
@@ -289,9 +296,10 @@ itself, whose tests import its sources by relative path.
   `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`,
   `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in
   `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no
-  TCP port, as the Dispatch e2e harness's Postgres does in both providers
-  (`packages/dispatch/e2e/harness-postgres.ts`). A URL a server must hold before it binds names a
-  front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as
+  TCP port, as `packages/envoy/cmd/dispatch-stack` (`packages/envoy/internal/dispatchstack/postgres.go`)
+  does in both Postgres providers for the Dispatch e2e harness, binding each fake and service on a
+  kernel-chosen loopback port or a held socket.
+  A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as
   `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it). A port a
   process names as closed for its whole life is held bound and never listening (`holdRefusedPort`
   in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes),
@@ -444,6 +452,8 @@ itself, whose tests import its sources by relative path.
   timer still until the test advances them. Outside `bun test`, a Bun driver takes its deadline
   from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait
   refuses to start.
+
+- In `packages/dispatch`, `bun run lint` refuses fixed waits and `bun run census:tests` checks the other test-census rules against ratcheting baselines (`packages/dispatch/README.md`, "Test census and fixed-wait rule").
 
 - A command whose rows wait through it loads the row-deadline preload,
   `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script
@@ -660,24 +670,6 @@ under `packages/dispatch`, and each command runs there.
   module loading the next, which a smaller `DISPATCH_COLD_HOLD_MS` tells apart. The weekly
   workflow runs it as the `web-cold` lane with `--reruns 1`: a rerun of a file keeps the modules
   its first run loaded, so only the first run is cold.
-
-- `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added
-  last to its preloads. That file wraps the `queryFn` of every TanStack query, so each read's
-  answer reaches its cache one turn of the real event loop after its request has answered, while
-  what a page draws without a read comes at once. A row that waits for what the page draws at
-  once, then reads what a read brings without waiting for it, fails there under every seed, where
-  under `test:web` it fails only on a runner loaded enough to split the two commits:
-  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the
-  sidebar draws its links only once its inbox, pinned issues and projects have answered. The wait
-  is the real `setImmediate`, which a fake clock does not hold, and a cache a row seeds, a mutation
-  and a write of the page's store run no `queryFn`, so none of them is held. A row that fails there
-  and passes under `test:web` reads before it waits. Waiting fixes none of three other kinds of
-  failure, which the head of `hold-read-answers.ts` names: a row that times a read's answer (the
-  query client's own rows, a write's 401 path through the sign-in check), a row that ends while a
-  read it never reads is out, whose late answer React reports outside `act`, and a page that
-  never reaches the state its row waits for, which is a finding about the page. No workflow runs
-  the lane: it is for a change to a test that reads what a read draws, and for a search of that
-  class.
 
 - A spy or a stub on a DOM method goes on the prototype that owns it, which `Object.hasOwn` tells:
   happy-dom's `Element.prototype`, not `HTMLElement.prototype`, owns `getBoundingClientRect`,

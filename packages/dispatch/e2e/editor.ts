@@ -1,4 +1,5 @@
 import { MessageType } from "@hocuspocus/provider";
+import type { Ask } from "@legion/contracts";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
 import {
   type Browser,
@@ -10,7 +11,6 @@ import {
 } from "@playwright/test";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { Ask } from "../web/src/api/types";
 
 import { readField } from "../web/src/features/doc/sync-frame";
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";

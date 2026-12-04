@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "body": {
+    "error": "no live session ses_contract",
+    "last_seen": 1767225600000,
+    "state": "unresponsive"
+  }
+}

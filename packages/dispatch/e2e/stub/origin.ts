@@ -4,7 +4,7 @@
  *  The port is fixed rather than chosen by the OS, because Playwright's `webServer` must be given
  *  a URL to poll before the server exists. It is below Linux's ephemeral range (32768-60999), so
  *  nothing the harness starts can be given it by accident: every harness listener binds port 0 and
- *  takes what the kernel hands it (e2e/harness-start.ts).
+ *  takes what the kernel hands it (`packages/envoy/cmd/dispatch-stack`).
  *
  *  One server serves every worker. It holds no state - it answers files out of `web/dist` and
  *  nothing else - so four workers reading it at once is contention on the kernel's accept queue

@@ -11,7 +11,6 @@ import type { ServerWebSocket } from "bun";
 import { expectTimeout } from "../expect-timeout";
 import {
   awaitDecisionBlock,
-  awaitPostgres,
   awaitSeededInbox,
   databaseUrlRefusal,
   type InboxRowRead,
@@ -1032,36 +1031,6 @@ describe("awaitDecisionBlock", () => {
           `2.0 s and ${asks.calls} reads.`,
         `  the last read answered: ask ask-other-${asks.calls} (block none)`,
       ].join("\n")
-    );
-  });
-});
-
-describe("awaitPostgres", () => {
-  onFakeClock();
-
-  test("a server that never answers gives up within 1 s of the 2 s bound, naming psql's last error", async () => {
-    const attempts: { readonly query: string; readonly limitMs: number }[] = [];
-    const refused = (attempt: number) =>
-      `psql: error: connection to server at "127.0.0.1", port 55432 failed: Connection refused ` +
-      `(attempt ${attempt})`;
-    const probe = async (query: string, limitMs: number): Promise<string> => {
-      attempts.push({ limitMs, query });
-      throw new Error(refused(attempts.length));
-    };
-    const waiting = awaitPostgres("127.0.0.1:55432", probe, neverHoldsBoundMs);
-    const at = await clockWhenSettled(waiting, unsettledLimitMs);
-    expect(at).toBeGreaterThanOrEqual(neverHoldsBoundMs);
-    expect(at).toBeLessThanOrEqual(neverHoldsBoundMs + pastBoundMs);
-    expect(await rejectionOf(waiting)).toBe(
-      [
-        `PostgreSQL at 127.0.0.1:55432 answers \`select 1\`: no read answered in 2.0 s over ` +
-          `${attempts.length} reads.`,
-        `  the last read failed: ${refused(attempts.length)}`,
-      ].join("\n")
-    );
-    // Attempts at 0, 500, 1000 and 1500 ms, each given the time the deadline left it then.
-    expect(attempts).toEqual(
-      [2_000, 1_500, 1_000, 500].map((limitMs) => ({ limitMs, query: "select 1" }))
     );
   });
 });

@@ -1,5 +1,5 @@
-import type { Actor, ActorOrigin } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import type { Actor, ActorOrigin } from "@legion/contracts";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAgentMessage,
@@ -33,7 +33,7 @@ import { sessionIds } from "./session-ids";
 // Four sessions carry no `last_seen`, which the fake Envoy answers as "live now" on every read,
 // so they never fall under `Quiet` however long an instance runs. The Archivist is the one that
 // must: twenty minutes stale already, it only grows staler after this module is evaluated.
-export const workspaceSessions: FakeSession[] = [
+export const workspaceSessions: SessionSeed[] = [
   {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/planner",
@@ -87,7 +87,7 @@ export const workspaceSessionIds = workspaceSessions.map((session) => session.se
  *  (`reviewSessions`): the Agents page of every other spec lists the five sessions above, and
  *  the review corpus's lists these two under Active beside them. Neither carries a `last_seen`,
  *  so both stay live however long a run takes. The titles are invented and name no one. */
-const claimHolderSessions: FakeSession[] = [
+const claimHolderSessions: SessionSeed[] = [
   {
     capabilities: ["aside"],
     dir: "/workspaces/cache",
@@ -109,7 +109,7 @@ const claimHolderSessions: FakeSession[] = [
 /** The registry the review corpus writes, which the visual review puts back after Playwright's
  *  own setup cleared it (`e2e/visual.e2e.ts`): the workspace's sessions and the claim holders
  *  beside them. */
-export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
+export const reviewSessions: SessionSeed[] = [...workspaceSessions, ...claimHolderSessions];
 
 /** `id`'s session of `reviewSessions` as a write names it, its title stamped in `origin`
  *  beside whatever else `origin` says (`seedWorkspace`). */

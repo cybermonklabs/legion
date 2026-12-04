@@ -1,8 +1,8 @@
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import {
-  type FakeSession,
   getSentMessages,
+  type SessionSeed,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -26,7 +26,7 @@ import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   // The E7b retry assertion resends a steer-mode comment and expects it to succeed - a
   // real live session normally advertises steer, so the fixture must too.
   capabilities: ["aside", "btw", "steer"],
@@ -479,7 +479,7 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
 }) => {
   // Two failed sends run end to end here, the seeded mention's and the Retry's, and each waits
   // out the listener take-over window before it settles failed: half a second under the
-  // harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of the twelve seconds
+  // harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (`packages/envoy/internal/dispatchstack/settings.go`), of the twelve seconds
   // a deployment runs.
   await setLiveSessions([planner]);
   // The mention's first delivery has to FAIL for a retry to be offered at all: a same-mode

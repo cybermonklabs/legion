@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "body": {
+    "capabilities": [
+      "aside",
+      "btw",
+      "steer"
+    ],
+    "last_seen": 1767225600000,
+    "session_id": "ses_contract",
+    "state": "stopped",
+    "title": "Legion planner · CORE-1",
+    "topics": [
+      "notifications.agent.ses_contract",
+      "notifications.team.contract"
+    ]
+  }
+}

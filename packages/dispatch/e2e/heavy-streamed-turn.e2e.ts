@@ -16,7 +16,7 @@
 // The row at the end of this file sizes its turn by it, since a turn under it is parsed on the
 // page's own thread and asks for no worker chunk to refuse.
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { expectSettled, looseTextLength, markdownBody } from "./heavy-bodies-page";
 import { expect, type Page, test } from "./test";
@@ -89,7 +89,7 @@ const looseTextIsAFrame = 100;
 
 /** The session the turn streams from. Seeded with no `last_seen`, so the fake Envoy answers
  *  every read of it with the current time and the row never meets an aged-out session. */
-const streamingSession: FakeSession = {
+const streamingSession: SessionSeed = {
   capabilities: ["steer"],
   dir: "/workspaces/streaming",
   machine_id: "streaming-host",

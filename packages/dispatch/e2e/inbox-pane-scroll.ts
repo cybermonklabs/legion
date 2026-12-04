@@ -6,9 +6,9 @@
  * Every document, project, person and host here is made up: this repository is public, so
  * nothing names a real one.
  */
-import { expect, type Page } from "@playwright/test";
 
-import type { InboxRow } from "../web/src/api/types";
+import type { InboxRow } from "@legion/contracts";
+import { expect, type Page } from "@playwright/test";
 import { COLUMN_LIMIT_MS } from "../web/src/features/inbox/column-limit";
 import {
   answerAsk,

@@ -1,12 +1,12 @@
-import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
+import { getSentMessages, type SessionSeed, setLiveSessions } from "./agents";
 import { listAgentMessages, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
  * The live view's header pickers switch an Oh My Pi session's model and thinking level (INFRA-195),
- * and each change of a picker is a switch the session runs, so they keep the Agents issue picker's
- * keyboard-step rule (`markKeyStep` in `AgentMessageComposer.tsx`, `keyboard-agents-picker.e2e.ts`):
+ * and each change of a picker is a switch the session runs, so they keep a keyboard-step rule
+ * (`useKeySteps` in `SessionSettings.tsx`):
  * a closed select's own keys (the arrows, `Home`/`End`, the page keys, type-ahead) only move its
  * choice and send nothing, `Enter` switches to the choice reached, and leaving the picker without
  * `Enter` puts it back on the value the session reported. While a switch is pending the pickers
@@ -28,7 +28,7 @@ const LEVELS = ["auto", "low", "medium", "high"];
 /** A live session of the row's own: the relay's replay and responder are process-global, so a
  *  session another row seeded would carry that row's frames into this one. The numbers follow
  *  `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
-function liveSession(row: number): FakeSession {
+function liveSession(row: number): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/settings",
@@ -172,11 +172,10 @@ function answer(sessionID: string, messageID: string, body: string): Promise<unk
   );
 }
 
-// A2: a picker whose change switches a live session follows the rule the issue picker already
-// keeps (`markKeyStep` in `AgentMessageComposer.tsx`, `keyboard-agents-picker.e2e.ts`): the arrows
-// choose and Enter commits, so a keyboard reader can pass the next model to reach the one after
-// it. An engine that commits a closed select's arrow step would switch the session to every model
-// it passes on the way.
+// A2: a picker whose change switches a live session keeps the keyboard-step rule (`useKeySteps`
+// in `SessionSettings.tsx`): the arrows choose and Enter commits, so a keyboard reader can pass
+// the next model to reach the one after it. An engine that commits a closed select's arrow step
+// would switch the session to every model it passes on the way.
 // SLOW(>=2s): two switches through the fake Envoy and back, each read from the server, in every
 // engine the rule has to hold in.
 // @webkit @firefox: a closed select's `change` dispatched inside the key's own task.

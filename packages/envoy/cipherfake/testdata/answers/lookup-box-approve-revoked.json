@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "approver": "lk-box-revoked@example.com",
+    "decided": null,
+    "dispatch_scopes": null,
+    "enrollment": null,
+    "expires_at": "2026-01-01T00:00:00Z",
+    "identifiers": [],
+    "kind": "person_signin_approve",
+    "lifetime_seconds": null,
+    "machine_account": "contract-fleet@example-project.iam.gserviceaccount.com",
+    "reason": "",
+    "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+    "requested_at": "2026-01-01T00:00:00Z",
+    "rules_version": "",
+    "service": null,
+    "session": {
+      "enrollment": null,
+      "request": null
+    },
+    "state": "revoked",
+    "thumbprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }
+}

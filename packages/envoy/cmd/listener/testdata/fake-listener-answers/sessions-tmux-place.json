@@ -1,0 +1,43 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "capabilities": [
+        "aside",
+        "btw",
+        "steer"
+      ],
+      "delivery": "consumer",
+      "dir": "/workspaces/core",
+      "host": "core-box",
+      "last_seen": 1767225600000,
+      "machine_id": "test-machine",
+      "port": 0,
+      "roles": [
+        "reviewer"
+      ],
+      "self_subscribed": true,
+      "session_id": "ses_contract",
+      "state": "live",
+      "title": "Legion planner · CORE-1",
+      "tmux_place": {
+        "layout": "b25f,213x50,0,0,3",
+        "pane_id": "%3",
+        "pane_index": 0,
+        "server_pid": "4242",
+        "session_name": "core",
+        "socket": "/tmp/tmux-1000/default",
+        "window_id": "@1",
+        "window_index": 1,
+        "window_name": "planner",
+        "zoomed": false
+      },
+      "topics": [
+        "notifications.agent.ses_contract",
+        "notifications.role.reviewer",
+        "notifications.team.contract"
+      ],
+      "updated_at": 1767225600000
+    }
+  ]
+}

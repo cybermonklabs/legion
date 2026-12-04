@@ -1,6 +1,5 @@
+import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 import type { WebSocket as BrowserWebSocket, Page, WebSocketRoute } from "@playwright/test";
-
-import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 /** Whether `url` is the page's one live socket, whatever query its address carries: the page names
  *  its build there (`LIVE_SOCKET_WEB_BUILD_PARAM`), so a matcher that ends at `/ws/live` stops

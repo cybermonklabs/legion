@@ -16,27 +16,17 @@
  * parsed mdast tree to Milkdown's `ParserState`, and no rehype package is installed here, so a
  * test that compiled HTML would assert on a pipeline no reader runs.
  *
- * `src/lib-headless.ts` builds its processor inside `createHeadlessProof` and exports neither the
- * processor nor its plugin list, so the list below is written out once more. It cannot drift
- * silently: the first case reads that file and fails when the two lists differ.
+ * That list is `src/lib-headless.ts`'s exported `APP_PARSE_PLUGINS`, which its `buildParser`
+ * builds every parser from, and this file parses with that export itself, so no copy of the list
+ * stands here to drift from the app's.
  */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkInlineLinks from "remark-inline-links";
-import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { remarkDispatchMarks } from "../src/dispatch-marks.js";
 import { remarkSoftBreakAsSpace } from "../src/dispatch-soft-breaks.js";
-import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "../src/html-blocks.js";
-import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
-import { remarkHoistNestedLinks } from "../src/nested-links.js";
-import { remarkRawHtmlAsText } from "../src/raw-html.js";
-import { remarkKeepAddressesWhole } from "../src/whole-addresses.js";
+import { APP_PARSE_PLUGINS } from "../src/lib-headless.js";
 
 /** The golden the Go suite writes: every probe it holds, and what the filter emitted for it. */
 interface FilteredAnswer {
@@ -66,63 +56,22 @@ interface TreeNode {
 const LINKING: Record<string, true> = { link: true, image: true, html: true };
 
 /**
- * The plugins `src/lib-headless.ts`'s `buildParser` installs, in its order, up to the soft-break
- * policy. Three of them read HTML rather than links: `remarkStrictHtmlFlow` ends a block of HTML
- * where the browser editor's own grammar ends it, `remarkRawHtmlAsText` is the body policy's step
- * (`rawHtml: 'text'`, which drops HTML comments and leaves other raw HTML as text, and which a
- * document's parse does not install), and `remarkHtmlBlockParagraphs` turns a block of HTML into
- * a paragraph holding the same text, which the schema has a node for. All three are in the parse
- * here, because a tag is one of the three things a reader can follow (`LINKING`) and this file is
- * the ground truth of what the app's parse makes of a body. The two it installs after that policy
- * (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`, or `remarkReadOnlyDirectives`) shape typed
- * blocks against a block schema and a ProseMirror schema; they make no link, and they need an
- * engine, so the parse here ends at the policy.
+ * The app's parse chain up to the soft-break policy (`APP_PARSE_PLUGINS`), then the document
+ * default, `'space'`: a single newline inside a paragraph is a space. The live view's `'line'`
+ * policy differs only in what it makes of that newline, which links nothing.
  *
- * The guard below compares these names, in this order, and not the options each plugin is
- * installed with. That is the whole of what can move this parse away from the app's: the chain
- * in `lib-headless.ts` is one closed list of `.use(...)` calls, the only one of them that takes
- * an option there is `remarkFrontmatter`'s `['yaml']`, and `remarkGfm` is installed with none at
- * all - none of its options (`firstLineBlank`, `stringLength`, `singleTilde`, `tablePipeAlign`,
- * `tableCellPadding`) touches an autolink literal, which is what this file is about.
+ * Three plugins of that list read HTML rather than links: `remarkStrictHtmlFlow` ends a block of
+ * HTML where the browser editor's own grammar ends it, `remarkRawHtmlAsText` is the body policy's
+ * step (`rawHtml: 'text'`, which drops HTML comments and leaves other raw HTML as text, and which
+ * `buildParser` leaves out of a document's parse), and `remarkHtmlBlockParagraphs` turns a block
+ * of HTML into a paragraph holding the same text, which the schema has a node for. All three are
+ * in the parse here, because a tag is one of the three things a reader can follow (`LINKING`) and
+ * this file is the ground truth of what the app's parse makes of a body. The two `buildParser`
+ * installs after the policy (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`, or
+ * `remarkReadOnlyDirectives`) shape typed blocks against a block schema and a ProseMirror schema;
+ * they make no link, and they need an engine, so the parse here ends at the policy.
  */
-const APP_PARSE_PLUGINS = [
-  "remarkParse",
-  "remarkFrontmatter",
-  "remarkGfm",
-  "remarkKeepAddressesWhole",
-  "remarkContainerDirectives",
-  "remarkStrictHtmlFlow",
-  "remarkProofMarks",
-  "remarkDispatchMarks",
-  "remarkRawHtmlAsText",
-  "remarkHtmlBlockParagraphs",
-  "remarkInlineLinks",
-  "remarkHoistNestedLinks",
-];
-
-/** Where that list starts in `src/lib-headless.ts`, and the line that ends it. */
-const CHAIN_OPENS = "const parseProcessor = unified()";
-const SOFT_BREAK_LINE =
-  "parseProcessor.use(softBreaks === 'line' ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);";
-
-/**
- * The document default, `'space'`: a single newline inside a paragraph is a space. The live view's
- * `'line'` policy differs only in what it makes of that newline, which links nothing.
- */
-const answerParser = unified()
-  .use(remarkParse)
-  .use(remarkFrontmatter, ["yaml"])
-  .use(remarkGfm)
-  .use(remarkKeepAddressesWhole)
-  .use(remarkContainerDirectives)
-  .use(remarkStrictHtmlFlow)
-  .use(remarkProofMarks)
-  .use(remarkDispatchMarks)
-  .use(remarkRawHtmlAsText)
-  .use(remarkHtmlBlockParagraphs)
-  .use(remarkInlineLinks)
-  .use(remarkHoistNestedLinks)
-  .use(remarkSoftBreakAsSpace);
+const answerParser = unified().use(APP_PARSE_PLUGINS).use(remarkSoftBreakAsSpace);
 
 /** The renderer this file is the ground truth of, named from the `remark-gfm` the install
  *  resolved and not from the range `package.json` pins (`^4.0.1`), which names no one version:
@@ -148,16 +97,6 @@ function linkingNodes(markdown: string): string[] {
   walk(tree);
   return found;
 }
-
-test("the plugin list here is the one src/lib-headless.ts parses a body with", () => {
-  const source = readFileSync(join(import.meta.dir, "../src/lib-headless.ts"), "utf8");
-  const opens = source.indexOf(CHAIN_OPENS);
-  expect(opens).toBeGreaterThanOrEqual(0);
-  const closes = source.indexOf(SOFT_BREAK_LINE, opens);
-  expect(closes).toBeGreaterThan(opens);
-  const used = [...source.slice(opens, closes).matchAll(/\.use\((\w+)/g)].map((match) => match[1]);
-  expect(used).toEqual(APP_PARSE_PLUGINS);
-});
 
 test("the golden holds the Go suite's probes", () => {
   expect(fixture.answers.length).toBeGreaterThan(0);

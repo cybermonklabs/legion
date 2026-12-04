@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "capabilities": [
+      "aside",
+      "btw",
+      "steer"
+    ],
+    "claim_revision": 1,
+    "dir": "/workspaces/core",
+    "holder": "ses_contract",
+    "holder_state": "live",
+    "host": "core-box",
+    "last_seen": 1767225600000,
+    "machine_id": "test-machine",
+    "role": "reviewer",
+    "title": "Legion planner · CORE-1"
+  }
+}

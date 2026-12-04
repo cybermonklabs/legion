@@ -1,0 +1,32 @@
+Job: the planted inputs of the shell-sleep rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted fixed sleep where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path of the
+shell file the test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-L1 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+sleep 5
+=== R-L2 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+sleep 0.2
+=== R-L2 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+pause() { sleep 0.2; }
+=== R-L3 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+delay=3
+sleep "$delay"
+=== R-L4 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+# sleep 5
+require_commands curl sleep
+=== R-L5 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+until ready; do sleep 1; done
+=== R-L6 packages/dispatch/e2e/acceptance/wait.sh
+#!/usr/bin/env bash
+read -r name ref id <<<"$document"
+until ready "$id"; do
+  sleep 2
+done

@@ -56,9 +56,20 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  type DeliveryLiveBody,
+  type DeliveryLiveCounts,
+  type DeliveryLiveDelta,
+  type DeliveryLiveMap,
+  type DeliveryLiveRevs,
+  type DeliveryLiveView,
+  type DeliveryMeasuresResponse,
+  type DeliveryPipelineResponse,
+  type DeliveryTimelineWithMeasures,
   type LegionBoardFacts,
   type LegionBoardResponse,
   LIVE_SOCKET_MAX_AGE_CLOSE,
+  type LiveServerFrame,
+  type LiveSubscribe,
 } from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
@@ -67,19 +78,6 @@ import {
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
 } from "../web/src/api/live-socket";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveCounts,
-  DeliveryLiveDelta,
-  DeliveryLiveMap,
-  DeliveryLiveRevs,
-  DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
-  LiveServerFrame,
-  LiveSubscribe,
-} from "../web/src/api/types";
 import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
 import { readUntilSilent } from "./silence-read";
 

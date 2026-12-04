@@ -3,8 +3,8 @@
 // origin, which its dev sign-in host fence requires. The relay itself is e2e/http-relay.ts. It
 // listens on PLAIN_HTTP_PORT, or with that unset on a port the OS chooses, and derives its own
 // origin from the port it bound: the `plainHttpOrigin` other modules read comes from the report it
-// prints below, which e2e/harness-start.ts reads. It starts after the server, so the server's
-// origin is known here.
+// prints below, which `dispatch-stack` (`packages/envoy/internal/dispatchstack/proxies.go`) reads.
+// It starts after the server, so the server's origin is known here.
 import { baseUrl } from "./api";
 import { harnessPorts } from "./harness-ports";
 import {

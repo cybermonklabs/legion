@@ -1,13 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { CreateBroadcastInput, Message } from "@legion/contracts";
 import {
   agentFilter,
   agentGroupToggle,
   agentRow,
   BROADCAST_REFUSED,
   broadcastSends,
-  type FakeSession,
   getSentMessages,
   isBroadcastInput,
   openAgentFilter,
@@ -16,6 +15,7 @@ import {
   postedBroadcasts,
   QUEUED,
   refuseBroadcasts,
+  type SessionSeed,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -44,7 +44,7 @@ import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
-import { expect, type Locator, type Page, test } from "./test";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -53,7 +53,7 @@ import { asUser } from "./users";
  *  own clock cannot skip, covers one deferred a task or two past it. */
 const ABSENCE_MARGIN_MS = 150;
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/workspaces/planner",
   last_seen: Date.now() - 30_000,
@@ -62,7 +62,7 @@ const planner: FakeSession = {
   session_id: sessionIds.planner,
   title: "Planner",
 };
-const reviewer: FakeSession = {
+const reviewer: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/reviewer",
   last_seen: Date.now() - 5 * 60_000,
@@ -71,7 +71,7 @@ const reviewer: FakeSession = {
   session_id: sessionIds.reviewer,
   title: "Reviewer",
 };
-const silent: FakeSession = {
+const silent: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/workspaces/silent",
   last_seen: Date.now() - 10_000,
@@ -80,7 +80,7 @@ const silent: FakeSession = {
   session_id: sessionIds.silent,
   title: "Silent",
 };
-const archivist: FakeSession = {
+const archivist: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/workspaces/archivist",
   last_seen: Date.now() - 45 * 60_000,
@@ -341,8 +341,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("link", { name: "Clear agent filter" });
-    await expect(chip).toHaveText("Asks from Planner · clear");
+    const chip = inbox.getByRole("button", { name: "Clear agent filter" });
+    await expect(chip).toHaveText("Asks from Planner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -354,7 +354,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // Clearing the agent keeps the filter the pill arrived with, and the row it was reading.
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(inbox.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(inbox.getByRole("button", { name: "Clear agent filter" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -777,7 +777,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
 }) => {
   // No `last_seen`: the fixture answers every read with the current time, so none of them ages
   // into Quiet.
-  const session = (id: string, title: string, role: string): FakeSession => ({
+  const session = (id: string, title: string, role: string): SessionSeed => ({
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
@@ -884,13 +884,73 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
+/** The select-all header's height before a tick and once Clear selection is drawn, at 1024x768
+ *  in a context with touch or with a mouse; and the first row of the list does not move. Below
+ *  1280 px, where a pointer of the device is coarse, every button keeps its 44 px floor
+ *  (`styles.css`'s `touch-floor`), so a header lower than that would grow under Clear selection
+ *  as it appears and move every row of the list (R4). Chromium reads touch as a coarse pointer. */
+async function headerAcrossATick(
+  browser: Browser,
+  hasTouch: boolean
+): Promise<{ after: number; before: number }> {
+  const session = (id: string, title: string): SessionSeed => ({
+    capabilities: ["aside", "btw"],
+    dir: `/workspaces/${id}`,
+    machine_id: "build-host",
+    roles: ["planner"],
+    session_id: `${id}-session`,
+    title,
+  });
+  await setLiveSessions([session("planner-a", "Planner A"), session("planner-b", "Planner B")]);
+  const alice = await asUser(browser, "alice", { hasTouch });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 768, width: 1024 });
+    await page.goto("/agents");
+    const agents = page.getByRole("region", { name: "Agents" });
+    const header = agents
+      .getByRole("checkbox", { name: "Select all matching agents" })
+      .locator("xpath=..");
+    const height = async () => Math.round((await header.boundingBox())?.height ?? Number.NaN);
+    const first = shownAgentRows(page).first();
+    await expect(first).toBeVisible();
+    const top = async () => Math.round((await first.boundingBox())?.y ?? Number.NaN);
+    const before = await top();
+    const heightBefore = await height();
+    await agents.getByRole("checkbox", { name: "Select Planner B for broadcast" }).check();
+    await expect(agents.getByRole("button", { name: "Clear selection" })).toBeVisible();
+    await expect.poll(top, { message: "ticking a row moved the first row" }).toBe(before);
+    return { after: await height(), before: heightBefore };
+  } finally {
+    await alice.close();
+  }
+}
+
+test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, true),
+    "with touch the select-all header is not Clear selection's 44 px before and after a tick"
+  ).toEqual({ after: 44, before: 44 });
+});
+
+test("at 1024 px ticking a row moves no row with a mouse: the select-all header stays 32 px", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, false),
+    "with a mouse the select-all header is not its own 32 px before and after a tick"
+  ).toEqual({ after: 32, before: 32 });
+});
+
 // Select-all ticks rows in `toggleMatching`'s order, and the chips name the selection in the order
 // it was ticked, so the two agree only if the set it walks is ordered the way the page shows it.
 // The registry's own order is not that order, which is what this seeds.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
   browser,
 }) => {
-  const session = (id: string, title: string): FakeSession => ({
+  const session = (id: string, title: string): SessionSeed => ({
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
@@ -986,7 +1046,7 @@ test("the header checkbox stays under the pointer on a phone when its click open
 /** `count` silent planners, `capable` of them advertising BTW and the rest `aside` only,
  *  numbered to `count`'s width so the list sorts in order. Each has a role and a directory, so
  *  every card at 390 px is 166 px tall; a fixture with shorter cards gives different row counts. */
-function planners(count: number, capable: number): FakeSession[] {
+function planners(count: number, capable: number): SessionSeed[] {
   return Array.from({ length: count }, (_, index) => {
     const number = String(index + 1).padStart(String(count).length, "0");
     return {
@@ -1308,7 +1368,7 @@ async function expectNoticeWithinBudget(
 /** The Agents page at 390x664 with every session selected and BTW picked, and the notice slot's
  *  parts. BTW is picked because these specs measure its exclusions: left unpicked, a selection
  *  holding an Aside-only session goes as an Aside and excludes nobody. */
-async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
+async function openNoticeFixture(page: Page, sessions: SessionSeed[]) {
   const agents = page.getByRole("region", { name: "Agents" });
   const composer = page.getByRole("region", { name: "Broadcast" });
   await setLiveSessions(sessions);
@@ -1853,7 +1913,7 @@ test("a selection over the broadcast limit says so and never asks the server", a
 });
 
 /** A live session advertising only `capabilities`, titled `Builder <ID>`. */
-function builder(id: string, capabilities: string[]): FakeSession {
+function builder(id: string, capabilities: string[]): SessionSeed {
   return {
     capabilities,
     dir: `/workspaces/${id}`,
@@ -1970,7 +2030,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
 test("a session that registers under the filter after select-all is not swept into the send", async ({
   browser,
 }) => {
-  const planner = (id: string): FakeSession => ({
+  const planner = (id: string): SessionSeed => ({
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
@@ -2064,7 +2124,7 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
   expect(unbroken64).toHaveLength(64);
   expect(unbroken64).not.toContain(" ");
 
-  const longName: FakeSession = {
+  const longName: SessionSeed = {
     capabilities: ["aside", "btw"],
     dir: dir70,
     last_seen: Date.now(),
@@ -2073,7 +2133,7 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
     session_id: "long-name-session",
     title: name64,
   };
-  const unbrokenName: FakeSession = {
+  const unbrokenName: SessionSeed = {
     capabilities: ["aside", "btw"],
     dir: "/w/legion",
     last_seen: Date.now(),
@@ -2083,7 +2143,7 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
     title: unbroken64,
   };
   // The control the two long rows are measured against: the same row with little in it.
-  const shortName: FakeSession = { ...unbrokenName, session_id: "short-name-session", title: "S" };
+  const shortName: SessionSeed = { ...unbrokenName, session_id: "short-name-session", title: "S" };
   await setLiveSessions([longName, unbrokenName, shortName]);
 
   // Each session comments once, so all three are Active and none is grouped by an activity the
@@ -2208,7 +2268,7 @@ test("an agent row's directory is still shown beside the longest name in use, so
   const dir70 = "/workspaces/sjawhar/legion/infra-92/packages/dispatch/web/src/features";
   expect(dir70).toHaveLength(70);
 
-  const longName: FakeSession = {
+  const longName: SessionSeed = {
     capabilities: ["aside", "btw"],
     dir: dir70,
     last_seen: Date.now(),
@@ -2219,7 +2279,7 @@ test("an agent row's directory is still shown beside the longest name in use, so
   };
   // The same row with a short name, as the control: whatever width this one's directory gets is
   // width the row has, so a directory of nothing beside the long name is the name taking it.
-  const shortName: FakeSession = { ...longName, session_id: "short-name-row", title: "Short" };
+  const shortName: SessionSeed = { ...longName, session_id: "short-name-row", title: "Short" };
   await setLiveSessions([longName, shortName]);
 
   // Dispatch activity of its own, so both rows sit under `Active`, at the top of the list where
@@ -2270,7 +2330,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
   const machine59 = "legion-pod-sjawhar-legion-infra-341-dispatch-web-builder-01";
   expect(machine59).toHaveLength(59);
 
-  const onLongMachine: FakeSession = {
+  const onLongMachine: SessionSeed = {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/filters",
     last_seen: Date.now(),
@@ -2280,7 +2340,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     title: "Filter bar",
   };
   // A second session on a short machine name, so the pick below has a row to take away.
-  const onShortMachine: FakeSession = {
+  const onShortMachine: SessionSeed = {
     ...onLongMachine,
     machine_id: "build-host",
     session_id: "short-machine-session",

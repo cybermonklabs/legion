@@ -1,0 +1,132 @@
+Planted inputs for `e2e/__tests__/census.test.ts`. Kept in a `.txt` file so the test itself holds
+no item of any census rule. Each section starts with `=== <name>` and runs to the next such line.
+=== clean-web-test
+import { expect, test } from "bun:test";
+test("ok", () => {
+  expect(1).toBe(1);
+});
+=== clean-web-support
+export const supportValue = 1;
+=== clean-e2e
+export const e2eValue = 1;
+=== clean-shell
+#!/usr/bin/env bash
+echo ok
+=== clean-proof-test
+import { expect, test } from "bun:test";
+test("proof ok", () => {
+  expect(1).toBe(1);
+});
+=== clean-fakes
+{
+  "fakes": [
+    {"product": "envoy", "fake": "packages/envoy/listenerfake", "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"},
+    {"product": "github", "fake": "packages/envoy/internal/githubtest", "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"},
+    {"product": "broker", "fake": "packages/envoy/cipherfake", "contractTestFile": "packages/envoy/cipherfake/conformance_test.go", "dir": "packages/envoy", "env": {"BROKER_TEST_DATABASE_URL": "the broker's Postgres"}, "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"},
+    {"product": "embedder", "fake": "packages/envoy/internal/dispatch/embed/embedtest", "contractTestFile": "packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go", "dir": "packages/envoy", "env": {}, "command": "go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/"}
+  ]
+}
+=== clean-go
+package fake
+=== stopped-write-alpha
+import { stoppedWriteNote } from "./writes";
+export function useAlpha() {
+  return stoppedWriteNote("alpha");
+}
+=== stopped-write-beta
+import { stoppedWriteNote } from "./writes";
+export function useBeta() {
+  return stoppedWriteNote("beta");
+}
+=== stopped-write-alpha-shifted
+import { stoppedWriteNote } from "./writes";
+// An unrelated line inserted above the item.
+export function useAlpha() {
+  return stoppedWriteNote("alpha");
+}
+=== stopped-write-alpha-twice
+import { stoppedWriteNote } from "./writes";
+export function useTwice() {
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+}
+=== stopped-write-alpha-thrice
+import { stoppedWriteNote } from "./writes";
+export function useThrice() {
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+}
+=== spyon-call-line
+spyOn(api, "getInbox");
+=== spyon-header
+import { spyOn } from "bun:test";
+const api = { getInbox: () => [] };
+=== going-answer-read
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+export const sourceText = readFileSync(join(import.meta.dir, "../src/lib-headless.ts"), "utf8");
+=== trivial-bun-test
+import { expect, test } from "bun:test";
+test("collected", () => {
+  expect(1).toBe(1);
+});
+=== wait-once
+import { test } from "bun:test";
+test("waits once", async () => {
+  await Bun.sleep(5);
+});
+=== wait-twice
+import { test } from "bun:test";
+test("waits twice", async () => {
+  await Bun.sleep(5);
+  await Bun.sleep(5);
+});
+=== wait-promise-50
+import { test } from "bun:test";
+test("waits on a timer", async () => {
+  await new Promise((resolve) =>
+    setTimeout(resolve, 50)
+  );
+});
+=== wait-promise-60
+import { test } from "bun:test";
+test("waits on a timer", async () => {
+  await new Promise((resolve) =>
+    setTimeout(resolve, 60)
+  );
+});
+=== wait-module
+export async function pause() {
+  await Bun.sleep(8);
+}
+=== wait-under-ignore
+import { test } from "bun:test";
+test("waits under a suppression of the plugin", async () => {
+  // biome-ignore lint/plugin/no-fixed-wait: x
+  await Bun.sleep(9);
+});
+=== wait-under-ignore-all
+// biome-ignore-all lint: x
+import { test } from "bun:test";
+test("waits in a file that suppresses every rule", async () => {
+  await Bun.sleep(10);
+});
+=== wait-in-ignore-range
+import { test } from "bun:test";
+test("waits inside a suppressed range", async () => {
+  // biome-ignore-start lint/plugin: x
+  await Bun.sleep(11);
+  // biome-ignore-end lint/plugin: x
+});
+=== ignore-other-rule
+import {
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
+  fireEvent,
+} from "@testing-library/react";
+import { test } from "bun:test";
+test("blurs", () => {
+  fireEvent.blur(document.body);
+});
+=== malformed-code
+const = ;

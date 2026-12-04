@@ -581,8 +581,7 @@ request, not first in the merge queue.
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
 ../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
-e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
-typecheck compiles it, a program that holds six modules of this directory (api.ts,
+seed.ts, which imports e2e/api.ts), and pi-legion-build's
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
 and harness-signin.ts), so both filters name the directory rather than the two it
 reached when this entry was written.
@@ -742,11 +741,11 @@ What stood here was the file store's own image declaration and the
 pull-test-images action: no job of this suite pulls an image or runs a docker
 command now, since a job inside a container can do neither. The shard job starts
 the `weed` binary its own image carries instead, so neither file reaches it.
-The real secrets broker e2e/broker-approval.e2e.ts approves a request on, the dev
-OIDC issuer it trusts, and the seeding step that logs its service in and enrols its
-pods: the packages `go list -deps ./cmd/cipherd ./cmd/dev-oidc-issuer
-./internal/cipher/ciphertest/requestseed` lists in packages/envoy beyond the
-Dispatch server's, which e2e/run-broker.sh builds in one `go build`.
+The browser harness's launcher (`./cmd/dispatch-stack`, which holds the four Go fakes and the
+in-process NATS server), the real secrets broker `e2e/broker-approval.e2e.ts` approves a request
+on (`./cmd/cipherd`), the dev OIDC issuer (`./cmd/dev-oidc-issuer`) and the seeding step
+(`./internal/cipher/ciphertest/requestseed`): the packages `dispatch-stack build` compiles
+beside the Dispatch server (`./cmd/dispatch` under `-tags testhooks`).
 
 ## dispatch_browser_pr: The browser suite's pull-request lane shares the browser reads
 
@@ -897,9 +896,9 @@ The two-build job: its Go step's reads, the dispatch_two_builds_go filter's, nam
 change that starts the step, and the browser half,
 `bun run e2e:multiprocess:run -- cross-build.multiprocess` in packages/dispatch: the
 harness and spec under e2e/, the two SPA builds (web/, the editor package and the
-patches it takes, the notices script the build runs), the Dispatch server
-e2e/run-server.sh builds (dispatch_command_tests holds its packages) and the script
-that holds each server's socket (`packages/dispatch/e2e/run-server.sh#held_port`, e2e/harness-start.ts). Of
+patches it takes, the notices script the build runs) and the launcher's five binaries
+`dispatch-stack build` compiles (`dispatch-stack`, `dispatchd-test` under `-tags testhooks`,
+`dev-oidc-issuer`, `cipherd` and `requestseed`). Of
 packages/contracts it reads the manifest whose build:dispatch its contracts build runs
 (*bun_install holds it) and the modules of the dispatch_two_builds filter's `BEGIN listed` block.
 
@@ -1382,16 +1381,14 @@ envoy-refill, which build the same listener and natsd, listener-server-change an
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
 setup they had in envoy-go-build's job), go-envoy-test (envoy-go, which
 builds the test binary of every package of the envoy module, envoy-go-claim-model, which builds
-the API's of that set, the multiprocess
-and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
-that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
+the API's of that set, the two jobs of ci-job-dispatch-two-builds.yaml,
+whose ceiling step, twobuild test step and browser binaries build out of it, and dispatch-memory and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
-go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
-the Dispatch server and the real broker's commands share most of their cache keys with a cgo
-build: net and os/user build other files without cgo, so they and every package above them have
-other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were stale;
-.github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
+go-browser-binaries (the binaries, multiprocess, embedder and visual jobs of dispatch-browser.yaml
+and the nightly re-record job, whose CGO_ENABLED=0 `dispatch-stack build` shares most of its cache
+keys with a cgo build: net and os/user build other files without cgo, so they and every package
+above them have other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were
+stale; .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose smoke test, envoy-infra live tests and plugin build no other family holds
 together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane, whose race objects
@@ -2820,6 +2817,12 @@ nested biome.json that sets none (packages/claude-envoy's), which stays at Biome
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
 every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
 
+The same step then runs `bun run lint` in packages/dispatch for the fixed-wait rule, a Biome plugin in a config of its own (packages/dispatch/biome/fixed-waits.json) that the whole-tree check does not load.
+The step runs it whatever the whole-tree check's status, and fails when either fails.
+The package's census runs that config with `--reporter=json --max-diagnostics=none` and reads every diagnostic of the report.
+`bun run lint` is `bunx biome check web/src e2e && bun e2e/tools/census/census.ts --rule fixed-waits`, so a Biome failure in packages/dispatch/web/src or packages/dispatch/e2e also skips the fixed-wait census in that run.
+That first half carries neither flag of this section: the whole-tree check before it in the same step has printed every diagnostic of the same files, under the same root config.
+
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
@@ -3476,7 +3479,7 @@ suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
 Postgres service: nothing here opens a database. It restores go-envoy rather than
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
-module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
+module) and of the database-backed envoy lanes. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
@@ -4060,8 +4063,11 @@ not after it, on the runs its own `if:` admits (that job's comment says why).
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
-envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
-so without a restore their Go steps start on an empty module cache and an empty build cache.
+envoy-go-claim-model, dispatch-memory and dispatch-multiprocess do. dispatch-browser.yaml's
+multiprocess job restores go-browser-binaries instead, for the `CGO_ENABLED=0` build it runs
+(.github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-go-browser-binaries).
+setup-go's own cache is off, so without a restore their Go steps start on an empty module cache and
+an empty build cache.
 When the two earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
@@ -4069,8 +4075,10 @@ merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing s
 also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
-go-envoy-test with `go test -count=1 -run '^$' -tags testhooks ./...` over the envoy module, which builds the
-test binary of every package and runs no test, so it holds what both steps build. Measured with
+go-envoy-test with `go test -count=1 -run '^$' -tags testhooks ./...` over the envoy module, which
+builds the test binary of every package and runs no test, so it holds what both steps build, and on
+x86_64 also runs `dispatch-stack build` with `CGO_ENABLED=0` for `dispatch-two-builds`'s browser
+build step (.github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-dispatch-stack). Measured with
 `go list -deps -test -tags twobuild ./cmd/dispatch ./internal/dispatch/store/cmd/connections`
 at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -deps -test ./...`
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53

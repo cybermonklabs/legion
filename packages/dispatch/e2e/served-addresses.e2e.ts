@@ -13,10 +13,15 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import {
+  createStackDatabase,
+  dropStackDatabase,
+  type LaunchedStacks,
+  startLauncher,
+} from "./harness-launcher";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
-import { dropDatabase, sqlAt } from "./psql";
 
 /**
  * A link at an address a Dispatch server answers at, or answered at before, is a reference in the
@@ -27,15 +32,15 @@ import { dropDatabase, sqlAt } from "./psql";
  *
  * Each row stands on the real stack because what decides it is the server: the origins its
  * `/auth/whoami` names, the same list at whichever of its addresses the request came to. So the
- * rows start servers of their own (`e2e/run-server.sh`, with `DISPATCH_SERVED_ORIGINS` and
- * `DISPATCH_FORMER_ORIGINS`) at the canonical address https://a.example.test, behind a TLS front
- * door of this file's own (`e2e/served-hosts-proxy.ts`) that keeps each request's `Host`. Chromium
- * maps every `*.example.test` host to that front door (`--host-resolver-rules`), so a page opened
- * at https://b.example.test is at that address for the browser and for the server alike, and its
- * context ignores the front door's throwaway certificate. A person signs in there through the dev
- * OIDC issuer, as under `DISPATCH_E2E_SIGNIN=oidc` (`e2e/harness-signin.ts`), whose one callback
- * for Dispatch's client is the served address's.
- *
+ * rows start servers of their own (`dispatch-stack --components dispatch --listen-from <keeper>`,
+ * with `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`) at the canonical address
+ * https://a.example.test, behind a TLS front door of this file's own (`e2e/served-hosts-proxy.ts`)
+ * that keeps each request's `Host`. Chromium maps every `*.example.test` host to that front door
+ * (`--host-resolver-rules`), so a page opened at https://b.example.test is at that address for the
+ * browser and for the server alike, and its context ignores the front door's throwaway certificate.
+ * A person signs in there through the dev OIDC issuer (`dispatch-stack --components signin`), as
+ * under `DISPATCH_E2E_SIGNIN=oidc` (`e2e/harness-signin.ts`), whose one callback for Dispatch's
+ * client is the served address's.
  * A server refuses to start beside a live server process of its database that signs cookies with
  * another key, so the rows' servers cannot share the stack's database with the stack's own server:
  * each row makes a database of its own on the stack's Postgres and drops it at its end. That is why
@@ -81,8 +86,8 @@ const tailLines = 20;
  *  name the front door's port, and a browser is launched once per worker. */
 interface ServedAddressesRig {
   /** The unix socket of the `held-port.py keep` that holds the port each row's servers serve on
-   *  in turn (run-server.sh's `DISPATCH_E2E_LISTEN_FROM`), so the front door forwards to one port
-   *  whichever server is up. */
+   *  in turn (`dispatch-stack --listen-from`), so the front door forwards to one port whichever
+   *  server is up. */
   readonly keeper: string;
   /** That port, which the rows' API calls reach directly, past the front door. */
   readonly serverPort: number;
@@ -150,6 +155,7 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     // biome-ignore lint/correctness/noEmptyPattern: the rig takes no other fixture.
     async ({}, use) => {
       const supervisor = new Supervisor();
+      let issuerLauncher: LaunchedStacks | undefined;
       const dir = mkdtempSync(join(tmpdir(), "served-addresses-"));
       try {
         const portFile = join(dir, "server.port");
@@ -188,26 +194,37 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
           /^served-hosts proxy listening port=(\d+) /
         );
         // The issuer takes one callback for Dispatch's client, exactly: the served address's,
-        // where the rows sign in. run-signin-issuer.sh builds it where DISPATCH_E2E_ISSUER_BIN names
-        // no build, and a cold build is what the fixture's ten-minute timeout below is for.
+        // where the rows sign in. `dispatch-stack` builds binaries on first start when
+        // `DISPATCH_E2E_BIN_DIR` is unset, which the fixture's ten-minute timeout below covers.
         const clientSecret = randomBytes(32).toString("base64url");
-        const [, issuer] = await reported(
-          supervisor,
-          "the dev OIDC issuer",
-          ["bash", script("run-signin-issuer.sh")],
-          {
-            ...withoutHarnessPort("signinIssuer"),
-            DISPATCH_E2E_SIGNIN: "oidc",
-            DISPATCH_E2E_SIGNIN_AS: person,
-            DISPATCH_E2E_SIGNIN_CALLBACK: `${served}/auth/callback`,
-            DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
-            DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
-            DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
-          },
-          /issuer listening url=(http:\/\/127\.0\.0\.1:\d+)$/
-        );
+        const issuerEnv: NodeJS.ProcessEnv = {
+          ...withoutHarnessPort("signinIssuer"),
+          DISPATCH_E2E_PROCESSES: "1",
+          DISPATCH_E2E_SIGNIN: "oidc",
+          DISPATCH_E2E_SIGNIN_AS: person,
+          DISPATCH_E2E_SIGNIN_CALLBACK: `${served}/auth/callback`,
+          DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
+          DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
+          DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
+        };
+        delete issuerEnv.DATABASE_URL;
+        delete issuerEnv.DEV_OIDC_ISSUER_PORT;
+        delete issuerEnv.PLAYWRIGHT_BASE_URL;
+        issuerLauncher = await startLauncher({
+          components: ["signin"],
+          env: issuerEnv,
+          stacks: 1,
+        });
+        const issuerPort = issuerLauncher.stacks[0]?.env.DISPATCH_E2E_SIGNIN_ISSUER_PORT;
+        if (!issuerPort) {
+          throw new Error(
+            "dispatch-stack --components signin reported no DISPATCH_E2E_SIGNIN_ISSUER_PORT"
+          );
+        }
+        const issuer = `http://127.0.0.1:${issuerPort}`;
         await use({ clientSecret, issuer, keeper, proxyPort: Number(proxyPort), serverPort });
       } finally {
+        await issuerLauncher?.stop();
         await supervisor.stop();
         rmSync(dir, { force: true, recursive: true });
       }
@@ -222,16 +239,25 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
   ],
 });
 
-/** What run-server.sh reads of this worker's stack, under the plain names a pooled run carries in
- *  its manifest alone: its fakes' ports, and how many stacks share the machine. The database is
- *  `database`, the row's own, and the stack's own port is left out, since a row's server serves on
- *  the rig's. The rows' servers keep no file, embed nothing and verify no service account, so a
- *  run that gives its stack a file store, an embedder or an access issuer gives them none. */
+/** What `dispatch-stack --components dispatch` reads of this worker's stack, under the plain names
+ *  a pooled run carries in its manifest alone: its fakes' ports. The database is `database`, the
+ *  row's own, and the stack's own port is left out, since a row's server serves on the rig's
+ *  keeper (`--listen-from`). The rows' servers keep no file, embed nothing and verify no service
+ *  account, so a run that gives its stack a file store, an embedder or an access issuer gives them
+ *  none. */
 function stackInputs(database: string): NodeJS.ProcessEnv {
   const env = withoutHarnessPort("dispatch");
+  delete env.DEV_OIDC_ISSUER_PORT;
+  delete env.DISPATCH_E2E_PORT_A;
+  delete env.DISPATCH_E2E_PORT_B;
+  delete env.REAL_BROKER_PORT;
+  delete env.PLAIN_HTTP_PORT;
+  delete env.FAKE_EMBEDDER_PORT;
   delete env.DISPATCH_E2E_FILE_STORE_ENDPOINT;
+  delete env.DISPATCH_E2E_FILE_STORE_BUCKET;
   delete env.DISPATCH_E2E_EMBEDDER;
   delete env.DISPATCH_E2E_ACCESS_ISSUER;
+  delete env.DISPATCH_FORMER_ORIGINS;
   const ports = harnessPorts();
   for (const [variable, port] of [
     ["FAKE_BROKER_PORT", ports.fakeBroker.port],
@@ -240,61 +266,39 @@ function stackInputs(database: string): NodeJS.ProcessEnv {
   ] as const) {
     if (port !== 0) env[variable] = String(port);
   }
-  const stacks = stackValue(process.env, "DISPATCH_E2E_STACK_COUNT");
-  if (stacks !== undefined) env.DISPATCH_E2E_STACK_COUNT = stacks;
   return { ...env, DATABASE_URL: database };
 }
 
 /** Starts a Dispatch server on `database` at the canonical address on the rig's port, signing
  *  people in through the rig's issuer with `signingKey`, serving `served` and naming
- *  `formerOrigins` as its former addresses (none when undefined), and returns the supervisor that
- *  stops it once it answers. Its output goes to `log`. */
+ *  `formerOrigins` as its former addresses (none when undefined), and returns the launcher that
+ *  stops it once `/healthz` answers. Its output goes to `<logDir>/dispatch.log`. */
 async function startServer(
   rig: ServedAddressesRig,
   database: string,
   signingKey: string,
   formerOrigins: string | undefined,
-  log: string
-): Promise<Supervisor> {
-  const supervisor = new Supervisor();
-  const name = `the Dispatch server ${formerOrigins === undefined ? "with no former address" : `whose former address is ${formerOrigins}`}`;
-  try {
-    await reported(
-      supervisor,
-      name,
-      ["bash", script("run-server.sh")],
-      {
-        ...stackInputs(database),
-        DISPATCH_E2E_LISTEN_FROM: rig.keeper,
-        DISPATCH_E2E_SERVER_URL: canonical,
-        DISPATCH_E2E_SIGNIN: "oidc",
-        DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
-        DISPATCH_E2E_SIGNIN_CLIENT_SECRET: rig.clientSecret,
-        DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
-        DISPATCH_E2E_SIGNIN_ISSUER_PORT: new URL(rig.issuer).port,
-        DISPATCH_E2E_SIGNING_KEY: signingKey,
-        DISPATCH_SERVED_ORIGINS: served,
-        ...(formerOrigins === undefined ? {} : { DISPATCH_FORMER_ORIGINS: formerOrigins }),
-      },
-      /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
-      log
-    );
-    await expect
-      .poll(
-        async () => {
-          const answer = await fetch(`http://127.0.0.1:${rig.serverPort}/healthz`, {
-            signal: AbortSignal.timeout(5_000),
-          }).catch(() => undefined);
-          return answer?.status;
-        },
-        { message: `${name} answers 200 at /healthz`, timeout: 30_000 }
-      )
-      .toBe(200);
-  } catch (error) {
-    await supervisor.stop();
-    throw error;
-  }
-  return supervisor;
+  logDir: string
+): Promise<LaunchedStacks> {
+  return startLauncher({
+    components: ["dispatch"],
+    env: {
+      ...stackInputs(database),
+      DISPATCH_E2E_PROCESSES: "1",
+      DISPATCH_E2E_SERVER_URL: canonical,
+      DISPATCH_E2E_SIGNIN: "oidc",
+      DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
+      DISPATCH_E2E_SIGNIN_CLIENT_SECRET: rig.clientSecret,
+      DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
+      DISPATCH_E2E_SIGNIN_ISSUER_PORT: new URL(rig.issuer).port,
+      DISPATCH_E2E_SIGNING_KEY: signingKey,
+      DISPATCH_SERVED_ORIGINS: served,
+      ...(formerOrigins === undefined ? {} : { DISPATCH_FORMER_ORIGINS: formerOrigins }),
+    },
+    listenFrom: rig.keeper,
+    logDir,
+    stacks: 1,
+  });
 }
 
 /** Signs `person` in at the served address in `page`: the page's "Sign in with Google", which goes
@@ -340,16 +344,6 @@ async function openDocument(page: Page, issueKey: string): Promise<Locator> {
   return editor;
 }
 
-/** `url`, a libpq URL of the stack's Postgres, naming the database `name` in place of its own. The
- *  harness's URL names its server by a socket directory in its query and no host
- *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
- *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text. */
-function databaseUrl(url: string, name: string): string {
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(url);
-  if (parts === null) throw new Error("this stack's DATABASE_URL is no postgres:// URL");
-  return `${parts[1]}/${name}${parts[2]}`;
-}
-
 // A deployed run has no stack Postgres for a row to make its database on and start its servers
 // against.
 servedTest.skip(
@@ -365,24 +359,23 @@ servedTest(
     const stackDatabase = stackValue(process.env, "DATABASE_URL");
     if (stackDatabase === undefined) throw new Error("this stack names no DATABASE_URL");
     const name = `served_addresses_${randomUUID().replaceAll("-", "_")}`;
-    const database = databaseUrl(stackDatabase, name);
+    const dbEnv = { ...process.env, DATABASE_URL: stackDatabase };
     const signingKey = randomBytes(32).toString("base64url");
-    const servers: Supervisor[] = [];
+    const servers: LaunchedStacks[] = [];
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await sqlAt(stackDatabase, [`create database ${name}`]);
+      const database = await createStackDatabase(name, dbEnv);
       servers.push(
         await startServer(
           rig,
           database,
           signingKey,
           former,
-          testInfo.outputPath("dispatch-with-former.log")
+          testInfo.outputPath("dispatch-with-former")
         )
       );
       const page = await context.newPage();
       await signIn(page, rig.issuer);
-
       // The document is written through the API, past the front door, as the agent session every
       // server of this harness takes; the project's default assignee is the person who signed in.
       const agent = { as: "agent", baseUrl: `http://127.0.0.1:${rig.serverPort}` } as const;
@@ -435,7 +428,7 @@ servedTest(
           database,
           signingKey,
           undefined,
-          testInfo.outputPath("dispatch-without-former.log")
+          testInfo.outputPath("dispatch-without-former")
         )
       );
       const reopened = await context.newPage();
@@ -453,7 +446,7 @@ servedTest(
     } finally {
       await context.close();
       for (const server of servers) await server.stop();
-      await dropDatabase(stackDatabase, name);
+      await dropStackDatabase(name, dbEnv);
     }
   }
 );

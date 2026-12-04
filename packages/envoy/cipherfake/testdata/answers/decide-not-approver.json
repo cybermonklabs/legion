@@ -1,0 +1,7 @@
+{
+  "status": 403,
+  "body": {
+    "code": "NOT_APPROVER",
+    "error": "only the record's approver may decide it"
+  }
+}

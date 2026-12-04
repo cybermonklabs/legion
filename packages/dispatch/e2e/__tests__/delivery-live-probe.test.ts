@@ -3,12 +3,18 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type {
+  DeliveryLiveDelta,
+  DeliveryLiveSnapshot,
+  DeliveryLiveView,
+  DeliveryTimelineWithMeasures,
+  LiveClientFrame,
+} from "@legion/contracts";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
 import type { ServerWebSocket } from "bun";
-
 import after from "../../../contracts/fixtures/live/after.json";
 import delta from "../../../contracts/fixtures/live/delta.json";
 import error from "../../../contracts/fixtures/live/error.json";
@@ -18,13 +24,6 @@ import legionSnapshot from "../../../contracts/fixtures/live/legion_snapshot.jso
 import snapshot from "../../../contracts/fixtures/live/snapshot.json";
 import { REQUEST_DEADLINE_MS } from "../../web/src/api/client";
 import { RECONNECT_SPREAD_MS, reconnectDelayMs } from "../../web/src/api/live-socket";
-import type {
-  DeliveryLiveDelta,
-  DeliveryLiveSnapshot,
-  DeliveryLiveView,
-  DeliveryTimelineWithMeasures,
-  LiveClientFrame,
-} from "../../web/src/api/types";
 import {
   MAX_TIMER_DELAY_MS,
   type ProbeCloseLine,

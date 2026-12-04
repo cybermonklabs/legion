@@ -1,0 +1,63 @@
+{
+  "summary": {
+    "changed": 0,
+    "unchanged": 1,
+    "matches": 0,
+    "duration": 6064488,
+    "errors": 3,
+    "warnings": 0,
+    "infos": 0,
+    "skipped": 0,
+    "suggestedFixesSkipped": 0,
+    "diagnosticsNotPrinted": 0,
+    "scannerDuration": 308180
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "message": "Expected an identifier, an array pattern, or an object pattern but instead found '='.",
+      "category": "parse",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f3/x.ts",
+        "start": { "line": 1, "column": 7 },
+        "end": { "line": 1, "column": 8 }
+      },
+      "advices": [
+        {
+          "start": { "line": 1, "column": 7 },
+          "end": { "line": 1, "column": 8 },
+          "text": "Expected an identifier, an array pattern, or an object pattern here."
+        }
+      ]
+    },
+    {
+      "severity": "error",
+      "message": "expected `,` but instead found `;`",
+      "category": "parse",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f3/x.ts",
+        "start": { "line": 1, "column": 9 },
+        "end": { "line": 1, "column": 10 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "Expected an identifier, an array pattern, or an object pattern but instead found '='.",
+      "category": "parse",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f3/x.ts",
+        "start": { "line": 1, "column": 7 },
+        "end": { "line": 1, "column": 8 }
+      },
+      "advices": [
+        {
+          "start": { "line": 1, "column": 7 },
+          "end": { "line": 1, "column": 8 },
+          "text": "Expected an identifier, an array pattern, or an object pattern here."
+        }
+      ]
+    }
+  ],
+  "command": "lint"
+}

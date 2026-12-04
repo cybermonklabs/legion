@@ -36,15 +36,15 @@
 #               (packages/dispatch/e2e/global-teardown.ts, e2e/harness-pool.ts's clearRunDir),
 #               so a stack's own cluster is gone by the time anyone reads the job.
 #   vector <v>  The version of the `vector` extension that server loaded, for the same reason:
-#               harness-postgres.ts's migration 0072 needs an extension built against the
+#               dispatch-stack's migration 0072 needs an extension built against the
 #               server it runs, and a mismatch is legible here rather than in a migration
 #               failure four minutes later.
 #   the times   `initdb`, the template database with its extension, the stack copies and the sum
-#               of the three. harness-postgres.ts runs `initdb` once per run and copies the data
+#               of the three. dispatch-stack runs `initdb` once per run and copies the data
 #               directory per stack, so these are what the stacks pay before the first row runs,
 #               and the figure the provider records for itself can be held against them.
 #
-# It runs the same sequence the stacks' provider runs (packages/dispatch/e2e/harness-postgres.ts),
+# It runs the same sequence the stacks' provider runs (packages/envoy/internal/dispatchstack/postgres.go),
 # with this image's PostgreSQL 18 on port 55432, which no stack uses: each stack's server listens
 # on a unix socket of its own and on no TCP port. It calls `initdb`, `pg_ctl` and `psql` by name:
 # .github/docker/browser.Dockerfile appends the version directory to PATH and asserts all three

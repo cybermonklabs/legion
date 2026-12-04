@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "body": {
+    "approver": "lk-pending@example.com",
+    "decided": null,
+    "dispatch_scopes": null,
+    "enrollment": null,
+    "expires_at": "2026-01-01T00:00:00Z",
+    "identifiers": [
+      "lk-pending-host"
+    ],
+    "kind": "launcher_credential",
+    "lifetime_seconds": 604800,
+    "machine_account": null,
+    "reason": "",
+    "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+    "requested_at": "2026-01-01T00:00:00Z",
+    "rules_version": "0000000000000000000000000000000000000000000000000000000000000000",
+    "service": null,
+    "session": {
+      "enrollment": null,
+      "request": null
+    },
+    "state": "pending",
+    "thumbprint": null
+  }
+}

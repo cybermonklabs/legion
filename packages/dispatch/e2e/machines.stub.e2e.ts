@@ -13,9 +13,9 @@
  *  one reads one machine's own page, so they share a seeding of five machines; the list row
  *  takes a seeding of one.
  */
-import { expect, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
+import type { TmuxPlace } from "@legion/contracts";
+import { expect, type Page } from "@playwright/test";
 import { agentFilter, openAgentFilters, setLiveSessions } from "./agents";
 import {
   assertPaneProportions,

@@ -1,0 +1,12 @@
+{
+  "status": 422,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {
+    "documentation_url": "https://docs.github.com/rest/commits/commits#get-a-commit",
+    "message": "No commit found for SHA: 0000000000000000000000000000000000000001",
+    "status": "422"
+  }
+}

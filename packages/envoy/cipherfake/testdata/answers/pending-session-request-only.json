@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "body": {
+    "pending": [
+      {
+        "approve_url": "http://broker.example/approve/0000000000000000000000000000000000000000000000000000000000000000",
+        "dispatch_scopes": null,
+        "expires_at": "2026-01-01T00:00:00Z",
+        "identifiers": [
+          "CONTRACT_PENDING_SESSION_REQUEST"
+        ],
+        "kind": "agent_secret",
+        "reason": "contract row CONTRACT_PENDING_SESSION_REQUEST",
+        "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+        "requested_at": "2026-01-01T00:00:00Z",
+        "session": {
+          "enrollment": null,
+          "request": "contract-requested-session"
+        },
+        "state": "pending"
+      }
+    ]
+  }
+}

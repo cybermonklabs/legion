@@ -3,10 +3,10 @@ import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   agentRow,
-  type FakeSession,
   getSentMessages,
   openAgents,
   pollAgentListEvery,
+  type SessionSeed,
   setListsState,
   setLiveSessions,
   setSessionLastSeen,
@@ -42,7 +42,7 @@ import { asUser } from "./users";
  * its result, and a human's message going out through the existing delivery.
  */
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   last_seen: Date.now() - 5_000,
@@ -832,7 +832,7 @@ test("the composer completes the session's slash commands and sends a picked one
 }) => {
   // A session of its own: the relay's replay is process-global, and the planner's is the one
   // other rows read.
-  const commander: FakeSession = {
+  const commander: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-0000000c0de5",
     title: "Commander",
@@ -912,7 +912,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
 }) => {
   // A session of its own: the relay's replay is process-global, and the planner's is the one
   // other rows read. This one advertises all three modes and publishes no commands.
-  const everyMode: FakeSession = {
+  const everyMode: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-00000000d111",
     title: "Every mode",
@@ -964,7 +964,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
 test("the live view's slash list offers only the modes a session that takes fewer advertises", async ({
   browser,
 }) => {
-  const asideOnly: FakeSession = {
+  const asideOnly: SessionSeed = {
     ...planner,
     capabilities: ["aside"],
     session_id: "01a0e0c1-0000-7000-8000-00000000d222",
@@ -990,7 +990,7 @@ test("the live view's slash list offers only the modes a session that takes fewe
 test("a picture pasted into the live view and one dropped on it upload to the session and join the draft", async ({
   browser,
 }) => {
-  const withFiles: FakeSession = {
+  const withFiles: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-00000000d333",
     title: "Files",
@@ -1149,7 +1149,7 @@ test("a session that answers nothing is told what is true of the session, and th
   // A session in the registry that advertises no delivery mode and answers no replay: both of
   // the view's client sentences are then on screen at once - the empty transcript's and
   // `agent-takes-no-messages`'s - so the absence check has both to fail against.
-  const silent: FakeSession = {
+  const silent: SessionSeed = {
     ...planner,
     capabilities: [],
     session_id: "01a0e0c1-0000-7000-8000-000000001026",
@@ -1228,7 +1228,7 @@ function listedSession(
   sessionID: string,
   title: string,
   capabilities = planner.capabilities
-): FakeSession {
+): SessionSeed {
   return { ...planner, capabilities, last_seen: Date.now() - 5_000, session_id: sessionID, title };
 }
 
@@ -1564,7 +1564,7 @@ test("a session whose capabilities hold no delivery mode is warned of in its liv
 test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside its answer", async ({
   browser,
 }) => {
-  const thinker: FakeSession = {
+  const thinker: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-000000001027",
     title: "Thinker",
@@ -1611,7 +1611,7 @@ test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside
 test("on a phone the live view never scrolls the page, keeps its header and composer on screen, and follows the keyboard @phone @phone-only", async ({
   browser,
 }) => {
-  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000390a4" };
+  const phone: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000390a4" };
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -1681,7 +1681,7 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
 test("on a phone the live view keeps the newest turn whole above the composer and the keyboard, and its thread scrolls while the keyboard is up @phone @phone-only", async ({
   browser,
 }, testInfo) => {
-  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a01" };
+  const phone: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a01" };
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -1752,7 +1752,7 @@ const DRAFT_GONE_ON = "Deploy now once the tests pass";
 test("on a phone the live view puts the keyboard away and brings it back with the draft and the caret, and one tap on Send sends @phone @phone-only", async ({
   browser,
 }, testInfo) => {
-  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a03" };
+  const phone: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a03" };
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -1887,7 +1887,7 @@ test("a capped model name ends in an ellipsis on a phone, in the header and on t
 test("on a phone the live view keeps a reasoning link's padded box off the line above @phone @phone-only", async ({
   browser,
 }) => {
-  const reasoning: FakeSession = {
+  const reasoning: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-0000000304a1",
   };
@@ -1940,7 +1940,7 @@ test("on a phone the live view keeps a reasoning link's padded box off the line 
 test("at desktop width the live view fills the main column beside the navigation and the thread is its scroller", async ({
   browser,
 }) => {
-  const desktop: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-000000001280" };
+  const desktop: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-000000001280" };
   await setLiveSessions([planner, desktop]);
   await publishAgentStreamFrame(desktop.session_id, longReplay(desktop.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -2012,7 +2012,7 @@ test("a document-scrolling route is never capped for the keyboard, at mount or a
 test("a reader scrolled back into a live session's transcript keeps their place, and Jump to latest carries what arrived @phone", async ({
   browser,
 }) => {
-  const reading: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a001" };
+  const reading: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a001" };
   await setLiveSessions([planner, reading]);
   await publishAgentStreamFrame(
     reading.session_id,
@@ -2127,7 +2127,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
 test("sending a message from the live view while scrolled back takes the reader to the live end, and a refused send leaves them where they are", async ({
   browser,
 }) => {
-  const sender: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a002" };
+  const sender: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a002" };
   await setLiveSessions([planner, sender]);
   await publishAgentStreamFrame(sender.session_id, longReplay(sender.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -2179,12 +2179,12 @@ test("sending a message from the live view while scrolled back takes the reader 
 test("opening a session, switching to another, and reloading each land the reader at the newest text with no count", async ({
   browser,
 }) => {
-  const first: FakeSession = {
+  const first: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-00000000a003",
     title: "First",
   };
-  const second: FakeSession = {
+  const second: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-00000000a004",
     title: "Second",
@@ -2238,7 +2238,7 @@ test("opening a session, switching to another, and reloading each land the reade
 test("on a phone the live view's Jump to latest covers none of the composer and changes how far the transcript scrolls not at all", async ({
   browser,
 }) => {
-  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a005" };
+  const phone: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a005" };
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -2274,7 +2274,7 @@ test("on a phone the live view's Jump to latest covers none of the composer and 
 test("a transcript shorter than the viewport shows no Jump to latest, and the control never swallows the composer's slash commands", async ({
   browser,
 }) => {
-  const commander: FakeSession = {
+  const commander: SessionSeed = {
     ...planner,
     session_id: "01a0e0c1-0000-7000-8000-00000000a006",
     title: "Commander",
@@ -2330,7 +2330,7 @@ test("a transcript shorter than the viewport shows no Jump to latest, and the co
 test("a rebuilt transcript keeps a scrolled-back reader on the turn they were reading", async ({
   browser,
 }) => {
-  const kept: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a007" };
+  const kept: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a007" };
   await setLiveSessions([planner, kept]);
   await publishAgentStreamFrame(kept.session_id, longReplay(kept.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -2384,7 +2384,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
 test("a rebuilt transcript that dropped the reader's turn lands them at the newest text", async ({
   browser,
 }) => {
-  const dropped: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a008" };
+  const dropped: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a008" };
   await setLiveSessions([planner, dropped]);
   await publishAgentStreamFrame(dropped.session_id, longReplay(dropped.session_id), "replay");
   const context = await asUser(browser, "alice");
@@ -2417,7 +2417,7 @@ test("a rebuilt transcript that dropped the reader's turn lands them at the newe
 test("a rebuilt transcript leaves a reader who was at the live end at the live end, and still sees their next scroll back", async ({
   browser,
 }) => {
-  const held: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a009" };
+  const held: SessionSeed = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a009" };
   await setLiveSessions([planner, held]);
   await publishAgentStreamFrame(held.session_id, longReplay(held.session_id), "replay");
   const context = await asUser(browser, "alice");

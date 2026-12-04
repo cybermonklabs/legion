@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
+import { type SessionSeed, setLiveSessions, setSessionLive } from "./agents";
 import { createAgentMessage, replyToMessageDelivery } from "./api";
 import { inboxRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
@@ -35,7 +35,7 @@ const BAND_SESSION_ID = "e2e-agent-name-band-session-5f21c7";
 /** The title the session stamps on its reply, which is the name the band must show. */
 const BAND_SESSION_TITLE = "Harbour pilot";
 
-const BAND_SESSION: FakeSession = {
+const BAND_SESSION: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   roles: [],
   session_id: BAND_SESSION_ID,

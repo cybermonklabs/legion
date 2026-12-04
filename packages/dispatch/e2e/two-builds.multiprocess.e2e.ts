@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   baseUrl,
   createBroadcast,
@@ -46,7 +46,7 @@ import { signIn } from "./users";
  * stylesheet its build emitted. Then every file of both builds is fetched from both processes.
  */
 
-/** Each process's web dist, as e2e/run-server.sh serves it, and the entry chunk that dist's
+/** Each process's web dist, as `dispatch-stack` serves it, and the entry chunk that dist's
  *  `index.html` names: both from e2e/harness-processes.ts, so this spec and
  *  e2e/cross-build.multiprocess.e2e.ts read one answer rather than two. */
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
@@ -91,7 +91,7 @@ test.beforeAll(() => {
 });
 
 /** The machine the seeded session reports. It reports it as `machine_id` and no `host`, which
- *  the fake Envoy answers as the session's host (e2e/fake-envoy.ts), so this is the machine
+ *  the fake Envoy answers as the session's host (`packages/envoy/listenerfake`), so this is the machine
  *  `/machines` lists and `/machines/:machine` draws. */
 const machine = "two-builds-host";
 
@@ -103,7 +103,7 @@ const machine = "two-builds-host";
  *  this window hold those at any drawing wider than 192 px. */
 const windowLayout = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
 
-const session: FakeSession = {
+const session: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/two-builds",
   machine_id: machine,

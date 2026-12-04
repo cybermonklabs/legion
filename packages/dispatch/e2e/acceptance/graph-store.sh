@@ -43,13 +43,13 @@
 #     connection), and never from the listener's `GET /v1/roles/{role}`. Nothing in the harness
 #     wrote those buckets, so every role route read unclaimed, was kept for the role's next
 #     holder, and stated no claim. The fake Envoy now writes them for the live holder its own
-#     lookup names (`PUT /__fixture/role-claims/{role}`, e2e/fake-envoy.ts), on the bus the
-#     harness started it with (DISPATCH_E2E_NATS_URLS), so the role route is forwarded to that
+#     lookup names (`PUT /__fixture/role-claims/{role}`, packages/envoy/listenerfake), on the bus
+#     the harness started it with (DISPATCH_E2E_NATS_URLS), so the role route is forwarded to that
 #     session and the record states the claim.
 #   - An `alias_of`, the identity table's row of a session the server itself proved a person's.
 #     The server writes one only for a token the secrets broker scoped to a person, presented
 #     under the DPoP scheme with an ES256 proof on every request. The harness's broker is
-#     e2e/fake-broker.ts, whose introspection calls a token minted by e2e/fake-broker-token.ts
+#     packages/envoy/cipherfake, whose introspection calls a token minted by e2e/fake-broker-token.ts
 #     live, and e2e/acceptance/broker-session.ts mints one bound to a key of its own and signs
 #     each request's proof, so this driver writes as that session (G13) without holding the
 #     fake broker's address. The other half of the same rule stands beside it: a session a
@@ -57,12 +57,12 @@
 #
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), DATABASE_URL (the database that
-# server serves), FAKE_ENVOY_PORT (the harness's fake Envoy listener, e2e/fake-envoy.ts, whose
-# session fixture this driver adds role-less sessions, one of them stopped and one whose sends it
-# refuses, and two holders of a role to, and which claims that role on the bus - as
+# server serves), FAKE_ENVOY_PORT (the harness's fake Envoy listener, packages/envoy/listenerfake,
+# whose session fixture this driver adds role-less sessions, one of them stopped and one whose sends
+# it refuses, and two holders of a role to, and which claims that role on the bus - as
 # block-graph.sh takes FAKE_GITHUB_PORT for the fixture it needs), and optionally
 # DEV_SIGNIN_LOGIN (default alice), the person the dev sign-in route signs in. Each unmet input
-# is exit 2. The server must read the harness's fake broker (run-server.sh's default) for G13.
+# is exit 2. The server must read the harness's fake broker (dispatch-stack's default) for G13.
 #
 # Each passing check prints `PASS: <section> <what>`; the first failing one prints
 # `FAIL: <section> <what>: <observed>` and the script exits 1. The driver never prints a token.
@@ -82,11 +82,11 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db FAKE_ENVOY_PORT=9023 \
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; DATABASE_URL
        must name the database that server serves, on this machine, and FAKE_ENVOY_PORT the fake
        Envoy listener it delivers through. The server must have been started with a bus
-       (DISPATCH_E2E_NATS_URLS, which e2e/run-server.sh hands the server as its NATS_URLS):
-       without one the publisher writes no delivered_to tuple and the delivery checks here
-       wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
+       (DISPATCH_E2E_NATS_URLS, which packages/envoy/cmd/dispatch-stack hands the server as its
+       NATS_URLS): without one the publisher writes no delivered_to tuple and the delivery checks
+       here wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
        from the same variable, to claim a role there, and the server must read the harness's
-       fake broker, e2e/fake-broker.ts, to take the token of a session it proves a person's.)
+       fake broker, packages/envoy/cipherfake, to take the token of a session it proves a person's.)
 USAGE
 }
 
@@ -372,8 +372,8 @@ curl -sS -o /dev/null -X PUT -H 'Content-Type: application/json' \
   --data-binary "@$work/fixture.json" "$envoy/__fixture/sessions" 2>"$work/curl" ||
   fail setup "seed the session fixture" "curl: $(<"$work/curl")"
 # A seeded session is a running one. Stopping it leaves the listener knowing it by its
-# known-session record alone (e2e/fake-envoy.ts, `stopped`): Dispatch's delivery read, which asks
-# for stopped sessions too, still resolves it, and a send to it is stored and answered
+# known-session record alone (packages/envoy/listenerfake, `stopped`): Dispatch's delivery read,
+# which asks for stopped sessions too, still resolves it, and a send to it is stored and answered
 # `state: stopped`. The reseed on exit starts every session over, this one with the rest.
 curl -sS -o "$work/stopped.json" -X PATCH -H 'Content-Type: application/json' \
   --data-binary '{"stopped": true}' "$envoy/__fixture/sessions/$stopped_session" 2>"$work/curl" ||

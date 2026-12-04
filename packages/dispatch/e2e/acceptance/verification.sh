@@ -19,7 +19,7 @@
 #
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), and optionally FAKE_GITHUB_PORT (the
-# harness's fake GitHub, packages/dispatch/e2e/fake-github.ts, which the server reads as
+# harness's fake GitHub, packages/envoy/internal/githubtest, which the server reads as
 # DISPATCH_GITHUB_API_BASE: the run gives it one repository holding one pull request and one
 # commit beside its head, replacing every repository it served, so the results of a check are
 # compared with that pull request's head, one at a commit the repository holds is stored, and one

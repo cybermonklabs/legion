@@ -13,7 +13,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
     # The kept-notice row runs a child owner's whole run through rig.sh: each batch builds the
     # Envoy listener and runs the connections program, and each run starts its own Dispatch
-    # server through run-server.sh, all three of the envoy module.
+    # server through dispatch-stack, all of the envoy module.
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
                '(cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener)',
                "rig.sh's listener_up, which each batch's services_up runs: "
@@ -24,10 +24,16 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "rig.sh's connections_needed, which each batch's services_up runs: "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs two batches in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./internal/dispatch/store/cmd/connections"], mode="build"),
-    script_run(RUN_SERVER, DISPATCH_SERVER_BUILD,
+    script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
+               '(cd "$checkout/packages/envoy" && go run ./cmd/dispatch-stack build --out "$bin_dir") >>"$log" 2>&1 ||',
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
-               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
+               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks", env={"CGO_ENABLED": "0"}),
+    script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
+               '(cd "$checkout/packages/envoy" && go run ./cmd/dispatch-stack build --out "$bin_dir") >>"$log" 2>&1 ||',
+               "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
+               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
+               ENVOY, LAUNCHER_PKGS, mode="build", env={"CGO_ENABLED": "0"}),
 ], reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),
@@ -57,8 +63,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                              "and as the tests' own PLUGIN_CONTRACT takes it"),
     (f"{FIX}/capability-redaction.json", "`packages/pi-legion/src/capability-report.test.ts#redaction`"),
     (f"{FIX}/capability-redaction-plugin-report.json", "`packages/pi-legion/src/capability-report.test.ts#every row passes cleanDetail: each branch that quotes upstream text carries it redacted` and `packages/pi-legion/src/capability-report.test.ts#PLUGIN_REPORT`"),
-    ("packages/dispatch/e2e/**", "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/dispatch/e2e/run-server.sh` and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/pi-legion/scripts/skill-scenarios/seed.ts` names packages/dispatch/e2e/run-server.sh and seed.ts in the checkout it builds, and `packages/pi-legion/scripts/skill-scenarios/seed.ts#../../../dispatch/e2e/api` imports packages/dispatch/e2e/api.ts"),
-    ("packages/dispatch/web/src/api/types.ts", "`packages/dispatch/e2e/api.ts#../web/src/api/types`"),
+    ("packages/dispatch/e2e/**", "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/pi-legion/scripts/skill-scenarios/seed.ts` names seed.ts in the checkout it builds, and `packages/pi-legion/scripts/skill-scenarios/seed.ts#../../../dispatch/e2e/api` imports packages/dispatch/e2e/api.ts"),
     ("packages/dispatch/web/src/api/paths.ts", "`packages/dispatch/e2e/api.ts#../web/src/api/paths` imports PathsOf, Op, PathParams, QueryParams, RequestBody, Query, Body and Result from it, since that client is keyed on the generated document's path patterns"),
     ("skills/**", "`packages/pi-legion/src/skills-guard.test.ts#stageSkills` stages them and `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads their skill:// links; `packages/pi-legion/scripts/skill-scenarios/rig.test.ts#ste runs omp in the directory on its prompt, no plugins, asd-ste100 alone, the pinned model` and `packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout`; prepack stages skills"),
     ("scripts/pi-plugin-prepack.sh", "`packages/pi-shared/test/skills-guard.ts#PREPACK_SCRIPT` and `packages/pi-shared/test/skills-guard.ts#stageSkills`; `packages/pi-legion/package.json#prepack`, which the pack of `packages/pi-legion/scripts/prepack.test.ts#packs from a copy` runs"),

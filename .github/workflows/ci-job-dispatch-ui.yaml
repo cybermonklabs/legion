@@ -65,6 +65,22 @@ jobs:
       # harness lane's Playwright spawn is the one reader of the built dist/ (dispatch-ui-harness's
       # "Build contracts for the suites that spawn Playwright").
       #
+      # Between that hold and the lanes it runs `bun run census:tests`, the census of the package's
+      # tests (packages/dispatch/e2e/tools/census/census.ts), which fails on an item of the checked
+      # tree that the checked tree's baselines do not list, and on a baseline of the pull request's
+      # head that adds an entry or raises a count against the same baseline at the census's base.
+      # The head is the event payload's `pull_request.head.sha`
+      # (`packages/dispatch/e2e/tools/census/base.ts#resolveHead`), and on any other event the
+      # checked tree. The base is the merge base with main of that head
+      # (`packages/dispatch/e2e/tools/census/base.ts#resolveBase`). The census fetches main, the
+      # head and the merge base from origin itself: the checkout is one commit deep and keeps no
+      # credentials, so each fetch is anonymous. Of the tree, it reads files of packages/dispatch
+      # and packages/proof-editor, and packages/envoy/internal/dispatchstack/fakes.json, the
+      # registry its `fakes` rule lists the harness's fakes from, with which of the Go files that
+      # registry names stand in the tree; this job's filter selects the two packages and the
+      # registry. A census that fails does not stop the lanes: the step runs them, then exits
+      # with the census's status, so one run shows both.
+      #
       # This step runs its lanes in random order, which packages/dispatch/bunfig.toml sets. Each
       # lane prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
       # reproduced with its file alone and that seed, as docs/testing.md ("A Dispatch unit test runs
@@ -81,8 +97,11 @@ jobs:
             echo "::error::packages/dispatch/package.json's test script is '$got', and the two jobs of .github/workflows/ci-job-dispatch-ui.yaml run '$want' between them: write that file's DISPATCH_TEST_BUILD, DISPATCH_TEST_WEB, DISPATCH_TEST_SIGN_OUT and DISPATCH_TEST_HARNESS from the script again" >&2
             exit 1
           fi
+          census=0
+          bun run census:tests || census=$?
           ../../.github/scripts/bun_test_run.py web bun run "${web[@]}"
           ../../.github/scripts/bun_test_run.py web-sign-out bun run "${sign_out[@]}"
+          exit "$census"
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it. The two flags are for the

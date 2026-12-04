@@ -6,10 +6,10 @@
  *  (packages/dispatch/README.md, "The stubbed layer"). The layout strings, the cells they name
  *  and the proportions each pane must hold live here so the two cannot drift apart.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import type { TmuxPlace } from "@legion/contracts";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { type SessionSeed, setLiveSessions } from "./agents";
 
 /** A box of a tmux window, in terminal cells, as the layout string states it. The spec writes
  *  its own cells rather than reading the page's parser, so a drawing is measured against the
@@ -117,7 +117,7 @@ export function machineSession(
   sessionId: string,
   title: string,
   options: { dir?: string; host: string; lastSeen: number; place?: TmuxPlace }
-): FakeSession {
+): SessionSeed {
   return {
     capabilities: ["aside", "btw"],
     dir: options.dir ?? "/workspaces/legion",
@@ -226,7 +226,7 @@ export function tmuxPlace(overrides: Partial<TmuxPlace> = {}): TmuxPlace {
  * holds, from an older heartbeat, so the page shows the freshest and counts the other. One more
  * session on the machine is in no pane at all, so the machine's two counts differ.
  */
-export function drawnMachineSessions(now: number): FakeSession[] {
+export function drawnMachineSessions(now: number): SessionSeed[] {
   return [
     machineSession(drawIds.planner, "Planner", {
       host: DRAW_HOST,
@@ -354,7 +354,7 @@ function widthPlace(overrides: Partial<TmuxPlace>): TmuxPlace {
  * the 22-pane window, drawn at 1440 px and listed at 390 px; windows 2 and 4 hold one pane each
  * and are there for the strip.
  */
-export function widthMachineSessions(now: number): FakeSession[] {
+export function widthMachineSessions(now: number): SessionSeed[] {
   const lastSeen = now - 30_000;
   return [
     machineSession(widthIds.writerOne, "Release writer", {

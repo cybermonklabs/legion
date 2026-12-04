@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, putAgentState } from "./api";
 import {
   COST_RIG_IDS,
@@ -39,7 +39,7 @@ declare global {
 
 /** The six hundred sessions of R7's own measured case, all `Idle`: no pin, no open ask and no
  *  Dispatch activity, which is the page a person opens. */
-function workers(): FakeSession[] {
+function workers(): SessionSeed[] {
   const seen = Date.now() - 5_000;
   return Array.from({ length: 600 }, (_, index) => ({
     capabilities: ["aside", "btw"],
@@ -52,7 +52,7 @@ function workers(): FakeSession[] {
   }));
 }
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   machine_id: "planner-host",
@@ -97,7 +97,7 @@ const ORDINARY_TURNS = 6;
 /** One of R2's own case: a live session for the rail to pin. `last_seen` is taken when the row
  *  seeds, never at this module's scope, which a worker evaluates once and every later spec of
  *  that worker ages. */
-function ordinaryRig(index: number): FakeSession {
+function ordinaryRig(index: number): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/ordinary-${index + 1}`,

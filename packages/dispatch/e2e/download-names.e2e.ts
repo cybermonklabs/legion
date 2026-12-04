@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import type { ArtifactUploadResponse } from "../web/src/api/types";
+import type { ArtifactUploadResponse } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import {
   createIssue,

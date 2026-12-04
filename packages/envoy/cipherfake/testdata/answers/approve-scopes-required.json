@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "code": "SCOPES_REQUIRED",
+    "error": "a box-approve approval requires scopes: [\"approve\"]"
+  }
+}

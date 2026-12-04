@@ -1,5 +1,4 @@
-import type { FakeSignIn } from "./fake-broker";
-import { setSignIns } from "./fake-broker-helpers";
+import { type FakeSignIn, setSignIns } from "./fake-broker-helpers";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 

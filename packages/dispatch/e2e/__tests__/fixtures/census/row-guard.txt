@@ -1,0 +1,113 @@
+Job: the planted inputs of the row-guard rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted row timeout or limit where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under, which decides whether the rule reads them at all. Its lines
+run to the next such line.
+
+=== R-G1 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+test("the harness starts", async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+}, 90_000);
+=== R-G2 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { describe, expect, test } from "bun:test";
+
+import { rowLimit } from "./bounded-subprocess";
+
+describe("the harness", () => {
+  test(
+    "stops its children",
+    async () => {
+      expect(await Promise.resolve(1)).toBe(1);
+    },
+    rowLimit("short")
+  );
+});
+=== R-G3 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+
+test("the title saves", { timeout: 5000 }, async () => {
+  expect(await Promise.resolve("saved")).toBe("saved");
+});
+=== R-G4 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+const rows = [1, 2];
+
+test.each(rows)("the row %s starts", async (row) => {
+  expect(row).toBeGreaterThan(0);
+}, 1000);
+=== R-G5 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, it } from "bun:test";
+
+const slow = process.env.SLOW === "1";
+
+it.skipIf(slow)("the title saves", async () => {
+  expect(await Promise.resolve("saved")).toBe("saved");
+}, 1000);
+=== R-G6 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+test("the harness starts", async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+});
+=== R-G7 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+test("the harness starts", async () => {
+  expect(await Promise.resolve(1)).toBe(1);
+}, { retry: 2 });
+=== R-G8 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { beforeAll, expect, test } from "bun:test";
+
+let started = 0;
+
+beforeAll(async () => {
+  started = await Promise.resolve(1);
+}, 5000);
+
+test("the harness starts", () => {
+  expect(started).toBe(1);
+});
+=== R-G9 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+import { rowLimit } from "./bounded-subprocess";
+
+const limit = rowLimit("long");
+
+test("the limit is read from the bounds", () => {
+  expect(limit).toBeGreaterThan(0);
+});
+=== R-G10 packages/dispatch/web/src/lib/row-limits.ts
+import { rowLimit } from "../../e2e/__tests__/bounded-subprocess";
+
+export const longRow = rowLimit("long");
+=== R-G11 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { beforeAll, expect, test } from "bun:test";
+
+import { rowLimit as boundedBy } from "./bounded-subprocess";
+
+let started = 0;
+
+beforeAll(async () => {
+  started = await Promise.resolve(1);
+}, boundedBy("listing"));
+
+test("the harness starts", () => {
+  expect(started).toBe(1);
+});
+=== R-G12 packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx
+import { describe, expect, test } from "bun:test";
+
+async function chipsFit(): Promise<void> {
+  expect(await Promise.resolve(1)).toBe(1);
+}
+
+describe("the header", () => {
+  test("its chips fit the frame", chipsFit, 300_000);
+});
+
+test("its chips fit after a change", { retry: 2 }, chipsFit);

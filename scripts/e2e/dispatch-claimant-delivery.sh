@@ -4,13 +4,13 @@
 # (addClaimantRoute, packages/envoy/internal/dispatch/outbox/publisher.go). It runs the real
 # envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's own
 # (internal/testnats/cmd/natsd) and the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts), drives it over HTTP as three sessions and one person, and
-# reads which `notifications.agent.*` topics carried each event's envelope, `dispatch-<event id>`
-# (dispatch-claimant-delivery.ts beside this script). The mention cases also prove that a person's
-# new comment mentioning a session skips that session's own copy only when the mention's send
-# landed (attempt.leftToMention): the fake listener refuses the send to make it fail. Each case
-# prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; every case runs, and any FAIL
-# exits 1.
+# (packages/envoy/cmd/dispatch-stack --components envoy), drives it over HTTP as three sessions and
+# one person, and reads which `notifications.agent.*` topics carried each event's envelope,
+# `dispatch-<event id>` (dispatch-claimant-delivery.ts beside this script). The mention cases also
+# prove that a person's new comment mentioning a session skips that session's own copy only when
+# the mention's send landed (attempt.leftToMention): the fake listener refuses the send to make it
+# fail. Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; every case
+# runs, and any FAIL exits 1.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [DISPATCH_BIN=<envoy-dispatch>] bash scripts/e2e/dispatch-claimant-delivery.sh
@@ -56,7 +56,7 @@ envoy_port=${CLAIMANT_E2E_ENVOY_PORT:-19053}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
 
@@ -95,7 +95,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in go bun curl psql openssl python3 jq; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 case "$database_url" in
@@ -130,6 +130,8 @@ else
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack ||
+  fail "./cmd/dispatch-stack did not build"
 pass
 
 begin reset-database
@@ -150,9 +152,14 @@ note "JetStream on $nats_url"
 pass
 
 begin fake-envoy
-FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
-await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
-  curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
+rm -f "$work/fake-envoy.json"
+FAKE_ENVOY_PORT=$envoy_port DISPATCH_E2E_NATS_URLS=$nats_url \
+  start_process fake_envoy "$work/bin/dispatch-stack" \
+  --components envoy --manifest-file "$work/fake-envoy.json"
+await_start fake_envoy "$fake_envoy_pid" 60 "dispatch-stack to start the fake Envoy listener" \
+  test -f "$work/fake-envoy.json"
+envoy_port=$(jq -er '.stacks[0].env.FAKE_ENVOY_PORT' "$work/fake-envoy.json") ||
+  fail "dispatch-stack manifest $work/fake-envoy.json names no FAKE_ENVOY_PORT; see $work/logs/fake_envoy.log"
 note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 pass
 

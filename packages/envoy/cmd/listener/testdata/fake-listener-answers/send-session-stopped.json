@@ -1,0 +1,6 @@
+{
+  "status": 409,
+  "body": {
+    "error": "the session is stopped"
+  }
+}

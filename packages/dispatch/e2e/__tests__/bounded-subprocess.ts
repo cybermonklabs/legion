@@ -31,7 +31,7 @@
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
- * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
+ * whose `sqlAt` `e2e/local-instance.ts` calls too, so bounding that
  * psql would reach past `e2e/__tests__/`. Another is the `ps` that reads the process table on a
  * machine with no `/proc`, here (`processTable`) and in `bounded-subprocess.test.ts`, which runs
  * with no bound. Linux lists its processes under `/proc` and never runs that `ps`. The third is
@@ -925,9 +925,9 @@ const environmentFloor = new Set(["HOME", "PATH", "TMPDIR"]);
  *  one run of a command from another, read from the `env` each caller of `runBounded` and
  *  `listing` in this directory passes. `DISPATCH_E2E_PROCESSES` and `DISPATCH_E2E_SIGNIN` choose
  *  the harness's mode, and are what tells apart the listings of `no-browser-rows.test.ts` and the
- *  imports and `run-server.sh` runs of `harness-signin.test.ts` and `round-robin-proxy.test.ts`;
+ *  imports of `harness-signin.test.ts` and `round-robin-proxy.test.ts`;
  *  `TEST_PARALLEL_INDEX` chooses the stack a worker reads in `harness-stacks.test.ts`;
- *  `DISPATCH_E2E_SERVER_BIN`, the path of the server binary `run-server.sh` runs, is all that
+ *  `DISPATCH_E2E_SERVER_BIN`, the path of the server binary `dispatch-stack` runs, is all that
  *  tells two of its runs in `round-robin-proxy.test.ts` apart; and `DISPATCH_E2E_CASE` is set by
  *  a caller whose runs of one command differ only in a variable whose value is not printed. It
  *  exists to label the run: the child never reads it. Such a caller gives each of its cases a

@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "signins": [
+      {
+        "approve": false,
+        "created_at": "2026-01-01T00:00:00Z",
+        "last_used_at": "2026-01-01T00:00:00Z",
+        "machine": "contract-fleet@example-project.iam.gserviceaccount.com",
+        "signin_id": "00000000-0000-0000-0000-000000000000",
+        "thumbprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    ]
+  }
+}

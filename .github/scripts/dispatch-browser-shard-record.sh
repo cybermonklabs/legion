@@ -2,7 +2,7 @@
 # What a shard leg's run left behind: the file store's log, the stacks' own server logs and each
 # stack's Postgres log, in the job's own log where a reader of a failed row looks first, and copied
 # into the one record directory the upload after it takes. A stack's Postgres log
-# (`worker-<n>/postgres.log` of the run directory, e2e/harness-postgres.ts) holds every reset's own
+# (`worker-<n>/postgres.log` of the run directory, packages/envoy/internal/dispatchstack/postgres.go) holds every reset's own
 # lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/seed.ts), and
 # the plan auto_explain wrote of any statement of a reset that ran slow; the shard leg keeps its
 # run's logs whether it passed or not (DISPATCH_E2E_KEEP_LOGS, dispatch-browser-shard-suite.sh), so
@@ -27,8 +27,9 @@ ls -l "$RUNNER_TEMP"
 echo "=== the file store's log (tail) ==="
 tail -80 "$RUNNER_TEMP/weed.log" 2>/dev/null || echo "no weed log"
 echo "=== the stacks' own logs (tail) ==="
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
+for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/*.log; do
   [ -f "$log" ] || continue
+  [ "$(basename "$log")" != postgres.log ] || continue
   echo "--- $log"
   tail -30 "$log"
 done
@@ -49,12 +50,12 @@ done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
 [ ! -f "$RUNNER_TEMP/weed.log" ] || cp "$RUNNER_TEMP/weed.log" "$record/"
-# Each stack's server logs (`worker-<n>/log/*.log`) and its Postgres log (`worker-<n>/postgres.log`)
+# Each stack's server logs (`worker-<n>/*.log`) and its Postgres log (`worker-<n>/postgres.log`)
 # go into one directory of the record, named after the stack.
 for stack in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/; do
   [ -d "$stack" ] || continue
   worker=$(basename "$stack")
-  for log in "$stack"log/*.log "$stack"postgres.log; do
+  for log in "$stack"*.log; do
     [ -f "$log" ] || continue
     mkdir -p "$record/workers/$worker"
     cp "$log" "$record/workers/$worker/"

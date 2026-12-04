@@ -1,12 +1,13 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
+import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // The bar's two tiers, read from the embeddings each costs (dispatch://INFRA-1042): a keystroke
 // searches the words alone and embeds nothing, and only a pause pays for an embedding and gets
 // the search by meaning. The fake embedder counts the calls the server makes
-// (`e2e/fake-embedder.ts`), so each claim here is a number the row reads back rather than a
+// (`packages/envoy/internal/dispatch/embed/embedtest`, served by `dispatch-stack`), so each claim here is a number the row reads back rather than a
 // stretch of time it waited out. A run whose server embeds nowhere starts no fake embedder, and
 // `setEmbedMarkers` skips the row (`e2e/harness-embedder.ts`).
 
@@ -52,7 +53,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 }
 

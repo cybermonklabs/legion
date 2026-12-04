@@ -68,7 +68,7 @@ generated.
   `ApprovalRequested` is `Result<"/api/v1/artifacts/{id}/approval-requests", "post">`, read from
   the document.
 - **Every other declaration under `e2e/`** is a fixture or a harness type of the test that holds
-  it (`FakeSession`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
+  it (`SessionSeed`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
   request or response.
 
 ## The wire shapes that stay hand-written in `@legion/contracts`

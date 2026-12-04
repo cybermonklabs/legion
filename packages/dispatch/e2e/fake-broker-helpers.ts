@@ -1,16 +1,49 @@
+import type {
+  ApproverGrantResp,
+  CredentialPendingRow,
+  LauncherCredentialResp,
+  PersonSignInResp,
+  RecordResponse,
+} from "@legion/contracts";
 import { test } from "@playwright/test";
 
-import type { RecordResponse } from "../web/src/api/types";
-import type {
-  FakeDecision,
-  FakeGrant,
-  FakeLauncherCredential,
-  FakeMachineLogin,
-  FakePendingRequest,
-  FakeSignIn,
-} from "./fake-broker";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
+
+/** A credential request as the broker lists it (`cipherfake.PendingRequest`), beside the approver
+ *  it waits on. Its `state` is the one it was seeded with, `pending` or `expired`; a row seeded
+ *  with none is pending, as an older broker sends it, and is listed with none. */
+export type FakePendingRequest = CredentialPendingRow & { readonly approver: string };
+
+/** A machine login the operator's typed code selects (`cipherfake.MachineLogin`), as
+ *  `POST /v1/machine-logins/lookup` resolves it: the code the machine printed, and the record
+ *  that lookup and every later read answer. */
+export interface FakeMachineLogin {
+  readonly code: string;
+  record: RecordResponse;
+  /** The sign-in a box-approve request can change. Other machine-code records name none. */
+  readonly signInId?: string;
+}
+
+/** One person's sign-in on one machine (`cipherfake.SignIn`), as `GET /v1/person-signins` lists
+ *  it beside the person it belongs to. */
+export type FakeSignIn = PersonSignInResp & { readonly person: string };
+
+/** A live grant (`cipherfake.Grant`) as `GET /v1/grants?approver=<login>` lists it, beside the
+ *  login whose list holds it. */
+export type FakeGrant = ApproverGrantResp & { readonly listedFor: string };
+
+/** A live machine login (`cipherfake.LauncherCredential`) as
+ *  `GET /v1/launcher-credentials?approver=<login>` lists it, beside the login whose list holds it. */
+export type FakeLauncherCredential = LauncherCredentialResp & { readonly listedFor: string };
+
+/** What Dispatch sent on a decision (`cipherfake.Decision`), including one the broker refused. */
+export interface FakeDecision {
+  action: "approve" | "deny";
+  browserHeader: string | null;
+  recordId: string;
+  scopes: string[] | null;
+}
 
 async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
   const response = await fetch(

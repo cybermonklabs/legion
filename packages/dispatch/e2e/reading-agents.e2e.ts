@@ -24,7 +24,7 @@
  * The text names the session whose row and live view show it as its party, which is the one
  * session the reading world lists.
  */
-import type { Message } from "../web/src/api/types";
+import type { Message } from "@legion/contracts";
 import { agentRow, getSentMessages } from "./agents";
 import {
   createAgentMessage,

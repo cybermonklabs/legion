@@ -20,8 +20,8 @@
  *  WHY IT IS SKIPPED WITHOUT A POSTGRES PROVIDER. It starts two whole stacks, each with a
  *  Postgres, a Go server and the fakes, which is minutes of work and needs
  *  `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE` to make the databases at all
- *  (`e2e/harness-postgres.ts`). Without one it would prove nothing, so it is skipped and says
- *  so, as `e2e/__tests__/psql-session.test.ts`'s cases are. */
+ *  (`packages/envoy/internal/dispatchstack/postgres.go`). Without one it would prove nothing, so
+ *  it is skipped and says so, as `e2e/__tests__/psql-session.test.ts`'s cases are. */
 
 import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
@@ -79,7 +79,7 @@ test.skipIf(withoutPostgres)(
         // Playwright reads both of these - its registry takes `XDG_CACHE_HOME` over
         // `~/.cache` - so both travel when they are set.
         ...Object.fromEntries(
-          ["PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"]
+          ["DISPATCH_E2E_BIN_DIR", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"]
             .filter((variable) => process.env[variable] !== undefined)
             .map((variable) => [variable, process.env[variable]])
         ),

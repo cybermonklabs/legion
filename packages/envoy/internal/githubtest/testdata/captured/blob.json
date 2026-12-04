@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {
+    "content": "LS0tCnRpdGxlOiBCcm9rZXIgdG9rZW4gY2xpZW50CnBhcmVudDogbGVnaW9u\nCmRlcGVuZHNfb246IFtdCnBhdGhzOiBbcGFja2FnZXMvY2lwaGVyLWNsaWVu\ndF0KLS0tClRoZSBUeXBlU2NyaXB0IGhhbGYgb2YgdGhpcyByZXBvc2l0b3J5\nJ3Mgb25lIGNsaWVudCBvZiB0aGUgc2VjcmV0cyBicm9rZXIncyBSRkMgODY5\nMyB0b2tlbiBl",
+    "encoding": "base64",
+    "node_id": "B_kwDORFy7dtoAKGIzYTYxMGViYTA4MGQzNGRlM2FjNTg0ZTUyMzk5MmExMjNlZmM3MDg",
+    "sha": "b3a610eba080d34de3ac584e523992a123efc708",
+    "size": 19160,
+    "url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs/b3a610eba080d34de3ac584e523992a123efc708"
+  }
+}

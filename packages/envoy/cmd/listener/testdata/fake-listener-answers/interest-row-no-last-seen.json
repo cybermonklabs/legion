@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "body": {
+    "dir": "/workspaces/core",
+    "machine_id": "test-machine",
+    "session_id": "ses_contract",
+    "topics": [
+      "notifications.agent.ses_contract",
+      "notifications.team.contract"
+    ],
+    "updated_at": 1767225600000
+  }
+}

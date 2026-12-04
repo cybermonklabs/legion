@@ -3,7 +3,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
-import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
+import { getSentMessages, plannerMention, type SessionSeed, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { recordClipboard } from "./clipboard";
@@ -36,7 +36,7 @@ const planner = {
   roles: [],
   session_id: sessionIds.planner,
   title: "Planner",
-} satisfies FakeSession;
+} satisfies SessionSeed;
 
 const PLANNER_TARGET = `session:${sessionIds.planner}`;
 

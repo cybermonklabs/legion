@@ -28,7 +28,7 @@
 #
 # Inputs, each required: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an
 # agent bearer, read here and never printed), PROJECT (an existing project key), FAKE_GITHUB_PORT
-# (the harness's fake GitHub, e2e/fake-github.ts, which the server reads as
+# (the harness's fake GitHub, packages/envoy/internal/githubtest, which the server reads as
 # DISPATCH_GITHUB_API_BASE), DATABASE_URL (the server's own database) and DEV_SIGNIN_LOGIN (a
 # login the server's dev sign-in route signs in: a document socket admits a person alone).
 #
@@ -242,10 +242,10 @@ sha_of() { printf '%s %s' "$run_tag" "$1" | sha1sum | cut -c1-40; }
 
 # --- the fake GitHub ----------------------------------------------------------------------------
 
-# The one repository the fake serves, as e2e/fake-github.ts takes it: installed, its pull requests
-# by number, its check runs and their faults by commit, and the bare commits a recorded result
-# names. fake rewrites it with a jq filter and gives it to the fake whole, which also starts the
-# fake's count of check-runs reads again from none (GET /__fixture/requests).
+# The one repository the fake serves, as packages/envoy/internal/githubtest takes it: installed,
+# its pull requests by number, its check runs and their faults by commit, and the bare commits a
+# recorded result names. fake rewrites it with a jq filter and gives it to the fake whole, which
+# also starts the fake's count of check-runs reads again from none (GET /__fixture/requests).
 printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "check_runs": {}, "check_run_faults": {}, "commits": []}' \
   >"$work/fixture.json"
 
@@ -772,7 +772,7 @@ fault_at k3 "the check-runs read answers 500" "$k3_sha" '{"status": 500}'
 results k3 "$k3"
 unread k3 "the 500 prints that GitHub could not be read, with what it answered" "500"
 
-fault_at k3 "the check-runs read is held 12 s" "$k3_sha" '{"hold_ms": 12000}'
+fault_at k3 "the check-runs read is held" "$k3_sha" '{"hold": true}'
 started="$SECONDS"
 results k3 "$k3"
 waited=$((SECONDS - started))

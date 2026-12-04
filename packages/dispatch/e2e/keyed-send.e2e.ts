@@ -1,12 +1,13 @@
 import {
   agentRow,
   getSentMessages,
+  holdSessionSends,
   openAgents,
   plannerSession,
   postedBroadcasts,
+  releaseSessionSends,
   reviewerSession,
   seedAgents,
-  setSessionSendDelay,
 } from "./agents";
 import { listComments, publishAgentStreamFrame, slowWrites } from "./api";
 import {
@@ -448,20 +449,18 @@ test("a comment the page gives up on while Dispatch still writes it is answered 
   }
 });
 
-// A comment answers once it commits, before its @-mention is sent. The listener takes 4 s to
-// answer the mention's send (inside the listener client's 5 s window, so the send succeeds), and
-// the page is answered while that send is still under way: the mention's attempt reads pending
-// beside the answer, the page never repeats the write, and the mention reaches the session once,
-// by the send that runs after the answer.
-// SLOW(>=2s): the listener's 4 s answer to the mention's send is the server's own time, which no
-// page clock can move, and the row waits out that send to see the attempt it leaves `sent`.
+// A comment answers once it commits, before its @-mention is sent. The listener holds the
+// mention's send open until this row releases it (inside the listener client's 5 s window, so the
+// send succeeds), and the page is answered while that send is still under way: the mention's
+// attempt reads pending beside the answer, the page never repeats the write, and once the hold is
+// released the mention reaches the session once, by the send that runs after the answer.
 test("a comment whose @-mention's send is slow is answered before the send, with no repeat, and delivered once @phone", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const issueKey = await seedAgents();
   const path = `/api/v1/issues/${issueKey}/comments`;
-  await setSessionSendDelay(plannerSession.session_id, 4_000);
+  await holdSessionSends(plannerSession.session_id);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -488,6 +487,16 @@ test("a comment whose @-mention's send is slow is answered before the send, with
         .map((delivery) => delivery.state)
     ).toEqual(["pending"]);
     await expect(field).toHaveValue("");
+    // Wait for the mention's send to reach the fake listener and be held open, then release it
+    // inside the listener client's 5 s window.
+    await expect
+      .poll(async () =>
+        (await getSentMessages())
+          .filter((sent) => sent.target_session === plannerSession.session_id)
+          .map((sent) => sent.held)
+      )
+      .toEqual([true]);
+    await releaseSessionSends(plannerSession.session_id);
     // The send finishes after the answer, once.
     await expect
       .poll(
@@ -507,7 +516,7 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     expect(posts).toHaveLength(1);
     await expect(page.getByText(/^Couldn't send/)).toHaveCount(0);
   } finally {
-    await setSessionSendDelay(plannerSession.session_id, 0);
+    await releaseSessionSends(plannerSession.session_id);
     await alice.close();
   }
 });

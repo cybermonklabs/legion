@@ -63,6 +63,11 @@ import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
 // packages/dispatch does not depend on @legion/cipher-client, so the client the `dispatch` command
 // trades with is read from its source.
+import {
+  brokerCredentialRequest,
+  holding,
+  type Presenter,
+} from "@legion/test-fixtures/broker-credential-request";
 import { type DpopKey, importDpopKey, newDpopKey } from "../../cipher-client/src/dpop";
 import type { ReadTrade } from "../../cipher-client/src/environment";
 import type { TokenSource } from "../../cipher-client/src/source";
@@ -118,14 +123,6 @@ function required(name: string, from: string): string {
  *  but the request's 1 s reserve (`credentialDeadline`), and the request goes in that reserve. */
 const REQUEST_DEADLINE_MS = 30_000;
 
-/** The headers that authenticate one request to Dispatch: `Authorization` and a DPoP proof for
- *  that very method and URL. */
-type Presenter = (
-  method: string,
-  url: string,
-  deadline: AbortSignal
-) => Promise<Readonly<Record<string, string>>>;
-
 /** The broker credential of a pod whose projected token is `tokenFile`, trading under `session`,
  *  asking for `read` where it is given. The environment is this script's own and carries nothing
  *  of the shell's, and the person trade is off, so a sign-in kept under this machine's HOME is
@@ -153,14 +150,6 @@ function podCredential(
       undefined,
       credentialDeadline(deadline, REQUEST_DEADLINE_MS)
     );
-}
-
-/** A token in hand, presented with a proof of the key it is bound to. */
-function heldToken(token: BrokerToken, key: DpopKey): Presenter {
-  return async (method, url) => ({
-    Authorization: `DPoP ${token.accessToken}`,
-    DPoP: await key.proof({ accessToken: token.accessToken, method, url }),
-  });
 }
 
 /** What Dispatch answered one request: its status, its error code ("" for an answer with none)
@@ -195,17 +184,13 @@ async function present(
   body?: object,
   headers: Readonly<Record<string, string>> = {}
 ): Promise<Answer> {
-  const url = new URL(path, baseUrl).toString();
-  const deadline = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-  const response = await fetch(url, {
+  const response = await brokerCredentialRequest({
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: {
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      ...headers,
-      ...(await presenter(method, url, deadline)),
-    },
+    deadline: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+    headers,
     method,
-    signal: deadline,
+    presenter,
+    url: new URL(path, baseUrl).toString(),
   });
   // An answer that is not JSON carries no code.
   const answer = jsonObject(await response.text()) ?? {};
@@ -528,7 +513,7 @@ async function main(): Promise<void> {
   const reader = await machineReadToken(brokerUrl, login);
   const readerWhat = "machine login's read token";
   await introspects(readerWhat, brokerUrl, brokerDir, reader, "machine-login");
-  const readerPresents = heldToken(reader.token, reader.key);
+  const readerPresents = holding({ accessToken: reader.token.accessToken, key: reader.key });
   answered(`GET ${issuePath} [${readerWhat}]`, await present(readerPresents, "GET", issuePath), {
     status: 200,
   });
@@ -541,7 +526,7 @@ async function main(): Promise<void> {
   const cut = await machineReadToken(brokerUrl, login, goldenCut);
   const cutWhat = "machine login's read token with a cut";
   await introspects(cutWhat, brokerUrl, brokerDir, cut, "machine-login-with-a-cut");
-  const cutPresents = heldToken(cut.token, cut.key);
+  const cutPresents = holding({ accessToken: cut.token.accessToken, key: cut.key });
   const whoami = await present(cutPresents, "GET", "/api/v1/whoami");
   const named = whoami.body.cut;
   report(

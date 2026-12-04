@@ -1,0 +1,25 @@
+packages/dispatch/e2e/acceptance/block-graph.sh	sleep 2
+packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/graph-store.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/node-projects.sh	sleep 1
+packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/outside-agent-codex.sh	sleep 2
+packages/dispatch/e2e/acceptance/outside-agent-lib.sh	pause() { sleep 0.1; }
+packages/dispatch/e2e/acceptance/outside-agent-lib.sh	sleep 2
+packages/dispatch/e2e/acceptance/outside-agent-peer.sh	sleep 1
+packages/dispatch/e2e/acceptance/outside-agent-peer.sh	sleep 3
+packages/dispatch/e2e/acceptance/outside-agent-public.sh	if [ -n "$socket_open" ]; then end_within "$socket_pid" 10; else sleep 10; fi
+packages/dispatch/e2e/acceptance/outside-agent-public.sh	sleep 10
+packages/dispatch/e2e/acceptance/outside-agent-public.sh	sleep 3
+packages/dispatch/e2e/acceptance/outside-agent-tailnet.sh	sleep 10
+packages/dispatch/e2e/acceptance/outside-path-reach.sh	results=$( round=0 while [ "$round" -lt "$rounds" ]; do if [ "$round" -gt 0 ]; then sleep 6 || echo 'rounds not spread' fi index=0 while [ "$index" -le "$count" ]; do probe "$index" "$round" & index=$((index + 1)) done round=$((round + 1)) done wait )
+packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 2
+packages/dispatch/e2e/acceptance/with-harness.sh	sleep 1
+packages/dispatch/e2e/acceptance/write-guards.sh	sleep 0.25

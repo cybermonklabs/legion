@@ -36,11 +36,11 @@
  *   scan reads the one line a writer cannot miss. A blank line between the comment and the limit
  *   breaks it, since that comment belongs to whatever stands above the gap, and a comment
  *   trailing the limit is the half a line that is left after it rather than a reason.
- * - The measure of a reason is `e2e/fixed-waits.ts`'s: `reasonEndingAbove`, which reads the
+ * - The measure of a reason is `e2e/reason-comments.ts`'s: `reasonEndingAbove`, which reads the
  *   comments that end above a line, and `shortReason`, which counts their words and says so when
  *   they fall short, are imported from there, so this directory holds one measure of a reason and
- *   not two. What that measure is for, and what no scan can judge about a sentence, is THE RULE
- *   of that module.
+ *   not two. What that measure is for, and what no scan can judge about a sentence, is THE
+ *   MEASURE of that module.
  *
  * WHAT A LIMIT IS. Five places, which is what this rule reads. In each of them the limit is the
  * argument itself, or the `timeout` of an options object written there under a plain key,
@@ -84,12 +84,12 @@
  * scan follows no scope: a name bound anywhere in the file is read everywhere in it, and the first
  * binding read wins, which reads a call as a row more often rather than less. The bare spellings
  * are read whatever a file binds, because `bun test` declares them as globals and a file that
- * imports nothing still writes them. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
- * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
- * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
- * any scope bound to an `import()` or a `require` of their module, as a namespace or
- * destructured - `const { listing } = await import("./playwright-listing")`. Those modules are
- * this directory's own, so a bare spelling of their exports stands for nothing.
+ * imports nothing still writes them.
+ * `importedNames` below reads `rowLimit`, `runBounded`, `whether`, `eventually` and `listing` the
+ * same two ways: from import declarations, and from a variable at any scope bound to an `import()`
+ * or a `require` of their module, as a namespace or destructured -
+ * `const { listing } = await import("./playwright-listing")`. Those modules are this directory's
+ * own, so a bare spelling of their exports stands for nothing.
  *
  * WHAT A ROW WAITS FOR. A row or hook waits for a bounded child when its body calls `runBounded`
  * of `e2e/__tests__/bounded-subprocess.ts` or `listing` of `e2e/__tests__/playwright-listing.ts`,
@@ -258,7 +258,7 @@
  * The controls of `fixtures/` are left out because their names carry no `test` or `spec` token:
  * they are `*.fixture.ts` and its kin. The walk begins at `e2e/__tests__` itself, so nothing
  * beside that directory is read: no file of those is a test file of this rule's. `suiteFiles` of
- * `e2e/fixed-waits.ts` cannot serve, because it skips `__tests__` by name and walks the whole
+ * `e2e/reason-comments.ts` cannot serve, because it skips `__tests__` by name and walks the whole
  * browser suite below it.
  *
  * A call is read as a row by the NAME its callee is reached from, unlike `e2e/no-browser-rows.ts`,
@@ -283,7 +283,7 @@ import { dirname, join, resolve } from "node:path";
 import * as ts from "typescript";
 
 import { type BoundName, bounds, rowLimit } from "./__tests__/bounded-subprocess";
-import { reasonEndingAbove, shortReason } from "./fixed-waits";
+import { reasonEndingAbove, shortReason } from "./reason-comments";
 import { sourceFiles } from "./source-files";
 
 /** What states a limit: a row, a hook, or the file itself through `setDefaultTimeout`. */

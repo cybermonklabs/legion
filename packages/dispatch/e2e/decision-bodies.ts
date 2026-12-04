@@ -6,9 +6,9 @@
 // The triggers of migrations 0142 to 0144 owe the row its block index themselves, and the card
 // is drawn from the body's Markdown by the read-only engine, so no caller here writes an index
 // row.
-import { expect, type Locator } from "@playwright/test";
 
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
+import { expect, type Locator } from "@playwright/test";
 import { authorLiteral } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";

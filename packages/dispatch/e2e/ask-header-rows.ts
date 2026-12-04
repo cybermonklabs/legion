@@ -5,7 +5,7 @@
 // seed. A helper one of those files needs stays in that file.
 import { readFileSync } from "node:fs";
 
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
 import type { Drawn, Lines } from "./ask-header-reader";
 import { indexedBlockAsk } from "./editor";
@@ -15,7 +15,7 @@ import { sessionIds } from "./session-ids";
 
 /** The one session every ask here is asked by, and whose turn an agent's turn is: its title is
  *  the longest name a header draws, the name that has to give up its width. */
-export const planner: FakeSession = {
+export const planner: SessionSeed = {
   capabilities: ["steer"],
   dir: "/workspaces/planner",
   last_seen: 1_700_000_000_000,

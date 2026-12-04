@@ -1,28 +1,20 @@
-# Its "Build the Dispatch server" step names an output (-o), which the simple form does not
-# reduce, so the step is pinned whole, as dispatch-browser-multiprocess's is. The Go step is a
-# gate of its own below; this gate carries that step's reads too, since the job must be
-# selected for the step to run in it.
+# Its "Build the binaries the two-build browser steps run" step runs `go run ./cmd/dispatch-stack build`,
+# which is outside the simple form, so the step is pinned whole, as dispatch-browser.yaml's host
+# lanes are. The Go step is a gate of its own below; this gate carries that step's reads too,
+# since the job must be selected for the step to run in it.
 GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
-    script_run(RUN_SERVER, DISPATCH_SERVER_BUILD, "started by packages/dispatch/e2e/harness-listeners.ts's dispatchServer (harness-start.ts, which "
-               "e2e/global-setup.ts runs) in "
-               + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
-               + " and "
-               + at(TWO_BUILDS_JOB, "Browser-test each build's page against the first-rollout build's server"),
-               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
     ceiling_run(TWO_BUILDS_JOB),
     ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),
-    pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
-        (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
-    ]),
-    # The browser half's stack connection limit, read before its two browser steps, which
-    # start the harness's own Postgres rather than using the service.
-    pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_CONNECTIONS_STEP, ENVOY, BROWSER_CONNECTIONS_SCRIPT, [
-        (ENVOY, ["./internal/dispatch/store/cmd/connections"],
-         "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.ServerConnections",
-         {"mode": "build"}),
+    pinned_step(TWO_BUILDS_JOB, "Build the binaries the two-build browser steps run", ENVOY, BROWSER_BINARIES_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch"],
+         "CGO_ENABLED=0 go build -tags testhooks of the Dispatch server, dispatchd-test",
+         {"mode": "build", "tags": "testhooks", "env": {"CGO_ENABLED": "0"}}),
+        (ENVOY, LAUNCHER_PKGS,
+         "CGO_ENABLED=0 go build of dispatch-stack (with the four Go fakes and in-process NATS), the real broker, its dev OIDC issuer and the seeding step",
+         {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
     ]),
 ], reads=reads(
     ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
@@ -36,7 +28,6 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
     # `build:dispatch`, whose entries compile nothing outside it, and reads the package's
     # manifest, which bun_job declares.
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`packages/dispatch/e2e/engine-reading.ts#blockSchema`"),
-    ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds the server's port through it"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
 ) + two_builds_go_reads())
 GATE = with_reads(GATE, [

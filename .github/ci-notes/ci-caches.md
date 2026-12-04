@@ -78,20 +78,17 @@ architecture and on the Go version the family's own module installs (go-envoy-in
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
-and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
+and envoy-refill), go-envoy-test
 (envoy-go,
-envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
-visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
-lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
-build the Dispatch server with cgo on, whose packages
-the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
-.github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects), go-browser-binaries (the binaries job of
-.github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
-lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
-os/user build other files without cgo, so they and every package above them have other keys, and
-on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
+envoy-go-claim-model, which builds the API's test binary of that set, the two jobs of
+.github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step, twobuild test step and
+browser binaries build out of that same set, and dispatch-memory and dispatch-multiprocess, whose
+ceiling step and tests read its modules and objects), go-browser-binaries (the binaries,
+multiprocess, embedder and visual jobs of .github/workflows/dispatch-browser.yaml and the re-record job of
+.github/workflows/dispatch-browser-nightly.yaml, whose `CGO_ENABLED=0` `dispatch-stack build`
+shares most of its cache keys with a cgo build: net and os/user build other files without cgo,
+so they and every package above them have other keys, and on a go-envoy-test entry 427 of the
+1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
 own, envoy-infra's host live tests and plugin in the infra
@@ -113,8 +110,9 @@ and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
-x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
-run (#why-the-go-envoy-test-fill-builds-agent-secrets).
+x86_64 leg builds `dispatch-stack build` for `dispatch-two-builds`
+(#why-the-go-envoy-test-fill-builds-dispatch-stack) and leaves agent-secrets' builds to the arm64
+leg, where the envoy-go jobs that make them run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -219,8 +217,7 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
-envoy-go-checks, the browser lane's embedder, the nightly browser re-record and ci-caches.yaml's
-darwin vet restore it on ubuntu-24.04.
+envoy-go-checks and ci-caches.yaml's darwin vet restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
@@ -245,7 +242,7 @@ go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so it
 before every build that writes what it restores: it restores its newest entry, then builds the
 listener and natsd as the envoy job does and starts the test binary of every package, and saves. Its
 entry holds go-envoy's objects too, built in that job on its own entry: envoy-go's tests build the
-listener and natsd, and the browser lane's jobs that restore this family build commands of the same
+listener and natsd, and the two-build jobs that restore this family build commands of the same
 module. In one job with the envoy fill, this restore unpacked over that fill's build and needed the
 module cache made writable first.
 
@@ -444,6 +441,26 @@ fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged 
 untagged build in the parent test compiled the closure, and each tagged build after it compiled
 the registry and main again.
 
+## Why the go-envoy-test fill builds dispatch-stack
+
+`dispatch-two-builds` (.github/workflows/ci-job-dispatch-two-builds.yaml) restores `go-envoy-test`
+for its cgo-on `twobuild` Go test step and ceiling step, and its browser half also runs
+`CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run ./cmd/dispatch-stack build --out "$RUNNER_TEMP/dispatch-e2e-bin"`
+to build the five launcher binaries. With `CGO_ENABLED=0`, `net` and `os/user` compile other files
+than in the cgo-on test binary build, so every package above them gets a different action ID:
+without a `CGO_ENABLED=0` build in the fill, that step recompiles hundreds of packages on every run
+(427 of 1,034 packages were stale on a cgo-on `go-envoy-test` entry, as measured in
+#the-go-browser-binaries-family).
+
+Running the same `dispatch-stack build` command inside the `envoy-test` job before its working-set
+`end` step keeps those `CGO_ENABLED=0` objects in the `go-envoy-test` entry alongside the cgo-on
+test objects. Only the `X64` leg runs it: `dispatch-two-builds` runs on `ubuntu-24.04`, and no
+`ARM64` reader of `go-envoy-test` runs `dispatch-stack build`, as only the `ARM64` leg builds
+agent-secrets (#why-the-go-envoy-test-fill-builds-agent-secrets). The step's text is the reader's
+(`CGO_ENABLED=0 GOFLAGS=-ldflags=-s`, in `packages/envoy`), so the entry holds each object under the
+key the job asks for. The objects add to the size of the `X64` entry, which every `X64` reader
+downloads; the first fill after this change saves the size to read.
+
 ## What the go-envoy-darwin-vet fill builds
 
 go-envoy-darwin-vet holds what envoy-go-build's "Vet envoy for darwin, its tagged tests included"
@@ -592,16 +609,18 @@ them.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
-"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
-job runs for every caller of that file - ci.yaml's dispatch-browser,
+What dispatch-browser.yaml's binaries job compiles, and nothing else: the `CGO_ENABLED=0`
+`go run ./cmd/dispatch-stack build` (five binaries: `dispatch-stack`, `dispatchd-test`,
+`dev-oidc-issuer`, `cipherd` and `requestseed`) of its "Build the binaries the browser suite
+runs" step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
-every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
-with, in its directory, so the entry holds each object under the key that job asks for:
-ci_job_reads.py's BINARIES_FILLS gives the two texts, the binaries job's own Exact entries pin
-them, and rule 25 of check-ci-filters.sh fails the check when a step of either side runs another
-text, in another directory or under an env or an earlier step that can move what go compiles,
+every lane; the multiprocess, embedder, visual and nightly re-record jobs restore this same
+family for the same build step. The fill's build step runs the text of the binaries job's step
+whose name it starts with, in its directory, so the entry holds each object under the key that
+job asks for: ci_job_reads.py's BINARIES_FILLS gives the text, the binaries job's own Exact
+entry pins it, and rule 25 of check-ci-filters.sh fails the check when a step of either side runs
+another text, in another directory or under an env or an earlier step that can move what go
+compiles,
 when the two jobs set Go up from another go-version-file, go-version, go-download-base-url or
 architecture, which the readers' restore-keys do not carry (they carry `runner.arch`, not the
 architecture of the Go setup-go installs, whose default GOARCH changes the key of every object),

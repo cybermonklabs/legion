@@ -144,7 +144,7 @@ bun e2e/visual-seed.ts "$seed_json"
 # under a `DISPATCH_E2E_` name is carried by the prefix sweep without an edit here; one added
 # under any other name is not, and goes in the list below. The sweep carries the stack's own
 # names too - DISPATCH_E2E_REUSE_SERVERS, which is what tells the run inside to start nothing,
-# and DISPATCH_E2E_STACK_COUNT, which only a server's own sizing reads (e2e/run-server.sh) and
+# and DISPATCH_E2E_STACK_COUNT, which only a server's own sizing reads (packages/envoy/internal/dispatchstack/dispatch.go) and
 # which no process in the container is. DISPATCH_E2E_VISUAL_SEED is the exception to the sweep:
 # it names a path inside the container, so a host value for it is dropped and the container's
 # is set below.

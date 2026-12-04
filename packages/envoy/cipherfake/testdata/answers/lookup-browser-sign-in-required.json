@@ -1,0 +1,7 @@
+{
+  "status": 403,
+  "body": {
+    "code": "BROWSER_SIGN_IN_REQUIRED",
+    "error": "sign in to Dispatch in a browser to confirm or deny this box sign-in"
+  }
+}

@@ -2,7 +2,7 @@
 # Tests for `dispatch-browser-shard-record.sh`: the record a shard leg uploads is what a reader of
 # a failed row, or of a reset that ran slow, has after the runner is gone. Each case lays down a
 # $RUNNER_TEMP shaped as the browser step leaves it - a run directory with each stack's server logs
-# under worker-<n>/log/ and its Postgres log at worker-<n>/postgres.log, and the file store's log
+# under worker-<n>/ and its Postgres log at worker-<n>/postgres.log, and the file store's log
 # beside it - runs the script over it and reads what the record directory holds and what the
 # script printed.
 #
@@ -66,9 +66,9 @@ statement_copy() {
 echo "case: a leg of two stacks keeps each stack's server logs and its Postgres log"
 dir=$(fixture two-stacks)
 run="$dir/dispatch-e2e-run-abc123"
-mkdir -p "$run/worker-0/log" "$run/worker-1/log"
-echo "worker-0 dispatch says" > "$run/worker-0/log/dispatch.log"
-echo "worker-1 dispatch says" > "$run/worker-1/log/dispatch.log"
+mkdir -p "$run/worker-0" "$run/worker-1"
+echo "worker-0 dispatch says" > "$run/worker-0/dispatch.log"
+echo "worker-1 dispatch says" > "$run/worker-1/dispatch.log"
 # Seven resets, in neither the order of their times nor the order their times have as text, so a
 # sort that is not numeric, a sort keyed on anything but the block's time and a count of other
 # than five each print other lines than the five slowest in ascending order.
@@ -108,7 +108,7 @@ check "prints exactly the five slowest resets, the slowest last" \
 
 echo "case: a Postgres log with no reset in it, as a stack that never ran a row leaves"
 dir=$(fixture no-reset)
-mkdir -p "$dir/dispatch-e2e-run-def456/worker-0/log"
+mkdir -p "$dir/dispatch-e2e-run-def456/worker-0"
 echo "LOG:  database system is ready to accept connections" > "$dir/dispatch-e2e-run-def456/worker-0/postgres.log"
 run_record "$dir"
 check "exits 0" "$(is "$status" 0)"

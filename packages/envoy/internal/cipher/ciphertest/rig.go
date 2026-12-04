@@ -223,6 +223,12 @@ type rigConfig struct {
 	// dispatchSignInOff is a broker started with BROKER_DISPATCH_SIGNIN unset; a Rig serves the
 	// Dispatch sign-in by default (WithoutDispatchSignIn).
 	dispatchSignInOff bool
+	// deviceGrantOff is a broker started with BROKER_MACHINE_LOGIN_URL unset, which serves no
+	// device grant (WithoutDeviceGrant); a Rig serves it by default.
+	deviceGrantOff bool
+	// signInOff is a broker started with BROKER_SIGNIN=off, which builds no approval page
+	// (WithoutSignIn); a Rig builds one by default.
+	signInOff bool
 	// secretStore, when set (WithSecretStore), is the store the broker reads in place of the
 	// memory store, storeName the store GET /v1/settings names and storeFields that store's own
 	// settings fields.
@@ -260,6 +266,23 @@ func WithEdgeDeviceLogin(wrap func(api.DeviceLoginFunc) api.DeviceLoginFunc) Opt
 	return func(c *rigConfig) { c.edge, c.edgeDeviceLogin = true, wrap }
 }
 
+// WithoutDeviceGrant wires the broker as BROKER_MACHINE_LOGIN_URL unset does: its OAuth provider is
+// built with no verification URL, so oauth.Provider.DeviceGrant is false, the device authorization
+// route is not mounted, and the RFC 8414 metadata names neither the device code nor the device
+// authorization endpoint (internal/cipher/api/metadata_test.go's withoutTheDeviceGrant builds the
+// same provider). A Dispatch sign-in is a device login, and oauth.New refuses one without the
+// device grant, so the broker serves no Dispatch sign-in either, as WithoutDispatchSignIn wires it.
+func WithoutDeviceGrant() Option {
+	return func(c *rigConfig) { c.deviceGrantOff = true }
+}
+
+// WithoutSignIn wires the broker as BROKER_SIGNIN=off does: it builds no approval page (api.Deps's
+// Approval is nil), so its approval and sign-in paths are 404, GET /v1/pending names no approve_url
+// for a secret request, and nothing decides a secret request (Rig.Decide fails).
+func WithoutSignIn() Option {
+	return func(c *rigConfig) { c.signInOff = true }
+}
+
 // ProviderOption changes the OAuth provider NewOAuthProvider constructs. It stays variadic so
 // existing rigs retain the default issuer and exchange entries unchanged.
 type ProviderOption func(*providerConfig)
@@ -277,6 +300,8 @@ type providerConfig struct {
 	// unless WithoutDispatchSignIn (dispatch_signin.go), and every other caller of
 	// NewOAuthProvider leaves it off, as a broker started with the setting unset does.
 	dispatchSignIn bool
+	// deviceGrantOff is WithoutDeviceGrant: the provider is built with no verification URL.
+	deviceGrantOff bool
 }
 
 // WithLease sets the enrollment lease the broker grants, an hour by default, for a test whose
@@ -535,7 +560,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		providerOptions = append(providerOptions, func(c *providerConfig) { c.projectAccess = config.projects })
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
-		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.accessLifetime, c.deviceGrantOff = config.accessLifetime, config.deviceGrantOff
+		c.dispatchSignIn = !config.dispatchSignInOff && !config.deviceGrantOff
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach := &machine.Service{
@@ -559,8 +585,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
-		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
-		Hold:     gate,
+		Hold: gate,
+	}
+	// BROKER_SIGNIN=off builds no page (WithoutSignIn).
+	if !config.signInOff {
+		deps.Approval = NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate))
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -700,10 +729,11 @@ const DeviceLifetime = 15 * time.Minute
 // NewOAuthProvider builds the machine login's OAuth provider on st's database as
 // cmd/cipherd/main.go does: device codes live as long as a pending machine login, access tokens
 // fifteen minutes, refresh tokens as long as a launcher credential, and verification_uri is
-// MachineLoginURL. Its token exchange reads issuer for both kinds of subject token — a pod's, for
-// ExchangeAudience, and a workflow run's, for githubAudience — and lists the four accounts and the
-// one workflow the Rig's constants name, so an exchange test has an identity to be, a registered
-// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as.
+// MachineLoginURL, or none with WithoutDeviceGrant. Its token exchange reads issuer for both kinds
+// of subject token — a pod's, for ExchangeAudience, and a workflow run's, for githubAudience — and
+// lists the four accounts and the one workflow the Rig's constants name, so an exchange test has an
+// identity to be, a registered one, a daemon's fixed session, a second project's, and an unlisted
+// one to be refused as.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
 	var config providerConfig
@@ -729,9 +759,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects: config.projectAccess,
 		Hold:     config.hold,
 	}
+	verificationURL := MachineLoginURL
+	if config.deviceGrantOff {
+		verificationURL = ""
+	}
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
-		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
+		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: verificationURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
 	}, oauthStore)
 	if err != nil {
