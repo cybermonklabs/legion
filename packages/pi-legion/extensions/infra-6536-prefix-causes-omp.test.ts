@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { roleTopic } from "@legion/contracts";
@@ -26,7 +27,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { span, until } from "@legion/test-fixtures/wait";
 import { workspaceRecreatedNotice } from "../src/workspace-recreated";
 import {
   conversation,
@@ -43,10 +44,12 @@ import {
 // first request. P1 is a prune of a superseded tool result after empty HTTP 429 turns. E1 is a
 // warm resume after an empty HTTP 429 turn. In P1 and E1 an effort change after the refused turns
 // goes out as a control among the messages, which the provider places by the message index it
-// recorded. L3 is the cyber_policy ladder's filter, which began only once the claim registered,
-// after a relaunched session's card had run a request that carried the ladder's messages. L7 is
-// the recreated-workspace notice after Oh My Pi's recovery of an empty `length` stop took its saved
-// copy off the branch, across the session's next relaunch.
+// recorded. O14 is a background job's result that reaches the session while a client's handoff
+// writes its document: the run it starts sends the conversation the handoff commits, which the
+// session's next relaunch continues. L3 is the cyber_policy ladder's filter, which began only once
+// the claim registered, after a relaunched session's card had run a request that carried the
+// ladder's messages. L7 is the recreated-workspace notice after Oh My Pi's recovery of an empty
+// `length` stop took its saved copy off the branch, across the session's next relaunch.
 //
 // The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
@@ -485,6 +488,229 @@ test.skipIf(skip)(
       firstDifference: describeDifference(firstRequestDifference(lastLive.body, firstResumed.body)),
       effortControls: effortControls(firstResumed),
     }).toEqual({ firstDifference: undefined, effortControls: effortControls(lastLive) });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** O14's first task, which the handoff's cut archives, named by its first line. It is long enough
+ *  that the newest tokens the handoff keeps (`O14_CONFIG`) hold none of it. */
+const ARCHIVED_MARK = "O14 archived task.";
+const ARCHIVED_TASK = `${ARCHIVED_MARK}\n${"Earlier work and results.\n".repeat(200)}`;
+
+/** O14's prompt whose run starts the background job, and its prompt after the relaunch. */
+const START_JOB = "Start the O14 job.";
+const RESUMED_AFTER_HANDOFF = "Go on after the relaunch.";
+
+/** O14's profile lines: a compaction keeps the newest 256 tokens of the conversation verbatim, as
+ *  the member's own O14 row keeps them, so the archived task is before the handoff's cut. At the
+ *  shipped 20,000 a session of a few turns has nothing to hand off. */
+const O14_CONFIG = ["compaction:", "  keepRecentTokens: 256"];
+
+/**
+ * O14's background job, a `bash` call with `async: true`, which runs in the pane's workspace: it
+ * waits for the release file, which the case makes while the stand-in holds the handoff's request,
+ * prints its output and makes the end file as its last step, so the case reads when the command
+ * has ended. The shell joins the output's two quoted halves, so the job's result carries the
+ * output and the command, which the result quotes, does not.
+ */
+const JOB_RELEASE = ".o14-release";
+const JOB_ENDED = ".o14-ended";
+const JOB_OUTPUT = "O14-JOB-OUTPUT";
+const JOB_COMMAND = [
+  `until [ -e ${JOB_RELEASE} ]; do sleep 0.05; done`,
+  `echo "O14-JOB-""OUTPUT"`,
+  `touch ${JOB_ENDED}`,
+].join("; ");
+
+/** The words of Oh My Pi's ask for a handoff document (`prompts/handoff-document.md` under
+ *  packages/agent/src/compaction at the member's release): the newest message of the handoff's
+ *  own request, which the session sends over its conversation (`SessionHandoff.generateDocument`,
+ *  packages/coding-agent/src/session/session-handoff.ts). */
+const HANDOFF_ASK = "Write a handoff document for another instance of yourself.";
+
+/** The document the stand-in writes for O14's handoff, named by its first sentence. */
+const HANDOFF_MARK = "O14 handoff document.";
+const HANDOFF_DOCUMENT = `## Goal\n${HANDOFF_MARK} Finish PREFIX-1 once the job's result is in.`;
+
+/** Whether `request` is the handoff's own request for its document. */
+function isHandoffRequest(request: Request): boolean {
+  return newestMessage(request.body).includes(HANDOFF_ASK);
+}
+
+/**
+ * How long O14 waits, once the job's command has ended, for its result to reach the session before
+ * the stand-in answers the handoff. Oh My Pi tells a client nothing when a job's result arrives: a
+ * binary that starts the result's run at once shows the result by that run's first request, which
+ * ends this wait, and a binary that holds the result until the handoff commits sends nothing
+ * before that. The result reaches the session inside the process within milliseconds of the
+ * command's exit (`#deliverAsyncJobResult` and the yield queue's idle flush,
+ * packages/coding-agent/src/session/agent-session.ts at the member's release).
+ */
+const JOB_RESULT_SPAN_MS = 2_000;
+
+/** The answer omp printed to the RPC `handoff` among `frames`, if it has printed one. */
+function handoffAnswer(frames: readonly object[]): Frame | undefined {
+  return frames.find(
+    (frame): frame is Frame =>
+      "type" in frame &&
+      frame.type === "response" &&
+      "command" in frame &&
+      frame.command === "handoff"
+  );
+}
+
+/** A transcript entry read as a record of its fields. */
+function isEntry(entry: unknown): entry is Readonly<Record<string, unknown>> {
+  return typeof entry === "object" && entry !== null;
+}
+
+test.skipIf(skip)(
+  "K1 O14: a job result that arrives while a handoff generates starts its run on the compacted context",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const frames: object[] = [];
+    let workspace = "";
+    /** Whether the handoff's own request has reached the stand-in, which holds it until
+     *  `releaseHandoff` resolves. */
+    let handoffHeld = false;
+    const releaseHandoff = Promise.withResolvers<void>();
+    /** Resolves when the first request of the job result's run reaches the stand-in, whose answer,
+     *  a tool call, is held until omp has answered the handoff (`handoffAnswered`): a run that
+     *  started before the commit sends its next request after it. */
+    const jobRunAsked = Promise.withResolvers<void>();
+    let jobRunHeld = false;
+    const handoffAnswered = Promise.withResolvers<void>();
+    const { pane } = await prefixPane({
+      config: O14_CONFIG,
+      prepare: async (paths) => {
+        workspace = paths.workspace;
+      },
+      onFrame: (frame) => frames.push(frame),
+      prompt: () => [ARCHIVED_TASK],
+      answer: (url, body) => {
+        if (url.pathname !== "/anthropic/v1/messages") return undefined;
+        const request: Request = { path: url.pathname, body };
+        if (isHandoffRequest(request)) {
+          handoffHeld = true;
+          return releaseHandoff.promise.then(() =>
+            streamed([{ type: "text", text: HANDOFF_DOCUMENT }], "msg_handoff")
+          );
+        }
+        if (!jobRunHeld && !isSelfCheck(request) && conversation(request).includes(JOB_OUTPUT)) {
+          jobRunHeld = true;
+          jobRunAsked.resolve();
+          return handoffAnswered.promise.then(() =>
+            streamed([call("bash", { command: "echo probe" })], "msg_job_run")
+          );
+        }
+        return undefined;
+      },
+      whileUp: async (rpc) => {
+        // The run that starts the job ends waiting on the job's result (`awaitingAsyncWork`), an
+        // end `runLegionPane` settles no prompt on, so this prompt is sent here.
+        const started = frames.length;
+        rpc.send({ type: "prompt", message: START_JOB });
+        await until("the run that started the job to end waiting on its result", () =>
+          frames
+            .slice(started)
+            .some(
+              (frame) =>
+                "type" in frame &&
+                frame.type === "agent_end" &&
+                "awaitingAsyncWork" in frame &&
+                frame.awaitingAsyncWork === true
+            )
+        );
+        // No run streams, so omp takes a client's handoff (RPC `handoff`), and it writes its
+        // document from a request the stand-in holds.
+        const handedOff = frames.length;
+        rpc.send({ type: "handoff" });
+        await until("the handoff's own request to reach the stand-in", () => {
+          const answered = handoffAnswer(frames.slice(handedOff));
+          if (answered !== undefined) {
+            throw new Error(
+              `omp answered the handoff before it asked for its document: ${JSON.stringify(answered)}`
+            );
+          }
+          return handoffHeld;
+        });
+        // The job ends while the handoff writes its document, and its result reaches the session.
+        await writeFile(path.join(workspace, JOB_RELEASE), "");
+        await until("the job's command to end", () => existsSync(path.join(workspace, JOB_ENDED)));
+        await Promise.race([
+          jobRunAsked.promise,
+          span(
+            JOB_RESULT_SPAN_MS,
+            "omp reports no job result that waits for a handoff: only the run the result " +
+              "starts shows it, which ends this wait"
+          ),
+        ]);
+        releaseHandoff.resolve();
+        const answered = await until("omp to answer the handoff", () =>
+          handoffAnswer(frames.slice(handedOff))
+        );
+        if (answered.success !== true) {
+          throw new Error(`omp refused the handoff: ${JSON.stringify(answered)}`);
+        }
+        handoffAnswered.resolve();
+        await until("the job result's run to end", () =>
+          frames
+            .slice(handedOff)
+            .some(
+              (frame) =>
+                "type" in frame &&
+                frame.type === "agent_end" &&
+                !("isTerminal" in frame && frame.isTerminal === false)
+            )
+        );
+      },
+      reply: (request, nth) =>
+        newestMessage(request.body).includes(START_JOB)
+          ? streamed([call("bash", { command: JOB_COMMAND, async: true })], `msg_${nth}`)
+          : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+    // The handoff's record: the compaction it committed, and where its cut kept the conversation.
+    const entries = (await pane.transcript()).filter(isEntry);
+    const cuts = entries.filter((entry) => entry.type === "compaction");
+    const archivedAt = entries.findIndex(
+      (entry) =>
+        entry.type === "message" && JSON.stringify(entry.message ?? null).includes(ARCHIVED_MARK)
+    );
+    const keptAt = entries.findIndex((entry) => entry.id === cuts[0]?.firstKeptEntryId);
+    const before = pane.main().filter((request) => !isHandoffRequest(request));
+    const jobRunAt = before.findIndex((request) => conversation(request).includes(JOB_OUTPUT));
+    const jobRunFirst = before[jobRunAt];
+    if (jobRunFirst === undefined) throw new Error("no main request carried the job's result");
+    // The job result's run is the first process's last: its last request is the last it sent.
+    const jobRunLast = before.at(-1) as Request;
+
+    // The process is gone; the daemon relaunches it on the same session (`--resume`), which
+    // starts from the conversation the session recorded, the handoff's compaction.
+    await pane.resume([], [RESUMED_AFTER_HANDOFF]);
+    const all = pane.main();
+    const firstResumed = all.filter((request) => !isHandoffRequest(request))[before.length];
+    if (firstResumed === undefined) throw new Error("the resumed process sent no main request");
+    expect(conversation(firstResumed)).toContain(RESUMED_AFTER_HANDOFF);
+    expect({
+      handoffRequests: all.filter(isHandoffRequest).length,
+      compactions: cuts.map((cut) => cut.method),
+      archivedBeforeTheCut: archivedAt !== -1 && keptAt > archivedAt,
+      jobRunRequests: before.length - jobRunAt,
+      jobRunFirst: {
+        handoffDocument: conversation(jobRunFirst).includes(HANDOFF_MARK),
+        archivedTask: conversation(jobRunFirst).includes(ARCHIVED_MARK),
+      },
+      firstDifference: describeDifference(
+        firstRequestDifference(jobRunLast.body, firstResumed.body)
+      ),
+    }).toEqual({
+      handoffRequests: 1,
+      compactions: ["handoff"],
+      archivedBeforeTheCut: true,
+      jobRunRequests: 2,
+      jobRunFirst: { handoffDocument: true, archivedTask: false },
+      firstDifference: undefined,
+    });
   },
   COLD_PANE_GUARD_MS
 );
