@@ -212,16 +212,18 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
 	})
 	t.Run("the hold ends when the entry leaves the queue", func(t *testing.T) {
-		q := pull(2, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) { p.Queued = true })
+		queuedApproved := func(p *mergewindow.PullRequest) { p.Queued = true }
+		q := pull(2, issueRank(3, "ACME", "A"), queuedApproved)
 		s := window(pull(1, issueRank(1, "ACME", "A")), q)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
 
-		q.Queued = false
-		s = window(pull(1, issueRank(1, "ACME", "A")), q)
+		dequeued := q
+		dequeued.Queued = false
+		s = window(pull(1, issueRank(1, "ACME", "A")), dequeued)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)), 1, mergewindow.Free, freeTitle(1))
 
 		// Still held if the dequeued entry outranks it by another rule.
-		higher := pull(2, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) { p.Queued = true })
+		higher := pull(2, issueRank(1, "ACME", "A"), queuedApproved)
 		s = window(pull(1, issueRank(2, "ACME", "M")), higher)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
 		higher.Queued = false
@@ -230,8 +232,8 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 
 		// Still held if another higher-ranked ready pull request also conflicts with it.
 		other := pull(3, issueRank(0, "ACME", "A"))
-		edges := append(conflicting, conflictEdges(headOf(1), headOf(3))...)
-		s = window(pull(1, issueRank(2, "ACME", "M")), q, other)
+		edges := slices.Concat(conflicting, conflictEdges(headOf(1), headOf(3)))
+		s = window(pull(1, issueRank(2, "ACME", "M")), dequeued, other)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)), 1, mergewindow.Held, "Held by #3", 3)
 	})
 	t.Run("a queued entry with an unread rank still holds a conflicting pull request", func(t *testing.T) {
@@ -269,15 +271,38 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a queued entry whose head is unread gives no new success and emits no empty protected head", func(t *testing.T) {
+	t.Run("a queued or queue-unread entry with an empty head gives no new success and emits no empty protected head", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			change func(*mergewindow.PullRequest)
 		}{
-			{"empty head", func(p *mergewindow.PullRequest) {
+			{"queued with empty head", func(p *mergewindow.PullRequest) {
 				queued(p)
 				p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 			}},
+			{"queue place unread with empty head", func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.Unread = []string{mergewindow.UnreadQueue}
+				p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), row.change))
+				above := window(pull(1, issueRank(2, "ACME", "M")), pull(2, issueRank(1, "ACME", "A"), row.change))
+				for _, snap := range []mergewindow.Snapshot{s, above} {
+					if needed := mergewindow.Needed(snap); slices.ContainsFunc(needed, func(q conflicts.Question) bool { return q.Protected == "" }) {
+						t.Fatalf("Needed = %+v; want no question with an empty protected head", needed)
+					}
+					requireKind(t, mergewindow.Evaluate(snap, answer(snap)), 1, mergewindow.NotJudged, "Not judged: the state of #2")
+				}
+			})
+		}
+	})
+	t.Run("a queued entry whose state was read at an older head still holds by its queue place", func(t *testing.T) {
+		for _, row := range []struct {
+			name   string
+			change func(*mergewindow.PullRequest)
+		}{
 			{"stale facts head", func(p *mergewindow.PullRequest) {
 				queued(p)
 				p.FactsHead = "older"
@@ -289,22 +314,11 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), row.change))
-				for _, q := range mergewindow.Needed(s) {
-					if q.Protected == "" {
-						t.Fatalf("Needed emitted a question with empty Protected head: %+v", q)
-					}
-				}
-				requireKind(t, mergewindow.Evaluate(s, answer(s)), 1, mergewindow.NotJudged, "Not judged: the state of #2")
-				if asks(s, headOf(1), headOf(2)) {
-					t.Fatalf("Needed asks about the unread head of #2, which ranks below #1: %+v", mergewindow.Needed(s))
-				}
-				// Ranked above #1, the entry still holds it by its rank where the head the snapshot
-				// holds conflicts, and frees nothing where it does not.
+				requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
+				requireKind(t, mergewindow.Evaluate(s, answer(s)), 1, mergewindow.Free, freeTitle(1))
+
 				above := window(pull(1, issueRank(2, "ACME", "M")), pull(2, issueRank(1, "ACME", "A"), row.change))
-				if row.name != "empty head" {
-					requireKind(t, mergewindow.Evaluate(above, answer(above, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
-				}
-				requireKind(t, mergewindow.Evaluate(above, answer(above)), 1, mergewindow.NotJudged, "Not judged: the state of #2")
+				requireKind(t, mergewindow.Evaluate(above, answer(above, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
 			})
 		}
 	})
@@ -315,7 +329,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			pull(3, issueRank(1, "ACME", "A"), layerOf(8, "main")),
 			pull(4, issueRank(1, "ACME", "A"), layerOf(8, "b3")),
 		)
-		edges := append([]edge{{headOf(3), headOf(1)}}, conflictEdges(headOf(2), headOf(1))...)
+		edges := slices.Concat([]edge{{headOf(3), headOf(1)}}, conflictEdges(headOf(2), headOf(1)))
 		verdicts := mergewindow.Evaluate(s, answer(s, edges...))
 		requireKind(t, verdicts, 2, mergewindow.Free, freeTitle(2))
 		requireKind(t, verdicts, 3, mergewindow.Held, "Held by #1", 1)

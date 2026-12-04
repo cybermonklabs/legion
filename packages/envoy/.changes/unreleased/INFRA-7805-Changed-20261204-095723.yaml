@@ -5,9 +5,10 @@ body: |-
   rank, and names that entry as the holder; the pull request is free again once the entry leaves
   the queue. Before, only a ready pull request of higher delivery rank held it, so a pull request
   that conflicted with a queued entry of equal or lower rank passed, entered the queue, and GitHub
-  took it out later. A queue entry whose queue place or head Dispatch has not read gives no new
-  success. The evaluator asks the conflict worker one more question for each queued entry of equal
-  or lower rank and each layer a pull request lands.
+  took it out later. A queue entry whose queue place or head Dispatch has not read, or whose head
+  has moved since the queue read found it, gives no new success. The evaluator asks the conflict
+  worker one more question for each layer a pull request lands and each queue entry, or pull
+  request whose queue place is unread, of equal or lower rank.
 time: 2026-12-04T09:57:23Z
 custom:
     Issue: INFRA-7805

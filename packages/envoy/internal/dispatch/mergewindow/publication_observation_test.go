@@ -63,6 +63,8 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
 	h.Issue("ACME-1", "ACME", 3, "M")
+	// Refuse both patches and both publication reads, P's and Q's, since P's rank change now
+	// changes Q's held summary too.
 	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
 	h.Pass()
 	s.failQueueRead(t)
@@ -73,7 +75,7 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	if h.GitHub.PublicationReads() <= reads {
 		t.Fatal("the queue-stay control never exercised the refused publication read")
 	}
-	s.requireKept(t, "queue and publication unread", create(s.q, "failure", "Not judged: the state of #1"))
+	s.requireKept(t, "queue and publication unread", s.qNotJudgedOnP())
 	latest := requireLatestPublication(t, h, s.p, "success", queuedTitle(1))
 	if latest.ID != s.run.ID {
 		t.Fatalf("unread queue/publication replaced the confirmed stay: %+v -> %+v", s.run, latest)

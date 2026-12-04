@@ -101,8 +101,9 @@ type window struct {
 	runSources [][]int
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
-	// unreadQueueHeads is the places of pull requests with queueHeadUnread true, in number order.
-	unreadQueueHeads []int
+	// emptyQueueHeads is the places of the pull requests that are queued or queue-unread on the
+	// default branch or an unread trunk with no head commit, in number order.
+	emptyQueueHeads []int
 }
 
 func newWindow(s Snapshot) *window {
@@ -133,8 +134,8 @@ func newWindow(s Snapshot) *window {
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
-		if w.queueHeadUnread(i) {
-			w.unreadQueueHeads = append(w.unreadQueueHeads, i)
+		if w.queueUnread(i) && p.Head == "" {
+			w.emptyQueueHeads = append(w.emptyQueueHeads, i)
 		}
 	}
 	w.lend()
@@ -254,6 +255,11 @@ func (w *window) subject(i int) bool {
 	if !p.Queued && (p.Draft || len(p.Approvals) == 0) {
 		return false
 	}
+	return w.mayLandOnDefault(i)
+}
+
+// mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.
+func (w *window) mayLandOnDefault(i int) bool {
 	return w.s.DefaultBranch == "" || !w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch
 }
 
@@ -276,32 +282,28 @@ func (w *window) unread(i int) bool {
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 
-// queueHolder is whether pull request i is confirmed in the merge queue on the default branch
-// with its head read, so it holds conflicting pull requests outside the queue at any rank.
+// queueHolder is whether pull request i is an entry of the merge queue by a queue read that found
+// it at its head, landing on the default branch: it holds a conflicting pull request outside the
+// queue at any rank. An entry with no head commit holds nothing: no conflict can be asked of it.
 func (w *window) queueHolder(i int) bool {
-	p := w.prs[i]
-	return w.queued(i) && w.holder(i) && p.Head != "" && p.FactsHead == p.Head && !slices.Contains(p.Unread, UnreadState)
+	return w.queued(i) && w.holder(i) && w.prs[i].Head != ""
 }
 
-// queueUnread is whether pull request i may hold a conflicting pull request through a merge-queue
-// place, but its queue place, trunk, or head was not read.
+// queueUnread is whether pull request i may be an entry of the queue but its queue place was not
+// read, a head moved since the queue read named it among them, or it is queued on a trunk not
+// read or with no head commit.
 func (w *window) queueUnread(i int) bool {
-	if w.s.DefaultBranch != "" && w.trunkKnown[i] && w.trunk[i] != w.s.DefaultBranch {
+	if !w.mayLandOnDefault(i) {
 		return false
 	}
 	p := w.prs[i]
-	if slices.Contains(p.Unread, UnreadQueue) {
-		return true
-	}
-	return w.queued(i) && (!w.trunkKnown[i] || p.Head == "" || p.FactsHead != p.Head || slices.Contains(p.Unread, UnreadState))
+	return slices.Contains(p.Unread, UnreadQueue) || w.queued(i) && (!w.trunkKnown[i] || p.Head == "")
 }
 
-// queueHeadUnread is whether pull request i may be a merge-queue holder whose head was not read:
-// no answer about the head the snapshot holds speaks for the entry's place in the queue, so every
-// subject outside its stack is Not judged whatever the answer (judge).
-func (w *window) queueHeadUnread(i int) bool {
-	p := w.prs[i]
-	return w.queueUnread(i) && (p.Head == "" || p.FactsHead != p.Head || slices.Contains(p.Unread, UnreadState))
+// stateUnread is whether a fact that decides whether pull request q holds by rank or by queue
+// place was not read.
+func (w *window) stateUnread(q int) bool {
+	return w.unread(q) || w.queueUnread(q)
 }
 
 // sameStack is whether the current stack reads agree or one's chain reaches the other.
@@ -345,10 +347,12 @@ type question struct {
 }
 
 // questions reads every layer a merge lands at the effective ranks of the run's ready layers
-// (runRanks), and against every merge-queue holder or queue-unread pull request at any rank. With
-// no ready layer, each change keeps its own effective rank. A queued or broken landing run asks
-// nothing, and no pull request in the run's stack, or in the stack of another pull request at its
-// head, is asked about.
+// (runRanks), and against every entry of the merge queue, and every pull request whose queue place
+// was not read, at any rank. With no ready layer, each change keeps its own effective rank. A
+// queued or broken landing run asks nothing, and no pull request in the run's stack, or in the
+// stack of another pull request at its head, is asked about. No question protects a queue entry,
+// or a pull request whose queue place was not read, with no head commit: judge reads its state as
+// not read (emptyQueueHeads).
 func (w *window) questions(i int) []question {
 	if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
 		return nil
@@ -357,18 +361,12 @@ func (w *window) questions(i int) []question {
 	below := ""
 	for _, x := range w.chain[i] {
 		for q := range w.prs {
-			if q == i || w.prs[q].Head == "" || w.prs[q].Head == w.prs[i].Head || w.prs[q].Head == w.prs[x].Head {
+			if q == i || w.prs[q].Head == "" && w.queueUnread(q) || w.prs[q].Head == w.prs[i].Head || w.prs[q].Head == w.prs[x].Head || !w.holder(q) && !w.unread(q) {
 				continue
 			}
-			if w.sameStack(i, q) || w.joinsStack(i, q) {
-				continue
-			}
-			// A queued entry holds at any rank, and one whose queue place was not read may, so each
-			// is asked about whatever its rank. One whose head was not read is asked only where its
-			// rank counts, as a ready holder of higher rank still holds by its rank.
-			byQueue := w.queueHolder(q) || w.queueUnread(q) && !w.queueHeadUnread(q)
-			byRank := (w.holder(q) || w.unread(q)) && w.countsAgainstRun(q, i, x)
-			if !byQueue && !byRank {
+			// A queue entry holds at any rank, and one whose queue place was not read may, so each is
+			// asked about whatever its rank.
+			if w.sameStack(i, q) || w.joinsStack(i, q) || !w.queueHolder(q) && !w.queueUnread(q) && !w.countsAgainstRun(q, i, x) {
 				continue
 			}
 			asked = append(asked, question{x: x, q: q, key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: w.prs[q].Head}})
@@ -478,7 +476,9 @@ func (w *window) judge(i int, a Answers) judgement {
 	}
 	unread.add(w.readiness[i].Unread)
 	subjectUnread := len(unread) > 0
-	for _, q := range w.unreadQueueHeads {
+	// A queue entry, or a pull request whose queue place was not read, with no head commit gives
+	// no conflict question, so it may hold i at any rank and nothing read says it does not.
+	for _, q := range w.emptyQueueHeads {
 		if q == i || w.sameStack(i, q) || w.joinsStack(i, q) {
 			continue
 		}
@@ -494,7 +494,7 @@ func (w *window) judge(i int, a Answers) judgement {
 		case !ok || !answered(answer):
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number))
-			} else if w.unread(q.q) || w.queueUnread(q.q) {
+			} else if w.stateUnread(q.q) {
 				unread.add(fmt.Sprintf("the state of #%d", other.Number))
 			} else {
 				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number))
@@ -514,7 +514,7 @@ func (w *window) judge(i int, a Answers) judgement {
 				w.addUnreadRanks(&unread, ranks)
 				w.addUnreadRanks(&unread, w.sources[q.q])
 			}
-			if w.unread(q.q) || w.queueUnread(q.q) {
+			if w.stateUnread(q.q) {
 				unread.add(fmt.Sprintf("the state of #%d", other.Number))
 			}
 		}
