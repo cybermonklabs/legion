@@ -1014,7 +1014,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// (bus.KeptRoleCursor.ClaimOutstanding), however long the row takes. On the real clock that
 	// claim would read as one no drain can still be forwarding once a minute had passed, and the
 	// second drain would take it over and forward the copy the first is holding.
-	clk := clocktest.New(time.Now())
+	clk := newClaimPauseClock()
 	second := harness.config
 	second.clock = clk
 	second.roleKeepDrains = newRoleKeepGuards()
@@ -1026,13 +1026,13 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
-	// handover's clock, is armed only once its walk has returned, and the handover is ended there,
+	// handover's clock, begins only once its walk has returned, and the handover is ended there,
 	// since what the test is about has happened by then. A handover that returned with no pause
 	// armed is judged by the error it returned, as one its pause ended.
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
 	ended := startDrain(secondCtx, second, role, clk.Now)
-	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
+	end := endedOrClaimPaused(t, clk, ended)
 	err := end.err
 	if end.paused {
 		cancelSecond()

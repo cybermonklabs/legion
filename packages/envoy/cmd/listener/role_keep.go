@@ -184,7 +184,7 @@ const roleKeepDrainRetryPause = time.Second
 // roleKeepDrainRetryCap is the widest pause a run of failed walks earns (roleKeepDrainBackoff):
 // the cost of a handover whose bus is not answering must fall to about one walk a half-minute
 // rather than one a second. What such a handover retries, and until when, is the rule
-// handOverKeptRole states; roleKeepHandoverWindow is what ends the handover.
+// keptLaneHandover states; roleKeepHandoverWindow is what ends the handover.
 const roleKeepDrainRetryCap = 30 * time.Second
 
 // roleKeepDrainIdleRounds is how many walks that made no progress one handover takes before it
@@ -194,7 +194,7 @@ const roleKeepDrainRetryCap = 30 * time.Second
 // is; a walk that moved nothing found the lane held by another listener's claim or the role moved
 // to a holder this listener cannot read, and repeating that without end would be a drain that
 // never stops. A walk that failed counts no round here: it is waited out instead, by the rule
-// handOverKeptRole states, since giving a lane up for a bus that is unwell would strand copies a
+// keptLaneHandover states, since giving a lane up for a bus that is unwell would strand copies a
 // retry would deliver. Giving up costs the lane the wait for its next handover: the role's next
 // claim, a keep, the registration that makes a session holding the role live again
 // (subscribeHandler) or the claim route's refresh that does (roleSetHandler), or the sweep
@@ -215,7 +215,7 @@ const roleKeepHandoverWindow = 10 * time.Minute
 // all resolves within it, which is every pass whose lane holds copies to hand over
 // (handOverKeptRole). It answers no caller - the keep's own answer is written by
 // then - so it ends rather than waiting out a bus that is not answering, and what a resolution that
-// did not answer costs is the rule handOverKeptRole states.
+// did not answer costs is the rule keptLaneHandover states.
 const roleKeepHolderWindow = 5 * time.Second
 
 // roleKeptDeliveryStatus is the delivery_status of a role message kept instead of delivered: the

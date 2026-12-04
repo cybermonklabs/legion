@@ -162,10 +162,9 @@ func (l *keptLaneUnderClaim) await(t *testing.T, count int) []keptHandover {
 
 // awaitHandoverPause waits until the handover under test has armed its pause of pause on clk, the
 // clock of its configuration (handOverKeptRole waits each pause with cfg.clk().Sleep), a pause
-// begun at clk's present. The handover then waits in it until the test moves clk past it. Every
-// read a handover bounds on clk is bounded by roleHolderReadTimeout and has ended before the pause
-// after it begins, so a test whose pause is as long as that bound calls this only once it has seen
-// the work the pause follows (a forward that failed): the deadline found is then the pause's own.
+// begun at clk's present. Use it only when no read can arm a bound of the same duration, or after
+// the test has seen the work the pause follows. Claim pauses use endedOrClaimPaused because
+// discovery arms roleKeepDrainWindow, which is as long as bus.KeptRoleClaimWindow.
 func awaitHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 	t.Helper()
 	clk.AwaitArmedAt(t, fmt.Sprintf("the handover's pause of %s before its next walk", pause), clk.Now().Add(pause))
@@ -199,8 +198,8 @@ type handoverEnd struct {
 // endedOrPaused waits until the handover whose error comes on ended has returned, or has armed
 // its pause of pause on clk (awaitHandoverPause), whichever it does, and reports which. No pause
 // on clk ends until the test moves clk, so a handover that returned took no pause; and pause is
-// not roleHolderReadTimeout, the one bound the handover's reads arm on clk, so a deadline found at
-// the pause's moment is the pause. A handover found paused is still waiting in that pause.
+// not a bound a read can arm at the same moment. Use endedOrClaimPaused for a claim pause when
+// the handover discovers lanes. A handover found paused is still waiting in that pause.
 func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended <-chan error) handoverEnd {
 	t.Helper()
 	if pause == roleHolderReadTimeout {
@@ -215,6 +214,44 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 		}
 		armed := clk.Armed()
 		return handoverEnd{paused: slices.Contains(armed, at), armed: armed}, slices.Contains(armed, at)
+	})
+}
+
+// claimPauseClock signals a Sleep for a busy claim, not a read with the same timeout.
+type claimPauseClock struct {
+	*clocktest.Fake
+	paused chan struct{}
+}
+
+func newClaimPauseClock() *claimPauseClock {
+	return &claimPauseClock{Fake: clocktest.New(time.Now()), paused: make(chan struct{})}
+}
+
+func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error {
+	if pause != bus.KeptRoleClaimWindow {
+		return c.Fake.Sleep(ctx, pause)
+	}
+	select {
+	case c.paused <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return c.Fake.Sleep(ctx, pause)
+}
+
+// endedOrClaimPaused is for a test that cancels the handover once it starts its busy-claim
+// pause. The clock signals entry into Sleep, before arming its timer.
+func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
+	t.Helper()
+	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
+		select {
+		case err := <-ended:
+			return handoverEnd{err: err}, true
+		case <-clk.paused:
+			return handoverEnd{paused: true}, true
+		default:
+			return handoverEnd{}, false
+		}
 	})
 }
 

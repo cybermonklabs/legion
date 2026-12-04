@@ -231,7 +231,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	// and outstanding to that walk (bus.KeptRoleCursor.ClaimOutstanding), however long the row
 	// takes. On the real clock it would read as one no drain can still be forwarding once a minute
 	// had passed, and that walk would take it over and forward the copy.
-	clk := clocktest.New(time.Now())
+	clk := newClaimPauseClock()
 	// The cursor a drain leaves when it is killed with a copy claimed: the lane is finished with
 	// nothing, and that copy is claimed and unconfirmed. It is written as the bytes a drain
 	// writes rather than through the drain, so the test pins the body both of them read.
@@ -249,14 +249,16 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	})
 	// The handover leaves the lane to the drain holding the claim and waits
 	// bus.KeptRoleClaimWindow to walk it again. That pause, waited on the handover's clock, is
-	// armed only for a walk that found the lane busy, and once it is armed the handover is ended
-	// there, since the lane it left alone is the point.
+	// observed only for a walk that found the lane busy, and once it begins the handover is
+	// ended there, since the lane it left alone is the point.
 	held := cfg
 	held.clock = clk
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
 	ended := startDrain(heldCtx, held, role, clk.Now)
-	awaitHandoverPause(t, clk, bus.KeptRoleClaimWindow)
+	if end := endedOrClaimPaused(t, clk, ended); !end.paused {
+		t.Fatalf("the drain ended (%v) without pausing for the outstanding claim", end.err)
+	}
 	cancelHeld()
 	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {
 		t.Fatalf("the drain that found the claim outstanding: %v", err)

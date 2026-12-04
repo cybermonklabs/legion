@@ -137,8 +137,8 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
 // was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
-// than holding its caller to ctx's end, which for a kept-lane handover (cmd/listener's
-// handOverKeptRole) is a window of 10 minutes under the role's guard.
+// than holding its caller to ctx's end. The listener bounds this read by roleKeepDrainWindow,
+// one KeptRoleClaimWindow.
 func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err

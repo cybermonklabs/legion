@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -44,9 +45,12 @@ func (l keptLane) cursorSubject() string {
 }
 
 // keptRoleLanes lists the default lane followed by the existing keep-time lanes in keep-time
-// order. The default lane is returned even if discovery fails.
-func keptRoleLanes(ctx context.Context, client *bus.Client, role string) ([]keptLane, error) {
-	subjects, err := client.KeptRoleForLaneSubjects(ctx, role)
+// order. Discovery is bounded by roleKeepDrainWindow on the listener's clock. The default lane
+// is returned even if discovery fails.
+func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]keptLane, error) {
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
+	subjects, err := cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+	cancel()
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role
 	for subject, count := range subjects {
@@ -60,9 +64,10 @@ func keptRoleLanes(ctx context.Context, client *bus.Client, role string) ([]kept
 }
 
 // handOverKeptRole discovers and walks the role's lanes under the guard its caller holds.
-// It still offers the default lane if discovery of the keep-time lanes fails.
+// It still offers the default lane if discovery of the keep-time lanes fails, including when
+// discovery reaches roleKeepDrainWindow before the handover's own context ends.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
-	lanes, err := keptRoleLanes(ctx, cfg.client, role)
+	lanes, err := keptRoleLanes(ctx, cfg, role)
 	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now)
 	if err == nil || ctx.Err() != nil {
 		return walkErr
