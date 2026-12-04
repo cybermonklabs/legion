@@ -108,7 +108,10 @@
 -- parent, which this release queues when a person takes the parent of an issue in Legion's work
 -- away and which that release refuses (told again by no one), and each status write that carries
 -- an option of Dispatch's status-change route (written without its option it would break R24; a
--- person makes that write again). It takes off each payload key this release adds to a kind that
+-- person makes that write again). Before deleting those status rows, it restores the counts they
+-- still own where Dispatch's last status is known, and removes provisional gate marks as it
+-- clears the owners.
+-- It takes off each payload key this release adds to a kind that
 -- release reads, so those effects run after the rollback: the run and the phase entry each effect
 -- names, the pod a stop, a cleanup, a save or a release names, the architect a notice names, the
 -- row a status write waits for, the controller that asked for it and the Dispatch status its
@@ -153,12 +156,24 @@
 -- of this header (migrations.WayBack), and internal/store's
 -- TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads runs it.
 --
+-- -- Restore the counted statuses owned by queued option rows before deleting those rows.
+-- update issues i set status = i.dispatch_status
+--   from outbox o where o.id = i.status_owner and i.project = '<PROJECT>'
+--     and split_part(o.issue, '-', 1) = '<PROJECT>' and o.kind = 'dispatch_status'
+--     and o.payload ?| array['includeChildren', 'unlinkChildren', 'includeParent']
+--     and i.dispatch_status <> ''
+--     and i.status is distinct from i.dispatch_status;
+-- -- Take back provisional gate marks, leaving permanent gate marks.
+-- update issues set holds_gate = holds_gate and gate_mark_owner is null,
+--     gate_mark_owner = null, status_owner = null, status_unlink = false
+--   where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
+-- delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
+--   and payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'];
 -- -- The rows of one project the release before cannot run.
 -- delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and (kind = 'retention_end'
 --   or (kind = 'notice' and payload->>'kind' = 'reparented')
 --   or (kind = 'controller_notice' and payload->>'kind' = 'status-scope')
---   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
---   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
+--   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = ''));
 -- -- The keys this release adds to the payloads of the kinds the release before reads.
 -- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller' - 'tracksCount'
 --   where kind = 'dispatch_status' and split_part(issue, '-', 1) = '<PROJECT>';
@@ -180,10 +195,6 @@
 -- update outbox set payload = payload - 'podUid' where kind = 'supervise' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation' - 'entry' - 'oldParent' - 'phase' - 'slot' - 'steps'
 --   where kind = 'reparent_seed' and split_part(issue, '-', 1) = '<PROJECT>';
--- -- Take back provisional gate marks, leaving the marks of issues that ran as roots.
--- update issues set holds_gate = holds_gate and gate_mark_owner is null,
---     gate_mark_owner = null, status_owner = null, status_unlink = false
---   where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
 -- -- Each root the conversion made of a hand-over that had landed, as the release before's re-admission leaves one.
 -- insert into handed_over_roots (issue, generation, gate_carried)
 --   select key, carried_generation, carried_gate from issues
