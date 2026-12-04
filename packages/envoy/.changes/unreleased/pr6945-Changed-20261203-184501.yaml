@@ -14,7 +14,12 @@ body: |-
   accepted by the request could not be stored rather than paging an older roster. `GET
   /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity` and `user_agent_unread`
   while keeping their `/api/v1` response bytes unchanged, and `/api/v1` comment lists stay
-  unchanged.
+  unchanged. `GET /api/v1/agents` orders each roster and encodes each row up to its counts once,
+  on the roster's first list, and each list reads only the counts and writes its body through a
+  pooled buffer, with the same bytes. The shared listener roster starts its next fetch ahead of
+  the stored answer's expiry, by twice the process's last fetch and at most half the 5 s TTL, so
+  the next answer is usually stored before the reads need it; no read gets an answer older than
+  the TTL, and a listener silence never replaces a stored answer still inside its TTL.
 time: 2026-12-03T18:45:01Z
 custom:
   Issue: pr6945

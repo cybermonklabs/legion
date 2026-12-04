@@ -727,4 +727,5 @@ const StoreRosterStatement = `
 	    reason = excluded.reason, retry_after = excluded.retry_after,
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
+	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`
