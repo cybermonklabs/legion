@@ -37,10 +37,11 @@ var evalTablesThatSetProjectKeyNull = map[string]string{
 // not pass fails the test, naming the table and the refusal, until it has its values here.
 // eval_rebuild_walks' next day stands past the rows' day, today, so the deletes of the project's
 // day rows queue that day for the building rebuild (eval_rebuild_queue_days), and
-// eval_rebuild_reverify's own row is of another family than those queued days. eval_rebuild_moved's
-// row is of yesterday: the test's own eval_days row, which it writes first in name order while the
-// rebuild builds, has its trigger (eval_rebuild_record_moved) record today's day of the same key
-// there already.
+// eval_rebuild_reverify's own row is of another family than those queued days, and is a refold
+// record, since the table's check (eval_rebuild_reverify_refold_eval) admits an eval id only on one.
+// eval_rebuild_moved's row is of yesterday: the test's own eval_days row, which it writes first in
+// name order while the rebuild builds, has its trigger (eval_rebuild_record_moved) record today's
+// day of the same key there already.
 var evalRowValues = map[string]map[string]string{
 	"eval_versions":              {"kind": "'legion'", "source": "'logged'", "written_via": "'seed'"},
 	"eval_series":                {"role": "'headline'", "agg": "'sum'"},
@@ -53,7 +54,7 @@ var evalRowValues = map[string]map[string]string{
 	"eval_rebuild_members":       {"op": "'u'"},
 	"eval_rebuild_range_figures": {"op": "'u'"},
 	"eval_rebuild_day_figures":   {"op": "'u'"},
-	"eval_rebuild_reverify":      {"family": "'figures'"},
+	"eval_rebuild_reverify":      {"family": "'figures'", "refold": "true"},
 	"eval_rebuild_moved":         {"day": "current_date - 1"},
 }
 
