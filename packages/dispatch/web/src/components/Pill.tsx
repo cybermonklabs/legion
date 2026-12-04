@@ -21,6 +21,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { statusTone } from "./status-glyph";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -48,6 +49,37 @@ const pagePillTones: Record<PillTone, string> = {
 export const pillShapeClassName =
   "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap";
 
+/** The shape that wraps (`pillClassName`'s `wraps`, which says below when a pill takes it) alone,
+ *  with no colour of its own, for a host that paints its words itself, as `pillShapeClassName`
+ *  is the one-line shape's: a pill whose words can be long, such as a name, a route, a reference
+ *  or a warning. `wrapped` is `usePillWrapped`'s, the 8 px corners of a pill on more than one
+ *  line. `pillClassName` draws its `wraps` in this, so the two stay one shape. */
+export function pillWrapShapeClassName(wrapped = false): string {
+  return `inline-flex min-w-0 max-w-full flex-wrap items-center ${wrapped ? "rounded-lg" : "rounded-full"} px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]`;
+}
+
+/** The pill's shape for a pill inside a line whose height must not grow, such as a count beside
+ *  a link of the rail or a New mark beside a name: 20 px tall, the height of a `text-sm` line,
+ *  with no vertical padding, so the line keeps its height whether the pill is drawn or not. It
+ *  has no colour of its own, as `pillShapeClassName` has none. */
+export const pillCompactShapeClassName =
+  "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium whitespace-nowrap";
+
+/** An issue's status as the new issue page draws it (the prototype's pill), in the margin and
+ *  around the status `<select>` of the page's properties row: 12 px type on an 18 px line with
+ *  no vertical padding, as `approvalPillClassName`'s `compact` is, so that `<select>` keeps its
+ *  24 px. Its ring is an inset shadow in the colour of its words (`statusTone`), drawn inside
+ *  the box, so the ring adds nothing to its height. */
+export function pageStatusPillClassName(status: string): string {
+  return `inline-flex gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`;
+}
+
+/** The shape of a pill that floats over the page: a floating button, such as Jump to latest, and
+ *  a floating notice, such as the reload notice and the chord indicator. Its padding and its
+ *  shadow set it apart from what it floats over. It has no colour and no place of its own: the
+ *  host paints it and places it. */
+export const floatingPillClassName = "rounded-full px-4 py-2 text-sm shadow-lg";
+
 /** The pill's full class string, for a host that must stay one interactive element (a parent
  *  link with a border) while looking identical - a border on a wrapper around a `Pill` would
  *  outline a bigger shape than the fill. `onPage` is a host's inside `NoTooltips`, which draws
@@ -68,9 +100,7 @@ export function pillClassName(
   wraps = onPage,
   wrapped = false
 ): string {
-  const shape = wraps
-    ? `inline-flex min-w-0 max-w-full flex-wrap items-center ${wrapped ? "rounded-lg" : "rounded-full"} px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]`
-    : pillShapeClassName;
+  const shape = wraps ? pillWrapShapeClassName(wrapped) : pillShapeClassName;
   return `${shape} ${onPage ? pagePillTones[tone] : pillTones[tone]}`;
 }
 
