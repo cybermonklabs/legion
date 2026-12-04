@@ -46,6 +46,15 @@ const HOLD_MS = 10_000;
  *  room's held append, which the gate refuses. */
 const CLOSE_MS = 15_000;
 
+/** The longest delay between two tries of the page's document provider: `@hocuspocus/provider`'s
+ *  default `maxDelay`, which the page does not change (`features/doc/connection.ts` sets only
+ *  `initialDelay`). A page whose sockets A refused while its outlived room was open tries again
+ *  at most this long after the room closes. */
+const PROVIDER_MAX_RETRY_MS = 30_000;
+
+/** How long a page takes to show its document once a socket of it is admitted. */
+const EDITOR_LOAD_MS = 15_000;
+
 /** The document alice has open on A, and the addresses a row reads it at. */
 interface OpenDocument {
   readonly alice: BrowserContext;
@@ -231,10 +240,13 @@ async function readDocumentOn(open: OpenDocument, target: DispatchProcess): Prom
 }
 
 // SLOW(>=2s): three pages mount the live editor around a stop of Dispatch A, and the row waits for
-// A's hold of its appends to end and its outlived room to close.
+// A's hold of its appends to end, its outlived room to close and the page's provider to try again.
 test("a page that loads the document on A while A holds a room that outlived its delete and restore is never shown what was typed into that room", async ({
   browser,
 }) => {
+  // The hold, the room's close and the provider's longest retry delay, each waited for in turn,
+  // come to more than the suite's minute.
+  test.setTimeout(120_000);
   const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
   // Signed in before A stops, so the page asks A for the document as soon as A runs again.
   const bob = await pinnedUser(browser, "bob", "a");
@@ -248,14 +260,18 @@ test("a page that loads the document on A while A holds a room that outlived its
   expect(answeredAt(), "A answered the page's socket while its room held").toBeLessThan(
     stale.heldUntil
   );
+  // A refuses each socket of the page (4412) while its outlived room is open, and the provider
+  // tries again with its own backoff, so the page shows the document only once A has closed that
+  // room and the provider's next try has come. The editor was watched from the page's first
+  // script, so nothing it showed meanwhile escapes the check below.
+  await staleRoomClosed(open, stale);
   const editor = documentEditor(page);
-  await expect(editor).toContainText(TEXT);
+  await expect(editor).toContainText(TEXT, { timeout: PROVIDER_MAX_RETRY_MS + EDITOR_LOAD_MS });
   const bobTyped = " Bob typed after the restore.";
   await editor.getByText(TEXT).click();
   await page.keyboard.press("End");
   await page.keyboard.type(bobTyped, { delay: 20 });
 
-  await staleRoomClosed(open, stale);
   // B holds no room of the document, so what it reads is what the store holds.
   await expect.poll(() => storedText(page, open.textUrl, "b")).toContain(bobTyped.trim());
   expect
