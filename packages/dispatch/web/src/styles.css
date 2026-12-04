@@ -1428,7 +1428,6 @@ html:has([data-issue-page])
   color: inherit;
 }
 
-/* Cell paragraphs keep their own margins, including the margin used for alignment. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]

@@ -16,7 +16,6 @@ import {
   createProjectDocument,
   editArtifact,
   editAsk,
-  getIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
   replyToMessageDelivery,
@@ -26,7 +25,7 @@ import {
   syncArchitectureSource,
   withOpenedAsk,
 } from "./api";
-import { connectedDot, documentEditor, openSpec, setSheet } from "./editor";
+import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
@@ -89,7 +88,6 @@ const turns = postPlaces("conversation");
 const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
 
-/** These rendered surfaces do not paint block tables. Keep the reason by its registry ID. */
 const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "answers-chosen-options": "Inline MarkdownBody in option pills",
   "answers-reply": "PostPreview draws a clamped excerpt of the reply, not its blocks",
@@ -463,17 +461,7 @@ export async function visitTablePlaces(
               },
               AGENT
             );
-            let askId = "";
-            await expect
-              .poll(
-                async () => {
-                  const issue = await getIssue(key);
-                  askId = issue.open_asks?.find((ask) => ask.block_id === FOOTER_ASK)?.id ?? "";
-                  return askId;
-                },
-                { message: "ask-thread-reply (document footer): decision ask is indexed" }
-              )
-              .not.toBe("");
+            const { id: askId } = await indexedBlockAsk(key, FOOTER_ASK);
             await createComment(key, { ask_id: askId, body: markdown }, AGENT);
             await openSpec(page, key, ANCHOR);
             return documentEditor(page)

@@ -1,14 +1,7 @@
 /** Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
-import {
-  createComment,
-  createIssue,
-  createProject,
-  editArtifact,
-  getArtifactText,
-  getIssue,
-} from "./api";
-import { documentEditor } from "./editor";
+import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
+import { documentEditor, indexedBlockAsk } from "./editor";
 import {
   POST_TABLE,
   SPEC_TABLE_PLACE,
@@ -77,7 +70,6 @@ const wideTable = markdownTable(
 const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
 // Three broad-glyph cells drive overflow alongside the 60-word cell. For a backlink,
 // 12 glyphs apiece leave room for the citation within the server's 240-character excerpt.
-// The third column is aligned; the citation in the fourth does not affect its width.
 function placeTable(citation?: string): string {
   const wideCell = "W".repeat(citation === undefined ? 32 : 12);
   return markdownTable(
@@ -442,9 +434,7 @@ test("a table in a reply under a document's decision block keeps the document's 
     },
     { as: "agent" }
   );
-  await expect.poll(async () => ((await getIssue(issue.key)).open_asks ?? []).length).toBe(1);
-  const ask = ((await getIssue(issue.key)).open_asks ?? [])[0];
-  if (ask === undefined) throw new Error("the decision block was not indexed");
+  const ask = await indexedBlockAsk(issue.key, "naming");
   await createComment(issue.key, { ask_id: ask.id, body: shortTable }, { as: "agent" });
   await page.goto(`/issues/${issue.key}/spec`);
   const editor = documentEditor(page);
@@ -561,7 +551,7 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
   const probe = { capEm: CAP_EM, place };
-  const { columns, look, width } = await table.evaluate(async (element, { capEm, place }) => {
+  const measured = await table.evaluate(async (element, { capEm, place }) => {
     await document.fonts.ready;
     const cells = [
       ["header cell", "th:first-child"],
@@ -590,12 +580,27 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
       }
       if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
     }
+    // Count only body rows: the editor puts the header in the same tbody.
+    const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
+    const short = shortCell?.querySelector(":scope > p");
+    if (shortCell == null || short == null) {
+      throw new Error(`${place}: no paragraph in the short right-aligned cell`);
+    }
+    const range = document.createRange();
+    range.selectNodeContents(short);
+    const text = range.getBoundingClientRect();
+    const bounds = shortCell.getBoundingClientRect();
+    const shortStyle = getComputedStyle(shortCell);
     const header = element.querySelector("th:nth-child(2)");
     const long = element.querySelector("td:nth-child(2) > p");
     if (header === null || long === null) throw new Error(`${place}: no long column`);
     const style = getComputedStyle(header);
     const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
     return {
+      alignment: {
+        leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
+        rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
+      },
       columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
       look,
       width: {
@@ -613,6 +618,7 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
       },
     };
   }, probe);
+  const { alignment, columns, look, width } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(width.words, `${place}: a 60-word cell`).toBe(60);
   expectPixels(width.actual, width.expected, `${place}: capped column`);
@@ -625,6 +631,8 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
   expect(look["right-aligned cell text-align"], `${place}: right-aligned cell text-align`).toBe(
     "right"
   );
+  expectPixels(alignment.rightGap, 0, `${place}: short text hugs the right edge`);
+  expect(alignment.leftGap, `${place}: right-aligned text has room to move`).toBeGreaterThan(10);
   return look;
 }
 
