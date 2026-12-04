@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,6 +24,23 @@ import (
 // was written, and the role stands as the record that is there says. The claim route answers it
 // 503 with Retry-After: 1, and its client claims again.
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
+
+// ClaimBinding proves that a claim write took the role from Previous through the takeover record
+// whose subject carries Attempt. ClaimedAt is the broker timestamp of that record, reused by the
+// bound claim. A zero binding is an ordinary claim.
+type ClaimBinding struct {
+	Attempt   string
+	Previous  string
+	ClaimedAt int64
+}
+
+func (b ClaimBinding) valid() bool {
+	return b.Attempt != "" && b.Previous != ""
+}
+
+func (b ClaimBinding) matches(claim RoleClaim) bool {
+	return b.valid() && claim.TakeoverAttempt == b.Attempt && claim.TakeoverPrevious == b.Previous
+}
 
 // RoleClaimRequest is one claim of a role, as SetRoleWithPrevious takes it: who is claiming,
 // under which process, what it is claiming, and the preconditions it is claiming under. The
@@ -67,6 +85,10 @@ type RoleClaimRequest struct {
 	// route publishes the takeover record of the holder that read names here, so a claim that
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
+	// ClaimBinding runs after BeforeTry for the exact record this try will replace. It returns
+	// the takeover record BeforeTry prepared when recovery metadata is enabled, or zero for an
+	// ordinary claim. The binding is written atomically with the claim.
+	ClaimBinding func(ctx context.Context, read RoleClaim) (ClaimBinding, error)
 }
 
 // SetRole makes sessionID the holder of role. A hard claim (soft=false) is
@@ -215,9 +237,24 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				return Interest{}, hookErr
 			}
 		}
+		binding := ClaimBinding{}
+		if req.ClaimBinding != nil {
+			binding, err = req.ClaimBinding(tries, oldClaim)
+			if err != nil {
+				r.rollBackClaimTopic(ctx, req, roleTopic)
+				return Interest{}, err
+			}
+		}
+		if err := r.preserveClaimEvidence(tries, req.Role, oldClaim); err != nil {
+			r.rollBackClaimTopic(ctx, req, roleTopic)
+			return Interest{}, fmt.Errorf("preserve role %s's takeover claim evidence: %v", req.Role, err)
+		}
 		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
 		// in it that this build does not know.
 		now := r.now().UnixMilli()
+		if binding.valid() && binding.ClaimedAt != 0 {
+			now = binding.ClaimedAt
+		}
 		claim := RoleClaim{
 			HolderSessionID:   req.SessionID,
 			ClaimedAt:         now,
@@ -226,6 +263,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			unknown:           oldClaim.unknown,
 			ClientInstanceID:  req.ClientInstanceID,
 			RenewedAt:         now,
+			TakeoverAttempt:   binding.Attempt,
+			TakeoverPrevious:  binding.Previous,
 		}
 		if req.Soft {
 			claim.PreviousSessionID = req.PreviousSessionID
@@ -390,6 +429,86 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 	}
 	return item, nil
+}
+
+// takeoverClaimEvidencePrefix reserves role-bucket keys that retain the binding of a claim after
+// a replacement or deletion. The holder watch leaves this key family out. The reaper keeps each
+// record through the last time a retained original frame can ask it to make a recovery copy.
+const takeoverClaimEvidencePrefix = "_envoy_takeover_evidence."
+
+// takeoverRecoveryWindow is bus.TakeoverRecoveryWindow: how long a preserved claim can bind a
+// recovery copy.
+const takeoverRecoveryWindow = bus.TakeoverRecoveryWindow
+
+// takeoverClaimEvidenceLife keeps evidence through the notification stream's retained original
+// frames. A frame can be stored immediately before the claim's first hour ends and can be retried
+// for the duplicate window after that.
+const takeoverClaimEvidenceLife = bus.KeptRoleWindow + contracts.DeliveryDuplicateWindow
+
+func takeoverClaimEvidenceKey(attempt string) string {
+	return takeoverClaimEvidencePrefix + attempt
+}
+
+func isTakeoverClaimEvidenceKey(key string) bool {
+	return len(key) > len(takeoverClaimEvidencePrefix) && key[:len(takeoverClaimEvidencePrefix)] == takeoverClaimEvidencePrefix
+}
+
+// takeoverClaimEvidence is the immutable record of a claim that carried a takeover binding.
+// Role makes the evidence unambiguous even though the evidence key is the attempt alone.
+type takeoverClaimEvidence struct {
+	Role  string    `json:"role"`
+	Claim RoleClaim `json:"claim"`
+}
+
+func (e takeoverClaimEvidence) matches(role string, binding ClaimBinding) bool {
+	return e.Role == role && binding.matches(e.Claim)
+}
+
+// preserveClaimEvidence records a bound claim before a later write replaces it or a delete removes
+// it. A duplicate create can only be an earlier attempt's already-retained immutable evidence, so
+// it is accepted only after its identity is read back and matched.
+func (r *Registry) preserveClaimEvidence(ctx context.Context, role string, claim RoleClaim) error {
+	binding := ClaimBinding{Attempt: claim.TakeoverAttempt, Previous: claim.TakeoverPrevious}
+	if !binding.valid() {
+		return nil
+	}
+	evidence := takeoverClaimEvidence{Role: role, Claim: claim}
+	data, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	roles := r.roles()
+	key := takeoverClaimEvidenceKey(binding.Attempt)
+	_, answered, err := bus.Bounded(ctx, roles.Conn(), func() (uint64, error) {
+		return roles.Create(key, data)
+	})
+	if !answered {
+		return fmt.Errorf("write takeover evidence %s: %w", key, err)
+	}
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, nats.ErrKeyExists) {
+		return fmt.Errorf("write takeover evidence %s: %w", key, err)
+	}
+	entry, answered, err := bus.Bounded(ctx, roles.Conn(), func() (nats.KeyValueEntry, error) {
+		return roles.GetFromLeader(ctx, key)
+	})
+	if !answered {
+		return fmt.Errorf("read takeover evidence %s: %w", key, err)
+	}
+	if err != nil {
+		return fmt.Errorf("read takeover evidence %s: %w", key, err)
+	}
+	var stored takeoverClaimEvidence
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		return fmt.Errorf("decode takeover evidence %s: %w", key, err)
+	}
+	if !stored.matches(role, binding) || stored.Claim.ClaimedAt != claim.ClaimedAt ||
+		stored.Claim.HolderSessionID != claim.HolderSessionID {
+		return fmt.Errorf("takeover evidence %s does not match the claim being replaced", key)
+	}
+	return nil
 }
 
 // claimCleanupWindow is the reserve of a claim's budget its tries leave to the work after them -

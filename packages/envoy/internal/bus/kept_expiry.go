@@ -18,6 +18,12 @@ import (
 // KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
 const KeptRoleWindow = time.Hour
 
+// TakeoverRecoveryWindow is how long after a committed takeover claim a recovery copy of the
+// previous holder's lost reply may still reach the recovering holder: the kept-role hour
+// (KeptRoleWindow) plus the three five-minute recovery sweeps. It is the one owner of the window
+// the listener turns into deadlines and the store keeps claim evidence for, so a change moves both.
+const TakeoverRecoveryWindow = KeptRoleWindow + 15*time.Minute
+
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
 // (internal/dispatch/outbox, readKeptExpiries). It lies under KeptTopicPrefix, so the stream

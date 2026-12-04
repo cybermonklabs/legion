@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -119,7 +120,15 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role, s.holder)
+	if errors.Is(err, errRecoveryCopyBeforeEveryClaim) {
+		s.deliveryFailed("the frame was stored before every claim's copy window")
+		return held, false, true
+	}
+	if errors.Is(err, errRecoveryCopyEnded) {
+		s.deliveryFailed("the stored takeover copy reached its recovery deadline before delivery")
+		return held, false, true
+	}
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -198,6 +207,8 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
+var errRecoveryCopyEnded = errors.New("the recovery copy has ended")
+
 // lateFrameWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for frame, the
 // role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
 // (readStoredFrame), for a forward the stream answered a duplicate of it: the publish route's
@@ -218,19 +229,39 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 //     reached another session must not be handed out again. A handover of its lane is started
 //     too, since the copy may be this publish's own, its answer lost.
 //
-// That is one publish and at most one read, however long the lane is. A copy that stands hands the
-// role's holder the frame's message under the frame's event id, so a holder whose own consumer
-// holds the frame too is sent the message twice under that one id, which its host shows once
+// That is one publish and the reads that bind it, however long the lane is. The recovery binding
+// read has roleHolderReadTimeout of its own; the publish and read of a duplicate each have
+// roleForwardTimeout, as the send's window may be ending. A copy that stands hands the role's
+// holder the frame's message under the frame's event id, so a holder whose own consumer holds the
+// frame too is sent the message twice under that one id, which its host shows once
 // (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
-// errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
-// and read each have roleForwardTimeout, as the send's window may be ending.
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
+// errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict.
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, holder string) (bool, error) {
+	requestedRole := role
+	role = frameRole(frame, role)
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
 	}
-	requestedRole := role
-	role = frameRole(frame, role)
+	deadline := time.Time{}
+	if cfg.takeoverRecovery {
+		recoveryCtx, cancelRecovery := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleHolderReadTimeout)
+		defer cancelRecovery()
+		claim, deadlineErr := readRoleClaim(recoveryCtx, cfg, role)
+		if deadlineErr != nil {
+			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+		}
+		deadline, deadlineErr = currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim, storedAt)
+		if errors.Is(deadlineErr, errRecoveryCopyBeforeEveryClaim) {
+			return false, errRecoveryCopyBeforeEveryClaim
+		}
+		if errors.Is(deadlineErr, errRecoveryCopyEnded) {
+			return false, errRecoveryCopyEnded
+		}
+		if deadlineErr != nil {
+			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+		}
+	}
 	if cfg.edge != nil {
 		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
 			errLateFrameUnsettled, seq, role)
@@ -244,10 +275,17 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, deadline)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+	}
+	if cfg.takeoverRecovery {
+		if ended, err := recoveryCopyEndedAt(copyCtx, cfg, role, ack.Sequence); err != nil {
+			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+		} else if ended {
+			return false, errRecoveryCopyEnded
+		}
 	}
 	withdrawn := false
 	if ack.Duplicate {

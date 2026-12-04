@@ -35,6 +35,14 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// takeoverRecoverySetting enables headers that make compatible readers end a takeover recovery
+// copy at the committed claim's bounded recovery deadline. It is off unless explicitly "on".
+const takeoverRecoverySetting = "ENVOY_TAKEOVER_RECOVERY"
+
+func takeoverRecoveryEnabled(value string) bool {
+	return value == "on"
+}
+
 // laneForwardTimeoutBuild is a test build's window of a role lane forward, as time.ParseDuration
 // reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
 // "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
@@ -156,6 +164,16 @@ type listenerDeliveryHandlerConfig struct {
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.
 	takeoverFaults *takeoverFaultHooks
+	// takeoverRecovery gates recovery-deadline writes until every listener that writes envoy_roles
+	// — hubs and edges — runs this build. A compatible reader always recognizes the header it reads.
+	takeoverRecovery bool
+	// takeoverRecoverySweep is the scheduled sweep's shared post-hour scan and request budget. It
+	// is nil on the claim-triggered drain, which leaves post-hour records for the scheduled sweep.
+	takeoverRecoverySweep *takeoverRecoverySweepWork
+	// keepRecoveryPublish is the stored publish a recovery-bound takeover copy makes onto a role's
+	// kept lane. main.go sets it to client.PublishRecoveryCopy, and tests can replace it through
+	// the same seam as keepPublish.
+	keepRecoveryPublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, deadline time.Time) (bus.StoredAck, error)
 	// consumerGrant answers whether this listener's NATS user holds the session consumers' calls,
 	// which decides whether it runs takeover passes (passRecords). It is required, but it is refused
 	// only when first asked, not when a handler is built: a configuration without it panics at its

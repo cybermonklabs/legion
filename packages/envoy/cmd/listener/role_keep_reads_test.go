@@ -63,3 +63,27 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 		t.Errorf("the wake scan does not count the copy, want it to wake role %s: the walk keeps it for the next holder", role)
 	}
 }
+
+func TestWakeScanContinuesPastARecoveryCopyAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "kept-recovery-wake"
+	ctx := testwait.Context(t)
+	expired := listenerCopy(role, "ses_recovery_sender", "copy at its recovery deadline")
+	first, err := harness.client.PublishRecoveryCopy(ctx, bus.KeptRoleSubject(role), expired,
+		bus.KeptMsgID(expired.DedupeKey, role), time.Now().Add(-time.Nanosecond))
+	if err != nil {
+		t.Fatalf("store the expired recovery copy: %v", err)
+	}
+	live := listenerCopy(role, "ses_recovery_sender", "copy behind an expired recovery copy")
+	if _, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), live, bus.KeptMsgID(live.DedupeKey, role)); err != nil {
+		t.Fatalf("store the live copy behind the expired recovery copy: %v", err)
+	}
+	wakes, err := keptLaneWakesItsRole(ctx, harness.client, role, first.Sequence, time.Now(), roleKeepScanMax)
+	if err != nil {
+		t.Fatalf("scan role %s: %v", role, err)
+	}
+	if !wakes {
+		t.Fatalf("the wake scan stopped at the expired recovery copy; want it to reach the live copy behind it")
+	}
+}

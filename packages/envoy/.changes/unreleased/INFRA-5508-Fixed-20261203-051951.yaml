@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Takeover recovery measures the scheduled post-hour path from the claim time, reserves every former-holder broker read before it sends it, and retries only subjects a partial recovery scan did not observe. A stale uncommitted preparation no longer blocks a later relay, and relay logs distinguish frames before every claim from frames after a claim hour.
+time: 2026-12-03T05:19:51Z
+custom:
+    Issue: INFRA-5508

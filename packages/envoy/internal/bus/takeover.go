@@ -71,6 +71,24 @@ func TakeoverSuccessor(subject string) (string, bool) {
 	return successor, ok
 }
 
+// TakeoverAttempt is the attempt id of the takeover record on subject (TakeoverSubject): its last
+// token, and whether subject is a takeover record's and not a handover record's
+// (HandoverSubject), whose last token names its successor and no attempt. The claim route binds
+// that id in the claim write of the try it prepared (store.ClaimBinding), which is what proves the
+// record's claim took effect.
+func TakeoverAttempt(subject string) (string, bool) {
+	rest, found := strings.CutPrefix(subject, TakeoverSubjectPrefix)
+	last := strings.LastIndexByte(rest, '.')
+	if !found || last <= 0 || last == len(rest)-1 {
+		return "", false
+	}
+	attempt := rest[last+1:]
+	if strings.HasPrefix(attempt, handoverAttemptPrefix) {
+		return "", false
+	}
+	return attempt, true
+}
+
 // handoverOf is the role, the previous session and the successor a handover record's subject names
 // (HandoverSubject), and whether subject is one: the successor after handoverAttemptPrefix in its
 // last token, the previous session the token before it, and the role every token between the
@@ -140,6 +158,9 @@ type TakeoverRecord struct {
 	// since the epoch on the listener's clock: the time the copy's hour and the record's end are
 	// counted from.
 	ClaimedAt int64 `json:"claimed_at"`
+	// Bound says the writer also bound its claim to this record. A record written while recovery
+	// metadata was off is unbound and its copies carry no recovery deadline.
+	Bound bool `json:"bound,omitempty"`
 	// Next is the stream sequence on the previous holder's agent subject the next pass reads from,
 	// and 0 while no pass has found where to start.
 	Next uint64 `json:"next,omitempty"`

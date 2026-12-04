@@ -62,17 +62,33 @@ func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
 // count is what the wire carried since the last count, read up to a mark client publishes now.
 func (w *takeoverWire) count(client *bus.Client) takeoverReads {
 	w.t.Helper()
-	return w.countAfter(func() error {
+	return w.countAfterFrom(func() error {
 		if err := client.Conn.Publish(w.mark, nil); err != nil {
 			return err
 		}
 		return client.Conn.Flush()
-	})
+	}, "")
+}
+
+// countClient is count restricted to requests sent by client, which makes one sweep's budget
+// independent of listener and harness connections that share the test account.
+func (w *takeoverWire) countClient(client *bus.Client) takeoverReads {
+	w.t.Helper()
+	return w.countAfterFrom(func() error {
+		if err := client.Conn.Publish(w.mark, nil); err != nil {
+			return err
+		}
+		return client.Conn.Flush()
+	}, jetStreamInboxPrefix(w.t, client.Conn))
 }
 
 // countAfter is what the wire carried since the last count, read up to the mark that publishMark
 // publishes, on the connection whose requests the count is of.
 func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
+	return w.countAfterFrom(publishMark, "")
+}
+
+func (w *takeoverWire) countAfterFrom(publishMark func() error, inboxPrefix string) takeoverReads {
 	w.t.Helper()
 	if err := publishMark(); err != nil {
 		w.t.Fatalf("publish the wire mark: %v", err)
@@ -83,6 +99,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		case msg := <-w.messages:
 			if msg.Subject == w.mark {
 				return reads
+			}
+			if inboxPrefix != "" && !strings.HasPrefix(msg.Reply, inboxPrefix) {
+				continue
 			}
 			reads.all++
 			if strings.HasPrefix(msg.Subject, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {

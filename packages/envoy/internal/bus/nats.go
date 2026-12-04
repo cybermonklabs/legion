@@ -3206,15 +3206,16 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	if c.publishPathOf(subject) == refusedUndeployed {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil)
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
-// stream does not capture, and publishJetStream through its caller, PublishAckWithin.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+// the connect and the send (sendStoredWithHeader). It reads no verdict of its own
+// (publishPathOf): its callers decide the path before it, PublishStoredAck by its own refusal of a
+// subject the deployed stream does not capture, PublishRecoveryCopy by the same refusal with its
+// recovery header, and publishJetStream through its caller, PublishAckWithin.
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -3228,7 +3229,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
-	return c.sendStored(ctx, subject, data, options...)
+	return c.sendStoredWithHeader(ctx, subject, data, header, options...)
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3240,6 +3241,24 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
 	_, err := c.PublishStoredAck(ctx, subject, item, msgID)
 	return err
+}
+
+// PublishRecoveryCopy is PublishStoredAck for a takeover copy bound to the claim that took its
+// role from the frame's holder: the copy carries that claim's recovery deadline in
+// RecoveryDeadlineHeader, which a reader of the kept lane reads back as
+// StoredMessage.RecoveryDeadline and judges against the time the stream stored the copy. The
+// header changes nothing the stream deduplicates by, so a copy under msgID stored first by any path
+// is the one that stands. Its refusals are PublishStoredAck's.
+func (c *Client) PublishRecoveryCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string, deadline time.Time) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if c.publishPathOf(subject) == refusedUndeployed {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	header := nats.Header{}
+	header.Set(RecoveryDeadlineHeader, strconv.FormatInt(deadline.UnixMilli(), 10))
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
@@ -3288,7 +3307,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, nil)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3347,10 +3366,19 @@ func unacknowledged(err error, mayHold bool) error {
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+	return c.sendStoredWithHeader(ctx, subject, data, nil, options...)
+}
+
+// sendStoredWithHeader is sendStored for a message that carries header beside the headers its
+// options set; a nil header sends none of its own.
+func (c *Client) sendStoredWithHeader(ctx context.Context, subject string, data []byte, header nats.Header, options ...nats.PubOpt) (StoredAck, error) {
 	publishCtx := requestContext(options)
 	publish := func() (*nats.PubAck, error) {
 		js := c.JS()
 		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			if header != nil {
+				return js.PublishMsg(&nats.Msg{Subject: subject, Data: data, Header: header}, options...)
+			}
 			return js.Publish(subject, data, options...)
 		})
 		return ack, err

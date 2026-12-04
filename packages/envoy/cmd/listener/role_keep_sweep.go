@@ -111,6 +111,9 @@ type keptRoleSweep struct {
 	// long; the walk from 0 then reads what a walk from from would, as the stream holds no message
 	// older than mark.
 	mark walkedKeptCopy
+	// recovery rotates the post-hour former-holder subjects whose headers the next sweep scans.
+	// It is separate from the kept-lane cursor because one may advance while the other is pending.
+	recovery takeoverRecoverySweepState
 	// stream is the identity (bus.StreamIDMetadataKey) of the stream from counts in, empty until
 	// the loop's first pass reads one and while the stream carries none.
 	stream string
@@ -184,6 +187,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			slog.String("error", err.Error()))
 	}
 	taken := takenRoles(ctx, cfg)
+	taken, cfg.takeoverRecoverySweep = scheduledTakeoverRecords(ctx, cfg, &sweep.recovery, taken)
 	lanes := slices.Collect(maps.Keys(walk.lanes))
 	for role := range taken {
 		if _, found := walk.lanes[role]; !found {
@@ -566,9 +570,10 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // ends at the first copy that wakes the role. An outbox copy wakes nothing, as the outbox's own
 // keep raises no report, and a copy whose role no read can tell (readRoleFrame) wakes nothing
 // either, as the walk ends it, nor does a withdrawal mark (isWithdrawnFrame), which the walk ends
-// and forwards to no one. A copy is read field by field, as the walk reads it
-// (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
-// build does not know among it.
+// and forwards to no one. A recovery copy the stream stored at or after its deadline wakes
+// nothing, as the walk ends it through its normal expiry path. A copy is read field by field, as
+// the walk reads it (roleFrame.envelope), so a copy the walk forwards wakes the role, an
+// expects_reply word this build does not know among it.
 func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, from uint64, now time.Time, scanMax int) (bool, error) {
 	subject := bus.KeptRoleSubject(role)
 	next := from
@@ -581,6 +586,9 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", role, next, err)
 		}
 		next = stored.Sequence + 1
+		if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
+			continue
+		}
 		if now.Sub(stored.Time) > roleKeepWakeAge {
 			continue
 		}

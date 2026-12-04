@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Takeover recovery stops holding frames behind a bound preparation once the claim's short write budget ends, finishes that abandoned record, reports a consumer-capacity refusal once per recovery sweep, and names frames stored before every claim's copy window distinctly from expired recovery copies.
+time: 2026-12-03T07:18:26Z
+custom:
+    Issue: INFRA-5508
