@@ -143,11 +143,13 @@ func (s rollBackStore) recordID(place string) string {
 // that keys a phases row by its step runs that migration's way back before this one
 // (docs/rollbacks/20261203085337_phase_step_key.md) and after the ways back of newer migrations.
 // It writes the key (issue, role) again, which the earlier release's upsert needs.
-// The store holds the six newer migrations, 20261204104442_task_pull_request_kinds,
+// The store holds the seven newer migrations, 20261204104442_task_pull_request_kinds,
 // 20261204062900_join_wait, 20261204000300_delivery_branch, 20261204000201_waited_starts,
-// 20261204000200_step_wait and 20261204000100_task_held. The test skips their ways back: neither
-// these two ways back nor their roll forward reads the plan tasks, pending deliveries, outbox
-// kinds or queued rows they change. The roll forward applies only the two migrations re-armed here.
+// 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, which
+// creates the function claim_agent_from_steps over step_starts and plan_steps and whose way back
+// drops it. The test skips their ways back: neither these two ways back nor their roll forward
+// reads the plan tasks, pending deliveries, claims, outbox kinds, queued rows or that function
+// they change. The roll forward applies only the two migrations re-armed here.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

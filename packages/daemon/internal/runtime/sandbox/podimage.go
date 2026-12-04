@@ -58,7 +58,7 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
 // pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
 // pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
-// stores and the runtime's clock alone, and makes no API call, as PodLacksRole does.
+// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
 func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
 	pod, live := r.IssuePodContract(issue)
 	if !live || !r.contracts.BelowTaskBranch(pod) {
@@ -103,7 +103,7 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 // is its own, has not ended and has no failed init container; stuck where its node has not
 // started it past its start bound (neverStarted over startBoundFor), with how long it has gone
 // unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
-// (relaunch), and IssuePodContract and PodLacksRole (through livePod) answer live by the same
+// (relaunch), and IssuePodContract and PodLacks (through livePod) answer live by the same
 // reading.
 type podLiveness struct {
 	live, stuck                    bool

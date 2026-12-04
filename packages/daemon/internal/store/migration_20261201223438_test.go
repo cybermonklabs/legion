@@ -36,17 +36,17 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twelve migrations stand above it. The store
+// the merge-unread notices, and keeps every other notice. Thirteen migrations stand above it. The store
 // is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their ways
 // back run before this one, newest first: the outbox kinds', which writes outbox_kind_check again
 // from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347, so none of the seven above it,
+// The store holds no migration above 20261203030347, so none of the eight above it,
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
-// 20261203085337_phase_step_key, whose own ways back would run
-// before theirs, newest first. It is then exactly the store the release before migrated, every
+// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
+// 20261203110224_claim_session_agent and 20261203085337_phase_step_key, whose own ways back would
+// run before theirs, newest first. It is then exactly the store the release before migrated, every
 // migration below this one, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
@@ -162,14 +162,14 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through the outbox kinds' 20261203030347, and the ways back of the five of the twelve
+// migrated through the outbox kinds' 20261203030347, and the ways back of the five of the thirteen
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds none
-// of the seven migrations above the outbox kinds, whose ways back would run first:
+// of the eight migrations above the outbox kinds, whose ways back would run first:
 // 20261204104442_task_pull_request_kinds, 20261204062900_join_wait, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
-// 20261203085337_phase_step_key. So
+// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
+// 20261203110224_claim_session_agent and 20261203085337_phase_step_key. So
 // the release before done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
