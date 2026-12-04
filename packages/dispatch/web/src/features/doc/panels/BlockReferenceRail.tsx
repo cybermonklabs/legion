@@ -23,20 +23,21 @@ export function BlockReferenceRail({
   for (const { count, id, top } of items) {
     if (count <= 0) continue;
     buttons.push(
-      <button
-        aria-label={`${count} references on block`}
-        className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
-        data-block-references={id}
-        key={id}
-        onClick={() => {
-          onFilterBlock(id);
-          onFocusBlock(id);
-        }}
-        style={{ top: `${top}px` }}
-        type="button"
-      >
-        {count}
-      </button>
+      <li key={id}>
+        <button
+          aria-label={`${count} references on block`}
+          className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
+          data-block-references={id}
+          onClick={() => {
+            onFilterBlock(id);
+            onFocusBlock(id);
+          }}
+          style={{ top: `${top}px` }}
+          type="button"
+        >
+          {count}
+        </button>
+      </li>
     );
   }
   if (buttons.length === 0) return null;
@@ -45,7 +46,9 @@ export function BlockReferenceRail({
       aria-label="Block references"
       className="pointer-events-none absolute top-0 right-0 z-10 w-8"
     >
-      {buttons}
+      {/* One item per block, each button placed against the aside at its block's height:
+          the items are static, so the aside stays the box each button is placed in. */}
+      <ul>{buttons}</ul>
     </aside>
   );
 }

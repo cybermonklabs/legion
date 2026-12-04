@@ -38,6 +38,8 @@ import {
   openMenu,
   phase,
   presetChooser,
+  presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -184,7 +186,7 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the names of the one control's menu items below. */
+ *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -194,10 +196,12 @@ async function viewRowNames(page: Page): Promise<string[]> {
     );
   }
   await presetChooser(page).click();
-  const names = await openMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const nameId = (item.getAttribute("aria-labelledby") ?? "").split(" ")[0] ?? "";
-      return (document.getElementById(nameId)?.textContent ?? "").trim();
+  const names = await presetMenu(page).evaluate((menu) =>
+    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
+      const choice = radio.closest("label")?.cloneNode(true);
+      if (!(choice instanceof Element)) return "";
+      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      return (choice.textContent ?? "").trim();
     })
   );
   await page.keyboard.press("Escape");
@@ -515,9 +519,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await openMenu(page)
-          .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))
@@ -1395,7 +1397,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(

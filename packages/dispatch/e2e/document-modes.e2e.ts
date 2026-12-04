@@ -18,6 +18,7 @@ import {
   documentTransport,
   openDocumentSockets,
   openSpec,
+  pickVersion,
   placeCaretAtEnd,
   readDocumentCounts,
 } from "./editor";
@@ -135,8 +136,7 @@ test("R8: turning to a past version and back keeps one room and its unsent chara
   // Do not let the provider reconnect on its own during the turns. Give the version fetch's
   // React Query notification one tick at a time, only while the original socket is still open.
   await pauseClock(page);
-  const picker = page.getByRole("combobox", { name: "Version", exact: true });
-  await picker.selectOption("1");
+  await pickVersion(page, 1);
   const past = pastDocument(page);
   const versionText = past.getByText(PAST_TEXT, { exact: true });
   await expect
@@ -151,7 +151,7 @@ test("R8: turning to a past version and back keeps one room and its unsent chara
   expect(openSockets(), "the original room stays open on the past version").toBe(1);
   await expectDocumentCounts(page, sockets, 1, "After turning to the past version");
 
-  await picker.selectOption("");
+  await pickVersion(page, null);
   await expect(editor.getByText(typed, { exact: true })).toBeVisible();
   expect(openSockets(), "the original room stays open on the return to Current").toBe(1);
   await expectDocumentCounts(page, sockets, 1, "After returning to Current");

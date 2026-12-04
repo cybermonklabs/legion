@@ -60,6 +60,7 @@ func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
 // refused in the slot, and a live session connecting after it must be admitted inside half a
 // second, with the replica then holding nothing.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -79,6 +80,7 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 // scrape is stopped on the decision counter's line, and then a live session is admitted inside half
 // a second, with the replica holding nothing.
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
+	// Not parallel: requireRefusedAtOnce, requireLiveAdmittedAtOnce and requireHoldsNothing each hold a step to 500 ms of wall-clock time, which parallel load breaks
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

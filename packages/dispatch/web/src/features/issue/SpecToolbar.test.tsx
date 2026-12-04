@@ -82,9 +82,8 @@ test("T1: a past version has version controls but no connection dot", async () =
     />
   );
   expect(screen.queryByRole("status")).toBeNull();
-  const picker = screen.getByRole("combobox", { name: "Version" });
-  expect(picker).toHaveValue("1");
-  await user.selectOptions(picker, "Current version");
+  await user.click(screen.getByRole("button", { name: "Version Version 1" }));
+  await user.click(await screen.findByRole("option", { name: "Current version" }));
   expect(onVersionChange).toHaveBeenCalledWith(null);
   await user.click(screen.getByRole("button", { name: "Name version" }));
   expect(requestNamedVersion).toHaveBeenCalledTimes(1);
