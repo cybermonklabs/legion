@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildInto, underDist } from "@legion/test-fixtures/package-build";
+import { underDist } from "@legion/test-fixtures/package-build";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { runBounded } from "./bounded-subprocess";
 
 // Playwright's config loader and the browser suite's Node side load `@legion/contracts` and each
 // of its subpaths by the `default` condition of its `exports` entry, a file under
@@ -35,27 +36,26 @@ function importedSubpaths(tree: string): Set<string> {
   return subpaths;
 }
 
-test(
-  "build:dispatch writes the file of every contracts subpath the dashboard and the proof editor import",
-  async () => {
-    const manifest = JSON.parse(readFileSync(`${contracts}package.json`, "utf8")) as {
-      exports: Record<string, { default: string }>;
-    };
-    const imported = [...new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]))].sort();
-    expect(imported).toContain(".");
-    const unexported = imported.filter((subpath) => manifest.exports[subpath] === undefined);
-    expect(unexported).toEqual([]);
+test("build:dispatch writes the file of every contracts subpath the dashboard and the proof editor import", async () => {
+  const manifest = JSON.parse(readFileSync(`${contracts}package.json`, "utf8")) as {
+    exports: Record<string, { default: string }>;
+  };
+  const imported = [...new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]))].sort();
+  expect(imported).toContain(".");
+  const unexported = imported.filter((subpath) => manifest.exports[subpath] === undefined);
+  expect(unexported).toEqual([]);
 
-    const written = new Set(await buildInto(contracts, "build:dispatch", scratch()));
-    const missing = imported
-      .map((subpath) => ({ subpath, file: underDist(manifest.exports[subpath].default) }))
-      .filter(({ file }) => !written.has(file));
-    expect(missing).toEqual([]);
-  },
-  {
-    // This row drives one `bun run build:dispatch` child, which buildInto starts and nothing else
-    // bounds; it bundles its entries in well under a second, so the minute is what stops a build
-    // that hangs, as packages/contracts' own entry-point test bounds the same build.
-    timeout: 60_000,
-  }
-);
+  const out = scratch();
+  const { code, named, stderr } = await runBounded({
+    argv: ["bun", "run", "build:dispatch", "--outdir", out],
+    bound: "harnessChild",
+    cwd: contracts,
+    from: import.meta.url,
+  });
+  expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
+  const written = new Set(new Bun.Glob("**/*").scanSync({ cwd: out, onlyFiles: true }));
+  const missing = imported
+    .map((subpath) => ({ subpath, file: underDist(manifest.exports[subpath].default) }))
+    .filter(({ file }) => !written.has(file));
+  expect(missing).toEqual([]);
+});

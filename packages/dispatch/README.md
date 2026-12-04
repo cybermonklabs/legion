@@ -409,8 +409,10 @@ The rules a row follows:
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding
   or a selector, is asserted too and seen failing once: a selector that cannot fail is no guard.
-- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`, and takes its
-  timeout from `rowLimit(...)` (`e2e/__tests__/bounded-subprocess.ts`).
+- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`
+  (`e2e/__tests__/bounded-subprocess.ts`). Rows and hooks that stay in `test:harness` inherit its
+  60 s guard and set no guard of their own. Their sequential waits total less than 55 s, with
+  concurrent waits counted at their largest bound. Driver and repeat rows still use `rowLimit(...)`.
 - A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 - A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line

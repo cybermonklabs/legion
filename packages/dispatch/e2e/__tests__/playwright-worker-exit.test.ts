@@ -33,7 +33,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const config = fileURLToPath(new URL("./fixtures/worker-exit.config.ts", import.meta.url));
@@ -50,7 +50,7 @@ async function workerExitRun(env: Record<string, string>) {
   try {
     const run = await runBounded({
       argv: ["bunx", "playwright", "test", "--config", config],
-      bound: "short",
+      bound: "fixturePlaywright",
       cwd: dispatchPackage,
       env: {
         ...process.env,
@@ -71,35 +71,27 @@ async function workerExitRun(env: Record<string, string>) {
   }
 }
 
-test(
-  "a worker whose artifacts the runner is still removing has exited, and the run passes",
-  async () => {
-    const run = await workerExitRun({
-      NODE_OPTIONS: `--require ${holdRemoval}`,
-      WORKER_EXIT_HOLD_REMOVAL: "1",
-    });
-    // The hold must have held a removal, or the run proves nothing about one.
-    expect(run.stderr + run.stdout).toContain("worker-exit hold: ");
-    expect(run.stdout + run.stderr).not.toContain("did not exit within");
-    expect(run.stdout).toContain("1 passed");
-    expect(run.code).toBe(0);
-    // The removal ran in the background and the run waited for it before it ended.
-    expect(run.left).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("a worker whose artifacts the runner is still removing has exited, and the run passes", async () => {
+  const run = await workerExitRun({
+    NODE_OPTIONS: `--require ${holdRemoval}`,
+    WORKER_EXIT_HOLD_REMOVAL: "1",
+  });
+  // The hold must have held a removal, or the run proves nothing about one.
+  expect(run.stderr + run.stdout).toContain("worker-exit hold: ");
+  expect(run.stdout + run.stderr).not.toContain("did not exit within");
+  expect(run.stdout).toContain("1 passed");
+  expect(run.code).toBe(0);
+  // The removal ran in the background and the run waited for it before it ended.
+  expect(run.left).toEqual([]);
+});
 
-test(
-  "a worker that has not exited after its stop is still killed and reported",
-  async () => {
-    const run = await workerExitRun({
-      PWTEST_CHILD_PROCESS_TIMEOUT: String(deadlineMs),
-      WORKER_EXIT_HOLD_MAIN_MS: "8000",
-    });
-    expect(run.stdout + run.stderr).toContain(
-      `worker-0 process did not exit within ${deadlineMs}ms after stop, force-killed it`
-    );
-    expect(run.code).not.toBe(0);
-  },
-  rowLimit("short")
-);
+test("a worker that has not exited after its stop is still killed and reported", async () => {
+  const run = await workerExitRun({
+    PWTEST_CHILD_PROCESS_TIMEOUT: String(deadlineMs),
+    WORKER_EXIT_HOLD_MAIN_MS: "8000",
+  });
+  expect(run.stdout + run.stderr).toContain(
+    `worker-0 process did not exit within ${deadlineMs}ms after stop, force-killed it`
+  );
+  expect(run.code).not.toBe(0);
+});

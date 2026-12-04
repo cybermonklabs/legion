@@ -21,7 +21,7 @@ import {
   Supervisor,
   shellQuote,
 } from "../local-instance-support";
-import { bounds, eventually, rowLimit, runBounded, watch } from "./bounded-subprocess";
+import { bounds, eventually, runBounded, watch } from "./bounded-subprocess";
 
 const makeDirectory = temporaryDirectories("local-instance-support");
 
@@ -43,7 +43,7 @@ async function pidFrom(path: string): Promise<number> {
     Bun.file(path)
       .text()
       .catch(() => "");
-  await eventually(`a pid in ${path}`, async () => /^\d+\n$/u.test(await read()));
+  await eventually(`a pid in ${path}`, async () => /^\d+\n$/u.test(await read()), "harnessChild");
   return Number(await read());
 }
 
@@ -72,7 +72,7 @@ function pidOf(running: { readonly child: { readonly pid?: number } }): number {
  *  is gone by ending on its own. No held process ends by itself inside its row either: the line
  *  that releases it ends it, or the row's own kill does, and where the run is killed first it
  *  ends by itself once its `read` gives up, after its row. */
-const outlastsRow = rowLimit("short", "short", "short", "short", "short") / 1000;
+const outlastsRow = (5 * bounds.harnessChild + 30_000) / 1000;
 
 /** Sends SIGKILL to `pid`, a process or, when negative, a process group, where it is still
  *  alive: what a stop under test left behind, so a failed row leaves no sleep running. A process
@@ -214,164 +214,152 @@ describe("Supervisor.stop", () => {
   // and not the scheduler, decides which leader exits last. Each row catches a stop that skips
   // its held leader, so the two rows together catch a stop that skips either.
   for (const held of ["leader", "quiet"] as const) {
-    test(
-      `ends every process group it started, a grandchild included, when the ${held} process exits last`,
-      async () => {
-        const directory = makeDirectory();
-        const pidFile = join(directory, "leader.pid");
-        const heldPidFile = join(directory, "held.pid");
-        const release = join(directory, "release");
-        // The held leader ignores SIGTERM and exits once the row writes a line to the FIFO
-        // `release`, or once `outlastsRow` has passed, so it ends by itself after the row when
-        // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
-        // writer, and the row's write finds a reader as long as the held leader runs. It writes
-        // its pid once it ignores SIGTERM.
-        const hold = `mkfifo ${release}; exec 3<> ${release}; trap '' TERM; echo $$ > ${heldPidFile}; read -t ${outlastsRow} _ <&3`;
-        const made = supervisor();
-        const leaderRunning = made.start(
-          "leader",
-          [
-            "bash",
-            "-c",
-            held === "leader"
-              ? // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
-                `sleep ${outlastsRow} & echo $! > ${pidFile}; ${hold}`
-              : `sleep ${outlastsRow} & echo $! > ${pidFile}; wait`,
-          ],
-          "/"
-        );
-        const quietRunning = made.start(
-          "quiet",
-          held === "quiet" ? ["bash", "-c", hold] : ["sleep", `${outlastsRow}`],
-          "/"
-        );
-        const leader = pidOf(leaderRunning);
-        const quiet = pidOf(quietRunning);
-        const [other, otherPid, otherRunning] =
+    test(`ends every process group it started, a grandchild included, when the ${held} process exits last`, async () => {
+      const directory = makeDirectory();
+      const pidFile = join(directory, "leader.pid");
+      const heldPidFile = join(directory, "held.pid");
+      const release = join(directory, "release");
+      // The held leader ignores SIGTERM and exits once the row writes a line to the FIFO
+      // `release`, or once `outlastsRow` has passed, so it ends by itself after the row when
+      // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
+      // writer, and the row's write finds a reader as long as the held leader runs. It writes
+      // its pid once it ignores SIGTERM.
+      const hold = `mkfifo ${release}; exec 3<> ${release}; trap '' TERM; echo $$ > ${heldPidFile}; read -t ${outlastsRow} _ <&3`;
+      const made = supervisor();
+      const leaderRunning = made.start(
+        "leader",
+        [
+          "bash",
+          "-c",
           held === "leader"
-            ? (["quiet", quiet, quietRunning] as const)
-            : (["leader", leader, leaderRunning] as const);
-        const otherExited = watch(otherRunning.exited);
-        let grandchild: number | undefined;
+            ? // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
+              `sleep ${outlastsRow} & echo $! > ${pidFile}; ${hold}`
+            : `sleep ${outlastsRow} & echo $! > ${pidFile}; wait`,
+        ],
+        "/"
+      );
+      const quietRunning = made.start(
+        "quiet",
+        held === "quiet" ? ["bash", "-c", hold] : ["sleep", `${outlastsRow}`],
+        "/"
+      );
+      const leader = pidOf(leaderRunning);
+      const quiet = pidOf(quietRunning);
+      const [other, otherPid, otherRunning] =
+        held === "leader"
+          ? (["quiet", quiet, quietRunning] as const)
+          : (["leader", leader, leaderRunning] as const);
+      const otherExited = watch(otherRunning.exited);
+      let grandchild: number | undefined;
+      try {
+        grandchild = await pidFrom(pidFile);
+        const alone = grandchild;
+        const heldPid = await pidFrom(heldPidFile);
+        expect(groupAlive(leader)).toBe(true);
+        expect(groupAlive(quiet)).toBe(true);
+
+        // The force-kill fires at half the poll bound, inside the waits below: a stop that
+        // leaves one group to it rather than to SIGTERM fails on `forced`, or on the held
+        // leader's exit before the row let it go. Each leader is the supervisor's own child, so
+        // the runtime has reaped it by the return of a stop that waited for both.
+        const stop = underway(made.stop(bounds.harnessChild / 2), () => ({
+          leader: processAlive(leader),
+          quiet: groupAlive(quiet),
+        }));
+        await eventually(
+          `the ${other} process ${otherPid} to exit on the stop's SIGTERM`,
+          otherExited,
+          "harnessChild"
+        );
+        // A stop that waited for that leader alone settles in the microtasks its exit
+        // released, and one macrotask turn runs them all.
+        await nextTurn();
+        expect(
+          processAlive(heldPid),
+          `the held leader ${heldPid} exited before the row let it go`
+        ).toBe(true);
+        expect(stop.returned(), `the stop returned while leader ${heldPid} still ran`).toBe(false);
+        // Non-blocking, so a FIFO with no reader fails the open rather than hanging the row.
+        const released = openSync(release, constants.O_WRONLY | constants.O_NONBLOCK);
         try {
-          grandchild = await pidFrom(pidFile);
-          const alone = grandchild;
-          const heldPid = await pidFrom(heldPidFile);
-          expect(groupAlive(leader)).toBe(true);
-          expect(groupAlive(quiet)).toBe(true);
-
-          // The force-kill fires at half the short bound, inside the waits below: a stop that
-          // leaves one group to it rather than to SIGTERM fails on `forced`, or on the held
-          // leader's exit before the row let it go. Each leader is the supervisor's own child, so
-          // the runtime has reaped it by the return of a stop that waited for both.
-          const stop = underway(made.stop(bounds.short / 2), () => ({
-            leader: processAlive(leader),
-            quiet: groupAlive(quiet),
-          }));
-          await eventually(
-            `the ${other} process ${otherPid} to exit on the stop's SIGTERM`,
-            otherExited
-          );
-          // A stop that waited for that leader alone settles in the microtasks its exit
-          // released, and one macrotask turn runs them all.
-          await nextTurn();
-          expect(
-            processAlive(heldPid),
-            `the held leader ${heldPid} exited before the row let it go`
-          ).toBe(true);
-          expect(stop.returned(), `the stop returned while leader ${heldPid} still ran`).toBe(
-            false
-          );
-          // Non-blocking, so a FIFO with no reader fails the open rather than hanging the row.
-          const released = openSync(release, constants.O_WRONLY | constants.O_NONBLOCK);
-          try {
-            writeSync(released, "\n");
-          } finally {
-            closeSync(released);
-          }
-
-          await eventually(
-            `the stop of the leader ${leader} and the quiet process ${quiet} to return`,
-            stop.returned
-          );
-          expect(stop.forced(), "the stop's force-kill ran: SIGTERM did not end every group").toBe(
-            false
-          );
-          const atReturn = stop.atReturn();
-          expect(atReturn.leader, `the leader ${leader} outlived the stop`).toBe(false);
-          expect(atReturn.quiet, `the group of the quiet process ${quiet} outlived the stop`).toBe(
-            false
-          );
-
-          // The grandchild is no child of the supervisor: once its parent is gone, its zombie
-          // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
-          // after the return. So the leader's group, the grandchild in it, is read until it is
-          // gone.
-          await eventually(
-            `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
-            () => !groupAlive(leader) && !processAlive(alone)
-          );
+          writeSync(released, "\n");
         } finally {
-          killLeft(-leader);
-          killLeft(-quiet);
-          if (grandchild !== undefined) killLeft(grandchild);
+          closeSync(released);
         }
-      },
-      // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
-      // in its file, the held leader's pid in its file, the other leader's exit, the stop's
-      // return, then the leader's group leaving the process table.
-      rowLimit("short", "short", "short", "short", "short")
-    );
+
+        await eventually(
+          `the stop of the leader ${leader} and the quiet process ${quiet} to return`,
+          stop.returned,
+          "harnessChild"
+        );
+        expect(stop.forced(), "the stop's force-kill ran: SIGTERM did not end every group").toBe(
+          false
+        );
+        const atReturn = stop.atReturn();
+        expect(atReturn.leader, `the leader ${leader} outlived the stop`).toBe(false);
+        expect(atReturn.quiet, `the group of the quiet process ${quiet} outlived the stop`).toBe(
+          false
+        );
+
+        // The grandchild is no child of the supervisor: once its parent is gone, its zombie
+        // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
+        // after the return. So the leader's group, the grandchild in it, is read until it is
+        // gone.
+        await eventually(
+          `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
+          () => !groupAlive(leader) && !processAlive(alone),
+          "harnessChild"
+        );
+      } finally {
+        killLeft(-leader);
+        killLeft(-quiet);
+        if (grandchild !== undefined) killLeft(grandchild);
+      }
+    });
   }
 
-  test(
-    "returns as soon as the leaders exit, not after the force-kill delay",
-    async () => {
-      const made = supervisor();
-      const quiet = pidOf(made.start("quiet", ["sleep", `${outlastsRow}`], "/"));
-      try {
-        // The force-kill fires after the short bound, past the wait below, so a stop that waits
-        // for that delay rather than for the leader to exit fails on the wait, naming the stop.
-        const stop = underway(made.stop(2 * bounds.short), () => groupAlive(quiet));
-        await eventually(
-          `the stop of the quiet process ${quiet} to return before its force-kill`,
-          stop.returned
-        );
-        expect(stop.atReturn(), "the leader's group outlived the stop").toBe(false);
-      } finally {
-        killLeft(-quiet);
-      }
-    },
-    // The wait for the stop's return, which the short bound of `eventually` ends.
-    rowLimit("short")
-  );
+  test("returns as soon as the leaders exit, not after the force-kill delay", async () => {
+    const made = supervisor();
+    const quiet = pidOf(made.start("quiet", ["sleep", `${outlastsRow}`], "/"));
+    try {
+      // The force-kill fires after the poll bound, past the wait below, so a stop that waits
+      // for that delay rather than for the leader to exit fails on the wait, naming the stop.
+      const stop = underway(made.stop(2 * bounds.harnessChild), () => groupAlive(quiet));
+      await eventually(
+        `the stop of the quiet process ${quiet} to return before its force-kill`,
+        stop.returned,
+        "harnessChild"
+      );
+      expect(stop.atReturn(), "the leader's group outlived the stop").toBe(false);
+    } finally {
+      killLeft(-quiet);
+    }
+  });
 
-  test(
-    "ends a foreground step that a stop interrupts",
-    async () => {
-      const pidFile = join(makeDirectory(), "step.pid");
-      const made = supervisor();
-      const step = made.run(["bash", "-c", `echo $$ > ${pidFile}; exec sleep ${outlastsRow}`], "/");
-      let pid: number | undefined;
-      try {
-        pid = await pidFrom(pidFile);
-        made.interrupt();
-        await expect(step).rejects.toBeInstanceOf(Interrupted);
-        // The force-kill fires after the short bound, past the wait below, as in the row above.
-        // So a stop that waits for that delay, and a stop whose SIGTERM does not end the step,
-        // both fail at that wait, by name: neither returns before the force-kill.
-        const group = pid;
-        const stop = underway(made.stop(2 * bounds.short), () => groupAlive(group));
-        await eventually(`the stop of the interrupted step ${pid} to return`, stop.returned);
-        expect(stop.atReturn(), "the interrupted step's group outlived the stop").toBe(false);
-      } finally {
-        if (pid !== undefined) killLeft(-pid);
-      }
-    },
-    // Two waits the short bound of `eventually` ends, one after the other: the step's pid in its
-    // file, then the stop's return.
-    rowLimit("short", "short")
-  );
+  test("ends a foreground step that a stop interrupts", async () => {
+    const pidFile = join(makeDirectory(), "step.pid");
+    const made = supervisor();
+    const step = made.run(["bash", "-c", `echo $$ > ${pidFile}; exec sleep ${outlastsRow}`], "/");
+    let pid: number | undefined;
+    try {
+      pid = await pidFrom(pidFile);
+      made.interrupt();
+      await expect(step).rejects.toBeInstanceOf(Interrupted);
+      // The force-kill fires after the poll bound, past the wait below, as in the row above.
+      // So a stop that waits for that delay, and a stop whose SIGTERM does not end the step,
+      // both fail at that wait, by name: neither returns before the force-kill.
+      const group = pid;
+      const stop = underway(made.stop(2 * bounds.harnessChild), () => groupAlive(group));
+      await eventually(
+        `the stop of the interrupted step ${pid} to return`,
+        stop.returned,
+        "harnessChild"
+      );
+      expect(stop.atReturn(), "the interrupted step's group outlived the stop").toBe(false);
+    } finally {
+      if (pid !== undefined) killLeft(-pid);
+    }
+  });
 });
 
 describe("Supervisor.untilInterrupted", () => {
@@ -434,20 +422,16 @@ describe("shellQuote", () => {
     expect(quoteCases.length).toBeGreaterThan(0);
   });
 
-  test.each(quoteCases)(
-    "quotes $word as $quoted, which reads back whole in bash",
-    async (row) => {
-      expect(shellQuote(row.word)).toBe(row.quoted);
-      const { code, named, stderr, stdout } = await runBounded({
-        argv: ["bash", "-c", `printf %s ${shellQuote(row.word)}`],
-        bound: "short",
-        from: import.meta.url,
-      });
-      if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
-      expect(stdout).toBe(row.word);
-    },
-    rowLimit("short")
-  );
+  test.each(quoteCases)("quotes $word as $quoted, which reads back whole in bash", async (row) => {
+    expect(shellQuote(row.word)).toBe(row.quoted);
+    const { code, named, stderr, stdout } = await runBounded({
+      argv: ["bash", "-c", `printf %s ${shellQuote(row.word)}`],
+      bound: "harnessChild",
+      from: import.meta.url,
+    });
+    if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
+    expect(stdout).toBe(row.word);
+  });
 });
 
 // `agentViewRefusal` opens a real live socket, and this package's test preload replaces
@@ -481,21 +465,21 @@ describe("agentViewRefusal", () => {
       "process.stdout.write(JSON.stringify({ elapsedMs, refusal: answer ?? null }));\n";
     const { code, named, stderr, stdout } = await runBounded({
       argv: [process.execPath, "-e", script],
-      bound: "short",
+      bound: "harnessChild",
       from: import.meta.url,
     });
     if (code !== 0) throw new Error(`the child ${named} exited ${code}: ${stderr}`);
     return JSON.parse(stdout) as { readonly refusal: string | null; readonly elapsedMs: number };
   }
 
-  /** `answerFrom`'s refusal, where the first frame gets the short bound, which the child's own
+  /** `answerFrom`'s refusal, where the first frame gets the harness child bound, which the child's own
    *  bound ends too, so no row reads a stall of this machine as Dispatch's silence. */
   async function refusalFrom(
     baseUrl: string,
     headers: Record<string, string>,
     sessionId: string
   ): Promise<string | null> {
-    return (await answerFrom(baseUrl, headers, sessionId, bounds.short)).refusal;
+    return (await answerFrom(baseUrl, headers, sessionId, bounds.harnessChild)).refusal;
   }
 
   /** A Dispatch whose live socket answers the agent view's subscribe with `answer`, recording the
@@ -510,97 +494,77 @@ describe("agentViewRefusal", () => {
     return dispatch;
   }
 
-  test(
-    "an agent view Dispatch carries is no refusal, and it subscribes as the page does",
-    async () => {
-      const dispatch = dispatchAnswering((socket, sub) =>
-        socket.send(
-          JSON.stringify({
-            data: { responding: false, v: 1 },
-            event: "responder",
-            sub,
-            type: "agent",
-          })
-        )
-      );
-      expect(await refusalFrom(dispatch.url, { Cookie: "dsession=alice" }, SESSION)).toBeNull();
-      expect(dispatch.cookies).toEqual(["dsession=alice"]);
-      expect(dispatch.received).toEqual([
-        {
-          sub: "local-instance-smoke",
-          type: "subscribe",
-          view: { kind: "agent", session_id: SESSION },
-        },
-      ]);
-    },
-    rowLimit("short")
-  );
+  test("an agent view Dispatch carries is no refusal, and it subscribes as the page does", async () => {
+    const dispatch = dispatchAnswering((socket, sub) =>
+      socket.send(
+        JSON.stringify({
+          data: { responding: false, v: 1 },
+          event: "responder",
+          sub,
+          type: "agent",
+        })
+      )
+    );
+    expect(await refusalFrom(dispatch.url, { Cookie: "dsession=alice" }, SESSION)).toBeNull();
+    expect(dispatch.cookies).toEqual(["dsession=alice"]);
+    expect(dispatch.received).toEqual([
+      {
+        sub: "local-instance-smoke",
+        type: "subscribe",
+        view: { kind: "agent", session_id: SESSION },
+      },
+    ]);
+  });
 
-  test(
-    "a session id Dispatch refuses is the refusal, named",
-    async () => {
-      const dispatch = dispatchAnswering((socket, sub) =>
-        socket.send(
-          JSON.stringify({
-            code: "SESSION_ID_INPUT",
-            message: "session_id must be a session uuid",
-            sub,
-            type: "error",
-          })
-        )
-      );
-      const refusal = await refusalFrom(dispatch.url, {}, "planner-session");
-      expect(refusal).toContain("SESSION_ID_INPUT");
-      expect(refusal).toContain("session_id must be a session uuid");
-    },
-    rowLimit("short")
-  );
+  test("a session id Dispatch refuses is the refusal, named", async () => {
+    const dispatch = dispatchAnswering((socket, sub) =>
+      socket.send(
+        JSON.stringify({
+          code: "SESSION_ID_INPUT",
+          message: "session_id must be a session uuid",
+          sub,
+          type: "error",
+        })
+      )
+    );
+    const refusal = await refusalFrom(dispatch.url, {}, "planner-session");
+    expect(refusal).toContain("SESSION_ID_INPUT");
+    expect(refusal).toContain("session_id must be a session uuid");
+  });
 
-  test(
-    "a socket that closes before any answer says so",
-    async () => {
-      const dispatch = dispatchAnswering((socket) => socket.close(1011, "internal error"));
-      expect(await refusalFrom(dispatch.url, {}, SESSION)).toBe(
-        "the live socket closed first (1011 internal error)"
-      );
-    },
-    rowLimit("short")
-  );
+  test("a socket that closes before any answer says so", async () => {
+    const dispatch = dispatchAnswering((socket) => socket.close(1011, "internal error"));
+    expect(await refusalFrom(dispatch.url, {}, SESSION)).toBe(
+      "the live socket closed first (1011 internal error)"
+    );
+  });
 
-  test(
-    "a live socket that cannot be opened at all says so",
-    async () => {
-      const dispatch = dispatchAnswering(() => undefined);
-      const port = new URL(dispatch.url).port;
-      for (const server of servers.splice(0)) server.stop();
-      expect(await refusalFrom(`http://127.0.0.1:${port}`, {}, SESSION)).toBe(
-        "the live socket could not be opened"
-      );
-    },
-    rowLimit("short")
-  );
+  test("a live socket that cannot be opened at all says so", async () => {
+    const dispatch = dispatchAnswering(() => undefined);
+    const port = new URL(dispatch.url).port;
+    for (const server of servers.splice(0)) server.stop();
+    expect(await refusalFrom(`http://127.0.0.1:${port}`, {}, SESSION)).toBe(
+      "the live socket could not be opened"
+    );
+  });
 
-  test(
-    "a Dispatch that never answers is the refusal within 1 s of the 2 s bound, naming what came instead",
-    async () => {
-      const other = JSON.stringify({
-        data: { responding: true, v: 1 },
-        event: "responder",
-        sub: "another-page",
-        type: "agent",
-      });
-      const dispatch = dispatchAnswering((socket) => socket.send(other));
-      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
-      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
-      expect(elapsedMs).toBeLessThanOrEqual(neverHoldsBoundMs + pastBoundMs);
-      expect(refusal).toBe(
-        `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
-          `local-instance-smoke) had not come after 2.0 s; the socket received 1 other frame, ` +
-          `the last ${other}`
-      );
-    },
-    rowLimit("short")
-  );
+  test("a Dispatch that never answers is the refusal within 1 s of the 2 s bound, naming what came instead", async () => {
+    const other = JSON.stringify({
+      data: { responding: true, v: 1 },
+      event: "responder",
+      sub: "another-page",
+      type: "agent",
+    });
+    const dispatch = dispatchAnswering((socket) => socket.send(other));
+    const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
+    expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
+    expect(elapsedMs).toBeLessThanOrEqual(neverHoldsBoundMs + pastBoundMs);
+    expect(refusal).toBe(
+      `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
+        `local-instance-smoke) had not come after 2.0 s; the socket received 1 other frame, ` +
+        `the last ${other}`
+    );
+  });
 });
 
 describe("awaitSeededInbox", () => {

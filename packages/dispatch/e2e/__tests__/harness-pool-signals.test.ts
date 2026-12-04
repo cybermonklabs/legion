@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
+import { runBounded, watch, whether } from "./bounded-subprocess";
 
 // What e2e/harness-pool.ts does with a signal no Playwright runner handles, once its stack is up:
 // a SIGTERM, a closing terminal's SIGHUP, or its quit key's SIGQUIT. Each stops the stack, once,
@@ -110,7 +110,7 @@ for (const row of [
           preload,
           script,
         ],
-        bound: "short",
+        bound: "harnessChild",
         cwd: dispatchPackage,
         env: {
           HOME: process.env.HOME,
@@ -135,8 +135,7 @@ for (const row of [
       expect(run.code, `${run.named} ended ${run.code}:\n${run.stderr}`).toBe(
         128 + constants.signals[row.up]
       );
-    },
-    rowLimit("short")
+    }
   );
 }
 
@@ -193,11 +192,18 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
           }
         })();
         expect(
-          await whether(() => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"), ended),
+          await whether(
+            () => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"),
+            ended,
+            "harnessChild"
+          ),
           `the stack never came up; harness-up printed:\n${stdout}`
         ).toBe(true);
         run.kill(signal);
-        expect(await whether(ended), `harness-up still ran after its ${signal}`).toBe(true);
+        expect(
+          await whether(ended, "harnessChild"),
+          `harness-up still ran after its ${signal}`
+        ).toBe(true);
         await drained;
         expect(
           stdout.split("\n").filter((line) => line === "stand-in harness: stopped"),
@@ -210,7 +216,6 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
       } finally {
         if (!ended()) run.kill("SIGKILL");
       }
-    },
-    rowLimit("short", "short")
+    }
   );
 }

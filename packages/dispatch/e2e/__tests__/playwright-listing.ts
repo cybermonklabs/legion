@@ -17,7 +17,7 @@
 import { fileURLToPath } from "node:url";
 
 import type { Listing } from "../configurations";
-import { runBounded } from "./bounded-subprocess";
+import { type BoundName, runBounded } from "./bounded-subprocess";
 
 /** The working directory every listing runs in, and what a config path is read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -43,7 +43,8 @@ export async function listing(
   configPath: string,
   environment: Record<string, string>,
   extra: readonly string[] = [],
-  reporters: readonly string[] = []
+  reporters: readonly string[] = [],
+  bound: BoundName = "listing"
 ): Promise<Listing> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: [
@@ -56,7 +57,7 @@ export async function listing(
       "--list",
       `--reporter=${["json", ...reporters].join(",")}`,
     ],
-    bound: "listing",
+    bound,
     cwd: dispatchPackage,
     // Nothing of the shell's environment reaches the listing, and nothing needs to: a listing
     // runs no `globalSetup`, so it starts no stack and reads no port.

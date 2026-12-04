@@ -11,7 +11,7 @@ import type { Server, Subprocess } from "bun";
 
 import type { DispatchProcess } from "../harness-processes";
 import type { ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
-import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
+import { eventually, runBounded } from "./bounded-subprocess";
 
 // The proxy runs as the harness runs it, a `bun` process of its own, and this file answers as the
 // two Dispatch processes it proxies and opens its websockets with `ws`'s client. This lane loads no
@@ -386,61 +386,56 @@ describe("round-robin proxy", () => {
     await after.closed;
   });
 
-  test(
-    "relays a websocket to its pinned process both ways, and logs it",
-    async () => {
-      const pinned = openSocket({ Cookie: "dispatch-e2e-process=b" });
-      expect(await pinned.received(1)).toEqual(["opened on b"]);
-      pinned.socket.send("hello");
-      expect(await pinned.received(2)).toEqual(["opened on b", "b echoes hello"]);
-      const opened = await proxySockets();
-      expect(opened).toEqual([
-        {
-          id: expect.any(Number),
-          open: true,
-          openedAt: expect.any(Number),
-          path: "/socket",
-          upstream: "b",
-        },
-      ]);
-      expect(b.seen.at(-1)?.host).toBe(`127.0.0.1:${proxyPort}`);
-      pinned.socket.close();
-      await pinned.closed;
-      // The proxy marks the row when its own side of the socket closes, of which this process
-      // sees no event; its log is read until it says so.
-      await eventually(
-        `the proxy to log socket ${opened[0]?.id} (/socket, pinned to b) as closed`,
-        async () => (await proxySockets())[0]?.open === false
-      );
+  test("relays a websocket to its pinned process both ways, and logs it", async () => {
+    const pinned = openSocket({ Cookie: "dispatch-e2e-process=b" });
+    expect(await pinned.received(1)).toEqual(["opened on b"]);
+    pinned.socket.send("hello");
+    expect(await pinned.received(2)).toEqual(["opened on b", "b echoes hello"]);
+    const opened = await proxySockets();
+    expect(opened).toEqual([
+      {
+        id: expect.any(Number),
+        open: true,
+        openedAt: expect.any(Number),
+        path: "/socket",
+        upstream: "b",
+      },
+    ]);
+    expect(b.seen.at(-1)?.host).toBe(`127.0.0.1:${proxyPort}`);
+    pinned.socket.close();
+    await pinned.closed;
+    // The proxy marks the row when its own side of the socket closes, of which this process
+    // sees no event; its log is read until it says so.
+    await eventually(
+      `the proxy to log socket ${opened[0]?.id} (/socket, pinned to b) as closed`,
+      async () => (await proxySockets())[0]?.open === false,
+      "harnessChild"
+    );
 
-      // Unpinned upgrades alternate on a turn of their own, logged in open order, and a server's
-      // close code reaches the browser.
-      const first = openSocket({});
-      expect(await first.received(1)).toEqual(["opened on a"]);
-      const second = openSocket({ "X-Dispatch-E2E-Process": "a" });
-      expect(await second.received(1)).toEqual(["opened on a"]);
-      const third = openSocket({});
-      expect(await third.received(1)).toEqual(["opened on b"]);
-      const logged = await proxySockets();
-      expect(logged.map((entry) => [entry.upstream, entry.open])).toEqual([
-        ["b", false],
-        ["a", true],
-        ["a", true],
-        ["b", true],
-      ]);
-      expect(logged.map((entry) => entry.id)).toEqual(
-        logged.map((entry) => entry.id).sort((left, right) => left - right)
-      );
-      first.socket.send("close 1012");
-      expect(await first.closed).toBe(1012);
-      second.socket.close();
-      third.socket.close();
-      await Promise.all([second.closed, third.closed]);
-    },
-    // The one wait this row ends at a bound itself: the proxy's log marking the pinned socket
-    // closed, which the short bound of `eventually` ends.
-    rowLimit("short")
-  );
+    // Unpinned upgrades alternate on a turn of their own, logged in open order, and a server's
+    // close code reaches the browser.
+    const first = openSocket({});
+    expect(await first.received(1)).toEqual(["opened on a"]);
+    const second = openSocket({ "X-Dispatch-E2E-Process": "a" });
+    expect(await second.received(1)).toEqual(["opened on a"]);
+    const third = openSocket({});
+    expect(await third.received(1)).toEqual(["opened on b"]);
+    const logged = await proxySockets();
+    expect(logged.map((entry) => [entry.upstream, entry.open])).toEqual([
+      ["b", false],
+      ["a", true],
+      ["a", true],
+      ["b", true],
+    ]);
+    expect(logged.map((entry) => entry.id)).toEqual(
+      logged.map((entry) => entry.id).sort((left, right) => left - right)
+    );
+    first.socket.send("close 1012");
+    expect(await first.closed).toBe(1012);
+    second.socket.close();
+    third.socket.close();
+    await Promise.all([second.closed, third.closed]);
+  });
 
   test("streams an event stream from its pinned process as it is written", async () => {
     const response = await get("/events", { "X-Dispatch-E2E-Process": "b" });
@@ -463,7 +458,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
   const run = (argv: string[], env: Record<string, string>) =>
     runBounded({
       argv,
-      bound: "short",
+      bound: "harnessChild",
       env: {
         PATH: `${realPython}${delimiter}${process.env.PATH ?? ""}`,
         HOME: childHome,
@@ -476,135 +471,116 @@ describe("DISPATCH_E2E_PROCESSES", () => {
   const importPorts = (env: Record<string, string>) =>
     run(["bun", "-e", `await import(${JSON.stringify(harnessPortsModule)})`], env);
 
-  // Each value is one import of its own, so the row's limit is read from the two lists.
-  const refusedProcesses = ["3", "two", " 2", "0"];
-  const acceptedProcesses = ["", "1", "2"];
-  test(
-    "every harness importer refuses a value other than 1, 2 or unset, naming those",
-    async () => {
-      for (const value of refusedProcesses) {
-        const { code, stderr } = await importPorts({ DISPATCH_E2E_PROCESSES: value });
-        expect(code).not.toBe(0);
-        expect(stderr).toContain(
-          `DISPATCH_E2E_PROCESSES must be "1", "2" or unset, not ${JSON.stringify(value)}`
-        );
-      }
-      for (const value of acceptedProcesses) {
-        expect((await importPorts({ DISPATCH_E2E_PROCESSES: value })).code).toBe(0);
-      }
-    },
-    rowLimit(...[...refusedProcesses, ...acceptedProcesses].map(() => "short" as const))
-  );
-
-  test(
-    "run-server.sh refuses it too, and two processes without one cookie key",
-    async () => {
-      const database = { DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened" };
-      const unknown = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "3" });
-      expect(unknown.code).toBe(1);
-      expect(unknown.stderr).toContain("DISPATCH_E2E_PROCESSES must be 1, 2 or unset, not '3'");
-      const keyless = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "2" });
-      expect(keyless.code).not.toBe(0);
-      expect(keyless.stderr).toContain(
-        "DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes"
+  test.each(["3", "two", " 2", "0"].map((value) => [JSON.stringify(value), value] as const))(
+    "every harness importer refuses DISPATCH_E2E_PROCESSES=%s, naming 1, 2 and unset",
+    async (_label, value) => {
+      const { code, stderr } = await importPorts({ DISPATCH_E2E_PROCESSES: value });
+      expect(code).not.toBe(0);
+      expect(stderr).toContain(
+        `DISPATCH_E2E_PROCESSES must be "1", "2" or unset, not ${JSON.stringify(value)}`
       );
-    },
-    rowLimit("short", "short")
+    }
+  );
+  test.each(["", "1", "2"].map((value) => [JSON.stringify(value), value] as const))(
+    "the harness accepts DISPATCH_E2E_PROCESSES=%s",
+    async (_label, value) => {
+      expect((await importPorts({ DISPATCH_E2E_PROCESSES: value })).code).toBe(0);
+    }
   );
 
-  test(
-    "run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds",
-    async () => {
-      const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
-      try {
-        const binary = join(directory, "envoy-dispatch");
-        // The binary reports the directory it runs in, the settings run-server.sh sweeps the
-        // environment down to, and how it was told to listen: the socket it inherited, or the
-        // port it was handed.
-        writeFileSync(
-          binary,
-          [
-            "#!/usr/bin/env bash",
-            'fd="$DISPATCH_LISTEN_FD"',
-            "socket=none",
-            'if [ -n "$fd" ] && [ -S "/dev/fd/$fd" ]; then',
-            "  socket=listening",
-            "fi",
-            '[ -n "$fd" ] || fd=none',
-            'echo "given binary in $PWD with DISPATCH_TEST_HOOKS=$DISPATCH_TEST_HOOKS' +
-              " DISPATCH_WEB_DIST=$DISPATCH_WEB_DIST DISPATCH_LISTEN_FD=$fd socket=$socket" +
-              ' DISPATCH_PORT=$DISPATCH_PORT DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL"',
-            "",
-          ].join("\n"),
-          { mode: 0o755 }
-        );
-        // run-server.sh reads the fakes' ports, and binds the port it is given.
-        const environment = {
-          DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
-          DISPATCH_E2E_PORT: "8777",
-          DISPATCH_E2E_SERVER_BIN: binary,
-          DISPATCH_E2E_SERVER_WEB_DIST: "/given/web",
-          FAKE_BROKER_PORT: "9024",
-          FAKE_ENVOY_PORT: "9021",
-          FAKE_GITHUB_PORT: "9022",
-        };
-        const { code, stdout } = await run(["bash", runServer], environment);
-        expect(code).toBe(0);
-        expect(stdout).toBe(
-          `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
-            "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
-            "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
-        );
+  test("run-server.sh refuses it too, and two processes without one cookie key", async () => {
+    const database = { DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened" };
+    const unknown = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "3" });
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("DISPATCH_E2E_PROCESSES must be 1, 2 or unset, not '3'");
+    const keyless = await run(["bash", runServer], { ...database, DISPATCH_E2E_PROCESSES: "2" });
+    expect(keyless.code).not.toBe(0);
+    expect(keyless.stderr).toContain("DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes");
+  });
 
-        const missing = await run(["bash", runServer], {
-          ...environment,
-          DISPATCH_E2E_SERVER_BIN: join(directory, "absent"),
-        });
-        expect(missing.code).not.toBe(0);
-        expect(missing.stderr).toContain(
-          `DISPATCH_E2E_SERVER_BIN=${join(directory, "absent")} is not an executable file`
-        );
-
-        // With no port of its own the given binary serves on the socket held for it, as a build
-        // from this tree does: held-port.py hands it the listening socket as DISPATCH_LISTEN_FD
-        // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
-        // two-build run holds B's port like A's and sets none.
-        const { DISPATCH_E2E_PORT: _, ...portless } = environment;
-        if (python3 === null)
-          throw new Error("this host has no python3 on PATH that is no mise shim");
-        const held = await run(["bash", runServer], portless);
-        expect(held.code, held.stderr).toBe(0);
-        const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];
-        expect(port).toBeDefined();
-        expect(held.stdout).toBe(
-          `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
-            `DISPATCH_LISTEN_FD=3 socket=listening DISPATCH_PORT=${port} ` +
-            `DISPATCH_SERVER_URL=http://127.0.0.1:${port}\n`
-        );
-      } finally {
-        rmSync(directory, { force: true, recursive: true });
-      }
-    },
-    rowLimit("short", "short", "short")
-  );
-
-  test(
-    "A's and B's ports join the collision check in two-process mode only",
-    async () => {
-      // The ports resolve, and a collision is refused, when `harnessPorts` is called, not on import.
-      const resolve = [
-        "bun",
-        "-e",
-        `(await import(${JSON.stringify(harnessPortsModule)})).harnessPorts()`,
-      ];
-      const clash = { DISPATCH_E2E_PORT_A: "9021", FAKE_ENVOY_PORT: "9021" };
-      const twoProcesses = await run(resolve, { ...clash, DISPATCH_E2E_PROCESSES: "2" });
-      expect(twoProcesses.code).not.toBe(0);
-      expect(twoProcesses.stderr).toContain(
-        "DISPATCH_E2E_PORT_A and FAKE_ENVOY_PORT name port 9021"
+  test("run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
+    try {
+      const binary = join(directory, "envoy-dispatch");
+      // The binary reports the directory it runs in, the settings run-server.sh sweeps the
+      // environment down to, and how it was told to listen: the socket it inherited, or the
+      // port it was handed.
+      writeFileSync(
+        binary,
+        [
+          "#!/usr/bin/env bash",
+          'fd="$DISPATCH_LISTEN_FD"',
+          "socket=none",
+          'if [ -n "$fd" ] && [ -S "/dev/fd/$fd" ]; then',
+          "  socket=listening",
+          "fi",
+          '[ -n "$fd" ] || fd=none',
+          'echo "given binary in $PWD with DISPATCH_TEST_HOOKS=$DISPATCH_TEST_HOOKS' +
+            " DISPATCH_WEB_DIST=$DISPATCH_WEB_DIST DISPATCH_LISTEN_FD=$fd socket=$socket" +
+            ' DISPATCH_PORT=$DISPATCH_PORT DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
       );
-      expect((await run(resolve, clash)).code).toBe(0);
-    },
-    rowLimit("short", "short")
-  );
+      // run-server.sh reads the fakes' ports, and binds the port it is given.
+      const environment = {
+        DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
+        DISPATCH_E2E_PORT: "8777",
+        DISPATCH_E2E_SERVER_BIN: binary,
+        DISPATCH_E2E_SERVER_WEB_DIST: "/given/web",
+        FAKE_BROKER_PORT: "9024",
+        FAKE_ENVOY_PORT: "9021",
+        FAKE_GITHUB_PORT: "9022",
+      };
+      const { code, stdout } = await run(["bash", runServer], environment);
+      expect(code).toBe(0);
+      expect(stdout).toBe(
+        `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
+          "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
+          "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
+      );
+
+      const missing = await run(["bash", runServer], {
+        ...environment,
+        DISPATCH_E2E_SERVER_BIN: join(directory, "absent"),
+      });
+      expect(missing.code).not.toBe(0);
+      expect(missing.stderr).toContain(
+        `DISPATCH_E2E_SERVER_BIN=${join(directory, "absent")} is not an executable file`
+      );
+
+      // With no port of its own the given binary serves on the socket held for it, as a build
+      // from this tree does: held-port.py hands it the listening socket as DISPATCH_LISTEN_FD
+      // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
+      // two-build run holds B's port like A's and sets none.
+      const { DISPATCH_E2E_PORT: _, ...portless } = environment;
+      if (python3 === null)
+        throw new Error("this host has no python3 on PATH that is no mise shim");
+      const held = await run(["bash", runServer], portless);
+      expect(held.code, held.stderr).toBe(0);
+      const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];
+      expect(port).toBeDefined();
+      expect(held.stdout).toBe(
+        `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
+          `DISPATCH_LISTEN_FD=3 socket=listening DISPATCH_PORT=${port} ` +
+          `DISPATCH_SERVER_URL=http://127.0.0.1:${port}\n`
+      );
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("A's and B's ports join the collision check in two-process mode only", async () => {
+    // The ports resolve, and a collision is refused, when `harnessPorts` is called, not on import.
+    const resolve = [
+      "bun",
+      "-e",
+      `(await import(${JSON.stringify(harnessPortsModule)})).harnessPorts()`,
+    ];
+    const clash = { DISPATCH_E2E_PORT_A: "9021", FAKE_ENVOY_PORT: "9021" };
+    const twoProcesses = await run(resolve, { ...clash, DISPATCH_E2E_PROCESSES: "2" });
+    expect(twoProcesses.code).not.toBe(0);
+    expect(twoProcesses.stderr).toContain("DISPATCH_E2E_PORT_A and FAKE_ENVOY_PORT name port 9021");
+    expect((await run(resolve, clash)).code).toBe(0);
+  });
 });
