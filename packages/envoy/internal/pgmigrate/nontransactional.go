@@ -24,8 +24,9 @@ type indexStatement struct {
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
-// It reads the statement with libpg_query, for Load and for the census. A runner reads a marked
-// migration with scanConcurrentIndex instead (ExecNonTransactional says why).
+// It reads the statement with libpg_query, for Load; the census reads the same statement with
+// concurrentIndexOf, from the tree it already parsed. A runner reads a marked migration with
+// scanConcurrentIndex instead (ExecNonTransactional says why).
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the two readings to one answer
 // on each marked migration of Dispatch's set, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds both to refusing each shape it lists.

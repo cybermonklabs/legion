@@ -31,8 +31,9 @@ func readsAlike(t *testing.T, sql string) indexStatement {
 	return got
 }
 
-// ExecNonTransactional reads a marked migration with the scanner, and Load and the census read it
-// with libpg_query (concurrentIndex), so the two must read the same index name, schema and table:
+// ExecNonTransactional reads a marked migration with the scanner, and Load reads it with
+// libpg_query (concurrentIndex), and the census through concurrentIndexOf on the tree it parsed,
+// so the scanner must read the same index name, schema and table:
 // dropOwnLeftover drops an INVALID index of that name on that table, and a name read otherwise
 // than Postgres reads it would leave the leftover in place, or find another relation. Each marked
 // migration of Dispatch's set is read by both, and so is each crafted row, whose reading is also
