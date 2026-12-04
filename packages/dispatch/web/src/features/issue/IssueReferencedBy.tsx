@@ -39,8 +39,14 @@ const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 tex
  */
 export function IssueReferencedBy({
   issue,
+  room = "mt-6",
 }: {
   issue: Pick<IssueDetails, "key" | "referenced_by_count">;
+  /** The room above it, which the page gives: 24 px under the body (today's page), and 12 px
+   *  under an outline whose last row already carries 12 px below it, so the room a reader sees
+   *  is the same 24 px, a step of the spacing scale (the design's Part 3, 15.1; step 9's
+   *  review, fix 22). */
+  room?: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -59,7 +65,7 @@ export function IssueReferencedBy({
   return (
     // A plain box: the list the control opens is the region named "Referenced by"
     // (`ReferencedBy`), so nothing above it takes that name twice.
-    <div className="mt-6 min-w-0 space-y-2" data-issue-references="" ref={box}>
+    <div className={`min-w-0 space-y-2 ${room}`} data-issue-references="" ref={box}>
       {issue.referenced_by_count === 0 ? (
         <span className={`inline-flex h-7 items-center px-2 text-sm ${textMutedOnSurface}`}>
           {referencedByControlName(0)}

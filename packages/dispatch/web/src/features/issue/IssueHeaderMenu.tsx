@@ -45,7 +45,11 @@ export function IssueHeaderMenu({
         aria-controls={panelId}
         aria-expanded={open}
         aria-label="More"
-        className={dsGhostControl}
+        // Below 768 px it is the 36 px box its neighbours are, so the 44 px press squares of
+        // the three acts stand 8 px apart and overlap by nothing (Part 5, 22.3's hit targets):
+        // the ghost control's own box is 32 px wide around its one mark, and a square centred
+        // on it reached 6 px into Close issue's (step 9's review, fix 7).
+        className={`${dsGhostControl} max-md:w-9 max-md:justify-center`}
         onClick={() => setOpen((was) => !was)}
         ref={trigger}
         title="More"

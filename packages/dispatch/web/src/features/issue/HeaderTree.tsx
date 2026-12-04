@@ -24,18 +24,24 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
     // One line, as the design draws it (Part 2, 11.1 row 1; Part 5, 21.2 rule 5): the project and
     // the issue's key keep their room, and the parent's title gives way, cut after it runs out of
     // room, its whole key and title its tooltip.
+    //
+    // Below 768 px the tree asks for no width of its own (`md:basis-64`), so the header's own
+    // acts keep its line rather than wrapping under it, and it draws neither the project nor the
+    // parent's title, as the design's 390 px pictures draw it: the parent's key, the issue's key
+    // and the copy control (18.1; step 9's review, fix 7). The title stays in the link's name,
+    // after the key and a space.
     <nav
       aria-label="Tree"
-      className={`flex min-w-0 flex-1 basis-64 items-center gap-x-2 text-xs leading-4 ${textMutedOnSurface}`}
+      className={`flex min-w-0 flex-1 items-center gap-x-2 text-xs leading-4 md:basis-64 ${textMutedOnSurface}`}
       data-header-tree=""
     >
       <Link
-        className={`shrink-0 hover:underline ${linkHoverText}`}
+        className={`shrink-0 hover:underline max-md:hidden ${linkHoverText}`}
         to={buildProjectPath({ kind: "project", project: issue.project })}
       >
         {issue.project}
       </Link>
-      <span aria-hidden="true" className="shrink-0">
+      <span aria-hidden="true" className="shrink-0 max-md:hidden">
         ›
       </span>
       {drawn.map((ancestor, index) => (
@@ -50,7 +56,12 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
             {ancestor.key}
             {/* Only the parent shows its title; the ancestors above it are their keys. */}
             {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
-              <span className={textPrimaryOnSurface}> {ancestor.title}</span>
+              <>
+                {" "}
+                <span className={`max-md:sr-only ${textPrimaryOnSurface}`} data-breadcrumb-title="">
+                  {ancestor.title}
+                </span>
+              </>
             )}
           </Link>
           <span aria-hidden="true" className="shrink-0">

@@ -9142,3 +9142,184 @@ test("row 44: the sidebar's Review group names each gated document and the step 
     }
   }
 });
+
+// Step 9's review, fix 7, "at 390 px the header's own acts stand on the tree's line, each as its
+// mark": it read the phone header of both pages and found the tree
+// stacked onto four to six rows, with a "›" alone on one of them, the parent's key glued to its
+// title, that title cut inside a word, and Pin, "Close issue" and the "⋯" fallen onto a row of
+// their own under it (`header-481-today-390x844-whole-1.png`, `issue-481-new-390x844.png`). The
+// design's 390 px pictures draw one row: the parent's key, the issue's key and the copy control,
+// with the acts at its right end as marks, and neither the project nor the parent's title
+// (Part 2, 11.1 rows 1 and 9; Part 4, 18.1; Part 5, 21.2 rules 2, 4, 9 and 10). The whole title
+// stays in the crumb's link's name, after its key and a space, so a reader who cannot see it is
+// told it; row 28 reads the widths that draw it.
+test("row 45: at 390 px the header's acts stand on the tree's line as marks, on both pages @phone", async ({
+  page,
+}) => {
+  const seed = await seedLongParentTitle();
+  await at(page, 390);
+  for (const [where, address] of [
+    ["today's page", `/issues/${seed.issueKey}`],
+    ["the new page", `/issues/${seed.issueKey}?issue_page=new`],
+  ] as const) {
+    const named = `${where} at 390 px`;
+    await page.goto(address);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    const header = page.locator('[data-testid="issue-header"]').first();
+    const row = header.locator('[data-testid="issue-identity"]').first();
+    await expect(row, `${named}: the header's first row`).toBeVisible();
+    const rowBox = await boxOf(row, `${named}: the header's first row`);
+
+    // The parent's key and its whole title, a space between them, in the crumb's link's name;
+    // the title itself is drawn nowhere at this width, so no word of it is cut.
+    const crumbLink = row.locator("a:has([data-breadcrumb-title])").first();
+    await expect(
+      crumbLink,
+      `${named}: the parent's crumb names its key and its whole title, parted by a space`
+    ).toHaveAccessibleName(`${seed.parent.key} ${seed.parent.title}`);
+    expect(
+      await row
+        .locator("[data-breadcrumb-title]")
+        .first()
+        .evaluate((node) => Math.round(node.getBoundingClientRect().width)),
+      `${named}: the parent's title is drawn nowhere at this width`
+    ).toBeLessThanOrEqual(1);
+
+    // The row is one line: 36 px, the phone's control height, and never two of them. A row of
+    // two lines is what the review found, with the acts or a lone "›" on the second.
+    expect(
+      Math.round(rowBox.height),
+      `${named}: the header's first row stands on one line, ${Math.round(rowBox.height)} px tall`
+    ).toBeLessThanOrEqual(44);
+
+    // Pin, Close issue and the "⋯": each its mark alone, on the row's own line, named.
+    const middle = rowBox.y + rowBox.height / 2;
+    for (const [what, control] of [
+      ["Pin", row.getByRole("button", { name: /^(Pin|Unpin) issue$/ })],
+      ["Close issue", row.getByRole("button", { exact: true, name: "Close issue" })],
+      ["⋯", row.getByRole("button", { name: /^(More|Issue actions)$/ })],
+    ] as const) {
+      const act = control.first();
+      await expect(act, `${named}: ${what}`).toBeVisible();
+      const box = await boxOf(act, `${named}: ${what}`);
+      expect(
+        Math.abs(box.y + box.height / 2 - middle),
+        `${named}: ${what} stands on the row's line, its centre at ${Math.round(box.y + box.height / 2)} px against the row's ${Math.round(middle)} px`
+      ).toBeLessThanOrEqual(2);
+      expect(
+        Math.round(box.width),
+        `${named}: ${what} is drawn as its mark, ${Math.round(box.width)} px wide`
+      ).toBeLessThanOrEqual(44);
+      expect(
+        Math.round(box.height),
+        `${named}: ${what} keeps the phone's control height, ${Math.round(box.height)} px tall`
+      ).toBeGreaterThanOrEqual(36);
+    }
+
+    // Under a finger each of them keeps the 44 px press square (Part 5, 22.3), which the
+    // hit-target audit reads over the whole page.
+    if (test.info().project.name === "iphone") {
+      expect(
+        await hitTargetsOf(page, '[data-testid="issue-identity"] .ds-control'),
+        `${named}: a press 21 px each way from each act's centre lands on it`
+      ).toEqual([]);
+    }
+  }
+});
+
+// Step 9's review, fix 22, "the sidebar draws no doubled rule and the room above Referenced by
+// is a step of the spacing scale": it read the sidebar and found two
+// rules about 16 px apart and an empty band above "Referenced by"
+// (`sidebar-1196-new-1440x900-whole-2.png` and its 1024 and 390 px twins). The room a reader
+// sees above "Referenced by" on the new page was 36 px - the outline's own 12 px under its last
+// row (`IssueTree.tsx`'s `mb-3`) and the 24 px of the foot's own - and 36 px is no step of the
+// spacing scale (the design's Part 3, 15.1; Part 5, 21.2 rule 2). A group's rule parts it from
+// the next and stands alone: two rules a few pixels apart read as one thick divider, which
+// rule 8 ("borders only where they separate") bans.
+test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale's room @phone", async ({
+  page,
+}) => {
+  const key = await seedRootIssue();
+  for (const width of widths()) {
+    const named = `at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${key}/conversation?issue_page=new`);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    // Where the width folds the groups to one line, the line is opened first (the design's
+    // 11.2), as rows 34 and 44 do.
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+      await fold.click();
+      await nextFrames(page);
+    }
+    await expect(
+      page.locator("[data-issue-sidebar] [data-sidebar-group]").first(),
+      `${named}: the sidebar's groups`
+    ).toBeVisible();
+
+    // The room above "Referenced by": from the foot of the outline's last row - the last thing
+    // the body draws above it - to the top of its own box, a step of the spacing scale. The
+    // wrapper the outline stands in is 12 px taller than that row (`IssueTree.tsx`'s `mb-3`),
+    // so the room a reader sees is the wrapper's own 12 px and the foot's margin together.
+    const room = await page.evaluate(() => {
+      const refs = document.querySelector<HTMLElement>("[data-issue-references]");
+      const column = document.querySelector<HTMLElement>('[data-testid="issue-column"]');
+      if (refs === null || column === null) return null;
+      const top = refs.getBoundingClientRect().top;
+      const rows = [...column.querySelectorAll<HTMLElement>("[data-node-row]")]
+        .map((row) => row.getBoundingClientRect().bottom)
+        .filter((bottom) => bottom <= top + 1);
+      if (rows.length === 0) return null;
+      return Math.round(top - Math.max(...rows));
+    });
+    expect(room, `${named}: the room above Referenced by, in pixels`).toBe(24);
+
+    // No rule of the sidebar is doubled: every rule it draws across a group stands at least a
+    // step of the scale from the next.
+    const doubled = await page.evaluate(() => {
+      const found: { at: number; named: string }[] = [];
+      for (const sidebar of document.querySelectorAll<HTMLElement>("[data-issue-sidebar]")) {
+        const wide = sidebar.getBoundingClientRect().width;
+        for (const node of sidebar.querySelectorAll("*")) {
+          if (!(node instanceof HTMLElement)) continue;
+          const style = getComputedStyle(node);
+          const box = node.getBoundingClientRect();
+          // A rule parts the groups: it runs the sidebar's own width. A control's border is no
+          // rule, and its own look is fix 17's.
+          if (box.width < wide - 1 || box.height === 0) continue;
+          const name = `${node.getAttribute("data-sidebar-group") ?? node.tagName}`;
+          const over = Number.parseFloat(style.borderTopWidth);
+          const under = Number.parseFloat(style.borderBottomWidth);
+          if (over > 0 && style.borderTopStyle !== "none") {
+            found.push({ at: Math.round(box.top), named: `${name} top` });
+          }
+          if (under > 0 && style.borderBottomStyle !== "none") {
+            found.push({ at: Math.round(box.bottom), named: `${name} bottom` });
+          }
+        }
+      }
+      found.sort((one, other) => one.at - other.at);
+      const close: string[] = [];
+      for (let index = 1; index < found.length; index += 1) {
+        const one = found[index - 1];
+        const other = found[index];
+        if (one === undefined || other === undefined) continue;
+        if (other.at - one.at < 8) {
+          close.push(`${one.named} at ${one.at} px and ${other.named} at ${other.at} px`);
+        }
+      }
+      return close;
+    });
+    expect(doubled, `${named}: rules of the sidebar that stand together`).toEqual([]);
+  }
+});

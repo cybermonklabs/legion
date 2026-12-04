@@ -178,8 +178,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         >
           <StageSlot {...props} />
           {/* What references the issue, at the foot of the page (the design's 11.3), under the
-              body and over the box the reader writes in, which sticks to the screen's foot. */}
-          {issue.data === undefined ? null : <IssueReferencedBy issue={issue.data} />}
+              body and over the box the reader writes in, which sticks to the screen's foot. The
+              outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so
+              12 px here is the 24 px a reader sees above it, a step of the spacing scale; its
+              own 24 px made 36 px, which is no step of it (step 9's review, fix 22). */}
+          {issue.data === undefined ? null : <IssueReferencedBy issue={issue.data} room="mt-3" />}
           <FootSlot {...props} />
         </div>
         {folded ? null : (

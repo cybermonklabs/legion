@@ -116,3 +116,15 @@ export function DeclineIcon({ className }: { className?: string }) {
     </StrokeIcon>
   );
 }
+
+/** Close issue's mark, which stands for its words below 768 px, where the header's row has no
+ *  room for them (step 9's review, fix 7): a ring with a check in it, the mark an issue that is
+ *  done carries. */
+export function CloseIssueIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx={8} cy={8} r={5.5} />
+      <path d="m5.5 8.25 1.75 1.75 3.25-3.5" />
+    </StrokeIcon>
+  );
+}

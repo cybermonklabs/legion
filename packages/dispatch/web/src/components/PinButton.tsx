@@ -14,10 +14,17 @@ import {
 } from "../theme/shell-classes";
 import { useTooltips } from "./tooltips";
 
-/** The one pin glyph: an outline that fills with `currentColor` once pinned. */
-function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
+/** The one pin glyph: an outline that fills with `currentColor` once pinned. It is drawn by the
+ *  pin toggle below, and by the new issue page's own header control, which draws it alone below
+ *  768 px and its words beside it above (`features/issue-page/IssueHeader.tsx`). */
+export function PinIcon({ className, pinned }: { className?: string; pinned: boolean }): ReactNode {
   return (
-    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
+    <svg
+      aria-hidden="true"
+      className={`h-4 w-4 shrink-0 ${className ?? ""}`}
+      fill="none"
+      viewBox="0 0 16 16"
+    >
       <path
         d="M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"
         fill={pinned ? "currentColor" : "none"}

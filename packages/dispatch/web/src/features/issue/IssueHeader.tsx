@@ -24,6 +24,7 @@ import type {
 } from "../../api/types";
 import {
   ChevronDownIcon,
+  CloseIssueIcon,
   dsGhostSelectBox,
   dsOverlaySelect,
 } from "../../components/design-controls";
@@ -502,14 +503,21 @@ export function IssueHeader({
             pinned={state.pinned}
           />
           {isClosed ? null : (
+            // Below 768 px it is its mark alone, with its words in its name and drawn nowhere,
+            // as the pin beside it is: drawn, "Close issue" took more room than the row has at
+            // 390 px and fell onto a row of its own under the tree (step 9's review, fix 7; the
+            // design's Part 5, 21.2 rule 9). `ds-control` keeps its 44 px press square.
             <button
               aria-label="Close issue"
-              className={`ds-control h-7 shrink-0 rounded-md px-2 text-sm font-medium max-md:h-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
+              className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:h-9 max-md:w-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
               disabled={statusBusy}
               onClick={() => requestStatus("done")}
               type="button"
             >
-              {pendingStatus === "done" ? "Closing…" : "Close issue"}
+              <CloseIssueIcon className="md:hidden" />
+              <span className="max-md:sr-only">
+                {pendingStatus === "done" ? "Closing…" : "Close issue"}
+              </span>
             </button>
           )}
           <IssueHeaderMenu

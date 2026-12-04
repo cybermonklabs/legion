@@ -1,6 +1,8 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import type { IssueDetails, UserIssueState } from "../../api/types";
+import { CloseIssueIcon } from "../../components/design-controls";
+import { PinIcon } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { pageFailedText, pageHeaderControl, pagePaperBg } from "../../theme/classes";
 import {
@@ -136,6 +138,12 @@ export function IssueHeader({
 
   // Pin and Close issue, at the right of the tree: `data-issue-action="pin"` is the pin's
   // contract with `Shift+P` (`useHeaderKeys.ts`), which presses this control.
+  //
+  // Below 768 px each is its mark alone, with its words in its name and drawn nowhere
+  // (`max-md:sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and "Close issue" took
+  // more room than the row has at 390 px, so the two fell onto a row of their own under the
+  // tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the 44 px press
+  // square `ds-control` draws around it under a finger (`pageHeaderControl`).
   const controls = (
     <>
       <button
@@ -152,7 +160,10 @@ export function IssueHeader({
         type="button"
         {...pageChrome}
       >
-        {state.pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
+        <PinIcon className="md:hidden" pinned={state.pinned} />
+        <span className="max-md:sr-only">
+          {state.pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
+        </span>
       </button>
       {isClosed ? null : (
         <button
@@ -163,7 +174,10 @@ export function IssueHeader({
           type="button"
           {...pageChrome}
         >
-          {pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue}
+          <CloseIssueIcon className="md:hidden" />
+          <span className="max-md:sr-only">
+            {pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue}
+          </span>
         </button>
       )}
     </>

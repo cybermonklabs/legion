@@ -44,20 +44,32 @@ export function IssueIdentityRow({
   const chain = useHeaderAncestors(issueKey, parent);
   const { drawn, folded } = foldAncestors(chain, chainOpen);
   return (
-    // The row wraps rather than cutting a key: at 320 px the controls take a second line, and
-    // nothing on the row is ever drawn short. Below 768 px, where a control is 36 px tall and
-    // its touch target 44 px (the design's 15.1), the wrapped lines stand 8 px apart, so that
-    // the two targets never overlap and a press beside a control reaches that control
-    // (Part 5, 22.3's hit targets).
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:gap-y-2">
+    // From 768 px up the row wraps rather than cutting a key: at 320 px of that layout the
+    // controls take a second line, and nothing on the row is ever drawn short. Below 768 px it
+    // does not wrap: the row's own acts - Pin, Close issue and the "⋯" - stay beside the tree,
+    // where the design draws them on a phone (11.1 row 9, and the 390 px picture of 18.1), and
+    // the tree gives way instead, wrapping inside itself. Drawn as words those three took more
+    // room than 390 px holds and fell onto a row of their own under the tree, with the tree's
+    // own parts over three more (step 9's review, fix 7). Below 768 px, where a control is
+    // 36 px tall and its touch target 44 px (the design's 15.1), the lines of a wrapped tree
+    // stand 8 px apart, so that two targets never overlap and a press beside a control reaches
+    // that control (Part 5, 22.3's hit targets).
+    <div
+      className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:flex-nowrap max-md:gap-y-2"
+      data-testid="issue-identity"
+    >
       <ShellNavigationButton className={pageHeaderControl} />
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto ${pageQuietText}`}
       >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
+        {/* The project and the "›" after it are the two parts of the tree the phone's picture
+            draws none of: it begins at the parent (18.1's 390 px pictures draw
+            "INFRA-222 › INFRA-481" and "… › AHXV6-19 › AHXV6-1393"), and the navigation this
+            row opens reaches the project's own page. */}
+        <span className="min-w-0 [overflow-wrap:anywhere] max-md:hidden" {...authorText}>
           {project}
         </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
+        <span aria-hidden="true" className="shrink-0 max-md:hidden" {...pageChrome}>
           ›
         </span>
         {drawn.map((ancestor, index) => (
@@ -141,7 +153,9 @@ export function IssueIdentityRow({
           route={{ key: issueKey, kind: "issue" }}
         />
       </div>
-      <span className="flex-1" />
+      {/* What holds the acts at the row's right end from 768 px up. Below it the tree takes
+          that room itself (`max-md:flex-auto`), so this takes none of it. */}
+      <span className="flex-1 max-md:hidden" />
       {/* The header's own acts, at the right of the tree (the design's 11.1 row 9): Pin and
           Close issue, then the "⋯" with the acts a reader needs rarely. */}
       {controls}
