@@ -1191,6 +1191,11 @@ type stagedDay struct {
 	row, was *dayFigureRow
 }
 
+// foldEvalHook, nil in production, is called by stageFigures in the work's own context just
+// before each eval's fold of a cut, with the cut, the evals of it the fold folds, in their order,
+// and the index of the one it folds next (refold_runs_test.go).
+var foldEvalHook func(ctx context.Context, cut figureCut, evals []string, index int)
+
 // stageFigures folds every stored figure of project whose range ends on a day from first through
 // last, and the day row of every day before one of those end days, as buildFigureEnds folds them,
 // of every eval of the project, or of eval alone where it is not "" (a refold record's end days of
@@ -1208,8 +1213,9 @@ type stagedDay struct {
 // figure folded of the rows before the write and staged against the figure after it would be
 // written over the write's. Of a batch of the rebuild (rebuildBatch: a batch of a figures walk, or
 // a check run or refold run), the transaction is the batch's last, so it makes the batch's check
-// before the commit (writeWatch.beforeCommit), and the loop of its cuts stops at a person's write's
-// cancel.
+// before the commit (writeWatch.beforeCommit), and the fold of its cuts stops at a person's write's
+// cancel before each cut and before each eval's fold of a cut: a cancel that arrives while a cut is
+// folded stops it before the cut's next eval.
 func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, eval string, first, last time.Time, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()
 	pool := r.store.database.Pool
@@ -1262,7 +1268,17 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, e
 		if err != nil {
 			return err
 		}
-		for _, evalID := range slices.Sorted(maps.Keys(groups)) {
+		// The fold of a cut, every eval of it over every end day of the batch, runs in Go, which no
+		// cancel ends, so it stops for a person's write's cancel before each eval's fold, as the
+		// loop does before each cut.
+		folding := slices.Sorted(maps.Keys(groups))
+		for index, evalID := range folding {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if foldEvalHook != nil {
+				foldEvalHook(ctx, cut, folding, index)
+			}
 			groups[evalID].foldEnds(evalID, cut, first, last, func(row rangeFigureRow) { built[row.rangeFigureKey] = row },
 				func(row dayFigureRow) { builtDays[row.dayFigureKey] = row })
 		}
