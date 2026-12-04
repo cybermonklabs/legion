@@ -541,7 +541,8 @@ re-admission, whatever its architect's claim reads.
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
 on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent (the daemon then sets it to `todo` itself; an approval Dispatch
+`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
+itself; an approval Dispatch
 carries from an earlier one does not count, and neither does an approval the daemon applies after
 the root's status changed again, because it reached the daemon late or the operator replayed it),
 or, when the controller parked it for a hold of its own, once the controller judges that a
@@ -627,7 +628,8 @@ it or says that `todo` on the root brings the architect back to answer. It says 
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
 `Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
 or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent, or asks the controller to start it). It stays
+it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
+controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -1923,8 +1925,10 @@ These arrive as messages on the Dispatch issue:
   counts. The daemon posts it,
   tells the architect and sends each agent of the task's implementation, testing and review steps
   a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
-  open, each with its file, its line and what closes it, and have the implementer close it with one
-  final patch. It does this once for each value the cap holds, so the rounds after it say nothing
+  open, each with its file, its line and what closes it, and have the agent of the implementation
+  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  wakes a role whose pod an idle release took, and waits up to an hour for a session of the role to
+  hold its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
   again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a

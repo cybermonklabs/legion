@@ -417,7 +417,9 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue needs no label: it runs under its tree once the root is admitted. Taking the label
+A child issue under a parent of its own project needs no label: it runs under its tree once the
+root is admitted. An issue under a parent of another project is the top of a tree of its own, and
+runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
@@ -451,8 +453,9 @@ wait on you is no reason for the controller to label or admit anything: a root y
 handed to Legion takes its place through the waiting line.
 
 A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent. An approval on a root
-that has a parent, and one that Dispatch carries in your name from an earlier one, do not queue it.
+whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
+project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
+in your name from an earlier one, do not queue it.
 Such an approval, a request for changes, and an answer or a reply on one of its asks go to the
 controller, which reads the decision. If the controller parked the root for a hold of its own, which
 it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
@@ -656,8 +659,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
   posts a message on the issue, tells the architect and prompts each agent of the task's
-  implementation, testing and review steps to agree on one list of the open findings; it stops no
-  worker.
+  implementation, testing and review steps to agree on one list of the open findings, a prompt kept
+  for that agent's next session and waking a released one; it stops no worker.
   It says so once for each value the cap holds, not on every round past it: a cap raised in
   `legion.yaml` tells again at its new number, a lowered one tells once on the next counted round,
   and a new generation tells again from its own first crossing.

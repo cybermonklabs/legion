@@ -21,7 +21,8 @@ import (
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
+// task (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -36,11 +37,12 @@ import (
 // here: one left out lets the daemon release the issue's pod out from under the row that was just
 // written for one of its roles, and that role never reads it. An update ask holds the pod only
 // while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. A hook prompt's or a phase-ended message's row waits up to an hour for a session to hold
-// its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for
-// that wait only while its claim is one this pod answers (idleWaitingRow). A start that waits for
-// its pod is excepted from the supervise rows (pods.StartWaitsForPodSQL, in idleWaitingRow).
-var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
+// holder. A hook prompt's, a cap prompt's or a phase-ended message's row waits up to an hour for a
+// session to hold its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and
+// holds the pod for that wait only while its claim is one this pod answers (idleWaitingRow). A
+// start that waits for its pod is excepted from the supervise rows (pods.StartWaitsForPodSQL, in
+// idleWaitingRow).
+var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
@@ -104,8 +106,8 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
-// `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
-// starting, or was suspended by an idle release, of the one claim the row is for: the claim
+// `outbox`, of a hook prompt, a cap prompt or a phase-ended message with no claim on the issue that
+// runs, is starting, or was suspended by an idle release, of the one claim the row is for: the claim
 // record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
 // row runs a step of the plan (step_task set), else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
@@ -123,7 +125,7 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // own project's daemon's, and names only a claim of that project, so the subquery takes the row's
 // claim without the check of its project that record.WorkerClaim makes for a row of another
 // project's issue. The idle rule leaves such a row out (idleWaitingRow).
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
+const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
 				from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
