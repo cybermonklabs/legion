@@ -40,12 +40,15 @@ import (
 // leave no mark, and the next parent's diff would be counted as its. git writes back as it is a
 // line that does not start with an object id, and a diff headed by anything but the merge's id, or
 // a count of diffs other than the count of parents, fails the read. A second id that names a tree
-// rather than a commit is answered with the merge's header, an empty diff and exit 0, which the
-// read would count as a parent the merge matches; the parents never are such an id, since they
-// are the merge's own parents as git show's %P lists them (Guard.commitRecords), each of which
-// git parsed as a commit. Renames are off: a file renamed from a parent's path is at a path that
-// parent has no file at, so its lines are added unless a parent holds them at that path, which
-// reads more than the least and never less.
+// git has already loaded, such as the merge's own tree, is answered with the merge's header, an
+// empty diff and exit 0, which the read would count as a parent the merge matches; any other id
+// that is not a commit stops git with exit 128 (git 2.47.3). No such parent reaches this read:
+// git show's %P prints a parent line as it is, a tree's id included, but the merge is one of the
+// commits Guard.commits listed, whose git rev-list --parents refuses a commit with a parent that
+// is not a commit (exit 128) before any commit's records are read (Guard.pushRecords). Renames are
+// off: a file renamed from a parent's path is at a path that parent has no file at, so its lines
+// are added unless a parent holds them at that path, which reads more than the least and never
+// less.
 //
 // A merge is not read from its combined diff (git diff-tree -c), which would be its resolution
 // but for a defect: combine-diff.c marks the parent a line was lost from as 1<<parent in an int,
