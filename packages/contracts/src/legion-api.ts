@@ -2087,7 +2087,8 @@ export type LegionHealth = z.output<typeof LegionHealthResponse>;
  * `replaces` (contract entry 20261125170509) is the session this registration replaces: the claim's session that
  * the daemon forgot, when it is another session than the one registering. The session names it
  * as `previous_session_id` in its Envoy role claim, so the listener hands that session's unread
- * messages to it. Absent when the claim forgot no session, or forgot this very one. */
+ * messages to it. Absent when the claim forgot no session, forgot this very one, or forgot a
+ * session that was another agent's than the one the claim records now. */
 export const LegionRegisterResponse = z.object({
   claimToken: nonEmptyString,
   tree: nonEmptyString,
