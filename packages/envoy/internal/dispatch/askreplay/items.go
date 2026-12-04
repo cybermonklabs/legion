@@ -265,6 +265,7 @@ func RunItems(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *corpusPath, err)
 	}
+	defer corpus.Close()
 	id, err := corpus.askNamed(*before)
 	if err != nil {
 		return fmt.Errorf("-before: %w", err)

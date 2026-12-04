@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// Corpus is one export read whole, with its records indexed by the item they are about.
+// Corpus is one export read whole, with its records indexed by the item they are about. A corpus
+// read from a file (ReadCorpus) leaves the text of each stored version in that file and keeps it
+// open to read the text back when asked (MarkdownAt): Close it once done.
 type Corpus struct {
 	Header    CorpusRecord
 	End       End
@@ -29,11 +31,23 @@ type Corpus struct {
 	// askEvents holds each ask's state events in the order of its owner's log, and versions each
 	// document's versions in the order of their numbers.
 	askEvents map[string][]AskEvent
-	versions  map[string][]Version
+	versions  map[string][]versionRecord
 	// askOrder, documentOrder and postOrder are the ids in the order the export wrote them.
 	askOrder      []string
 	documentOrder []string
 	postOrder     []string
+	// file is the export ReadCorpus read, which holds the stored versions' texts; nil for a corpus
+	// read from a reader, which holds every text itself.
+	file *os.File
+}
+
+// versionRecord is a version record and, for a stored version whose text a corpus read from a
+// file leaves there (form markdown, blocks unchecked), the line of the file that holds the record:
+// length bytes from offset. length is 0 where Markdown holds the text.
+type versionRecord struct {
+	Version
+	offset int64
+	length int
 }
 
 // required are the members each record kind must hold with a value other than null. Every other
@@ -56,22 +70,37 @@ var required = map[string][]string{
 // does not name (records.go), a record that lacks a member or holds null where the format
 // requires a value, and a file that does not open with the corpus record and close with the end
 // record, naming the line.
+//
+// It holds in memory the text of each version whose blocks were checked, the decisions documents
+// the replay reads at every trial. The text of a stored version, which the replay reads once, at
+// a statistics pass, is most of an export and more than memory holds: it stays in the file, which
+// the corpus keeps open until Close.
 func ReadCorpus(path string) (*Corpus, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return readCorpus(file)
+	corpus, err := readExport(file, file)
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return corpus, nil
 }
 
-func readCorpus(input io.Reader) (*Corpus, error) {
+// readCorpus reads an export from input, holding every text of it in memory.
+func readCorpus(input io.Reader) (*Corpus, error) { return readExport(input, nil) }
+
+// readExport reads an export from input. Where file is the file input reads, the corpus keeps it
+// and leaves each stored version's text in it.
+func readExport(input io.Reader, file *os.File) (*Corpus, error) {
 	corpus := &Corpus{
 		Issues: map[string]*Issue{}, Asks: map[string]*Ask{}, Documents: map[string]*Document{},
-		Posts: map[string]*Post{}, askEvents: map[string][]AskEvent{}, versions: map[string][]Version{},
+		Posts: map[string]*Post{}, askEvents: map[string][]AskEvent{}, versions: map[string][]versionRecord{},
+		file: file,
 	}
 	reader := bufio.NewReader(input)
-	line, ended := 0, false
+	line, ended, offset := 0, false, int64(0)
 	for {
 		text, err := reader.ReadBytes('\n')
 		if len(bytes.TrimSpace(text)) > 0 {
@@ -79,12 +108,13 @@ func readCorpus(input io.Reader) (*Corpus, error) {
 			if ended {
 				return nil, fmt.Errorf("line %d: a record after the end record", line)
 			}
-			kind, err := corpus.add(text, line)
+			kind, err := corpus.add(text, line, offset)
 			if err != nil {
 				return nil, fmt.Errorf("line %d: %w", line, err)
 			}
 			ended = kind == recordEnd
 		}
+		offset += int64(len(text))
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -107,7 +137,7 @@ func readCorpus(input io.Reader) (*Corpus, error) {
 		if corpus.Documents[id] == nil {
 			return nil, fmt.Errorf("document %s has versions and no document record", id)
 		}
-		slices.SortFunc(versions, func(a, b Version) int { return a.Number - b.Number })
+		slices.SortFunc(versions, func(a, b versionRecord) int { return a.Number - b.Number })
 	}
 	for _, ask := range corpus.Asks {
 		if ask.IssueKey != nil && corpus.Issues[*ask.IssueKey] == nil {
@@ -117,8 +147,9 @@ func readCorpus(input io.Reader) (*Corpus, error) {
 	return corpus, nil
 }
 
-// add reads one record into the corpus and answers its kind.
-func (c *Corpus) add(text []byte, line int) (string, error) {
+// add reads one record into the corpus and answers its kind. offset is where its line starts in
+// the export.
+func (c *Corpus) add(text []byte, line int, offset int64) (string, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(text, &members); err != nil {
 		return "", fmt.Errorf("not a JSON object: %w", err)
@@ -233,7 +264,11 @@ func (c *Corpus) add(text []byte, line int) (string, error) {
 		default:
 			return kind, fmt.Errorf("version %d of %s: field form %q is no form of the format", version.Number, version.Document, version.Form)
 		}
-		c.versions[version.Document] = append(c.versions[version.Document], version)
+		record := versionRecord{Version: version}
+		if c.file != nil && version.Form == FormMarkdown && *version.Blocks == BlocksUnchecked {
+			record.Markdown, record.offset, record.length = nil, offset, len(text)
+		}
+		c.versions[version.Document] = append(c.versions[version.Document], record)
 	case recordPost:
 		var post Post
 		if err := decode(&post); err != nil {
@@ -271,8 +306,16 @@ func memberNames(record any) map[string]bool {
 // AskEvents is the state events of the ask id, in the order of its owner's log.
 func (c *Corpus) AskEvents(id string) []AskEvent { return c.askEvents[id] }
 
-// Versions is every version of the document id, in the order of their numbers.
-func (c *Corpus) Versions(id string) []Version { return c.versions[id] }
+// Versions is every version of the document id, in the order of their numbers. A stored version
+// of a corpus read from a file holds no text: MarkdownAt reads it.
+func (c *Corpus) Versions(id string) []Version {
+	records := c.versions[id]
+	versions := make([]Version, len(records))
+	for index := range records {
+		versions[index] = records[index].Version
+	}
+	return versions
+}
 
 // AskIDs, DocumentIDs and PostIDs are the ids of the items in the order the export wrote them.
 func (c *Corpus) AskIDs() []string      { return slices.Clone(c.askOrder) }
@@ -282,4 +325,33 @@ func (c *Corpus) PostIDs() []string     { return slices.Clone(c.postOrder) }
 // InWindow reports whether t is in the replay's window: from inclusive, to exclusive.
 func (c *Corpus) InWindow(t time.Time) bool {
 	return !t.Before(c.Header.From) && t.Before(c.Header.To)
+}
+
+// storedMarkdown reads the text of a stored version back from the line of the export that holds
+// its record, and keeps none of it. It refuses a line that no longer holds that version, as when
+// the file was written again after the read.
+func (c *Corpus) storedMarkdown(version *versionRecord) (*string, error) {
+	line := make([]byte, version.length)
+	if _, err := c.file.ReadAt(line, version.offset); err != nil {
+		return nil, fmt.Errorf("document %s: version %d: read its record back from %s: %w", version.Document, version.Number, c.file.Name(), err)
+	}
+	var stored Version
+	err := json.Unmarshal(line, &stored)
+	if err == nil && (stored.Record != recordVersion || stored.Document != version.Document || stored.Number != version.Number ||
+		stored.Form != FormMarkdown || stored.Markdown == nil) {
+		err = errors.New("the line holds another record")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("document %s: version %d: %s no longer holds its record at byte %d: %w", version.Document, version.Number, c.file.Name(), version.offset, err)
+	}
+	return stored.Markdown, nil
+}
+
+// Close closes the export a corpus read from a file keeps open, after which a stored version's
+// text can no longer be read.
+func (c *Corpus) Close() error {
+	if c.file == nil {
+		return nil
+	}
+	return c.file.Close()
 }

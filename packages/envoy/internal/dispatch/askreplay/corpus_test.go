@@ -1,8 +1,11 @@
 package askreplay
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,6 +68,7 @@ func readFixture(t *testing.T) (*Corpus, fixture, string) {
 	if err != nil {
 		t.Fatalf("read the export %s: %v", path, err)
 	}
+	t.Cleanup(func() { _ = corpus.Close() })
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -420,21 +424,26 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 	})
 
 	t.Run("a version an older renderer stored is replayed with its stored bytes", func(t *testing.T) {
-		versions := corpus.Versions(seeded.Documents["respelled"])
+		document := seeded.Documents["respelled"]
+		versions := corpus.Versions(document)
 		const stored = "Intro.\n\n\n\n:::plan_task{#a steps=\"implementer\"}\nBody of the respelled task.\n:::\n"
-		if len(versions) != 1 || text(versions[0].Blocks) != BlocksChecked || versions[0].Cut || text(versions[0].Markdown) != stored {
-			t.Errorf("the respelled version reads %+v", versions)
+		markdown, err := corpus.MarkdownAt(document, end)
+		if len(versions) != 1 || text(versions[0].Blocks) != BlocksChecked || versions[0].Cut || err != nil || text(markdown) != stored {
+			t.Errorf("the respelled version reads %+v %q, %v", versions, text(markdown), err)
 		}
 	})
 
 	t.Run("a version whose block read the text route refuses is withheld whole", func(t *testing.T) {
-		versions := corpus.Versions(seeded.Documents["refused"])
-		if len(versions) != 2 || versions[0].Form != FormRefused || versions[0].Markdown != nil || text(versions[0].Refused) == "<nil>" ||
+		document := seeded.Documents["refused"]
+		versions := corpus.Versions(document)
+		if len(versions) != 2 || versions[0].Form != FormRefused || text(versions[0].Refused) == "<nil>" ||
 			versions[1].Form != FormMarkdown || text(versions[1].Blocks) != BlocksChecked || corpus.End.VersionsRefused != 1 {
 			t.Fatalf("the versions are %+v (refused in all: %d), want version 1 withheld whole and version 2 read", versions, corpus.End.VersionsRefused)
 		}
-		if got := corpus.VersionAt(seeded.Documents["refused"], versions[1].At.Add(-microsecond)); got == nil || got.Number != 1 || got.Markdown != nil {
-			t.Errorf("before version 2 the document reads %+v, want version 1 with no words", got)
+		before := versions[1].At.Add(-microsecond)
+		markdown, err := corpus.MarkdownAt(document, before)
+		if got := corpus.VersionAt(document, before); got == nil || got.Number != 1 || err != nil || markdown != nil {
+			t.Errorf("before version 2 the document reads %+v %q, %v, want version 1 with no words", got, text(markdown), err)
 		}
 	})
 
@@ -444,10 +453,11 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 			t.Fatalf("the document holds %d versions, want 3", len(versions))
 		}
 		unrecorded := versions[1]
-		if text(unrecorded.Blocks) != BlocksChecked || !unrecorded.Cut || unrecorded.Withheld != (Withheld{Unverified: 1}) || unrecorded.Markdown == nil ||
-			strings.Contains(*unrecorded.Markdown, "#gone") || !strings.Contains(*unrecorded.Markdown, "#keep") ||
-			strings.Count(*unrecorded.Markdown, "Do the yard work.") != 1 {
-			t.Errorf("the unrecorded version reads %+v %q", unrecorded.Withheld, text(unrecorded.Markdown))
+		markdown, err := corpus.MarkdownAt(seeded.Documents["unrecorded"], unrecorded.At)
+		if text(unrecorded.Blocks) != BlocksChecked || !unrecorded.Cut || unrecorded.Withheld != (Withheld{Unverified: 1}) || err != nil || markdown == nil ||
+			strings.Contains(*markdown, "#gone") || !strings.Contains(*markdown, "#keep") ||
+			strings.Count(*markdown, "Do the yard work.") != 1 {
+			t.Errorf("the unrecorded version reads %+v %q, %v", unrecorded.Withheld, text(markdown), err)
 		}
 		if corpus.End.BlocksUnverified != 1 {
 			t.Errorf("the export counts %d unverified blocks, want 1", corpus.End.BlocksUnverified)
@@ -460,13 +470,16 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		if len(versions) != 3 || versions[1].Form != FormTied || !versions[1].At.Equal(versions[2].At) {
 			t.Fatalf("the versions are %+v, want version 2 tied with 3", versions)
 		}
-		if before := corpus.VersionAt(document, versions[2].At.Add(-microsecond)); before == nil || before.Number != 1 ||
-			text(before.Blocks) != BlocksChecked || !strings.Contains(text(before.Markdown), "pelicans") {
-			t.Errorf("before the tie the document reads version %+v, want 1", before)
+		beforeTie := versions[2].At.Add(-microsecond)
+		before, err := corpus.MarkdownAt(document, beforeTie)
+		if version := corpus.VersionAt(document, beforeTie); version == nil || version.Number != 1 ||
+			text(version.Blocks) != BlocksChecked || err != nil || !strings.Contains(text(before), "pelicans") {
+			t.Errorf("before the tie the document reads version %+v %q, %v, want 1", version, text(before), err)
 		}
-		if at := corpus.VersionAt(document, versions[2].At); at == nil || at.Number != 3 ||
-			text(at.Blocks) != BlocksChecked || !strings.Contains(text(at.Markdown), "albatrosses") {
-			t.Errorf("at the tie the document reads version %+v, want 3", at)
+		at, err := corpus.MarkdownAt(document, versions[2].At)
+		if version := corpus.VersionAt(document, versions[2].At); version == nil || version.Number != 3 ||
+			text(version.Blocks) != BlocksChecked || err != nil || !strings.Contains(text(at), "albatrosses") {
+			t.Errorf("at the tie the document reads version %+v %q, %v, want 3", version, text(at), err)
 		}
 	})
 
@@ -475,10 +488,12 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		if len(versions) != 2 {
 			t.Fatalf("the twins hold %d versions, want 2", len(versions))
 		}
-		if first := versions[0]; text(first.Blocks) != BlocksChecked || !first.Cut || first.Withheld != (Withheld{Unestablished: 2}) ||
-			!strings.Contains(text(first.Markdown), "Twins.") || strings.Contains(text(first.Markdown), "Repeated twin sentence") ||
+		first := versions[0]
+		markdown, err := corpus.MarkdownAt(seeded.Documents["twins"], first.At)
+		if text(first.Blocks) != BlocksChecked || !first.Cut || first.Withheld != (Withheld{Unestablished: 2}) || err != nil ||
+			!strings.Contains(text(markdown), "Twins.") || strings.Contains(text(markdown), "Repeated twin sentence") ||
 			corpus.End.BlocksUnestablished != 2 {
-			t.Errorf("the twins' first version reads %+v %q, %d withheld in all", first.Withheld, text(first.Markdown), corpus.End.BlocksUnestablished)
+			t.Errorf("the twins' first version reads %+v %q, %v, %d withheld in all", first.Withheld, text(markdown), err, corpus.End.BlocksUnestablished)
 		}
 	})
 
@@ -638,7 +653,11 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		if got := headingsAt(versions[1].At); !slices.Equal(got, []string{"New choice heron"}) {
 			t.Errorf("from version 2 the items are %v, the replaced section left out", got)
 		}
-		sections, err := DecisionSections(*versions[1].Markdown)
+		markdown, err := corpus.MarkdownAt(document, versions[1].At)
+		if err != nil || markdown == nil {
+			t.Fatalf("version 2 reads %q, %v", text(markdown), err)
+		}
+		sections, err := DecisionSections(*markdown)
 		if err != nil || len(sections) != 2 || !sections[1].Replaced || sections[1].Heading != "Old choice osprey" {
 			t.Errorf("version 2's sections are %+v (%v), want the replaced one read as replaced", sections, err)
 		}
@@ -758,4 +777,65 @@ func TestReadCorpusRefusesWhatTheFormatDoesNotName(t *testing.T) {
 	if corpus, err := readCorpus(strings.NewReader(head + tail)); err != nil || corpus.Header.Project != "P" {
 		t.Errorf("a file of the corpus and end records reads %+v, %v", corpus, err)
 	}
+}
+
+// A corpus read from its file leaves each stored version's text there, holding none of it, and
+// reads it back when asked: every document reads, at the time of each of its versions, as the
+// export read whole into memory reads it. A stored text whose line the file no longer holds is
+// refused, naming the document and the version, rather than read as another text.
+func TestReadCorpusReadsEachStoredTextBackFromItsFile(t *testing.T) {
+	raw, err := os.ReadFile(shapesPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inMemory, err := readCorpus(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "export.jsonl")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromFile, err := ReadCorpus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fromFile.Close() })
+
+	var stored []Version
+	for _, id := range inMemory.DocumentIDs() {
+		versions, held := inMemory.Versions(id), fromFile.Versions(id)
+		if len(held) != len(versions) {
+			t.Fatalf("document %s holds %d versions read from the file and %d read from memory", id, len(held), len(versions))
+		}
+		for index, version := range versions {
+			want, wantErr := inMemory.MarkdownAt(id, version.At)
+			got, gotErr := fromFile.MarkdownAt(id, version.At)
+			if (got == nil) != (want == nil) || got != nil && *got != *want || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+				t.Errorf("document %s at version %d's time reads %.80q, %v from the file and %.80q, %v from memory",
+					id, version.Number, text(got), gotErr, text(want), wantErr)
+			}
+			if version.Form == FormMarkdown && text(version.Blocks) == BlocksUnchecked {
+				stored = append(stored, version)
+				if held[index].Markdown != nil {
+					t.Errorf("the corpus read from the file holds the text of version %d of %s, a stored version", version.Number, id)
+				}
+			}
+		}
+	}
+	if len(stored) == 0 {
+		t.Fatal("the export holds no stored version")
+	}
+
+	t.Run("a stored text whose line the file no longer holds is refused, naming its version", func(t *testing.T) {
+		if err := os.WriteFile(path, bytes.Repeat([]byte(" "), len(raw)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range stored {
+			got, err := fromFile.MarkdownAt(version.Document, version.At)
+			if want := fmt.Sprintf("document %s: version %d: ", version.Document, version.Number); got != nil || err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("version %d of %s, its line blanked, reads %.80q, %v; want an error holding %q", version.Number, version.Document, text(got), err, want)
+			}
+		}
+	})
 }

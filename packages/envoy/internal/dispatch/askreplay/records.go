@@ -249,11 +249,15 @@ type Version struct {
 	Number   int       `json:"number"`
 	At       time.Time `json:"at"`
 	Form     string    `json:"form"`
-	Markdown *string   `json:"markdown"`
-	Blocks   *string   `json:"blocks"`
-	Cut      bool      `json:"cut"`
-	Withheld Withheld  `json:"withheld"`
-	Refused  *string   `json:"refused"`
+	// Markdown is the text of a version of form markdown as the export wrote it, but a corpus
+	// read from a file (ReadCorpus) holds here only the text of a version whose blocks were
+	// checked: a stored version's (blocks unchecked) stays in the file, and Markdown is nil. Read
+	// a version's text through the corpus (Corpus.MarkdownAt).
+	Markdown *string  `json:"markdown"`
+	Blocks   *string  `json:"blocks"`
+	Cut      bool     `json:"cut"`
+	Withheld Withheld `json:"withheld"`
+	Refused  *string  `json:"refused"`
 }
 
 // Post is a post record, a comment or an issue message.

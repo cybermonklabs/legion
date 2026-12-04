@@ -86,6 +86,7 @@ func readAskReplayCorpus(t *testing.T, path string) *askreplay.Corpus {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = corpus.Close() })
 	return corpus
 }
 

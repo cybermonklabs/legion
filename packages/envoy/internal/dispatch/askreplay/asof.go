@@ -360,7 +360,14 @@ func (c *Corpus) NameAt(id string, t time.Time) (string, bool) {
 // historical read takes it (api/document_as_of.go). A lower version of such a tie is never
 // current.
 func (c *Corpus) VersionAt(id string, t time.Time) *Version {
-	var current *Version
+	if current := c.versionAt(id, t); current != nil {
+		return &current.Version
+	}
+	return nil
+}
+
+func (c *Corpus) versionAt(id string, t time.Time) *versionRecord {
+	var current *versionRecord
 	versions := c.versions[id]
 	for index := range versions {
 		version := &versions[index]
@@ -379,12 +386,15 @@ func (c *Corpus) VersionAt(id string, t time.Time) *Version {
 // or where it holds no words (a file, or a version withheld whole). The export reads a document
 // other than a decisions.md only at the statistics passes (records.go), and a version it did not
 // read is an error naming the document and the version, never an empty text: the replay reads
-// such a document at a pass alone.
+// such a document at a pass alone. The text of a stored version of a corpus read from a file is
+// read back from that file at each call (ReadCorpus).
 func (c *Corpus) MarkdownAt(id string, t time.Time) (*string, error) {
-	return c.VersionAt(id, t).replayMarkdown()
+	return c.markdown(c.versionAt(id, t))
 }
 
-func (version *Version) replayMarkdown() (*string, error) {
+// markdown is the text of a version as MarkdownAt gives it, and every read of a version's text
+// goes through it: a stored version of a corpus read from a file holds its text in that file.
+func (c *Corpus) markdown(version *versionRecord) (*string, error) {
 	if version == nil {
 		return nil, nil
 	}
@@ -392,6 +402,9 @@ func (version *Version) replayMarkdown() (*string, error) {
 	case FormUnread:
 		return nil, fmt.Errorf("document %s: version %d was not read by the export", version.Document, version.Number)
 	case FormMarkdown:
+		if version.length > 0 {
+			return c.storedMarkdown(version)
+		}
 		return version.Markdown, nil
 	default:
 		return nil, nil
@@ -450,8 +463,8 @@ func (c *Corpus) DecisionItems(project string, t time.Time) ([]DecisionItem, err
 		if document == "" {
 			continue
 		}
-		version := c.VersionAt(document, t)
-		markdown, err := version.replayMarkdown()
+		version := c.versionAt(document, t)
+		markdown, err := c.markdown(version)
 		if err != nil {
 			return nil, err
 		}
