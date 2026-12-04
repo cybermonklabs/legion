@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -127,5 +128,67 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	}
 	if after != 0 {
 		t.Fatalf("the held start of the tester's step stands, want it finished: key a's agent %s was stopped after it", keyed)
+	}
+}
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns the
+// claim of each open step's own agent (record.StepAgentClaim) and never deduplicates by role alone
+// or reads the role's phases row:
+//   - when both tasks run, both impl-a and impl-b are selected;
+//   - when only task b runs, impl-b alone is selected and a's impl-a is not.
+//
+// The fault it catches is phaseWorkersOf reading OpenRoleSteps or record.WorkerClaimOf alone (its
+// control: removing the StepAgentClaim branch in phaseWorkersOf so it reads record.WorkerClaimOf
+// over entries, under which subtest 1 returns impl-a alone and subtest 2 returns impl-a instead of
+// impl-b).
+func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-311"
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	implA := keyedToken(t, key, "impl-a")
+	implB := keyedToken(t, key, "impl-b")
+	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true}
+	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true}
+	entries := map[record.PhaseRole]record.PhaseEntry{
+		{Issue: key, Role: claim.RoleImplementer}: {Entry: 2, Claim: implA, StepTask: "a"},
+	}
+	facts := record.LineFacts{Gates: map[string]record.TreeGate{key: {Open: true}}}
+	admission := &Admission{project: testProject}
+
+	for _, tc := range []struct {
+		name    string
+		running []record.RunningStep
+		want    []claim.Token
+	}{
+		{
+			name:    "both tasks run at implementer under different agents",
+			running: []record.RunningStep{stepA, stepB},
+			want:    []claim.Token{implA, implB},
+		},
+		{
+			name:    "only task b runs while the role's row names task a's agent",
+			running: []record.RunningStep{stepB},
+			want:    []claim.Token{implB},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := record.Issue{Key: key, Tree: key, Project: testProject, Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Running: tc.running}
+			byKey := map[string]record.Issue{key: issue}
+			workers := admission.phaseWorkersOf(project, issue, byKey, facts, entries)
+			var got []claim.Token
+			for _, worker := range workers {
+				got = append(got, worker.token)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("phaseWorkersOf tokens = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
