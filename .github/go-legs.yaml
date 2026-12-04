@@ -595,6 +595,7 @@ packages/envoy:
     internal/lint/decisionblock: code-rules
     internal/lint/deletedwriters: code-rules
     internal/lint/errorbody: code-rules
+    internal/lint/errortext: code-rules
     internal/lint/evalsimports: code-rules
     internal/lint/eventinsert: code-rules
     internal/lint/expectsreply: code-rules

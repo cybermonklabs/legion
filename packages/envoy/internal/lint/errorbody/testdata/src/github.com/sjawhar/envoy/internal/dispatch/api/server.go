@@ -1,38 +1,76 @@
-// Package api writes refusals, through its writer and around it.
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	codes "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	refusal "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-type errorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
+type errorBody = refusal.ErrorBody
+
+func WriteJSON(w http.ResponseWriter, status int, body any) {
+	w.WriteHeader(status) // allowed: calls to this generic encoder are checked
+	_ = json.NewEncoder(w).Encode(body)
 }
 
-// WriteJSON writes body.
-func WriteJSON(w http.ResponseWriter, status int, body any) {}
+var fallback = errorBody{Code: "INTERNAL"} // want `^errorbody: an ErrorBody literal outside apirefusal`
 
-// writeError is the plant: a body of its own, beside the writer it should write through.
-func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	WriteJSON(w, 400, errorBody{Code: code.Name(), Error: message}) // want `^errorbody: an errorBody literal outside writeVersionedError: write the refusal through writeError or writeErrorAt, which answer the code by the version of the request's route$`
+func madeUp() (codes.Code, *codes.Condition) {
+	code := codes.Code{}            // want `^errorbody: an apicode\.Code literal outside apicode`
+	return code, &codes.Condition{} // want `^errorbody: an apicode\.Condition literal outside apicode`
 }
 
-// writeVersionedError writes every refusal's body.
-func writeVersionedError(w http.ResponseWriter, code apicode.Code, status int, message string) {
-	WriteJSON(w, status, errorBody{Code: code.Name(), Error: message}) // allowed: the writer
+var callerCodes = []codes.Code{codes.NoRoute} // allowed: a slice of declared codes
+
+type statusChangeRefusal struct {
+	Code string `json:"code"`
+	Text string `json:"error,omitempty"`
 }
 
-// madeUp makes a code of its own, and a condition behind a pointer.
-func madeUp() (apicode.Code, *apicode.Condition) {
-	code := apicode.Code{}            // want `^errorbody: an apicode\.Code literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL$`
-	return code, &apicode.Condition{} // want `^errorbody: an apicode\.Condition literal outside package apicode`
+type successBody struct {
+	Code string `json:"code"`
+	Text string `json:"error_note"`
 }
 
-// callerCodes lists codes by their constants, in a literal whose elements name no type.
-var callerCodes = []apicode.Code{apicode.NoRoute} // allowed: a slice of codes, whose elements are the constants
+func responseShapes(w http.ResponseWriter, r *http.Request, status int) {
+	WriteJSON(w, http.StatusBadRequest, "request")       // want `^errorbody: WriteJSON with an error or non-constant status`
+	WriteJSON(w, status, "request")                      // want `^errorbody: WriteJSON with an error or non-constant status`
+	WriteJSON(w, http.StatusOK, successBody{})           // allowed: an ordinary success response
+	WriteJSON(w, http.StatusOK, statusChangeRefusal{})   // want `^errorbody: a struct with code and error JSON fields`
+	_ = json.NewEncoder(w).Encode(statusChangeRefusal{}) // want `^errorbody: a struct with code and error JSON fields`
+	body, _ := json.Marshal(&statusChangeRefusal{})
+	_, _ = w.Write(body)                                     // want `^errorbody: a struct with code and error JSON fields`
+	_ = json.Unmarshal([]byte("{}"), &statusChangeRefusal{}) // allowed: only decoded
+	refusal.WriteBody(w, r, 1, codes.NoRoute, 0, func(name string) any {
+		return statusChangeRefusal{Code: name, Text: "not found"} // allowed: built by WriteBody
+	})
+	refusal.WriteBody(w, r, 1, codes.NoRoute, 0, func(name string) any {
+		return map[string]string{"code": name, "error": "not found"} // allowed: built by WriteBody
+	})
+}
 
-// fallback is a body outside any function.
-var fallback = errorBody{Code: "INTERNAL"} // want `^errorbody: an errorBody literal outside writeVersionedError`
+func directEncode(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest) // want `^errorbody: WriteHeader with an error or non-constant status`
+	enc := json.NewEncoder(w)
+	_ = enc.Encode("not a request")
+}
+
+func marshalAndWrite(w http.ResponseWriter, status int) {
+	body, _ := json.Marshal("refused")
+	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	_, _ = w.Write(body)
+}
+
+type brokerError struct {
+	Status int
+	Body   []byte
+}
+
+func relayBrokerResponse(w http.ResponseWriter, brokerErr brokerError) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(brokerErr.Status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	_, _ = w.Write(brokerErr.Body)
+	_ = codes.Relayed("BROKER", brokerErr.Status) // allowed: this function alone declares relayed broker codes
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
+	"github.com/sjawhar/envoy/internal/lint/errortext"
 	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
@@ -76,6 +77,7 @@ var Analyzers = []*analysis.Analyzer{
 	decisionblock.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
+	errortext.Analyzer,
 	evalsimports.Analyzer,
 	eventinsert.Analyzer,
 	expectsreply.Analyzer,
