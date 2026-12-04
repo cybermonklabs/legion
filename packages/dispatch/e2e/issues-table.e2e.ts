@@ -1915,7 +1915,10 @@ test("a refused merge move leaves the source open without a close reason", async
       .getByRole("dialog", { name: "Merge this epic?" })
       .getByRole("button", { name: "Merge", exact: true })
       .click();
-    await expect(page.getByRole("alert")).toContainText(bad.key);
+    // Pending changes speaks the refused move too, in an alert of its own.
+    await expect(page.getByRole("alert").filter({ hasText: "The source epic" })).toContainText(
+      bad.key
+    );
     await expect.poll(() => getIssue(good.key).then((issue) => issue.parent)).toBe(target.key);
     expect((await getIssue(source.key)).status).not.toBe("done");
     expect(await listIssueMessages(source.key)).toHaveLength(0);

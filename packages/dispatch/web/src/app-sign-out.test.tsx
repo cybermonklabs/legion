@@ -109,7 +109,10 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     expect(keptWrites()).toHaveLength(3);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
-    const alert = await screen.findByRole("alert");
+    // CORE-2's write, refused by Dispatch, is an alert of Pending changes at the same time.
+    const alert = await screen.findByText(/The sign-out did not go through\./, {
+      selector: '[role="alert"]',
+    });
     expect(alert).toHaveTextContent("The sign-out did not go through.");
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
     expect(
