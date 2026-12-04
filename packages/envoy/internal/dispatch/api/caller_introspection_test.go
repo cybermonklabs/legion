@@ -107,7 +107,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, caller.presenting(t, route.Method, route.Pattern, row.name, nil))
-				if why := notTheGatesRefusal(response, row.code, cut.String()); why != "" {
+				if why := notTheGatesRefusal(response, row.code, cutText(cut.Time())); why != "" {
 					t.Fatalf("%s without the mark %s, want 403 %s", introspectionDocument, why, row.code)
 				}
 				t.Logf("%s without the mark: %d %s", introspectionDocument, response.Code, gateRefusalOf(response).Code)
@@ -293,7 +293,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 		{name: "results-only", request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject)), refusal: "RESULTS_ONLY_TOKEN"},
 		{name: "approve-only", request: broker("approve", approveOnlyAnswer(caller.jkt)), refusal: "APPROVE_ONLY_TOKEN"},
 		{name: "read-only-broker", request: broker("reader", readOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
-		{name: "cut", request: broker("cut", cutTokenAnswer(t, caller.jkt, cut)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cut.String()), Scopes: []string{"person", "read"}}},
+		{name: "cut", request: broker("cut", cutTokenAnswer(t, caller.jkt, cut)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
 		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
 		{name: "writing-personal", request: bearer(personalTokenHolding(t, database, model.ScopePerson)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
 		{name: "shared-agent", request: bearer("agent-token"), want: meV2{Kind: "agent"}},
@@ -322,7 +322,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 			switch credential.name {
 			case "cut":
 				response := rig.serve(credential.request(http.MethodGet, "/api/v2/block-schema"))
-				if why := notTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", cut.String()); why != "" {
+				if why := notTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", cutText(cut.Time())); why != "" {
 					t.Fatalf("GET /api/v2/block-schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
 				}
 			case "service-broker":
