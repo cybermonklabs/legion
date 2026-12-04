@@ -2784,7 +2784,8 @@ The rule in brief is `internal/dispatch/store/README.md`, beside the migrations 
 **New migrations declare one owner and pass Squawk.**
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
-One migration may write or alter only tables of its owner, or new tables it creates.
+One migration may write or alter only tables of its owner, or new tables it creates, and may change no other owner's object.
+The check refuses a statement kind or a called built-in that no rule of it reads, and a `cascade`, as the store guide (`internal/dispatch/store/README.md`) says; that guide also says what the table records, the owner files, the `sqlowner` lint and its baseline step do.
 Follow the [new table record procedure](../../internal/dispatch/store/README.md) for each table you add.
 
 CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.

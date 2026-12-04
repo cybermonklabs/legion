@@ -12,6 +12,17 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+**Each table has one owner, and only that owner's code writes it.**
+`internal/dispatch/tables/records/` holds one YAML record for each Dispatch table: its owner, its class, its lifecycle, its past-time treatment, and the triggers, functions and notifies the catalog reports on it.
+`internal/dispatch/tables/owners/` holds one file for each owner, a module of `.dispatch/architecture/`, which lists the database functions that owner owns.
+The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/envoy/sqlcheck`), with `.golangci-boundaries.yml`, over the packages that `internal/dispatch/tables/lint-packages.txt` lists, which `go run ./internal/dispatch/tables/cmd/tables -lint-packages` writes from the module notes' `paths`.
+In Go code, `sqlowner` refuses SQL outside the owner's store package (`place`), an SQL call whose statement it cannot read (`dynamic`), and a write to a table whose record names another owner (`owner`).
+A read-only statement outside a store passes when each record of its tables lists the reading package.
+In the database, `TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn` refuses a trigger or function that writes a table of an owner other than the one whose owner file names it.
+The depguard rule `dispatch-pgx-in-stores` refuses a pgx import outside a store package and test support, except for the files its `platform`, `baseline` and `shared` lists name.
+`internal/dispatch/tables/baseline/` lists each site that the rules refuse and that was there before the lint, by rule and by holder, with its count of sites and the tables it writes; `baseline/functions.txt` lists each database function that writes two owners' tables.
+The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, refuses a baseline line, a higher count or a pgx exception that the base does not hold, and a line that no longer matches the code (see below).
+
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
 One migration may write or alter only tables of its owner, or new tables it creates.
