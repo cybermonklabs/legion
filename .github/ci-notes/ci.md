@@ -3654,30 +3654,6 @@ builds in the root go.work, which binds packages/envoy for it. An envoy test tha
 own versions is fixed by raising the module it fails on in packages/envoy/go.mod, never by a return
 to the root workspace.
 
-## The envoy module's own workspace
-
-packages/envoy has a go.work of its own (`use .`), so every go command run there selects the
-versions packages/envoy/go.mod alone selects. Those commands include each of
-ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
-agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
-agent-secrets build and the license notices of the modules it links, which both run in
-packages/envoy (packages/daemon/docker/worker.Dockerfile's go and go-notices stages). The
-server image builds at those versions too: packages/envoy/docker/Dockerfile copies
-packages/envoy, its go.work with it, and no root go.work. So packages/envoy/go.mod alone decides the
-versions of every binary built in packages/envoy. The root go.work decides only the versions of the
-daemon's builds. A bump in packages/daemon/go.mod therefore changes nothing that a binary built in
-packages/envoy links. Envoy has no reason to follow such a bump. When envoy-listener and
-agent-secrets left the root workspace, packages/envoy/go.mod took each module that a package of
-packages/envoy links at the version the root go.work selected for it then. The one exception is
-github.com/gorilla/websocket, which stays at the version the pinned ygo fork requires. In the root
-go.work the daemon's requirements (k8s.io/client-go) raise it past the version the fork's closing
-handshake works with. So neither binary links a lower version of any other module than it linked
-in the root workspace. packages/envoy/go.work.sum holds every checksum a download in this workspace
-needs, and .github/scripts/check-go-work-sum.sh checks it as it checks the root's. packages/daemon
-builds in the root go.work, which binds packages/envoy for it. An envoy test that fails at envoy's
-own versions is fixed by raising the module it fails on in packages/envoy/go.mod, never by a return
-to the root workspace.
-
 ## What envoy-go-race-impossible runs in its plain run
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
