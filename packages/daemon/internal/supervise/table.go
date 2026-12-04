@@ -2536,6 +2536,12 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // confirmed, which confirmCarrying does not reach: no wait runs during a run of the agent's, and
 // the turn's end arms it again (turnEnded). A timer that fires in a working claim is ignored by
 // the table all the same.
+//
+// A start that is the pending delivery's turn answers the question a restart left (askFirst), and
+// clears it before the confirmation's write: this daemon reads that turn's end on the stream, so
+// nothing is left to ask the agent. The clear is here rather than in confirmCarrying, because a
+// prompt's result confirms through that too and answers no such question (promptResulted). A
+// foreign start leaves the question as it stands.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	if m.holdsPrompt() {
 		m.disarm(TimerTurn)
@@ -2548,7 +2554,10 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	// same reason, so both are decided in the one place that asks the question.
 	persist, task := m.persist, ""
 	if own {
-		persist, task = func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }, p.ID
+		persist, task = func(ctx context.Context) error {
+			m.askFirst = false
+			return m.confirmCarrying(ctx, news)
+		}, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
@@ -3012,6 +3021,17 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // this result confirms is confirmed with the news its own prompt carried (promptNews), or, for a
 // prompt this daemon did not see acknowledged, the copy the task holds.
 //
+// A result that confirms the task leaves the question a restart armed (askFirst) standing on a
+// working claim: it says which task the turn was, not that the turn is over. That turn's end may
+// have gone to a decision whose claim write the store refused, and the rebuild over the row, still
+// working, took the tentative confirmation back and armed the question (build); cleared here,
+// nothing would end the turn and the claim would hold the task working until the stall backstop,
+// where armed the next sweep asks the agent, and an agent in no prompt ends the turn, which retires
+// the task as served (askTurnOver, turnEnded, dispatch://INFRA-7662). A ready or idle claim is out
+// of the turn and the settle below retires the task, so there the result does answer the question
+// and it goes: left armed over the next task, it would take whatever turn runs then for that
+// task's (answerAskFirstAfterDrop).
+//
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
 // says again that it is sent again. The clear is written here, with the claim, so a restart
@@ -3076,6 +3096,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			"delivery", r.DeliveryID)
 		if !acknowledged {
 			ran = p.Carried
+		}
+		if m.claim.State != StateWorking {
+			m.askFirst = false
 		}
 		if err := m.confirmCarrying(ctx, ran); err != nil {
 			return err

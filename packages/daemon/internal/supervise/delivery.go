@@ -2395,13 +2395,18 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // and a prompt's own result that confirms a task no turn was matched to names its prompt itself
 // (promptResulted). A second confirmation of the same delivery writes its own copy over the first,
 // so the delivery holds one credit, the last one written.
+//
+// It leaves the question a restart armed (askFirst) as it stands: a confirmation says which task a
+// turn was, not that this daemon reads that turn's end. The caller whose word answers the
+// question clears it before this runs — a turn start this daemon reads (beginTurn), or the agent's
+// answer that it is streaming (sendPending) — and a prompt's result that confirms the task clears
+// it only on a claim out of the turn, leaving it armed on a working one (promptResulted).
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)
-	m.askFirst = false
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
 	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
