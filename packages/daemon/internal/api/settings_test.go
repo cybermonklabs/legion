@@ -300,6 +300,9 @@ var settingsExcluded = map[string]string{
 	"ConversationStore.DSNFile":      "the path of a file holding a credential: answers.conversation_store.dsn_file, the file holding the session database's DSN, which carries its password",
 	"ConversationStore.Database":     "not shown yet: answers.conversation_store.user with the instance and database runtime.kubernetes.session_database names, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Tmux.SessionDSNFile":            "the path of a file holding a credential: runtime.tmux.session_dsn_file, the file holding the session database's DSN, which carries its password",
+
+	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
+	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
 }
 
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly
