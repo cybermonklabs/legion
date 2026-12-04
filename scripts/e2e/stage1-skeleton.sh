@@ -618,7 +618,7 @@ port=$second_port
 await_second "$pid" 30 "its take of project $project's hold once the first daemon stopped" second_took "$pid"
 wait_healthz " on the second daemon's port once the first stopped"
 readyz_200 " on the second daemon's port once the first stopped"
-"$work/legion" state --json --port "$port" >"$work/state3.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state3.json"
 jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/state3.json" ||
   fail "the second daemon's state is not project $project's third boot, one more than the restart's"
 # legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.
