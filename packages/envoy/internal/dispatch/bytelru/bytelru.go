@@ -1,7 +1,9 @@
 // Package bytelru holds the byte-bounded least-recently-used cache Dispatch keeps immutable
 // encodings in: the display trees a read is shown as (pmdoc) and the dashboard assets another
 // build's tabs ask for (routes). Both key by content - a hash of the markdown, a hashed build
-// file name - so an entry never goes stale and only ever leaves to make room for another.
+// file name - so an entry never goes stale and only ever leaves to make room for another, or with
+// every other entry when its owner empties the whole cache (Clear), which only api's test hook
+// for its list answers does.
 //
 // The bound is on what each entry is charged, and the caller says what that is: Put charges a
 // value its own bytes, which leaves out the value's spare capacity, the key and the entry itself,
@@ -127,4 +129,17 @@ func (c *Cache[K, V]) Held() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.held
+}
+
+// Clear drops every entry, leaving the cache as New left it. A key that names its value's content
+// never needs it; it is for an owner whose keys can come to name other content, as api's list
+// answers do under a database put back to an earlier state by SQL, whose rows repeat the counters
+// and the stamps those keys are made of (api's POST /api/v1/artifacts/_test/list-answers/forget).
+func (c *Cache[K, V]) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items = make(map[K]*list.Element)
+	c.order.Init()
+	c.held = 0
+	c.evicted = 0
 }

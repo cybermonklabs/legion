@@ -139,6 +139,34 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	}
 }
 
+// Clear drops every entry and gives back every byte charged for them, and the cache keeps what is
+// put after it as a new cache would: a key cleared away is answered no value, and the same key put
+// again holds the new one.
+func TestClearDropsEveryEntryAndKeepsWhatIsPutAfter(t *testing.T) {
+	cache := New[string, []byte](64)
+	cache.Put("first", []byte("before"))
+	cache.PutSize("second", make([]byte, 8), 24)
+	cache.Clear()
+	for _, key := range []string{"first", "second"} {
+		if _, held := cache.Get(key); held {
+			t.Errorf("the cache still answers %q after Clear", key)
+		}
+	}
+	if held := cache.Held(); held != 0 {
+		t.Errorf("the cache counts %d bytes after Clear, want 0", held)
+	}
+	if cache.order.Len() != 0 || len(cache.items) != 0 {
+		t.Errorf("after Clear the list holds %d entries and the map %d keys, want none", cache.order.Len(), len(cache.items))
+	}
+	cache.Put("first", []byte("after"))
+	if value, held := cache.Get("first"); !held || string(value) != "after" {
+		t.Errorf("the key put again after Clear answers %q (held %t), want %q", value, held, "after")
+	}
+	if held := cache.Held(); held != int64(len("after")) {
+		t.Errorf("the cache counts %d bytes for the one value put after Clear, want %d", held, len("after"))
+	}
+}
+
 // An entry costs the heap no more after the cache has turned over for long than when the cache
 // was first full. A Go map keeps the slot of a deleted key as a tombstone and splits its tables
 // rather than reuse every one, so a map that is never made afresh (renewItems) grows under a

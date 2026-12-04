@@ -122,6 +122,21 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
 }
 
+// forget drops every answer this cache keeps (bytelru's Clear). Nothing in production calls it: a
+// key carries the answer's ETag, and a database that only moves forward never gives one ETag to
+// two answers. A database put back to an earlier state by SQL does: its rows repeat the created_at
+// and last_seq an activity feed's validator hashes (eventFeedETag), so the first page read after
+// the restore that lands on a key an earlier read kept is that earlier read's bytes. The browser
+// harness puts a seeded corpus back that way before each row that reads it
+// (packages/dispatch/e2e/corpus-snapshot.ts), and forgets every process's answers after each
+// restore (forgetListAnswers).
+func (c *listAnswerCache) forget() {
+	if c == nil {
+		return
+	}
+	c.Clear()
+}
+
 // listAnswerEntrySize is what one kept answer costs this process: the whole backing array of the
 // buffer handed over, not the part of it the answer fills - encodeListAnswer and gzipListAnswer
 // both hand over a bytes.Buffer's array, which doubles its way up and ends half spare as often as

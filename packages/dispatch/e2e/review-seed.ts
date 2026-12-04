@@ -27,6 +27,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
+import { seededCorpus } from "./corpus-snapshot";
 import {
   PIPELINE_AT,
   seedDeliveryFixture,
@@ -700,10 +701,29 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
   }
 }
 
-/** Seeds the review corpus into an empty database; the caller resets first. `boundMs` is the
- *  bound of the seed's waits, which `seedWorkspace` gives each of its own: the caller's, so a
- *  browser row's seed gives up at the bound that row's assertions use. */
-export async function seedReviewRoutes({
+/** The snapshot key `seedReviewRoutes` stores the review corpus under (`e2e/corpus-snapshot.ts`).
+ *  `boundMs` bounds the waits alone and shapes no record, so every caller shares the one key. */
+export const REVIEW_CORPUS_KEY = "seedReviewRoutes";
+
+/** The longest after its seed began that a snapshot of the review corpus may still be restored:
+ *  one minute. The shortest clock window the review pages read against restored Postgres
+ *  timestamps is the Agents page's `ACTIVE_WITHIN_MS` (two minutes,
+ *  `web/src/features/agents/agent-groups.ts`), which groups a session whose newest event is inside
+ *  two minutes under Active rather than Idle; the other relative windows are longer (the Inbox's
+ *  24-hour snooze, the issues table's 1-day "Today" band, the Priorities closed-work 7-day
+ *  window; Delivery and Pipeline pin their windows, and the fake Envoy's `last_seen` values are
+ *  replayed). Half of two minutes leaves a row a full minute after the restore to reach `/agents`
+ *  while those sessions are still Active, and `seededCorpus` also refuses a snapshot from another
+ *  UTC day. */
+const REVIEW_SNAPSHOT_MAX_AGE_MS = 60_000;
+
+/** Writes the review corpus into an empty database through the API, without taking or reading a
+ *  snapshot; the caller resets first. `e2e/layout-seed.ts` (stubbed-layer recordings) and
+ *  `e2e/visual-seed.ts` (the host seed outside Playwright's worker stacks) call this directly;
+ *  Playwright worker rows call `seedReviewRoutes`. `boundMs` is the bound of the seed's waits,
+ *  which `seedWorkspace` gives each of its own: the caller's, so a browser row's seed gives up at
+ *  the bound that row's assertions use. */
+export async function writeReviewRoutes({
   boundMs,
 }: {
   readonly boundMs: number;
@@ -878,4 +898,23 @@ Each page is read once it is drawn.
     project: "CORE",
     projectDocumentSlug: runbook.slug,
   };
+}
+
+/** Seeds the review corpus into an empty database, or restores it from this stack's snapshot where
+ *  this worker holds a current one (`seededCorpus`, `e2e/corpus-snapshot.ts`); the caller resets
+ *  first. `boundMs` is the bound of the seed's and the snapshot's quiet waits: the caller's, so a
+ *  browser row's seed gives up at the bound that row's assertions use. */
+export function seedReviewRoutes({ boundMs }: { readonly boundMs: number }): Promise<ReviewSeed> {
+  return seededCorpus({
+    boundMs,
+    key: REVIEW_CORPUS_KEY,
+    maxAgeMs: REVIEW_SNAPSHOT_MAX_AGE_MS,
+    // The review corpus writes no fake broker, fake GitHub or fake embedder state; the fake Envoy
+    // alone holds its sessions, ending with `reviewSessions` (the workspace's five plus the two
+    // claim holders).
+    replay: async () => {
+      await setLiveSessions(reviewSessions);
+    },
+    seed: () => writeReviewRoutes({ boundMs }),
+  });
 }

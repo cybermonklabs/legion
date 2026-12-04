@@ -132,7 +132,7 @@ const SKIP_REASON =
 
 // The live registry, put back after Playwright's own `globalSetup` cleared it. The host's seed
 // runs before Playwright starts (`e2e/visual-run.sh`), and `e2e/global-setup.ts:198` resets the
-// fake Envoy when its sentinel check ends, so the sessions `seedReviewRoutes` wrote are gone by
+// fake Envoy when its sentinel check ends, so the sessions `writeReviewRoutes` wrote are gone by
 // the time the first row opens a page: the Agents page then draws "No agents are connected."
 // and every shot of it would be a baseline of an empty registry, and every claim the corpus's
 // two claim holders hold would read as free. The database half of the corpus is untouched by

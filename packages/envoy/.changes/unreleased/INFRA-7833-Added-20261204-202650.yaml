@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/artifacts/_test/list-answers/forget` (and
+  `POST /api/v2/_test/artifacts/list-answers/forget`) drops every comment list and activity feed
+  answer each process keeps under the ETag it answered with, and answers once every process has, or
+  `504 TEST_HOOK_TIMEOUT` after 10 s. A database put back to an earlier state by SQL repeats the
+  `created_at` and the `last_seq` an issue's activity feed hashes into its ETag, so a read after such
+  a restore could otherwise be written the bytes a read of another history of that issue kept. The
+  browser suite calls it after each restore of a seeded corpus. `_test/quiesce` is unchanged and
+  drops none of them. Without the flag the route is not mounted.
+time: 2026-12-04T20:26:50Z
+custom:
+    Issue: INFRA-7833

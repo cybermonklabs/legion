@@ -168,7 +168,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
-// (events.EventLogWasReset).
+// (events.EventLogWasReset). It cannot tell one issue from itself: a database put back to an
+// earlier state of the same issue repeats its created_at and its last_seq, so two later histories
+// of it that each add as many events stand at one ETag. The browser harness puts a seeded corpus
+// back that way before each row that reads it, and forgets every process's kept answers after
+// each restore (POST /api/v1/artifacts/_test/list-answers/forget, list_answers_hook.go).
 func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",

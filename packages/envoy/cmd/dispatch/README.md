@@ -94,10 +94,11 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/agents/{session_id}/stream/_test/publish` (needs the `person` scope) feeds the in-memory agent relay, with `as=drop` ending agent views as `dropped`;
   `POST /api/v1/artifacts/_test/quiesce` closes every live document and waits for settlements;
   `POST /api/v1/artifacts/_test/block-index-pass` makes each process's block-index loop run its next tick now and answers once each has run one;
+  `POST /api/v1/artifacts/_test/list-answers/forget` drops every comment list and activity feed answer each process keeps, for a harness that puts its database back to an earlier state by SQL;
   `POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
-  The first five act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
+  The first six act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
@@ -1847,7 +1848,7 @@ What the two processes share, and what each keeps to itself:
   A browser suite against two processes holds its page's stream, delivery socket, document and conversation viewer on whichever process the page reached, and calls a hook on whichever its request reaches.
   So each process with the hooks on listens on `dispatch_test_hooks` on a connection of its own, holding on it a session-level advisory lock keyed by that connection's backend pid, which dies with the connection;
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
-  `quiesce` therefore answers only once no process has a document open, and `block-index-pass` only once every process's block-index loop has run a pass that began after the call.
+  `quiesce` therefore answers only once no process has a document open, `block-index-pass` only once every process's block-index loop has run a pass that began after the call, and `list-answers/forget` only once no process keeps a list answer it kept before the call.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
   That connection is one more per process outside the shared pool, under the test hooks alone.
 
@@ -6530,6 +6531,13 @@ Each item below names a path with its method and identity, then its purpose.
   Make the block-index loop of every process run its next tick now, under the block index's lease and outside any period, and answer once each process has run a pass that began after the call.
   A process whose tick the lease refused, held by another process's pass, asks again every 100 ms until a pass of its own runs.
   `504 TEST_HOOK_TIMEOUT` after 10 s, and `500 TEST_HOOK_FAILED` from a process that runs no block-index loop; not mounted otherwise.
+
+- `/api/v1/artifacts/_test/list-answers/forget` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Drop every comment list and activity feed answer each process keeps under the ETag it answered with, and answer once every process has.
+  A database put back to an earlier state by SQL repeats the `created_at` and the `last_seq` an issue's activity feed hashes into its ETag, so a read after the restore can otherwise be written the bytes a read of another history of that issue kept; the browser harness calls it after each restore of a seeded corpus (`packages/dispatch/e2e/corpus-snapshot.ts`).
+  `_test/quiesce` drops none of them.
+  `504 TEST_HOOK_TIMEOUT` after 10 s; not mounted otherwise.
 
 - `/api/v1/artifacts/_test/rooms` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 

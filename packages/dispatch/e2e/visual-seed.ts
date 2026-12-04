@@ -13,7 +13,7 @@
 import { writeFileSync } from "node:fs";
 
 import type { ReviewSeed, VisualSeed } from "./review-routes";
-import { seedReviewRoutes } from "./review-seed";
+import { writeReviewRoutes } from "./review-seed";
 import { resetDatabase } from "./seed";
 import { midnightToSeedAfter } from "./visual-day";
 
@@ -48,7 +48,7 @@ async function seedOnOneDay(): Promise<{ readonly seed: ReviewSeed; readonly see
   for (let attempt = 1; ; attempt += 1) {
     const startedAt = Date.now();
     await resetDatabase();
-    const seed = await seedReviewRoutes({ boundMs: seedBoundMs });
+    const seed = await writeReviewRoutes({ boundMs: seedBoundMs });
     const seededAt = Date.now();
     const midnight = midnightToSeedAfter(startedAt, seededAt);
     if (midnight === null) return { seed, seededAt };

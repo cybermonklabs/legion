@@ -3,8 +3,10 @@
  *
  *  **The reset runs as an automatic fixture, not as a hook each file copies.** A row of this
  *  suite seeds what it reads and must read nothing the row before it left, so it starts from an
- *  emptied database (`resetDatabase`, e2e/seed.ts). That used to be four lines at the top of
- *  every spec file -
+ *  emptied database (`resetDatabase`, e2e/seed.ts). A helper that writes a large shared corpus may
+ *  then put its stack's snapshot back by SQL rather than write every row through the API again
+ *  (`e2e/corpus-snapshot.ts`), and the reset still runs first so the row starts clean either way.
+ *  That used to be four lines at the top of every spec file -
  *
  *      test.beforeEach(async () => {
  *        await resetDatabase();

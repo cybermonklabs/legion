@@ -89,6 +89,7 @@ const (
 	hookRotateSockets     = "live.rotate"
 	hookQuiesceDocuments  = "artifacts.quiesce"
 	hookBlockIndexPass    = "artifacts.block-index-pass"
+	hookForgetListAnswers = "artifacts.list-answers-forget"
 	hookPublishFrame      = "agents.publish"
 )
 
@@ -454,8 +455,8 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 }
 
 // testHookOK is the body the test hooks that only report success answer: the live-socket
-// disconnect and rotate, the document quiesce, the block-index pass, the agent-stream publish and
-// the slow-write arm.
+// disconnect and rotate, the document quiesce, the block-index pass, the list answers' forget, the
+// agent-stream publish and the slow-write arm.
 type testHookOK struct {
 	OK bool `json:"ok"`
 }
@@ -496,6 +497,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		}
 	case hookBlockIndexPass:
 		return s.passBlockIndex(ctx)
+	case hookForgetListAnswers:
+		s.listAnswers.forget()
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {

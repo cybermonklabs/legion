@@ -1,0 +1,510 @@
+/** A large seeded corpus written once per worker and put back by SQL for each later row that reads
+ *  it (dispatch://INFRA-7833, T6).
+ *
+ *  Every row of the real-stack suite starts from the database the reset empties (`resetDatabase`,
+ *  e2e/seed.ts, which e2e/test.ts runs before each row), so a row reads nothing the row before it
+ *  wrote. A few helpers then write a corpus that many rows read whole, through the API, for
+ *  seconds a row: `seedReviewRoutes` (e2e/review-seed.ts) is the first that goes through here.
+ *  Such a helper calls `seededCorpus`. The first row of a worker that asks for the corpus seeds it
+ *  as before and then copies it into its stack's database (`snapshotCorpus`); each later row of
+ *  that worker that asks for it, right after its own reset, puts the copy back (`restoreCorpus`),
+ *  makes every server process forget the list answers it kept (`forgetListAnswers`, e2e/api.ts),
+ *  and replays what the corpus holds outside Postgres - its fakes' state, which nothing copies -
+ *  through the helper's own `replay`.
+ *
+ *  WHAT A SNAPSHOT HOLDS. Every table of the reset's closure (`closureOf`) that holds rows, and the
+ *  rows of the node and tuple store the reset takes (`storeDeletes`: not the schema's own
+ *  `supertag` and `attribute` nodes, which the reset keeps), each copied whole into a table of
+ *  the schema `e2e_snapshots` named by the corpus's prefix and the table's name, made by `CREATE
+ *  TABLE AS`, so it carries no key, no foreign key and no trigger of its own. A generated column is
+ *  not copied: the restore's insert computes it again, and Postgres refuses a value for it. Beside
+ *  the copies, in `e2e_snapshots.corpora`: the value of every sequence a column of the closure
+ *  owns, which is every sequence the reset restarts; a fingerprint of the closure's tables and
+ *  their columns; when the seed began; and the seed's answer as JSON. graph_tuples' own sequence
+ *  is not set back, as the reset does not restart it: it only rises in a stack's database, so the
+ *  rows the restore puts back still stand below it, and nothing reads that table by its sequence.
+ *
+ *  WHEN IT IS TAKEN. Once the server owes the corpus nothing (`awaitQuiet`): every document closed
+ *  (`quiesceDocuments`), no settlement owed, no row of a re-index queue naming a source the corpus
+ *  holds, no block-index debt in the closure's own markers and no delivery attempt still pending
+ *  (`quietReading`). A debt the snapshot copied would come back with every restore and be worked
+ *  off again in the middle of each row; a queue row outside the closure that it did not copy would
+ *  be lost for good, the text it names left unindexed. The copy is taken in one REPEATABLE READ
+ *  transaction that reads the same conditions again first, so it copies the state those reads
+ *  found and nothing written after them.
+ *
+ *  HOW IT IS PUT BACK. In one transaction (one DO block), after the reset has committed: with
+ *  `session_replication_role` set to `replica` for that transaction, so no trigger and no
+ *  foreign-key check runs while the rows go back in - a trigger would log each insert again, beside
+ *  the log rows the snapshot already holds. Postgres lets a superuser alone set it, and the
+ *  harness's own Postgres signs in as its superuser (`postgres`, e2e/harness-postgres.ts); a login
+ *  that may not is refused by name, and nothing is restored. The transaction takes the reset's
+ *  locks in the reset's way (`lockEveryTable`, the comment above `resetDatabaseOnce` in
+ *  e2e/seed.ts says why), on the closure, the store's two tables and the re-index queues, and under
+ *  them empties the closure and the store's scenario rows again: the server's background writers
+ *  can insert between the reset's commit and the restore's. It empties the re-index queues
+ *  (`CorpusSchema.queues`) too. The snapshot was taken with no row of them naming a source of the
+ *  corpus, so the corpus it puts back owes them nothing; what they hold now is what the reset's
+ *  own deletes wrote (refs_forms_owed_delete) for the copy of this corpus the row before emptied,
+ *  under the very ids the restore brings back, and rows naming sources no table holds, which a
+ *  drain would only find gone. Then it inserts every copy, puts back the people and sessions the
+ *  reset inserted where the snapshot lacks them (the snapshot's rows win), and sets every sequence
+ *  to the value it held.
+ *
+ *  WHICH SNAPSHOT IS RESTORED. The one of the corpus's key, a string naming the helper and the
+ *  arguments that shape what it writes, so each variant is a corpus of its own; only one this
+ *  worker process took itself, since a database a developer names outlives the run and the seed's
+ *  code may have changed since; only while its fingerprint is the schema's now, since a migration
+ *  between two rows changes what a copy must hold; and only while it is younger than its
+ *  corpus's `maxAgeMs` and from today, UTC, since its rows keep the times the seed stamped and a
+ *  page reads them against the clock. Any other is dropped, and the corpus seeded and taken again.
+ *  The snapshot lives in the stack's database, which one worker alone uses (e2e/harness-pool.ts).
+ */
+import { createHash } from "node:crypto";
+
+import { forgetListAnswers, quiesceDocuments, resetLogins, runBlockIndexPass } from "./api";
+import { awaitFact } from "./local-instance-support";
+import { sql } from "./psql";
+import {
+  closureOf,
+  lockEveryTable,
+  resetTables,
+  signedInRows,
+  sqlLiteral,
+  storeDeletes,
+} from "./seed";
+
+/** The tables a snapshot copies and a restore puts back, named as the reset names what it
+ *  empties. `harnessSchema` is the Dispatch server's; e2e/__tests__/corpus-snapshot.test.ts names a
+ *  small one of its own. */
+export interface CorpusSchema {
+  /** The tables the reset names, whose closure (`closureOf`) a snapshot copies. */
+  readonly tables: readonly string[];
+  /** The tables outside the closure that a scenario writes rows of, each with the predicate of
+   *  the rows the reset keeps, which a snapshot does not copy and a restore leaves. */
+  readonly store: readonly { readonly table: string; readonly keep: string }[];
+  /** The logins whose `people` and `user_sessions` rows the reset inserts again
+   *  (`signedInRows`), which a restore puts back where its snapshot holds none. */
+  readonly logins: readonly string[];
+  /** The queues outside the closure that a restore empties: what they hold at a restore is owed
+   *  for rows the reset took, not for the corpus the restore puts back. */
+  readonly queues: readonly string[];
+}
+
+/** The Dispatch server's tables: the reset's (e2e/seed.ts), and the three queues of text owed a
+ *  re-index, which triggers on the closure's tables fill. */
+export const harnessSchema: CorpusSchema = {
+  logins: resetLogins,
+  queues: ["refs_grammar_owed", "refs_forms_owed", "block_grammar_owed"],
+  store: storeDeletes,
+  tables: resetTables,
+};
+
+/** The schema the snapshots are kept in, in the stack's own database. No foreign key reaches a
+ *  table of it, so the reset never empties it. */
+const snapshotSchema = "e2e_snapshots";
+
+/** The table that names each snapshot: one row per corpus key. */
+const corporaTable = `${snapshotSchema}.corpora`;
+
+/** The words a restore refuses a login that may not set `session_replication_role` with. */
+export const replicationRoleRefusal = "may not set session_replication_role";
+
+/** The prefix of every copy of the corpus `key`: a letter and ten hex digits of the key's hash, so
+ *  a copy's name, the prefix and a table's name, fits Postgres's 63 bytes whatever the key says. */
+function prefixOf(key: string): string {
+  return `c${createHash("sha256").update(key).digest("hex").slice(0, 10)}`;
+}
+
+/** Every table a snapshot of `schema` covers, as one SQL expression of type regclass[]: the
+ *  closure, then the store's tables. */
+function coveredTables(schema: CorpusSchema): string {
+  const store = schema.store.map((entry) => sqlLiteral(entry.table)).join(", ");
+  return `(${closureOf(schema.tables)} || ARRAY[${store}]::regclass[])`;
+}
+
+/** The fingerprint of the tables `tables` (an SQL regclass[]) as they stand: an md5 over each one's
+ *  name and each column's name, type, generation and identity. A table that joins the closure, a
+ *  column added, dropped or retyped, each changes it, and the catalogue read is one statement. */
+function fingerprintOf(tables: string): string {
+  return `(SELECT md5(string_agg(format('%s %s %s %s %s', a.attrelid::regclass, a.attname,
+              format_type(a.atttypid, a.atttypmod), a.attgenerated, a.attidentity), E'\\n'
+              ORDER BY a.attrelid::regclass::text, a.attnum))
+          FROM pg_attribute a
+          WHERE a.attrelid = ANY (${tables}::oid[]) AND a.attnum > 0 AND NOT a.attisdropped)`;
+}
+
+/** The PL/pgSQL that copies the rows of `target` that `where` (SQL text, empty for all) selects
+ *  into the snapshot table `<prefix>_<table>`, every column but a generated one, and adds the copy
+ *  to the block's `copies`. It reads and writes the block's `target`, `columns`, `copy_name` and
+ *  `copies`. */
+function copyBlock(prefix: string, where: string): string {
+  return `SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) INTO columns
+          FROM pg_attribute a
+          WHERE a.attrelid = target AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '';
+        copy_name := ${sqlLiteral(`${prefix}_`)} || replace(target::text, '.', '_');
+        IF octet_length(copy_name) > 63 THEN
+          RAISE EXCEPTION 'snapshot: the copy of % would be named %, past the 63 bytes a name holds',
+            target, copy_name;
+        END IF;
+        EXECUTE format('CREATE TABLE ${snapshotSchema}.%I AS SELECT %s FROM %s ${where.replaceAll("'", "''")}',
+          copy_name, columns, target);
+        copies := copies || jsonb_build_array(jsonb_build_object(
+          'table', target::text, 'copy', copy_name, 'columns', columns));`;
+}
+
+/**
+ * Copies the corpus a seed has just written, as `key`, with the seed's answer `value` and the
+ * moment the seed began, `seededAt` (milliseconds since the epoch), replacing any snapshot the key
+ * had. `quiet`, where given, is an SQL expression that reads what the server still owes the corpus,
+ * empty for nothing (`quietReading`): the copy reads it first, in its own transaction, and refuses
+ * with what it read rather than copy a corpus with a debt.
+ */
+export async function snapshotCorpus(
+  schema: CorpusSchema,
+  key: string,
+  value: unknown,
+  seededAt: number,
+  quiet?: string
+): Promise<void> {
+  const prefix = prefixOf(key);
+  const covered = coveredTables(schema);
+  const storeCopies = schema.store
+    .map(
+      (entry) => `target := ${sqlLiteral(entry.table)}::regclass;
+        ${copyBlock(prefix, `WHERE NOT (${entry.keep})`)}`
+    )
+    .join("\n        ");
+  await sql(
+    "BEGIN ISOLATION LEVEL REPEATABLE READ",
+    `DO $$
+      DECLARE
+        targets regclass[] := ${closureOf(schema.tables)};
+        target regclass;
+        holds_rows boolean;
+        columns text;
+        copy_name text;
+        copies jsonb := '[]';
+        sequences jsonb := '[]';
+        sequence_name regclass;
+        held_value bigint;
+        called boolean;
+        earlier text;
+        owed text;
+      BEGIN
+        ${
+          quiet === undefined
+            ? ""
+            : `owed := ${quiet};
+        IF owed <> '' THEN
+          RAISE EXCEPTION 'snapshot: the server owes the corpus %', owed;
+        END IF;`
+        }
+        IF to_regnamespace(${sqlLiteral(snapshotSchema)}) IS NULL THEN
+          CREATE SCHEMA ${snapshotSchema};
+        END IF;
+        IF to_regclass(${sqlLiteral(corporaTable)}) IS NULL THEN
+          CREATE TABLE ${corporaTable} (
+            key text PRIMARY KEY,
+            seeded_at timestamptz NOT NULL,
+            fingerprint text NOT NULL,
+            copies jsonb NOT NULL,
+            sequences jsonb NOT NULL,
+            value jsonb NOT NULL
+          );
+        END IF;
+        FOR earlier IN
+          SELECT jsonb_array_elements(c.copies) ->> 'copy' FROM ${corporaTable} c
+            WHERE c.key = ${sqlLiteral(key)}
+        LOOP
+          EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
+        END LOOP;
+        DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
+        FOREACH target IN ARRAY targets LOOP
+          EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
+          CONTINUE WHEN NOT holds_rows;
+          ${copyBlock(prefix, "")}
+        END LOOP;
+        ${storeCopies}
+        -- The sequences the reset restarts: those a column of the closure owns (pg_depend's 'a'
+        -- for a serial, 'i' for an identity column), whatever their table holds.
+        FOR sequence_name IN
+          SELECT DISTINCT s.oid::regclass
+            FROM pg_class s
+            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+            WHERE s.relkind = 'S' AND d.refobjid = ANY (targets::oid[])
+        LOOP
+          EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name)
+            INTO held_value, called;
+          sequences := sequences || jsonb_build_array(jsonb_build_object(
+            'sequence', sequence_name::text, 'last_value', held_value, 'is_called', called));
+        END LOOP;
+        INSERT INTO ${corporaTable} (key, seeded_at, fingerprint, copies, sequences, value)
+          VALUES (${sqlLiteral(key)}, ${sqlLiteral(new Date(seededAt).toISOString())}::timestamptz,
+            ${fingerprintOf(covered)}, copies, sequences, ${sqlLiteral(JSON.stringify(value))}::jsonb);
+      END
+    $$`,
+    "COMMIT"
+  );
+}
+
+/** A snapshot as the stack's database holds it. */
+export interface HeldCorpus {
+  /** When the seed it copied began, in milliseconds since the epoch. */
+  readonly seededAt: number;
+  /** Whether the tables it covers stand as they stood when it was taken (`fingerprintOf`). */
+  readonly current: boolean;
+  /** The seed's answer, as JSON gave it back. */
+  readonly value: unknown;
+}
+
+/** The snapshot of `key` this database holds, or undefined where it holds none. */
+export async function heldCorpus(
+  schema: CorpusSchema,
+  key: string
+): Promise<HeldCorpus | undefined> {
+  if ((await sql(`SELECT to_regclass(${sqlLiteral(corporaTable)}) IS NOT NULL`)) !== "t") {
+    return undefined;
+  }
+  const row = await sql(
+    `SELECT json_build_object('seededAt', extract(epoch FROM seeded_at) * 1000,
+              'current', fingerprint = ${fingerprintOf(coveredTables(schema))}, 'value', value)
+       FROM ${corporaTable} WHERE key = ${sqlLiteral(key)}`
+  );
+  if (row === "") return undefined;
+  const held = JSON.parse(row) as { seededAt: number; current: boolean; value: unknown };
+  return { current: held.current, seededAt: Number(held.seededAt), value: held.value };
+}
+
+/** Drops the snapshot of `key` and every copy it made, where this database holds one. */
+export async function dropCorpus(key: string): Promise<void> {
+  await sql(`DO $$
+    DECLARE
+      earlier text;
+    BEGIN
+      IF to_regclass(${sqlLiteral(corporaTable)}) IS NULL THEN
+        RETURN;
+      END IF;
+      FOR earlier IN
+        SELECT jsonb_array_elements(c.copies) ->> 'copy' FROM ${corporaTable} c
+          WHERE c.key = ${sqlLiteral(key)}
+      LOOP
+        EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
+      END LOOP;
+      DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
+    END
+  $$`);
+}
+
+/**
+ * Puts the snapshot of `key` back into the database the row's reset emptied, in one transaction
+ * (the head of this file says how, and why each step). It refuses, and changes nothing, where the
+ * login may not set `session_replication_role`, where the database holds no snapshot of `key`, or
+ * where the tables it covers no longer stand as they stood when it was taken.
+ */
+export async function restoreCorpus(schema: CorpusSchema, key: string): Promise<void> {
+  const covered = coveredTables(schema);
+  const lockedBeside = [...schema.store.map((entry) => entry.table), ...schema.queues]
+    .map(sqlLiteral)
+    .join(", ");
+  await sql(`DO $$
+    DECLARE
+      corpus record;
+      targets regclass[];
+      locked regclass[];
+      target regclass;
+      contended regclass;
+      holders text;
+      tries int := 0;
+      holds_rows boolean;
+      entry jsonb;
+    BEGIN
+      -- No trigger and no foreign-key check for this transaction alone: set_config's third
+      -- argument makes the setting this transaction's.
+      BEGIN
+        PERFORM set_config('session_replication_role', 'replica', true);
+      EXCEPTION WHEN insufficient_privilege THEN
+        RAISE EXCEPTION 'restore: the login % ${replicationRoleRefusal}, which a corpus''s restore sets to replica for its transaction so that no trigger and no foreign-key check runs while it inserts the snapshot''s rows; the harness''s own Postgres signs in as its superuser (e2e/harness-postgres.ts)',
+          current_user USING ERRCODE = 'insufficient_privilege';
+      END;
+      -- No wait of this block has a bound of its own, as the reset's has none.
+      PERFORM set_config('lock_timeout', '0', true);
+      IF to_regclass(${sqlLiteral(corporaTable)}) IS NULL THEN
+        RAISE EXCEPTION 'restore: this database holds no snapshot of %', ${sqlLiteral(key)};
+      END IF;
+      SELECT * INTO corpus FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'restore: this database holds no snapshot of %', ${sqlLiteral(key)};
+      END IF;
+      targets := ${closureOf(schema.tables)};
+      locked := targets || ARRAY[${lockedBeside}]::regclass[];
+      ${lockEveryTable("restore")}
+      IF corpus.fingerprint IS DISTINCT FROM ${fingerprintOf(covered)} THEN
+        RAISE EXCEPTION 'restore: the tables the snapshot of % covers have changed since it was taken',
+          ${sqlLiteral(key)};
+      END IF;
+      -- What the server's writers put in the emptied tables since the reset committed.
+      FOREACH target IN ARRAY targets LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
+        IF holds_rows THEN
+          EXECUTE format('DELETE FROM %s', target);
+        END IF;
+      END LOOP;
+      ${schema.store.map((entry) => `DELETE FROM ${entry.table} WHERE NOT (${entry.keep});`).join("\n      ")}
+      ${schema.queues.map((queue) => `DELETE FROM ${queue};`).join("\n      ")}
+      -- OVERRIDING SYSTEM VALUE puts back the value of an identity column GENERATED ALWAYS, which
+      -- Postgres refuses otherwise; on any other column it changes nothing.
+      FOR entry IN SELECT jsonb_array_elements(corpus.copies) LOOP
+        EXECUTE format('INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM ${snapshotSchema}.%I',
+          entry ->> 'table', entry ->> 'columns', entry ->> 'columns', entry ->> 'copy');
+      END LOOP;
+      ${signedInRows(schema.logins, " ON CONFLICT DO NOTHING")}
+      FOR entry IN SELECT jsonb_array_elements(corpus.sequences) LOOP
+        PERFORM setval((entry ->> 'sequence')::regclass, (entry ->> 'last_value')::bigint,
+          (entry ->> 'is_called')::boolean);
+      END LOOP;
+    END
+  $$`);
+}
+
+/** Whether a row of the re-index queue aliased `o` names a source the corpus holds: a comment, an
+ *  ask or a message by its id, and a document - an `artifact` row, and a `scope` row, whose id is
+ *  the document whose sources it re-indexes - by the artifact's. */
+const namesACorpusSource = `CASE o.kind
+      WHEN 'comment' THEN EXISTS (SELECT 1 FROM comments s WHERE s.id = o.id)
+      WHEN 'ask' THEN EXISTS (SELECT 1 FROM asks s WHERE s.id = o.id)
+      WHEN 'message' THEN EXISTS (SELECT 1 FROM messages s WHERE s.id = o.id)
+      ELSE EXISTS (SELECT 1 FROM artifacts s WHERE s.id = o.id)
+    END`;
+
+/** One part of `quietReading`: `what`, counted, where the query `from` finds any. */
+const owing = (what: string, from: string) =>
+  `(SELECT count(*) || ' ${what}' FROM ${from} HAVING count(*) > 0)`;
+
+/**
+ * What the Dispatch server still owes the corpus its database holds, as one SQL expression: empty
+ * where it owes nothing, else each debt counted. The queues outside the closure are read only for
+ * rows that name a source the corpus holds: the reset's own deletes leave refs_forms_owed rows for
+ * every source whose references it took (refs_forms_owed_delete), which name nothing the corpus
+ * holds and which that queue's loop drains only every 30 s (`BlockIndexReconcileInterval`). The
+ * markers inside the closure are read whole, since the snapshot copies them.
+ */
+const quietReading = `concat_ws('; ',
+    ${owing("document settlement(s) owed", "doc_settlements_pending")},
+    ${harnessSchema.queues
+      .map((queue) =>
+        owing(
+          `row(s) of ${queue} naming a source of the corpus`,
+          `${queue} o WHERE ${namesACorpusSource}`
+        )
+      )
+      .join(",\n    ")},
+    ${["comment_block_state", "message_block_state", "ask_block_state"]
+      .map((table) =>
+        owing(`row(s) of ${table} owed their blocks`, `${table} WHERE owed_at IS NOT NULL`)
+      )
+      .join(",\n    ")},
+    ${owing("document version(s) owed their blocks", "document_block_versions WHERE version IS NULL")},
+    ${owing("comment delivery attempt(s) pending", "comment_deliveries WHERE state = 'pending'")},
+    ${owing("message delivery attempt(s) pending", "message_deliveries WHERE state = 'pending'")})`;
+
+/** A tenth of a second between two reads of what the server owes, as the seeds' own waits read. */
+const quietIntervalMs = 100;
+
+/** Waits, within `boundMs`, until the server owes the corpus nothing (`quietReading`): first every
+ *  document closed and every settlement in flight finished (`quiesceDocuments`), then, before each
+ *  read, a block-index pass on every process (`runBlockIndexPass`), which takes in what the block
+ *  index owes now rather than at its loop's next tick, up to 30 s away. It fails at the bound,
+ *  naming what was still owed, and nothing is copied. */
+async function awaitQuiet(key: string, boundMs: number): Promise<void> {
+  await quiesceDocuments();
+  await awaitFact({
+    boundMs,
+    fact: `the snapshot of ${key}: the server owes the corpus nothing`,
+    holds: (owed) => owed === "",
+    intervalMs: quietIntervalMs,
+    read: async () => {
+      await runBlockIndexPass();
+      return sql(`SELECT ${quietReading}`);
+    },
+    show: (owed) => owed,
+  });
+}
+
+/** One corpus a helper writes, as `seededCorpus` takes it. */
+export interface Corpus<Seed> {
+  /** The helper and the arguments that shape what it writes, such as
+   *  `seedThreads({"resolved":true})`: each variant is a snapshot of its own. An argument that
+   *  shapes no record, such as the bound of a wait, is no part of it. */
+  readonly key: string;
+  /** The longest after its seed began that a snapshot may still be restored: below the shortest
+   *  window of time the corpus's pages read its rows against, less what a row takes to reach the
+   *  page that reads it. Each helper says what that window is. */
+  readonly maxAgeMs: number;
+  /** The bound of the wait for a server that owes the corpus nothing before it is copied: the
+   *  caller's, as the bound of its seed's own waits is. */
+  readonly boundMs: number;
+  /** Writes the corpus into the database the row's reset emptied, and answers what its callers
+   *  read of it, which must survive JSON: a snapshot keeps it as JSON. */
+  readonly seed: () => Promise<Seed>;
+  /** Puts back, after each restore, whatever of the corpus lives outside Postgres - the fakes'
+   *  state the seed wrote - and any step the server must take again, given what the seed
+   *  answered. */
+  readonly replay: (seed: Seed) => Promise<void>;
+}
+
+/** The keys this worker process snapshotted itself, which alone it restores (the head of this
+ *  file says why). */
+const takenHere = new Set<string>();
+
+/** How each key's last `seededCorpus` call came by its corpus, in this process. */
+const outcomes = new Map<string, "seeded" | "restored">();
+
+/** How the last `seededCorpus` call for `key` in this worker came by its corpus: `seeded` where it
+ *  wrote it, `restored` where it put a snapshot back, or undefined where none ran. A row that
+ *  tests the restore itself reads it (e2e/corpus-snapshot.e2e.ts). */
+export function lastCorpusOutcome(key: string): "seeded" | "restored" | undefined {
+  return outcomes.get(key);
+}
+
+/** The UTC day of the moment `at`, in milliseconds since the epoch. */
+function utcDay(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * The corpus `corpus` names, in the database the row's reset has just emptied: put back from this
+ * stack's snapshot of it where this worker took one that may still be restored, else seeded and
+ * then snapshotted. It is the row's first write after its reset: the restore empties the closure
+ * again before it inserts (the head of this file says why), which would take anything the row
+ * wrote first. It answers what the seed answered.
+ */
+export async function seededCorpus<Seed>(corpus: Corpus<Seed>): Promise<Seed> {
+  const held = takenHere.has(corpus.key) ? await heldCorpus(harnessSchema, corpus.key) : undefined;
+  const now = Date.now();
+  if (
+    held?.current &&
+    now - held.seededAt < corpus.maxAgeMs &&
+    utcDay(held.seededAt) === utcDay(now)
+  ) {
+    await restoreCorpus(harnessSchema, corpus.key);
+    // Each restored issue stands at the created_at and the last_seq it stood at in every row
+    // before, which is what its activity feed's ETag hashes, so every process forgets the answers
+    // it kept before anything reads one.
+    await forgetListAnswers();
+    const value = held.value as Seed;
+    await corpus.replay(value);
+    outcomes.set(corpus.key, "restored");
+    return value;
+  }
+  takenHere.delete(corpus.key);
+  await dropCorpus(corpus.key);
+  const seededAt = Date.now();
+  const value = await corpus.seed();
+  await awaitQuiet(corpus.key, corpus.boundMs);
+  await snapshotCorpus(harnessSchema, corpus.key, value, seededAt, quietReading);
+  takenHere.add(corpus.key);
+  outcomes.set(corpus.key, "seeded");
+  return value;
+}

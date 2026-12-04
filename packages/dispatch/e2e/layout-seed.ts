@@ -5,7 +5,7 @@
  *  and passes; this layer writes the lengths production holds, so a page that breaks the layout
  *  rule on production breaks it here.
  *
- *  It changes nothing `seedReviewRoutes` writes that a route's readiness reads: the issue the
+ *  It changes nothing `writeReviewRoutes` writes that a route's readiness reads: the issue the
  *  issue routes open keeps its spec, documents and asks, and its new title still begins with the
  *  words the priority page's ready locator matches (`e2e/review-routes.ts`).
  *
@@ -82,7 +82,7 @@ import {
   type LayoutSeed,
   STRESS_LABELS,
 } from "./layout-routes";
-import { seedReviewRoutes } from "./review-seed";
+import { writeReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";
 import { workspaceSessions } from "./workspace";
 
@@ -314,13 +314,13 @@ async function seedGithub(issue: string): Promise<void> {
 }
 
 /** Seeds the review corpus and the stress layer on top of it into an empty database; the caller
- *  resets first. `boundMs` is the bound of the review corpus's own waits (`seedReviewRoutes`). */
+ *  resets first. `boundMs` is the bound of the review corpus's own waits (`writeReviewRoutes`). */
 export async function seedLayoutStress({
   boundMs,
 }: {
   readonly boundMs: number;
 }): Promise<LayoutSeed> {
-  const review = await seedReviewRoutes({ boundMs });
+  const review = await writeReviewRoutes({ boundMs });
   const issue = review.issue;
   await setLiveSessions([...workspaceSessions, ...stressSessions, excludedLongSession]);
   await seedSessionGroup();

@@ -12,8 +12,10 @@ import { harnessApplicationName, sql } from "./psql";
 // two-process mode each answers the other build's chunks from there. A reset between scenarios
 // must not delete what both processes published when they started. The registry of live server
 // processes (server_processes, migration 0135) stays off it too: a process registers once, at
-// boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it.
-const tables = [
+// boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it. A corpus's
+// snapshot copies the closure of this list too, and its restore puts it back
+// (e2e/corpus-snapshot.ts).
+export const resetTables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
@@ -115,11 +117,29 @@ const tables = [
 // tells them apart for nothing: the kind does, and that is what these predicates keep.
 //
 // Each entry's `rows` is the one text of the rows the reset takes from its table, which the probe
-// counts and the delete takes, so "rows at the start" counts exactly what the delete removes.
-const storeDeletes = [
+// counts and the delete takes, so "rows at the start" counts exactly what the delete removes; a
+// corpus's snapshot copies those rows and its restore takes them again before it inserts its own
+// (e2e/corpus-snapshot.ts).
+export const storeDeletes = [
   { table: "graph_tuples", keep: "from_kind IN ('supertag', 'attribute')" },
   { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+].map(({ table, keep }) => ({ table, keep, rows: `${table} WHERE NOT (${keep})` }));
+
+/** The closure a TRUNCATE ... CASCADE of the tables `named` would empty, as one SQL expression of
+ *  type regclass[] sorted by name: the named tables, and every table whose foreign keys reach one
+ *  already in it. packages/envoy/internal/pgmigrate/touched.go (reachedByForeignKeys) walks the
+ *  same closure for a migration's truncate. The reset empties it (`resetDatabaseOnce`), a corpus's
+ *  snapshot copies it and its restore puts it back (e2e/corpus-snapshot.ts). */
+export function closureOf(named: readonly string[]): string {
+  return `(WITH RECURSIVE truncated(rel) AS (
+          SELECT unnest(ARRAY[${named.map(sqlLiteral).join(", ")}]::regclass[])
+          UNION
+          SELECT c.conrelid::regclass
+            FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
+            WHERE c.contype = 'f'
+        )
+        SELECT array_agg(rel ORDER BY rel::text) FROM truncated)`;
+}
 
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
  *  variable inside a quoted literal, so text reaches Postgres as written. */
@@ -252,6 +272,13 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
 // ends the row at the row's own deadline, and the line naming its holders is the reset's last.
 //
+// A row that asks for a large corpus can have it put back from a snapshot its stack took rather
+// than written again (e2e/corpus-snapshot.ts). That restore runs after this reset has committed,
+// in a transaction of its own, so the writers above can reach the emptied tables in between - a
+// sweep's insert, the keyword fill's one cursor row - and a row they wrote would meet a row of the
+// snapshot on its key. So the restore takes these same locks in this same way
+// (`lockEveryTable`), empties the closure again under them, and only then inserts.
+//
 // A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
 // row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
 // and PostgreSQL does not see a client that left while one of its statements runs, so that
@@ -302,6 +329,56 @@ const slowStatementMs = 1000;
 
 /** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
+
+/** The PL/pgSQL of the lock loop the comment above `resetDatabaseOnce` describes: each try takes
+ *  ACCESS EXCLUSIVE on every table of the block's `locked` with NOWAIT, and a try that meets a held
+ *  table lets go of all it took, names that table's holders in a WARNING that begins `subject:`,
+ *  and the next try first waits for that one table while it holds none. It reads and writes the
+ *  block's own `locked regclass[]`, `target regclass`, `contended regclass`, `holders text` and
+ *  `tries int`, which the block declares. The reset runs it, and so does a corpus's restore
+ *  (e2e/corpus-snapshot.ts), whose deletes and inserts meet the same writers. */
+export function lockEveryTable(subject: string): string {
+  return `LOOP
+          tries := tries + 1;
+          -- A failed try rolls back this block, releasing every lock it took.
+          BEGIN
+            IF contended IS NOT NULL THEN
+              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
+              -- this wait holds none of the tables' locks, so no cycle can run through it.
+              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
+            END IF;
+            FOREACH target IN ARRAY locked LOOP
+              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
+            END LOOP;
+            EXIT;
+          EXCEPTION WHEN lock_not_available THEN
+            contended := target;
+          END;
+          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
+          -- try met is one that blocked it. A relation's oid names it within its database alone.
+          SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
+                   left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
+                   coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
+            INTO holders
+            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+          RAISE WARNING '${subject}: waiting for % to lock it; held by: %', contended,
+            coalesce(holders, 'a transaction that ended before this read');
+        END LOOP;`;
+}
+
+/** The two inserts that put back, after the delete, the people the scenarios act as and the
+ *  session a sign-in of each would have created (the comments inside `resetDatabaseOnce` say
+ *  why), each followed by `conflict`: nothing for the reset, which inserts into tables it has just
+ *  emptied, and `ON CONFLICT DO NOTHING` for a corpus's restore (e2e/corpus-snapshot.ts), whose
+ *  snapshot holds those rows as its seed left them, so the snapshot's rows win. */
+export function signedInRows(logins: readonly string[], conflict = ""): string {
+  const people = logins.map((login) => `(${sqlLiteral(login)})`).join(", ");
+  const sessions = logins.map((login) => `(${sqlLiteral(login)}, 0)`).join(", ");
+  return `INSERT INTO people (email) VALUES ${people}${conflict};
+        INSERT INTO user_sessions (login, generation) VALUES ${sessions}${conflict};`;
+}
 
 // One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
 // the delete's own transaction makes, and the reset pays psql one round trip rather than the five
@@ -373,55 +450,25 @@ async function resetDatabaseOnce(): Promise<void> {
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
         -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
-        -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
-        -- (reachedByForeignKeys) walks the same closure for a migration's truncate.
-        WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[])
-          UNION
-          SELECT c.conrelid::regclass
-            FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
-            WHERE c.contype = 'f'
-        )
-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
+        -- the deletes below reach (closureOf).
+        targets := ${closureOf(resetTables)};
         -- Every table this block empties, which is the closure plus the store's own two: the
         -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
         -- tuple between the projection's delete and theirs.
         locked := targets || ARRAY[${storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
-        LOOP
-          tries := tries + 1;
-          -- A failed try rolls back this block, releasing every lock it took.
-          BEGIN
-            IF contended IS NOT NULL THEN
-              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
-              -- this wait holds none of the tables' locks, so no cycle can run through it.
-              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
-            END IF;
-            FOREACH target IN ARRAY locked LOOP
-              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
-            END LOOP;
-            EXIT;
-          EXCEPTION WHEN lock_not_available THEN
-            contended := target;
-          END;
-          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
-          -- try met is one that blocked it. A relation's oid names it within its database alone.
-          SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
-                   left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
-                   coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
-            INTO holders
-            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-            WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
-              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
-          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
-            coalesce(holders, 'a transaction that ended before this read');
-        END LOOP;
+        ${lockEveryTable("reset")}
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
-        -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
-        -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
-        -- trigger, so the second pass ends it. Nothing else in this schema deletes into another
-        -- table, so a reset of rows no delivery spec wrote pays one pass.
+        -- Unlike TRUNCATE, a DELETE fires the delete triggers (pg_trigger's tgtype bit 8), and
+        -- many tables of this closure have one. A few write into a table of the closure: the
+        -- delivery tables log their own deletions into delivery_changes, and issue_facts and
+        -- issue_filings theirs into delivery_changes_pending. The rest write only into tables
+        -- outside it, which the reset leaves as they are: the search queues and coverage counts,
+        -- refs_forms_owed (each source whose references a delete took), comment_watermarks and
+        -- session_projects. So a pass that emptied a table with such a trigger probes again, and
+        -- finds rows only where it emptied a delivery or facts table; the two log tables have
+        -- none, so the second pass ends it. A reset after a row that wrote none of those tables
+        -- pays one pass.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
@@ -497,7 +544,6 @@ ${storeDeletes
         RAISE LOG 'reset: sequences % ms, % restarted', ${elapsedMs}, restarted;
         phase_start := clock_timestamp();
         -- The people the scenarios act as, as if each had signed in: the only assignable names.
-        INSERT INTO people (email) VALUES ${resetLogins.map((login) => `(${sqlLiteral(login)})`).join(", ")};
         -- And the session a sign-in of each would have created (PgSessionStore.EnsureSession
         -- inserts the row, whose generation column defaults to 0, and only RevokeSessions
         -- advances it), at that same generation 0. The delete above took every \`user_sessions\`
@@ -505,9 +551,7 @@ ${storeDeletes
         -- (identity.CookieIdentity.Login), so without this row a cookie minted before the reset
         -- would meet none and be refused; with it, the cookie e2e/api.ts kept for alice or bob
         -- authenticates again and this scenario pays no sign-in for them (forgetSessions).
-        INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
-          .map((login) => `(${sqlLiteral(login)}, 0)`)
-          .join(", ")};
+        ${signedInRows(resetLogins)}
         -- The served build, as it was before a row retired it (retireTheServedBuild): this is
         -- what puts it back after a row that never reached its own finally.
         ${restoreRetiredBuildsBlock}

@@ -1403,6 +1403,18 @@ export function quiesceDocuments(options: ApiOptions = {}) {
 }
 
 /**
+ * Makes every process of the server drop the comment list and activity feed answers it keeps
+ * under the ETag each answered with, and answers once every process has. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh) that `e2e/corpus-snapshot.ts` calls
+ * after each restore of a corpus: the restore repeats the `created_at` and the `last_seq` of every
+ * issue it puts back, which an activity feed's ETag is made of, so without it a row that adds
+ * events to a restored issue could be shown the feed a row before it kept at the same sequence.
+ */
+export function forgetListAnswers(options: ApiOptions = {}) {
+  return post("/api/v1/artifacts/_test/list-answers/forget", {}, { as: "agent", ...options });
+}
+
+/**
  * Makes the block index run one reconciliation pass now on every process, as its own next tick,
  * and answers once each has run one that began after the call: `true`. Answers `false` where the
  * hook's own bound, 10 s, ran out first (`504 TEST_HOOK_TIMEOUT`), which a pass already under way
