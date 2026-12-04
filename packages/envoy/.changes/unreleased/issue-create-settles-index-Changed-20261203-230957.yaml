@@ -8,13 +8,15 @@ body: |-
   they are written. `issue.created` no longer names the spec's references in
   `references_changed`. A new quiet event, `artifact.references_indexed`, names them once they
   are written: on the issue for an issue's document, on the document for a project's. Any
-  version that is indexed after its commit appends it, such as one of more than 2,000 blocks.
-  The mentions that index writes take the event's id as their `source_seq`, so
-  `GET /api/v1/references?since=` and `GET /api/v2/references?after=` miss none of them. An
+  version that this release indexes after its commit appends it, such as one of more than
+  2,000 blocks. The mentions that index writes take the event's id as their `source_seq`, so
+  `GET /api/v1/references?since=` and `GET /api/v2/references?after=` miss none of them.
+  During a rolling release the previous release can index a new spec first; its rows keep the
+  `issue.created` stamp, and a feed whose cursor passed that id can miss those mentions. An
   edit that commits before they are written keeps its own index and stamps; the superseded
   first version has no block index. `/metrics` carries
-  `envoy_dispatch_created_spec_index_lag_seconds`, the time from a create's commit to its
-  spec's index.
+  `envoy_dispatch_created_spec_index_lag_seconds`, the time from a create's debt mark, in its
+  last batch just before its commit, to the commit of its spec's index.
 time: 2026-12-03T23:09:57Z
 custom:
     Issue: issue-create-settles-index
