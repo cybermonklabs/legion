@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import type { IssueMapCard, IssueMapResponse } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { IssueMap } from "./IssueMap";
@@ -246,6 +248,89 @@ test("pointing at a card marks it and the cards its arrows join, and so does foc
 
   act(() => cardOf("C1").focus());
   expect(markedCards().sort()).toEqual(["B2", "C1"]);
+});
+
+test("leaving a hovered card restores the mark of the card that still has keyboard focus", async () => {
+  const user = userEvent.setup();
+  await drawMap(seed());
+
+  act(() => cardOf("B2").focus());
+  expect(markedCards().sort()).toEqual(["B1", "B2", "C1"]);
+
+  await user.hover(cardOf("A"));
+  expect(markedCards()).toEqual(["A"]);
+
+  await user.unhover(cardOf("A"));
+  expect(document.activeElement).toBe(cardOf("B2"));
+  expect(markedCards().sort()).toEqual(["B1", "B2", "C1"]);
+});
+
+test("a new card and arrow wait for their measurement without reporting a routing error", async () => {
+  const errors = quietConsoleError();
+  const rootFontSize = document.documentElement.style.fontSize;
+  document.documentElement.style.fontSize = "16px";
+  const media = window.matchMedia("(min-width: 64rem)");
+  Object.defineProperty(media, "matches", { value: true });
+  const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
+  let newCardLaidOut = false;
+  // happy-dom has no layout. Supply only the browser boxes, not a router or an arrow layer.
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    const key = this.dataset.mapCard;
+    if (key === "A") return new DOMRect(48, 16, 256, 120);
+    if (key === "B") return new DOMRect(352, 16, 256, 120);
+    if (key === "C" && newCardLaidOut) return new DOMRect(656, 16, 256, 120);
+    if (this.querySelector("[data-map-lane]")) return new DOMRect(0, 0, 960, 152);
+    return new DOMRect();
+  });
+  const initial: IssueMapResponse = {
+    arrows: [{ from: "A", links: 1, to: "B" }],
+    lanes: [{ cards: [card({ column: 0, key: "A" }), card({ column: 1, key: "B" })], head: null }],
+    outside: [],
+  };
+  const refreshed: IssueMapResponse = {
+    ...initial,
+    arrows: [...(initial.arrows ?? []), { from: "B", links: 1, to: "C" }],
+    lanes: [
+      {
+        cards: [...(initial.lanes?.[0]?.cards ?? []), card({ column: 2, key: "C" })],
+        head: null,
+      },
+    ],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-map", "R"], initial);
+  getIssueMap.mockResolvedValue(initial);
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <IssueMap issueKey="R" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(document.querySelectorAll("[data-map-arrow]").length).toBe(1));
+
+    await act(async () => {
+      client.setQueryData(["issue-map", "R"], refreshed);
+    });
+    await screen.findByText("The C issue");
+    expect(errors).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-map-arrow]")).toBeNull();
+
+    newCardLaidOut = true;
+    act(() => window.dispatchEvent(new Event("resize")));
+    await waitFor(() => expect(document.querySelectorAll("[data-map-arrow]").length).toBe(2));
+    expect(document.querySelector('[data-map-arrow][data-from="B"][data-to="C"]')).not.toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    client.clear();
+    boxes.mockRestore();
+    matchMedia.mockRestore();
+    document.documentElement.style.fontSize = rootFontSize;
+  }
 });
 
 test("a tree of more cards than the map draws says so and draws none", async () => {

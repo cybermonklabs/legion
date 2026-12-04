@@ -17,13 +17,16 @@ import { Link } from "react-router-dom";
 import { ApiError, isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
 import {
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textSecondaryOnSurfaceMuted,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   surfaceBg,
   surfaceMutedBg,
-  textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -58,13 +61,6 @@ import {
 /** Tailwind's `lg`, in `rem` as the stylesheet declares it, so the map and the classes switch at
  *  one width whatever the reader's default font size (`features/shell/useDialog.ts`). */
 const ARROWS_QUERY = "(min-width: 64rem)";
-
-/** The free width between two columns, and at the left of a lane's head and of its first column,
- *  and the free height between two rows and above and below each lane: the space the arrows are
- *  routed through, and the `gutter` and `channel` the router lays its lines on. Each matches the
- *  Tailwind gap and padding the lane is drawn with. */
-const GUTTER = 48;
-const CHANNEL = 16;
 
 /** The statuses a card is drawn bright for (spec R4 and its decision): `retro` is dim, because
  *  its work has merged. */
@@ -119,6 +115,8 @@ function placeCards(cards: readonly IssueMapCard[]): readonly Placed[] {
  *  router is then never handed a layout its arrows have no boxes for. */
 interface Measured {
   readonly cards: ReadonlyMap<string, Box>;
+  readonly channel: number;
+  readonly gutter: number;
   readonly height: number;
   readonly width: number;
 }
@@ -141,12 +139,21 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   for (const key of keys) {
     if (!cards.has(key)) return undefined;
   }
-  return { cards, height: origin.height, width: origin.width };
+  // The lane's Tailwind gaps and padding are 3rem across and 1rem down. Read the root font
+  // with the boxes so the router receives those same spaces in pixels at any font size.
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
 }
 
 function sameMeasure(before: Measured | undefined, now: Measured | undefined): boolean {
   if (before === undefined || now === undefined) return before === now;
-  if (before.width !== now.width || before.height !== now.height) return false;
+  if (
+    before.width !== now.width ||
+    before.height !== now.height ||
+    before.channel !== now.channel ||
+    before.gutter !== now.gutter
+  )
+    return false;
   if (before.cards.size !== now.cards.size) return false;
   for (const [key, box] of now.cards) {
     const was = before.cards.get(key);
@@ -252,17 +259,17 @@ function ArrowLayer({
   marked: string | undefined;
 }): ReactNode {
   const measured = useMeasuredCards(host, keys);
-  // A marker is addressed by `url(#id)`, which a `useId` colon would break.
-  const markerId = `issue-map-arrow-${useId().replaceAll(":", "")}`;
+  const markerId = `issue-map-arrow-${useId()}`;
   const routed = useMemo(
     () =>
-      measured === undefined
+      measured === undefined ||
+      arrows.some((arrow) => !measured.cards.has(arrow.from) || !measured.cards.has(arrow.to))
         ? []
         : routeArrows({
             arrows,
             cards: measured.cards,
-            channel: CHANNEL,
-            gutter: GUTTER,
+            channel: measured.channel,
+            gutter: measured.gutter,
             obstacles: [],
           }),
     [arrows, measured]
@@ -271,7 +278,7 @@ function ArrowLayer({
   return (
     <svg
       aria-hidden="true"
-      className={`pointer-events-none absolute top-0 left-0 ${textMutedOnSurface}`}
+      className={`pointer-events-none absolute top-0 left-0 ${textMutedOnCanvas}`}
       height={measured.height}
       width={measured.width}
     >
@@ -316,7 +323,7 @@ const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
  *  its colours and takes a shadow, so the mark is no colour a reader must tell from another. */
 function cardClassName(state: CardState, marked: boolean): string {
   const ground = state === "bright" ? surfaceBg : surfaceMutedBg;
-  const edge = marked || state === "bright" ? borderStrong : borderDefault;
+  const edge = state === "bright" ? borderStrong : borderDefault;
   return `${CARD_CLASS} ${ground} ${edge}${marked ? " shadow-md" : ""}`;
 }
 
@@ -326,21 +333,23 @@ function MapCard({
   card,
   head = false,
   marked,
-  onMark,
+  onFocusChange,
+  onHoverChange,
   style,
   words,
 }: {
   card: IssueMapCard;
   head?: boolean;
   marked: boolean;
-  onMark: (key: string | undefined) => void;
+  onFocusChange: (key: string | undefined) => void;
+  onHoverChange: (key: string | undefined) => void;
   style?: CSSProperties;
   words: readonly string[];
 }): ReactNode {
   const state = cardState(card.status);
   const today = state === "bright" && changedToday(card.active_at);
   const struck = state === "done" ? "line-through" : "";
-  const title = state === "bright" ? textPrimaryOnCanvas : textSecondaryOnCanvas;
+  const title = state === "bright" ? textPrimaryOnSurface : textSecondaryOnSurfaceMuted;
   const facts = state === "bright" ? textSecondaryOnSurface : textMutedOnSurfaceMuted;
   return (
     <Link
@@ -351,10 +360,10 @@ function MapCard({
       data-map-marked={marked ? "" : undefined}
       data-map-state={state}
       data-map-today={today ? "" : undefined}
-      onBlur={() => onMark(undefined)}
-      onFocus={() => onMark(card.key)}
-      onMouseEnter={() => onMark(card.key)}
-      onMouseLeave={() => onMark(undefined)}
+      onBlur={() => onFocusChange(undefined)}
+      onFocus={() => onFocusChange(card.key)}
+      onMouseEnter={() => onHoverChange(card.key)}
+      onMouseLeave={() => onHoverChange(undefined)}
       style={style}
       to={buildIssuePath({ key: card.key, kind: "issue" })}
     >
@@ -391,29 +400,38 @@ function MapCard({
  *  their columns. Its padding and its gaps are the free space the arrows are routed through. */
 function Lane({
   lane,
+  first,
   marked,
-  onMark,
+  onFocusChange,
+  onHoverChange,
   wide,
   words,
 }: {
   lane: IssueMapLane;
+  first: boolean;
   marked: ReadonlySet<string>;
-  onMark: (key: string | undefined) => void;
+  onFocusChange: (key: string | undefined) => void;
+  onHoverChange: (key: string | undefined) => void;
   wide: boolean;
   words: ReadonlyMap<string, { readonly lines: readonly string[] }>;
 }): ReactNode {
   const placed = placeCards(lane.cards ?? []);
   return (
     <div
-      className={wide ? "flex w-max items-start gap-x-12 px-12 py-4" : "flex flex-col gap-y-4 p-4"}
+      className={`${wide ? "flex w-max min-w-full items-start gap-x-12 px-12 py-4" : "flex flex-col gap-y-4 p-4"} ${first ? "" : `border-t ${borderDefault}`}`}
       data-map-lane=""
     >
-      {lane.head === null ? null : (
+      {lane.head === null ? (
+        wide ? (
+          <div aria-hidden="true" className="w-64 shrink-0" />
+        ) : null
+      ) : (
         <MapCard
           card={lane.head}
           head
           marked={marked.has(lane.head.key)}
-          onMark={onMark}
+          onFocusChange={onFocusChange}
+          onHoverChange={onHoverChange}
           words={words.get(lane.head.key)?.lines ?? []}
         />
       )}
@@ -423,8 +441,9 @@ function Lane({
             card={card}
             key={card.key}
             marked={marked.has(card.key)}
-            onMark={onMark}
             style={wide ? { gridColumn: column, gridRow: row } : undefined}
+            onFocusChange={onFocusChange}
+            onHoverChange={onHoverChange}
             words={words.get(card.key)?.lines ?? []}
           />
         ))}
@@ -444,7 +463,9 @@ function MapRegion({ children }: { children: ReactNode }): ReactNode {
 export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   const map = useQuery(issueMapQuery(issueKey));
   const wide = useMediaQuery(ARROWS_QUERY);
-  const [marked, setMarked] = useState<string | undefined>(undefined);
+  const [hovered, setHovered] = useState<string | undefined>(undefined);
+  const [focused, setFocused] = useState<string | undefined>(undefined);
+  const marked = hovered ?? focused;
   const host = useRef<HTMLDivElement | null>(null);
   const answer = map.data;
   const words = useMemo(() => issueMapWords(answer), [answer]);
@@ -498,14 +519,20 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <MapRegion>
-      <div className={`overflow-x-auto rounded-xl border ${borderDefault}`}>
+      <div
+        className={`overflow-x-auto rounded-xl border ${borderDefault}`}
+        // Card links remain in Tab order; Firefox must not add a stop on their scroll box.
+        tabIndex={keys.length > 0 ? -1 : undefined}
+      >
         <div className={`relative ${wide ? "w-max min-w-full" : "w-full"}`} ref={host}>
           {lanes.map((lane, index) => (
             <Lane
+              first={index === 0}
               key={lane.head?.key ?? `lane-${index}`}
               lane={lane}
               marked={markedCards}
-              onMark={setMarked}
+              onFocusChange={setFocused}
+              onHoverChange={setHovered}
               wide={wide}
               words={words}
             />
