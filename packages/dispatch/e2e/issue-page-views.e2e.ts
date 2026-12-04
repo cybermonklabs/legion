@@ -1490,6 +1490,33 @@ test("A9 the heading line under the view row names the group at the column's top
           // heading line names it and has no entry to bring.
           if (view === "plan") continue;
           const named = heading.expected ?? "";
+          // Where the next group's first line has pushed the line up under the view row (part 5),
+          // the line is leaving the screen, and near the push's end its press stands wholly under
+          // the row with only the line's padding and rule below it: at Verification's middle at
+          // 390 px the line stood 44 px up, its press's foot at the hanger's top, the next group's
+          // line 3 px under the row's edge. The press is read where the line stands at rest, the
+          // page scrolled back by the push, as A1 reads it (`controlTargets`), and the line must
+          // still name the same group there.
+          const pushed = await settledValue("how far the heading line is pushed", () =>
+            headingLine(page, named).evaluate((line) => {
+              const shift = /translateY\((-?[\d.]+)px\)/.exec(
+                (line as HTMLElement).style.transform
+              );
+              return shift === null ? 0 : Number(shift[1]);
+            })
+          );
+          if (pushed < 0) {
+            await scrollDocumentTo(
+              page,
+              (await settledValue("the page's scroll", () => page.evaluate(() => window.scrollY))) +
+                pushed
+            );
+            const atRest = await headingReading(page, view);
+            expect(
+              atRest.stuck.map((line) => line.id),
+              `the heading line no longer names ${named} once the page is scrolled back by its push in ${where}`
+            ).toEqual([named]);
+          }
           // The press lands where the screen shows the line, as a reader's tap does, at a point of
           // the screen: the next group's line pushes it up under the view row (part 5), where its
           // button's middle is hidden, and a locator's click first scrolls its element into view,
