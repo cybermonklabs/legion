@@ -44,7 +44,8 @@ import { asUser } from "./users";
  *   that draws the Contents list, from 1024 px up, and wherever it does not stand the `button`
  *   named `CONTROL_LABELS.outline`, the view row's first control, which opens the same slot in
  *   `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`, dispatch://INFRA-6968's design
- *   part 3).
+ *   part 3). Under a view that draws none (Threads, Dashboard), a pane that has stood in the load
+ *   stays in the document, hidden with no box (part 3.2), so `contentsPane` is the one shown.
  */
 
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
@@ -105,15 +106,19 @@ export async function gotoIssue(page: Page, path: string, rowsWithin?: number): 
   await expectRowsDrawn(page, rowsWithin);
 }
 
-/** Waits until no outline on the page carries `ROWS_PENDING`: the outline draws the first rows of
- *  a view in the frame that opens the page and the rest in chunks after it, each in a task of its
- *  own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once the mark is
- *  gone, with every row in the document. `within` is the wait's bound in ms, the expect timeout
- *  where it is not given: a row on an issue of thousands of rows gives a bound of its own, which
- *  says why. */
+/** Waits until no outline the reader sees carries `ROWS_PENDING`: the outline draws the first
+ *  rows of a view in the frame that opens the page and the rest in chunks after it, each in a
+ *  task of its own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once
+ *  the mark is gone, with every row in the document. A list that draws rows to come holds its
+ *  first chunk, so it has a box. The Contents pane hidden under a view that draws none keeps
+ *  its list as the move left it, with its effects stopped (`contents-frame.tsx`'s `Activity`):
+ *  the address of a message only Threads draws opens Conversation, whose pane starts its list's
+ *  chunks, and then Threads, so that list keeps its mark, hidden, until the pane is shown again.
+ *  `within` is the wait's bound in ms, the expect timeout where it is not given: a row on an
+ *  issue of thousands of rows gives a bound of its own, which says why. */
 export async function expectRowsDrawn(page: Page, within?: number): Promise<void> {
   await expect(
-    page.locator(ROWS_PENDING),
+    page.locator(ROWS_PENDING).filter({ visible: true }),
     "an outline is still drawing the rest of its rows in chunks"
   ).toHaveCount(0, within === undefined ? undefined : { timeout: within });
 }
@@ -244,10 +249,12 @@ export async function closeDetails(page: Page): Promise<void> {
   ).toBe(false);
 }
 
-/** The Contents pane at the page's left, from 1024 px up, beside Conversation and each view that
- *  draws the Contents list. */
+/** The Contents pane at the page's left that the reader sees, from 1024 px up, beside
+ *  Conversation and each view that draws the Contents list. A pane hidden under a view that draws
+ *  none, which stays in the document once it has stood (`contents-frame.tsx`), is none: a row that
+ *  counts the pane to 0 there reads that no pane is drawn, and fails on one that is shown. */
 export function contentsPane(page: Page): Locator {
-  return page.getByTestId("issue-contents");
+  return page.getByTestId("issue-contents").filter({ visible: true });
 }
 
 /** The Outline control, the view row's first control wherever the Contents pane does not stand. */

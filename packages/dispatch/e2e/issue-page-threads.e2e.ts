@@ -187,7 +187,8 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the words of the one control's menu choices below, without the signal after them. */
+ *  and the words of the one control's menu choices below, without the count each draws after its
+ *  word (`IssuePresets.tsx`'s `Signal`, `[data-preset-count]`). */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -201,7 +202,7 @@ async function viewRowNames(page: Page): Promise<string[]> {
     [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
       const choice = radio.closest("label")?.cloneNode(true);
       if (!(choice instanceof Element)) return "";
-      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      for (const count of choice.querySelectorAll("[data-preset-count]")) count.remove();
       return (choice.textContent ?? "").trim();
     })
   );
@@ -234,7 +235,8 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
 
 /** Fails where Threads draws what R1 leaves out of it: the outline, the Contents pane, the
  *  children's section, the three sentences, a version control, and the foot's box and read mark
- *  (R16). */
+ *  (R16). The pane and its In short are read as the reader sees them: a pane that stood under the
+ *  view a press of Threads left stays in the document, hidden (`contents-frame.tsx`). */
 async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(tree(page), `${where} draws the outline`).toHaveCount(0);
   await expect(contentsPane(page), `${where} draws the Contents pane`).toHaveCount(0);
@@ -246,7 +248,7 @@ async function expectOnlyThreads(page: Page, where: string): Promise<void> {
     CONTROL_LABELS.in_short_done,
   ]) {
     await expect(
-      issuePage(page).getByText(label, { exact: true }),
+      issuePage(page).getByText(label, { exact: true }).filter({ visible: true }),
       `${where} draws the three sentences' "${label}"`
     ).toHaveCount(0);
   }

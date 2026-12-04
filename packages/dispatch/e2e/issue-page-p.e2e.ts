@@ -2654,10 +2654,12 @@ async function expectFocusInDetails(
 /** Whether the focus is where the Contents pane takes it as the reader's act opens it again
  *  (`contents-frame.tsx`'s `focusPaneLine`): on its line of the reader's place, else on its Hide
  *  where no line holds that place, as on a page at its top whose first rows come before the
- *  outline's first entry. Read in one evaluation, so the line and the focus are of one instant. */
+ *  outline's first entry. Read in one evaluation, so the line and the focus are of one instant.
+ *  The pane is the one shown, as `focusPaneLine` reads it (`standingPane`). */
 function focusOnPaneLine(page: Page): Promise<boolean> {
   return page.evaluate(() => {
-    const pane = document.querySelector('[data-testid="issue-contents"]');
+    const drawn = document.querySelector('[data-testid="issue-contents"]');
+    const pane = drawn?.checkVisibility() === true ? drawn : null;
     const taker =
       pane?.querySelector(
         '[data-index-entry][aria-current="location"], [data-contents-entry][aria-selected="true"]'

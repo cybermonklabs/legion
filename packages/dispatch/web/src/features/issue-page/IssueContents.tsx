@@ -418,6 +418,12 @@ function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
  * the list places the scroller again, by the same rule, on the sections as they are drawn now:
  * opened anew while the place has not moved since, and its line kept in view once it has.
  *
+ * Where a view draws no pane, React's `Activity` hides the pane (`contents-frame.tsx`): it runs
+ * the cleanups of these effects and keeps the scroller, with its scroll as the reader left it,
+ * and runs them again as it shows the pane. A place that has not moved since its last placing is
+ * placed nothing then, so the pane shown again stands where the reader scrolled it; a place that
+ * moved while it was hidden is kept in view as any move is.
+ *
  * The placing reads the page's layout - the head's and the heading's heights, the scroller's own
  * box, each entry's - so it runs as a passive effect and not a layout effect: a layout effect of
  * this list ran before the layout effects of the outline's rows in the commit that draws both
@@ -433,13 +439,25 @@ function useScrollerPlace(
   place: string | undefined
 ): void {
   const opened = useRef(false);
-  // The place the opening read, whether it has moved since the opening, and the watch over what
-  // stands above the list, which ends at the reader's first act, or as the list leaves the page.
+  // The place the opening read, whether it has moved since the opening, the place the scroller
+  // was last placed for, whether the effects were taken off since (as `Activity` hides the pane),
+  // and the watch over what stands above the list, which ends at the reader's first act, or as
+  // the list leaves the page.
   const openedFor = useRef(place);
   const moved = useRef(false);
+  const placedFor = useRef(place);
+  const away = useRef(false);
   const above = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => above.current?.abort(), []);
+  useEffect(
+    () => () => {
+      above.current?.abort();
+      away.current = true;
+    },
+    []
+  );
   useEffect(() => {
+    const shownAgain = away.current;
+    away.current = false;
     const element = section.current;
     const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
     if (element === null || element === undefined || scroller === null || scroller === undefined) {
@@ -496,6 +514,7 @@ function useScrollerPlace(
       if (!drawn) return;
       opened.current = true;
       openedFor.current = place;
+      placedFor.current = place;
       placeScroller();
       if (typeof ResizeObserver === "undefined") return;
       const watch = abortOnReaderAct();
@@ -527,6 +546,8 @@ function useScrollerPlace(
       watch.signal.addEventListener("abort", () => sizes.disconnect());
       return;
     }
+    if (shownAgain && place === placedFor.current) return;
+    placedFor.current = place;
     if (place !== openedFor.current) moved.current = true;
     placeScroller();
   }, [drawn, place, section]);

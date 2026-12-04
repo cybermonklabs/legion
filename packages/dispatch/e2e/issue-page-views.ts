@@ -370,9 +370,10 @@ export function hideControl(page: Page): Locator {
   return contentsPane(page).getByRole("button", { exact: true, name: "Hide" });
 }
 
-/** The three sentences and two rows of root R8, wherever the page draws them. */
+/** The three sentences and two rows of root R8, wherever the page shows them: the In short of a
+ *  pane hidden under a view that draws none (`contents-frame.tsx`) is none. */
 export function inShort(page: Page): Locator {
-  return page.getByTestId("issue-three-things");
+  return page.getByTestId("issue-three-things").filter({ visible: true });
 }
 
 /** The row of node `id`, in the outline or a view: one attribute selector, which the browser

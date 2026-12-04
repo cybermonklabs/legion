@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  Activity,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -11,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { useLocation } from "react-router-dom";
+import { type Location, Route, Routes, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
@@ -30,6 +31,7 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
+import type { IssueRoute } from "../refs/page-routes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
@@ -319,6 +321,15 @@ function focusNextFrame(mark: string): void {
   );
 }
 
+/** The Contents pane where it stands on the page, for a reader that finds it by a search of the
+ *  whole document: its element, else null where no pane is drawn or where the pane is hidden, as
+ *  it stays in the document under a view that draws none once it has stood
+ *  (`IssueContentsPane`), so such a reader acts on a hidden pane as on no pane. */
+export function standingPane(): HTMLElement | null {
+  const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
+  return pane?.checkVisibility() === true ? pane : null;
+}
+
 /**
  * Puts the focus on the pane's line of the reader's place (`PLACE_LINE`) once the page has drawn
  * the pane, else on its Hide, and keeps it on the line of that place as the place moves, until the
@@ -346,7 +357,7 @@ export function focusPaneLine(): void {
     given = line;
   };
   const frame = requestAnimationFrame(() => {
-    const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
+    const pane = standingPane();
     const first =
       pane?.querySelector<HTMLElement>(PLACE_LINE) ??
       pane?.querySelector<HTMLElement>(`[${HIDE_ATTRIBUTE}]`) ??
@@ -422,6 +433,31 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
   }, [drawn, pane]);
 }
 
+/** The address the Contents pane last stood at: the router's location, and the route the page
+ *  read from it (`IssueOutlinePage.tsx`'s `parseIssuePath`). */
+interface StoodAt {
+  readonly location: Location;
+  readonly route: IssueRoute;
+}
+
+/**
+ * The address the pane last stood at (`drawn`), undefined until it first stands in this page's
+ * life: in a render in which it stands, the address the page holds then, kept as it was for the
+ * renders in which it does not. Kept as react.dev's "Storing information from previous renders"
+ * keeps a value, by a state set while the component draws, so the render in which the pane stops
+ * standing reads the address of the one before it. The route is read from the location, so the
+ * same location object holds the same route: the router gives a new one only at a move.
+ */
+function useStoodAt(drawn: boolean, location: Location, route: IssueRoute): StoodAt | undefined {
+  const [stood, setStood] = useState<StoodAt | undefined>(undefined);
+  if (drawn && stood?.location !== location) {
+    const now = { location, route };
+    setStood(now);
+    return now;
+  }
+  return stood;
+}
+
 /**
  * The Contents pane at the left of the content column (R14, R8, part T's R13, design parts 3 and
  * 3.2, the prototype's `#left`), beside Conversation and each filter (`drawsContents`) from
@@ -436,6 +472,20 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
  * head and sections draw at the page's first frame (`useFirstFrame`), so the gate's opening
  * changes no box of the page's frame.
  *
+ * Where the view draws no pane (Threads and Dashboard, `drawsContents`) once the pane has stood
+ * in this page's life, React's `Activity` hides it: its nodes stay in the document with
+ * `display: none`, and its effects' cleanups run. So a press of Threads takes out none of its
+ * lines, and a press back shows it again with its scroll position and its folds as they were and
+ * no line built again (design part 3.2; the architect's ruling,
+ * dispatch://INFRA-6968/comment/628a5274-fb23-465f-976e-66813d2c6595). A hidden `Activity` still
+ * renders what it holds ahead of time, so the pane is drawn hidden only once it has stood: a cold
+ * load of either view draws none at all. While hidden, its sections read the address it last
+ * stood at (`useStoodAt`), which react-router's `<Routes location>` gives them (its documented
+ * way to draw a part of the page at another location than the address's), so the address the
+ * page holds now draws none of them again; shown again, they read the address then. The reader's
+ * Hide, the pane giving way to Details and a window below 1024 px take it away as before: where
+ * it does not stand (`usePane`), under any view, it is not drawn.
+ *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
  * that stands in its place; that control shows it again (`OutlineSheet`), with the focus on its
  * line of the reader's place (`focusPaneLine`), as Details closing does where the pane gave way to
@@ -443,12 +493,12 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
  * current mark stands on is watched by the view row's slot (`slots/view-row.tsx`), for the whole
  * page, whether the pane stands or not.
  */
-export function IssueContentsPane(props: SlotProps): ReactNode {
-  const { issue, route } = props;
-  const { hash, search } = useLocation();
-  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
+  const location = useLocation();
+  const address = issueAddress(route, location.search, location.hash, primarySpec(issue)?.slug);
   const pane = usePane();
   const drawn = drawsContents(address.preset) && pane.stands;
+  const stood = useStoodAt(drawn, location, route);
   // The pane's box - its width, its border, its foot - stands from the first paint, as the page's
   // frame holds it, and what it holds draws at the page's first frame (`useFirstFrame`), the frame
   // in which the view's rows first draw: the open view's own index, with In short's counts and
@@ -473,39 +523,43 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
     if (gaveWay.current && !detailsOpen) focusPaneLine();
     gaveWay.current = false;
   }, [detailsOpen, drawn, pane.fits]);
-  if (!drawn) return null;
+  if (!pane.stands || stood === undefined) return null;
   return (
-    <aside
-      aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
-      data-testid="issue-contents"
-      ref={box}
-      style={{ width: `${pane.width}px` }}
-      {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
-    >
-      {firstFrame ? (
-        <>
-          <div
-            className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
-            {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
-          >
-            <button
-              className={HEAD_CONTROL}
-              onClick={() => {
-                pane.setHidden(true);
-                focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
-              }}
-              {...{ [HIDE_ATTRIBUTE]: "" }}
-              type="button"
-              {...pageChrome}
+    <Activity mode={drawn ? "visible" : "hidden"}>
+      <aside
+        aria-label={CONTROL_LABELS.contents}
+        className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
+        data-testid="issue-contents"
+        ref={box}
+        style={{ width: `${pane.width}px` }}
+        {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
+      >
+        {firstFrame ? (
+          <>
+            <div
+              className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+              {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
             >
-              {CONTROL_LABELS.hide}
-            </button>
-          </div>
-          <ContentsSlot {...props} />
-        </>
-      ) : null}
-    </aside>
+              <button
+                className={HEAD_CONTROL}
+                onClick={() => {
+                  pane.setHidden(true);
+                  focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
+                }}
+                {...{ [HIDE_ATTRIBUTE]: "" }}
+                type="button"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.hide}
+              </button>
+            </div>
+            <Routes location={stood.location}>
+              <Route element={<ContentsSlot issue={issue} route={stood.route} />} path="*" />
+            </Routes>
+          </>
+        ) : null}
+      </aside>
+    </Activity>
   );
 }
 

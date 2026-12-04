@@ -185,9 +185,11 @@ export function seedStatement(
 // The readers.
 // ---------------------------------------------------------------------------------------------
 
-/** The issue's three sentences under "In short", wherever they are drawn. */
+/** The issue's three sentences under "In short", wherever the reader sees them: in the pane, or
+ *  above the view's first row. The In short of a pane hidden under a view that draws none, which
+ *  stays in the document once the pane has stood (`contents-frame.tsx`), is none of them. */
 export function threeThings(page: Page): Locator {
-  return page.getByTestId("issue-three-things");
+  return page.getByTestId("issue-three-things").filter({ visible: true });
 }
 
 /** One of the two rows under the sentences in `scope`: the button that turns the Plan filter on

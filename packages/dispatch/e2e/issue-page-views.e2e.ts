@@ -11,9 +11,9 @@
  * spec R4), where the focus goes when what holds it leaves, and B1 to B5 of check
  * `c-contents-back` (plan v22, fault (d)), where the browser's Back goes after a press of a
  * Contents entry (B1, B2) and of a line of a view's index (B3 to B5). Each row fails at this part's base on `main` on its own rule, but A10, A15,
- * A20, A16, F2, F4 and F6, which guard what the base already does; A17 is one row for each line
- * of the design's part 3.3, and A28 is one row for each line of part 5's table of the view row's
- * counts.
+ * A20, A16, F2, F4 and F6, and A17's row of a cold load of Threads or Dashboard, which guard what
+ * the base already does; A17 is one row for each line of the design's part 3.3, and A28 is one
+ * row for each line of part 5's table of the view row's counts.
  *
  * What these rows read
  * ====================
@@ -52,6 +52,9 @@
  *   `[data-testid="issue-outline-sheet"]` from the screen's top (top 0), the whole screen below
  *   600 px and 400 px from the left over a shade from 600 to 1023 px. Each is one scroller from
  *   its head to its foot, and its head's control (Close, or Hide) is inside it (parts 3, 3.2).
+ *   Under a view that draws none (Threads, Dashboard), the pane that has stood in the load stays
+ *   in the document, by its own test id, with no box; a cold load of either draws none at all
+ *   (part 3.2). `contentsPane` (`e2e/issue-page.ts`) is the pane that is shown.
  * - `button` "Hide" in the pane's head; the pane stays hidden across loads until the Outline
  *   control shows it again (parts 3, 3.3).
  * - The sections' heading lines in the pane and the sheet: `button`s with `aria-expanded` named
@@ -210,6 +213,7 @@ import {
   presetMenu,
 } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
+import { threadsView } from "./issue-page-threads";
 import {
   ACTS_SIZES,
   boxFailures,
@@ -2746,6 +2750,90 @@ test("A17 the Outline control shows the hidden pane again, and the choice is kep
   });
 });
 
+/** The pane's own scroll, its scroller's `scrollTop`, once two reads a poll apart agree. */
+function paneScroll(page: Page, what: string): Promise<number> {
+  return settledValue(what, () =>
+    contentsPane(page).evaluate((pane) => Math.round(pane.scrollTop))
+  );
+}
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, an entry of the pane folded and
+// the pane turned down by the wheel, then Threads pressed and Decisions pressed.
+test("A17 a press of Threads under Decisions leaves the pane in the document with no box, and a press of Decisions shows it again with its scroll and its folds @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions");
+    const pane = contentsPane(page);
+    await expect(pane, "the pane does not stand under Decisions at 1440×900").toBeVisible();
+    // The pane's first Contents entry that holds entries, folded by its fold control: the list's
+    // folds are its own state (`IssueContents.tsx`'s `ContentsList`), which a pane taken out of
+    // the document and drawn again has lost.
+    const holder = pane.locator("[data-contents-entry][aria-expanded]").first();
+    await expect(
+      holder,
+      "the pane's first Contents entry that holds entries is not open under Decisions"
+    ).toHaveAttribute("aria-expanded", "true");
+    await holder.getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
+    await expect(holder, "its fold control did not fold the entry").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    // The reader's wheel over the pane turns the pane's own scroller, away from where it opened.
+    await pane.hover();
+    await page.mouse.wheel(0, 1_500);
+    const scrolled = await paneScroll(page, "the pane's scroll after the wheel");
+    expect(scrolled, "the wheel over the pane did not scroll it down").toBeGreaterThan(0);
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.threads));
+    await expect(threadsView(page), "the press of Threads drew no Threads view").toBeVisible();
+    // The pane's own mark, shown or hidden: `contentsPane` is the one shown.
+    const kept = page.getByTestId("issue-contents");
+    await expect(kept, "the press of Threads took the pane out of the document").toHaveCount(1);
+    await expect
+      .poll(() => kept.boundingBox(), { message: "the pane under Threads still has a box" })
+      .toBeNull();
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.decisions));
+    await expect(pane, "the press of Decisions did not show the pane again").toBeVisible();
+    await expect(
+      holder,
+      "the pane shown again under Decisions opened the entry the reader folded"
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      await paneScroll(page, "the pane's scroll once it is shown again"),
+      `the pane shown again under Decisions does not stand where the reader scrolled it, ${scrolled} px down`
+    ).toBe(scrolled);
+  });
+});
+
+// SLOW(>=2s): the views seed, then Threads and Dashboard each loaded cold at 1440 px.
+test("A17 a cold load of Threads or of Dashboard, no view that draws the pane opened yet, ends with no pane in the document, hidden or not @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    // The pane's own mark, shown or hidden, which the row above sees match the pane hidden under
+    // Threads.
+    const anyPane = page.getByTestId("issue-contents");
+    for (const [preset, view] of [
+      ["threads", threadsView(page)],
+      ["dashboard", issuePage(page).locator("[data-dashboard]")],
+    ] as const) {
+      const where = `a cold load of ${PRESET_NAMES[preset]} at 1440×900`;
+      const traffic = watchApiRequests(page);
+      await gotoIssue(page, presetPath(seed.key, preset));
+      await expectLoadSettled(traffic);
+      await expect(view, `${where} drew no ${PRESET_NAMES[preset]} view`).toBeVisible();
+      await expect(
+        anyPane,
+        `${where}, with no view that draws the pane opened yet, put the pane in the document`
+      ).toHaveCount(0);
+    }
+  });
+});
+
 // SLOW(>=2s): the views seed, then Conversation loaded at 1440 px, In short folded and the view
 // switched to Spec and back.
 test("A17 In short folded stays folded across a move to another view and back, in the load @views", async ({
@@ -3646,7 +3734,13 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
       });
       await statement.press("Enter");
       try {
-        await expect(statement.locator('[contenteditable="true"]').first()).toBeFocused();
+        // Opening the 12,000-word statement's editor on the views seed can pass the 15 s default
+        // expect timeout on gVisor (Job e2e-rows-lqzc8 at 03493d19: 2/3 passed under 15 s; on the
+        // other repeat the editor was already focused at 18.0 s); A30 holds Enter's speed against
+        // the base.
+        await expect(statement.locator('[contenteditable="true"]').first()).toBeFocused({
+          timeout: SEED_ROWS_MS,
+        });
       } catch (error) {
         // This read fills the words of the error that follows and no later step branches on it,
         // so the instant it is read at is safe: it is the page as the bound found it.

@@ -7,7 +7,13 @@ import {
   pageLineBorder,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./contents-frame";
+import {
+  OUTLINE_CONTROL_ATTRIBUTE,
+  PAGE_INSET,
+  PANE_WIDTHS,
+  standingPane,
+  usePane,
+} from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
 import { type HeadingGroups, publishHeadingGroup, useOfferedHeadings } from "./heading-groups";
 import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
@@ -176,7 +182,7 @@ function bringEntry(id: string, root: TreeNode): void {
     const nearest = entryAtOrBefore(root, new Set(contents.keys()), id);
     return nearest === undefined ? null : (contents.get(nearest) ?? null);
   };
-  const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
+  const pane = standingPane();
   if (pane !== null) {
     const entry = entryIn(pane);
     if (entry !== null) centre(pane, entry);
