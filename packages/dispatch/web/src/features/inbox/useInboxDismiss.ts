@@ -136,27 +136,33 @@ export function dismissesThread(thread: MyReplyRow, body: InboxDismissRequest): 
   return inWriteScope(thread, body);
 }
 
-/** `count` threads, in the words the page says a press over them in. */
-function threadsOf(count: number): string {
-  return `${count} ${count === 1 ? "thread" : "threads"}`;
+/** The threads a press names. A press under the narrowing knows no count. */
+function threadsOf(count: number | undefined): string {
+  return count === undefined
+    ? "every selected thread"
+    : `${count} ${count === 1 ? "thread" : "threads"}`;
 }
 
 /** What the page says about a press the server refused: the rows are back, so it says what did
  *  not happen and the reason the server gave, as a refused bulk snooze does (`snoozeRefusalText`
  *  in `useInboxSelection.ts`). */
-export function dismissRefusalText(count: number, restore: boolean, reason: string): string {
-  const what = restore
-    ? `move ${threadsOf(count)} back to the Inbox`
-    : `dismiss ${threadsOf(count)}`;
+export function dismissRefusalText(input: InboxDismissInput, reason: string): string {
+  const what =
+    "rows" in input
+      ? input.restore === true
+        ? `move ${threadsOf(input.rows.length)} back to the Inbox`
+        : `dismiss ${threadsOf(input.rows.length)}`
+      : "move every selected thread back to the Inbox";
   return `Could not ${what}: ${reason}.`;
 }
 
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
  *  a key of its own. The error's own words are a composer's, of a message and its Retry. */
-export function dismissStoppedText(count: number, restore: boolean): string {
+export function dismissStoppedText(input: InboxDismissInput): string {
+  const count = "rows" in input ? input.rows.length : undefined;
   const them = count === 1 ? "it" : "them";
-  return restore
+  return input.restore === true || count === undefined
     ? stoppedWriteNote(`the move of ${threadsOf(count)} back to the Inbox`, "made", {
         anew: `Moving ${them} back again sends a new write.`,
       })
@@ -220,10 +226,7 @@ interface DismissRollback {
   readonly dismissed: readonly (readonly DroppedRow[])[];
 }
 
-/** Every row a press took out of the views it was applied to, both sides at once: a dismiss
- *  takes them out of the Inbox's own read and a restore out of the Dismissed read's pages, so a
- *  press that names no row knows what it moved only from these. One rule for the count a refusal
- *  names and for the ids `onSettled` hands back, so the two can never disagree. */
+/** The rows the optimistic change took out of the loaded views, for `onSettled`. */
 function droppedRows(rollback: DismissRollback | undefined): readonly DroppedRow[] {
   return [...(rollback?.inbox ?? []), ...(rollback?.dismissed ?? []).flat()];
 }
@@ -292,16 +295,12 @@ export function useInboxDismiss({
           : `the dismissal of ${threadsOf(input.rows.length)}`
         : "the move of every selected thread back to the Inbox",
     onError: (error, input, rollback) => {
-      // What the press did not do, which is what the reader is told. A press under the
-      // narrowing names no row, and a restore's rows come out of the Dismissed read rather than
-      // the Inbox's, so the count is every row the optimistic apply took out, either side.
-      const taken = "rows" in input ? input.rows.length : droppedRows(rollback).length;
       setRefusal({
         refusal: error,
         text:
           error instanceof SendStoppedError
-            ? dismissStoppedText(taken, input.restore === true)
-            : dismissRefusalText(taken, input.restore === true, error.message),
+            ? dismissStoppedText(input)
+            : dismissRefusalText(input, error.message),
       });
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>

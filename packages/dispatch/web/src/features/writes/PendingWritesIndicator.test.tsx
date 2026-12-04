@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -11,15 +12,21 @@ import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { PendingSendTurn } from "../conversation/PendingSendTurn";
+import { useSessionSends } from "../conversation/useSessionSends";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { indexedDbFiles } from "./kept-files";
 import {
   expiredRetryNote,
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
+  SendStoppedError,
   sameKeyRetryNote,
 } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS } from "./write-storage";
+import { useKeyedWrite } from "./useKeyedWrite";
+import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
 /** One write the indicator shows, labelled `label`, its attempt `write`, which makes a request of
@@ -42,13 +49,21 @@ const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names an
 
 /** The shell's indicator over one app's write queue, which the test drives directly: the rows are
  *  the queue's, whichever surface made them. */
-function mountIndicator(): { client: QueryClient; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+function mountIndicator(children?: ReactNode): { client: QueryClient; unmount: () => void } {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { gcTime: Number.POSITIVE_INFINITY } },
+  });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const view = render(<PendingWritesIndicator />, { wrapper });
+  const view = render(
+    <>
+      {children}
+      <PendingWritesIndicator />
+    </>,
+    { wrapper }
+  );
   return { client, unmount: () => view.unmount() };
 }
 
@@ -162,9 +177,15 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
 
 /** Mounts `ShellPage` over one app's write queue; answers the queue, what takes `Elsewhere` off
  *  the page, and the unmount. */
-function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes: Writes } {
+function mountOnPage(signedIn = true): {
+  dropElsewhere: () => void;
+  unmount: () => void;
+  writes: Writes;
+} {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  if (signedIn) {
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  }
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -176,18 +197,17 @@ function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes
   };
 }
 
-/** Presses a write whose surface shows its refusal itself (`inline`), as a form does, so the
- *  indicator shows it only while it is out; its one attempt is `attempt`. Waits it late, and
- *  answers the indicator's Stop trying of it. */
-async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise<HTMLElement> {
+/** Presses the sign-out that leaves the indicator when stopped, unlike a kept write. */
+async function lateSignOut(writes: Writes, attempt: Promise<never>): Promise<HTMLElement> {
   act(() => {
     void writes
       .run({
         detail: null,
+        endsWithSession: true,
         inline: true,
         kind: plainWrite,
-        label: "CORE-1 set to done",
-        method: "PATCH",
+        label: "Sign out",
+        method: "POST",
         presentation: "indicator",
         write: () => attempt,
       })
@@ -202,9 +222,8 @@ async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise
 // reads Stopping… and refuses a press (`aria-disabled`) rather than turn disabled, which in
 // Chromium would move the focus to the page's body (`emulateChromiumFocusFixup` does that here),
 // so a second Enter stops nothing more. Once that attempt fails - at once here, while Stopping…
-// still holds the press live (`armHandOff`) - the write is refused, its own surface shows the
-// refusal, and the indicator goes: the focus goes back to the control it came from, rather than
-// staying on the page's body.
+// still holds the press live (`armHandOff`) - sign-out is refused and the indicator goes: the
+// focus goes back to the control it came from, rather than staying on the page's body.
 test("a Stop trying pressed by keyboard keeps the focus while it stops, and gives it back as the indicator goes", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -213,7 +232,7 @@ test("a Stop trying pressed by keyboard keeps the focus while it stops, and give
   const { unmount, writes } = mountOnPage();
   const stops = spyOn(writes, "stop");
   try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
+    const stop = await lateSignOut(writes, attempt.promise);
     const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
     act(() => elsewhere.focus());
     await user.tab();
@@ -279,7 +298,7 @@ test("a focus the reader took out of the indicator stays where they took it as t
     const attempt = Promise.withResolvers<never>();
     const { unmount, writes } = mountOnPage();
     try {
-      await lateInlineWrite(writes, attempt.promise);
+      await lateSignOut(writes, attempt.promise);
       act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
       await user.tab();
       await user.keyboard("{Enter}");
@@ -470,7 +489,7 @@ test("a tap on the page's plain text keeps the focus off the indicator's origin 
   const attempt = Promise.withResolvers<never>();
   const { unmount, writes } = mountOnPage();
   try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
+    const stop = await lateSignOut(writes, attempt.promise);
     act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
     await user.tab();
     await user.keyboard("{Enter}");
@@ -500,7 +519,7 @@ test("a key after a pointer press no click ended lets the indicator note where t
   const attempt = Promise.withResolvers<never>();
   const { unmount, writes } = mountOnPage();
   try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
+    const stop = await lateSignOut(writes, attempt.promise);
     act(() => {
       stop.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     });
@@ -583,7 +602,7 @@ test("a press elsewhere that leaves the focus in the indicator keeps where the f
   const keepFocus = (event: MouseEvent) => event.preventDefault();
   other.addEventListener("mousedown", keepFocus);
   try {
-    const stop = await lateInlineWrite(writes, attempt.promise);
+    const stop = await lateSignOut(writes, attempt.promise);
     const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
     act(() => elsewhere.focus());
     await user.tab();
@@ -692,7 +711,7 @@ async function tabTo(user: UserEvent, control: HTMLElement): Promise<void> {
   expect(control).toHaveFocus();
 }
 
-// The reader's own press arms the indicator's hand-off (`armOnPress`). Stop trying once its write
+// The reader's own press arms the indicator's hand-off (`armOnPress`). Stop trying once a sign-out
 // is refused, Retry and Discard at once, each pressed by keyboard, take away the row the press was
 // made in, and the focus goes on, with nothing scrolled, to the first control of the indicator the
 // reader can see: past the row before it, scrolled out of the list's sight, to the row after it.
@@ -704,7 +723,8 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
       jest.useFakeTimers();
       const user = userOnFakeClock();
       const last = Promise.withResolvers<never>();
-      const { unmount, writes } = mountOnPage();
+      // With no login to hold, the sign-out can end while the rows on either side stay put.
+      const { unmount, writes } = mountOnPage(press !== "Stop trying");
       const laidOut = scrollAway(/CORE-1/);
       const moves = watchMoves();
       try {
@@ -714,10 +734,11 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
             void writes
               .run({
                 detail: null,
+                endsWithSession: true,
                 inline: true,
                 kind: plainWrite,
-                label: "CORE-2 set to done",
-                method: "PATCH",
+                label: "Sign out",
+                method: "POST",
                 presentation: "indicator",
                 write: () => last.promise,
               })
@@ -735,17 +756,16 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
         }
         await settle();
         if (press === "Stop trying") await jump(SEND_DEADLINE_MS);
+        const label = press === "Stop trying" ? /Sign out/ : /CORE-2/;
         const indicator = screen.getByTestId("pending-writes");
-        const second = within(indicator)
-          .getByText(/CORE-2/)
-          .closest("li") as HTMLElement;
+        const second = within(indicator).getByText(label).closest("li") as HTMLElement;
         await tabTo(user, within(second).getByRole("button", { name: press }));
 
         const asked = moves.focused.length;
         await user.keyboard("{Enter}");
         if (press === "Stop trying") last.reject(refusal);
         await settle();
-        expect(within(indicator).queryByText(/CORE-2/)).not.toBeInTheDocument();
+        expect(within(indicator).queryByText(label)).not.toBeInTheDocument();
         const landed = shown
           ? within(
               within(indicator)
@@ -1265,5 +1285,733 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
   } finally {
     unmount();
     window.sessionStorage.removeItem(`dispatch.write:${key}`);
+  }
+});
+
+function refuseStorage(): never {
+  throw new DOMException("Storage refused the write", "QuotaExceededError");
+}
+
+function replaceSetItem(replace: Storage["setItem"]): () => void {
+  const storage = window.sessionStorage;
+  const setItem = storage.setItem;
+  Object.defineProperty(storage, "setItem", { configurable: true, value: replace, writable: true });
+  return () => {
+    Object.defineProperty(storage, "setItem", {
+      configurable: true,
+      value: setItem,
+      writable: true,
+    });
+  };
+}
+
+function pendingRow(label: string): HTMLElement {
+  const indicator = screen.getByRole("region", { name: "Pending changes" });
+  const row = within(indicator)
+    .getByText(
+      (text) => text === label || text.startsWith(`${label} `) || text.includes(`: ${label}`)
+    )
+    .closest("li");
+  if (row === null) throw new Error(`Pending changes has no row for ${label}`);
+  return row;
+}
+
+function storageWarning(what: string): string {
+  return `This browser refused to keep ${what}, so a reload loses it.`;
+}
+
+function asksBeforeUnload(): boolean {
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  return leaving.defaultPrevented;
+}
+
+test("storage-refused surface inventory says the agreed S7 words for every surface and stopped-note kind (will not survive a reload)", async () => {
+  // The write-what and stopped-note censuses check the production call sites. Here their
+  // press-time words go through the real store and the shell, in each presentation.
+  const surfaces = [
+    { label: "Answer", what: "your answer", inline: true },
+    { label: "Review", what: "your review", inline: () => "claim" as const },
+    { label: "Approval", what: "your approval", inline: true },
+    { label: "Reply", what: "your reply", inline: true },
+    { label: "Ask back", what: "your clarification", inline: true },
+    { label: "Change decision", what: "your change", inline: true },
+    { label: "Comment", what: "your comment", presentation: "composer" },
+    { label: "Message reply", what: "your message", presentation: "composer" },
+    { label: "Thread message", what: "your message", inline: true },
+    { label: "Broadcast", what: "this change", useDefault: true },
+    { label: "Hand on", what: "the hand-on of this question", inline: true },
+    { label: "Snooze", what: "the snooze", inline: true },
+    { label: "Un-snooze", what: "the un-snooze", inline: true },
+    { label: "Snooze one", what: "the snooze of 1 ask" },
+    { label: "Snooze many", what: "the snooze of 3 asks" },
+    { label: "Dismiss", what: "the dismissal of 2 threads", inline: true },
+    { label: "Move named threads", what: "the move of 1 thread back to the Inbox", inline: true },
+    {
+      label: "Move all",
+      what: "the move of every selected thread back to the Inbox",
+      inline: true,
+    },
+    { label: "Rename document", what: "the title “Plan”", inline: true },
+    { label: "Session groups", what: "the rename of the group Core", inline: true },
+    { label: "Read mark", what: "this change", useDefault: true, presentation: "quiet" },
+  ] satisfies readonly {
+    label: string;
+    what: string;
+    inline?: true | (() => "claim");
+    presentation?: "composer" | "quiet";
+    useDefault?: true;
+  }[];
+
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const restoreStorage = replaceSetItem(refuseStorage);
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    for (const { label, what, inline, presentation = "indicator", useDefault } of surfaces) {
+      const answer = Promise.withResolvers<unknown>();
+      const conflict = typeof inline === "function";
+      act(() => {
+        void writes
+          .run({
+            detail: null,
+            inline,
+            kind: plainWrite,
+            label,
+            method: "PATCH",
+            presentation,
+            what: useDefault ? undefined : what,
+            write: () => answer.promise,
+          })
+          .catch(() => undefined);
+      });
+      const row = writes.rows()[0];
+      expect(row).toMatchObject({ label, storageRefused: true, what });
+      expect(row && sessionStorage.getItem(`dispatch.write:${row.key}`)).toBeNull();
+      const warning = storageWarning(what);
+      expect(pendingRow(label)).toHaveTextContent(`${warning} It is still being sent.`);
+      expect(asksBeforeUnload()).toBe(true);
+
+      await jump(SEND_DEADLINE_MS);
+      expect(writes.rows()[0]?.status).toBe("late");
+      expect(pendingRow(label)).toHaveTextContent(`${warning} It is still being sent.`);
+      const stop = within(pendingRow(label)).queryByRole("button", { name: "Stop trying" });
+      if (presentation === "quiet" || conflict || presentation === "composer" || !inline) {
+        if (presentation === "quiet") expect(stop).toBeNull();
+        await act(async () => {
+          answer.reject(
+            conflict
+              ? new ApiError(409, { code: "PRIORITY_CHANGED", error: "the title was written" })
+              : verdict
+          );
+        });
+      } else {
+        if (stop === null) throw new Error(`No Stop trying for ${label}`);
+        await user.click(stop);
+        await act(async () => answer.reject(refusal));
+        await settle();
+      }
+
+      if (presentation === "quiet") {
+        expect(writes.rows()).toEqual([]);
+      } else {
+        expect(writes.rows()[0]).toMatchObject({ claimed: conflict, status: "refused" });
+        const stoppedOrRefused = pendingRow(label);
+        expect(stoppedOrRefused).toHaveTextContent(warning);
+        expect(stoppedOrRefused).not.toHaveTextContent("It is still being sent.");
+        expect(asksBeforeUnload()).toBe(true);
+        const retry = within(stoppedOrRefused).queryByRole("button", { name: "Retry" });
+        if (conflict || presentation === "composer") expect(retry).toBeNull();
+        else expect(retry).toBeInTheDocument();
+        await user.click(within(stoppedOrRefused).getByRole("button", { name: "Discard" }));
+      }
+      expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+      expect(asksBeforeUnload()).toBe(false);
+    }
+  } finally {
+    unmount();
+    restoreStorage();
+    realClock();
+  }
+});
+
+const unreadableLabel = "A change kept by another version of Dispatch";
+const rejectedRecord = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  name: "indicator-rejected-record",
+});
+const unreadableRequest = { body: { status: "done" }, method: "PATCH", path: "/x" };
+
+function seedKept(key: string, fields: Record<string, unknown>, raw?: string) {
+  const slot = `dispatch.write:${key}`;
+  const bytes =
+    raw ??
+    JSON.stringify({
+      carried: "PATCH",
+      detail: null,
+      key,
+      kind: plainWrite.name,
+      label: "Kept change",
+      login: "alice",
+      presentation: "indicator",
+      pressedAt: Date.now(),
+      request: unreadableRequest,
+      sent: true,
+      state: { status: "sending" },
+      target: null,
+      version: 1,
+      ...fields,
+    });
+  sessionStorage.setItem(slot, bytes);
+  return { bytes, slot };
+}
+
+test.each([
+  {
+    title:
+      "an unreadable kept write shows Reload and Discard under its label until Discard (cannot read)",
+    fields: { kind: "retired-kind" },
+  },
+  {
+    title:
+      "a kept write whose record its kind rejects shows Reload and Discard without breaking sibling writes",
+    fields: { detail: { wrong: true }, kind: rejectedRecord.name },
+    sibling: true,
+  },
+  {
+    title: "a kept write of another format version stays shown with Reload and Discard",
+    fields: { version: 2 },
+  },
+  {
+    title: "an entry that does not parse shows the generic label with Reload and Discard",
+    fields: {},
+    raw: "{broken json",
+  },
+  {
+    title:
+      "an entry with no login shows only the generic label and puts neither private-label-7698 nor its key in the DOM",
+    fields: { label: "private-label-7698", login: undefined },
+  },
+  {
+    title: "a kept upload whose file this build cannot read shows Discard",
+    fields: {
+      request: { form: [{ file: true, name: "file" }], method: "POST", path: "/upload" },
+    },
+    missingFile: true,
+  },
+  {
+    title: "an unreadable upload with an old file shows Reload and Discard, which removes both",
+    fields: {
+      kind: "retired-kind",
+      request: { form: [{ file: true, name: "file" }], method: "POST", path: "/upload" },
+    },
+    oldFile: true,
+  },
+])("$title", async ({ fields, missingFile, oldFile, raw, sibling }) => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const { unmount, writes } = mountOnPage();
+  const key = keyMinted(Date.now() - (oldFile ? IDEMPOTENCY_KEY_TTL_MS + 1 : 0));
+  const { bytes, slot } = seedKept(key, fields, raw);
+  const siblingKey = keyMinted(Date.now() - 100);
+  if (sibling) {
+    seedKept(siblingKey, {
+      label: "Healthy sibling",
+      request: { ...unreadableRequest, path: "/healthy" },
+    });
+  }
+  const files = indexedDbFiles();
+  try {
+    if (oldFile) {
+      const date = spyOn(Date, "now").mockReturnValue(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1);
+      try {
+        expect(await files.put(key, "alice", new File(["old bytes"], "old.md"))).toBe(true);
+      } finally {
+        date.mockRestore();
+      }
+    }
+    const origin = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => origin.focus());
+    act(() => writes.resume("alice"));
+    expect(sessionStorage.getItem(slot)).toBe(bytes);
+    await act(async () => {
+      await until("the unreadable entry to be taken up", () => writes.unreadable().length === 1);
+    });
+    const indicator = screen.getByRole("region", { name: "Pending changes" });
+    const panel = within(indicator);
+    const row = panel.getByRole("listitem");
+    expect(row).toHaveTextContent(
+      raw !== undefined || ("login" in fields && fields.login === undefined)
+        ? unreadableLabel
+        : "Kept change"
+    );
+    expect(row).toHaveAttribute("data-pending-write", expect.stringMatching(/^unreadable:\d+$/));
+    expect(panel.queryByRole("status")).toBeNull();
+    expect(indicator.outerHTML).not.toContain("private-label-7698");
+    expect(indicator.outerHTML).not.toContain(key);
+    expect(send.mock.calls.map(([request]) => request.path)).toEqual(sibling ? ["/healthy"] : []);
+    if (oldFile) expect((await files.get(key))?.name).toBe("old.md");
+    const reloadButton = within(row).queryByRole("button", { name: "Reload" });
+    if (missingFile) {
+      expect(reloadButton).toBeNull();
+    } else {
+      if (reloadButton === null) throw new Error("The unreadable entry cannot be reloaded");
+      await user.tab();
+      expect(reloadButton).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem(slot)).toBe(bytes);
+    }
+    const discard = within(row).getByRole("button", { name: "Discard" });
+    await user.tab();
+    expect(discard).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(sessionStorage.getItem(slot)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+    expect(origin).toHaveFocus();
+    if (oldFile) {
+      await until(
+        "the discarded file to be removed",
+        async () => (await files.get(key)) === undefined
+      );
+    }
+  } finally {
+    unmount();
+    send.mockRestore();
+    reload.mockRestore();
+    sessionStorage.removeItem(slot);
+    if (sibling) sessionStorage.removeItem(`dispatch.write:${siblingKey}`);
+    if (oldFile) await files.delete(key);
+  }
+});
+
+test.each([
+  [
+    "a write whose storage setItem throws will not survive a reload while out and after server refusal",
+    false,
+  ],
+  [
+    "an inline write whose storage refused leaves the indicator at Dispatch refusal (will not survive a reload)",
+    true,
+  ],
+] as const)("%s", async (_title, inline) => {
+  const restore = replaceSetItem(refuseStorage);
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const answer = Promise.withResolvers<unknown>();
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          inline,
+          kind: plainWrite,
+          label: "Change CORE-1",
+          method: "PATCH",
+          presentation: "indicator",
+          what: "the change to CORE-1",
+          write: () => answer.promise,
+        })
+        .catch(() => undefined);
+    });
+    expect(writes.rows()).toMatchObject([{ status: "sending", storageRefused: true }]);
+    const warning = storageWarning("the change to CORE-1");
+    expect(pendingRow("Change CORE-1")).toHaveTextContent(`${warning} It is still being sent.`);
+    expect(asksBeforeUnload()).toBe(true);
+    await act(async () => answer.reject(verdict));
+    if (inline) {
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const row = pendingRow("Change CORE-1");
+      expect(row).toHaveTextContent(verdict.message);
+      expect(row).toHaveTextContent(warning);
+      expect(row).not.toHaveTextContent("It is still being sent.");
+      expect(asksBeforeUnload()).toBe(true);
+      await userEvent.setup().click(within(row).getByRole("button", { name: "Discard" }));
+    }
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(asksBeforeUnload()).toBe(false);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("a page with no storage will not survive a reload for composer and quiet writes", async () => {
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, get: refuseStorage });
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    for (const presentation of ["composer", "quiet"] as const) {
+      const answer = Promise.withResolvers<unknown>();
+      act(() => {
+        void writes
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label: presentation,
+            method: "PATCH",
+            presentation,
+            write: () => answer.promise,
+          })
+          .catch(() => undefined);
+      });
+      expect(writes.rows()).toMatchObject([{ storageRefused: true }]);
+      expect(pendingRow(presentation)).toHaveTextContent(
+        `${storageWarning("this change")} It is still being sent.`
+      );
+      expect(asksBeforeUnload()).toBe(true);
+      await act(async () => answer.resolve({}));
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      expect(asksBeforeUnload()).toBe(false);
+    }
+  } finally {
+    unmount();
+    resetWriteStorage();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+  }
+});
+
+test("an upload whose kept-files put answers false will not survive a reload", async () => {
+  const file = new File(["document"], "plan.md");
+  const read = Promise.withResolvers<ArrayBuffer>();
+  const readFile = spyOn(file, "arrayBuffer").mockReturnValue(read.promise);
+  const answer = Promise.withResolvers<unknown>();
+  const attempt = jest.fn(() => answer.promise);
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          file,
+          kind: plainWrite,
+          label: "Upload plan",
+          method: "POST",
+          presentation: "indicator",
+          what: "the upload",
+          write: attempt,
+        })
+        .catch(() => undefined);
+    });
+    expect(writes.rows()).toMatchObject([{ storageRefused: false }]);
+    expect(attempt).not.toHaveBeenCalled();
+    expect(screen.getByTestId("pending-writes")).not.toHaveTextContent(
+      storageWarning("the upload")
+    );
+    await act(async () =>
+      read.reject(new DOMException("Could not keep the file", "NotReadableError"))
+    );
+    expect(writes.rows()).toMatchObject([{ storageRefused: true }]);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(pendingRow("Upload plan")).toHaveTextContent(
+      `${storageWarning("the upload")} It is still being sent.`
+    );
+    expect(asksBeforeUnload()).toBe(true);
+    await act(async () => answer.resolve({}));
+    expect(asksBeforeUnload()).toBe(false);
+  } finally {
+    unmount();
+    readFile.mockRestore();
+  }
+});
+
+function InlineSurface(): ReactNode {
+  const write = useKeyedWrite({
+    inline: true,
+    label: () => "Save draft",
+    method: "PATCH",
+    what: () => "the draft",
+    write: (_input: null, bounds) => api.patchIssue("CORE-1", { title: "Draft" }, bounds),
+  });
+  return (
+    <>
+      <button onClick={() => write.mutate(null)} type="button">
+        Save
+      </button>
+      {write.error instanceof SendStoppedError ? (
+        <p role="alert">Draft save not confirmed</p>
+      ) : null}
+    </>
+  );
+}
+
+test.each([
+  ["a stopped write stays kept in the page and leaving asks", false],
+  [
+    "a stopped write stays kept and says at once it will not survive a reload when storage refused it",
+    true,
+  ],
+] as const)("%s", async (_title, storageRefused) => {
+  jest.useFakeTimers();
+  const restore = storageRefused ? replaceSetItem(refuseStorage) : undefined;
+  const attempt = Promise.withResolvers<never>();
+  const patch = spyOn(api, "patchIssue").mockImplementation((_key, _input, bounds) => {
+    bounds?.sent?.({ body: { title: "Draft" }, method: "PATCH", path: "/api/v1/issues/CORE-1" });
+    return attempt.promise;
+  });
+  const user = userOnFakeClock();
+  const { client, unmount } = mountIndicator(<InlineSurface />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await jump(SEND_DEADLINE_MS + 1_000);
+    await user.click(within(pendingRow("Save draft")).getByRole("button", { name: "Stop trying" }));
+    await act(async () => attempt.reject(refusal));
+    await jump(0);
+    const rows = writesOf(client).rows();
+    expect(rows).toMatchObject([
+      { claimed: false, refusal: expect.any(SendStoppedError), status: "refused", storageRefused },
+    ]);
+    const slot = `dispatch.write:${rows[0]?.key}`;
+    if (storageRefused) expect(sessionStorage.getItem(slot)).toBeNull();
+    else expect(sessionStorage.getItem(slot)).toContain('"kind":"stopped"');
+    expect(asksBeforeUnload()).toBe(true);
+    const row = pendingRow("Save draft");
+    expect(row).not.toHaveAttribute("role", "alert");
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Draft save not confirmed");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
+    if (storageRefused) {
+      expect(row).toHaveTextContent(storageWarning("the draft"));
+      expect(row).not.toHaveTextContent("It is still being sent.");
+    }
+    act(() => within(row).getByRole("button", { name: "Discard" }).click());
+    await jump(0);
+    expect(sessionStorage.getItem(slot)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(asksBeforeUnload()).toBe(false);
+  } finally {
+    unmount();
+    patch.mockRestore();
+    restore?.();
+    realClock();
+  }
+});
+
+function SessionSurface(): ReactNode {
+  const sends = useSessionSends("planner-session");
+  return (
+    <>
+      <button
+        onClick={() => sends.send(["agent-composer"], "Status please", "steer")}
+        type="button"
+      >
+        Send a message
+      </button>
+      {sends.pending.map((held) => (
+        <PendingSendTurn held={held} key={held.id} sends={sends} />
+      ))}
+    </>
+  );
+}
+
+/** The test reset retires the page's storage and empties it. A browser reload keeps the bytes. */
+function reloadWithKept(slot: string): void {
+  const bytes = sessionStorage.getItem(slot);
+  if (bytes === null) throw new Error("No kept entry to reload");
+  resetWriteStorage();
+  sessionStorage.setItem(slot, bytes);
+}
+
+test("a stopped write stays kept as a composer send and after a reload shows in the indicator with Retry under its key and Discard", async () => {
+  await warmMarkdownRenderer();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const send = spyOn(api, "createAgentMessage").mockRejectedValue(refusal);
+  try {
+    for (const action of ["Retry", "Discard"] as const) {
+      const page = mountIndicator(<SessionSurface />);
+      let key: string | undefined;
+      try {
+        await user.click(screen.getByRole("button", { name: "Send a message" }));
+        expect(screen.queryByTestId("pending-writes")).toBeNull();
+        await jump(SEND_DEADLINE_MS + 1_000);
+        expect(screen.queryByTestId("pending-writes")).toBeNull();
+        const turn = within(screen.getByTestId("agent-send-held"));
+        await user.click(turn.getByRole("button", { name: "Stop trying" }));
+        await jump(60_000);
+        const rows = writesOf(page.client).rows();
+        expect(rows).toMatchObject([{ claimed: false, status: "refused" }]);
+        key = rows[0]?.key;
+        expect(sessionStorage.getItem(`dispatch.write:${key}`)).toContain('"kind":"stopped"');
+        expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
+        const row = pendingRow("Message");
+        expect(row).not.toHaveAttribute("role", "alert");
+        expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
+        expect(within(row).getByRole("button", { name: "Discard" })).toBeVisible();
+      } finally {
+        page.unmount();
+      }
+      reloadWithKept(`dispatch.write:${key}`);
+
+      const reloaded = mountIndicator();
+      try {
+        const calls = send.mock.calls.length;
+        act(() => writesOf(reloaded.client).resume("alice"));
+        expect(writesOf(reloaded.client).rows()).toMatchObject([{ key, status: "refused" }]);
+        expect(send).toHaveBeenCalledTimes(calls);
+        expect(screen.queryByTestId("agent-send-held")).toBeNull();
+        const row = within(pendingRow("Message"));
+        expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
+        expect(row.getByRole("button", { name: "Discard" })).toBeVisible();
+        if (action === "Retry") {
+          send.mockResolvedValueOnce({
+            body: "Status please",
+            deliveries: [],
+            id: "message-1",
+          } as never);
+        }
+        await user.click(row.getByRole("button", { name: action }));
+        await settle();
+        expect(send).toHaveBeenCalledTimes(calls + (action === "Retry" ? 1 : 0));
+        if (action === "Retry") expect(send.mock.calls.at(-1)?.[2]?.key).toBe(key);
+        expect(sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+        expect(screen.queryByTestId("pending-writes")).toBeNull();
+      } finally {
+        reloaded.unmount();
+        resetWriteStorage();
+      }
+    }
+  } finally {
+    send.mockRestore();
+    realClock();
+  }
+});
+
+test.each([
+  ["a stopped write stays kept across a reload with Retry and Discard", "Discard"],
+  ["a stopped write stays kept and its Retry after a reload goes under its key", "Retry"],
+  [
+    "a stopped write stays kept when its Retry from Pending changes fails to keep, and a reload before the answer brings it back under its key",
+    "Retry without storage",
+  ],
+] as const)("%s", async (_title, action) => {
+  const user = userEvent.setup();
+  const key = keyMinted(Date.now());
+  const { slot } = seedKept(key, {
+    label: "Kept stop",
+    state: { refusal: { kind: "stopped" }, status: "refused" },
+  });
+  const answer = Promise.withResolvers<void>();
+  const send = spyOn(api, "send").mockImplementation(async () => {
+    await answer.promise;
+    return {} as never;
+  });
+  const page = mountIndicator();
+  try {
+    act(() => writesOf(page.client).resume("alice"));
+    const bytes = sessionStorage.getItem(slot);
+    expect(bytes).toContain('"kind":"stopped"');
+    expect(writesOf(page.client).rows()).toMatchObject([
+      { key, refusal: new SendStoppedError(), status: "refused" },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+    expect(asksBeforeUnload()).toBe(true);
+    const row = pendingRow("Kept stop");
+    expect(row).toHaveTextContent("Dispatch has not confirmed it.");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(within(row).getByRole("button", { name: "Discard" })).toBeVisible();
+    if (action === "Discard") {
+      await user.click(within(row).getByRole("button", { name: "Discard" }));
+      expect(sessionStorage.getItem(slot)).toBeNull();
+      expect(asksBeforeUnload()).toBe(false);
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      return;
+    }
+
+    const restore = action === "Retry without storage" ? replaceSetItem(refuseStorage) : undefined;
+    try {
+      await user.click(within(row).getByRole("button", { name: "Retry" }));
+    } finally {
+      restore?.();
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1].key).toBe(key);
+    if (action === "Retry without storage") {
+      expect(sessionStorage.getItem(slot)).toBe(bytes);
+      expect(screen.getByTestId("pending-writes")).not.toHaveTextContent(/reload loses it/);
+      page.unmount();
+      reloadWithKept(slot);
+      const second = mountIndicator();
+      try {
+        act(() => writesOf(second.client).resume("alice"));
+        expect(sessionStorage.getItem(slot)).toBe(bytes);
+        expect(pendingRow("Kept stop")).toHaveTextContent("Dispatch has not confirmed it.");
+        expect(
+          within(pendingRow("Kept stop")).getByRole("button", { name: "Retry" })
+        ).toBeVisible();
+        expect(
+          within(pendingRow("Kept stop")).getByRole("button", { name: "Discard" })
+        ).toBeVisible();
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        second.unmount();
+      }
+    } else {
+      await act(async () => answer.resolve());
+      expect(sessionStorage.getItem(slot)).toBeNull();
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+    }
+  } finally {
+    page.unmount();
+    send.mockRestore();
+    sessionStorage.removeItem(slot);
+  }
+});
+
+test("a composer write whose storage refused while queued will not survive a reload", async () => {
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const sends = answerSends();
+  const answer = Promise.withResolvers<unknown>();
+  const queued = jest.fn(async () => ({}));
+  const preceding = "Earlier change";
+  const send = (label: string, attempt: () => Promise<unknown>) => {
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          presentation: "composer",
+          request: sends.answer({ ...patch }, attempt),
+          target: "issue:CORE-1",
+          what: "your comment",
+        })
+        .catch(() => undefined);
+    });
+  };
+  try {
+    send(preceding, () => answer.promise);
+    expect(writes.rows()).toMatchObject([{ status: "sending", storageRefused: false }]);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const restore = replaceSetItem(refuseStorage);
+    try {
+      send("Later comment", queued);
+      expect(writes.rows()).toMatchObject([
+        { label: preceding, status: "sending" },
+        { label: "Later comment", status: "queued", storageRefused: true },
+      ]);
+      expect(queued).not.toHaveBeenCalled();
+      const row = pendingRow("Later comment");
+      expect(row).toHaveTextContent("Waiting to send");
+      expect(row).toHaveTextContent(`${storageWarning("your comment")} It is still being sent.`);
+      expect(within(screen.getByTestId("pending-writes")).queryByRole("status")).toBeNull();
+      await userEvent.setup().click(within(row).getByRole("button", { name: "Discard" }));
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+    } finally {
+      restore();
+    }
+    await act(async () => answer.resolve({}));
+    expect(queued).not.toHaveBeenCalled();
+  } finally {
+    sends.restore();
+    unmount();
   }
 });

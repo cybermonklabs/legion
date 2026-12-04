@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "./__tests__/fake-clock";
 import { graphNode } from "./__tests__/graph-fixture";
-import { keptWrites } from "./__tests__/kept-sends-harness";
+import { keptWrites, keyMinted } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
@@ -14,7 +14,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser } from "./api/types";
-import { AuthGate } from "./app";
+import { AuthGate, unsentChanges } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
@@ -1001,9 +1001,8 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket;
- *  returns the teardown. */
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+/** The shell and sign-in page share this client as the test changes what whoami answers. */
+function renderIdentity(whoAmI: () => Promise<AuthenticatedUser>) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1031,14 +1030,228 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await screen.findByText(wholeText("Signed in as alice"));
-  return () => {
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    for (const spy of spies) spy.mockRestore();
-    window.matchMedia = originalMatchMedia;
+  return {
+    queryClient,
+    teardown: () => {
+      view.unmount();
+      liveSocketFor(queryClient).close();
+      for (const spy of spies) spy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+    },
   };
 }
+
+async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+  const { teardown } = renderIdentity(whoAmI);
+  await screen.findByText(wholeText("Signed in as alice"));
+  return teardown;
+}
+
+function seedIdentityWrite(key: string, fields: Record<string, unknown>) {
+  const slot = `dispatch.write:${key}`;
+  const bytes = JSON.stringify({
+    carried: "PATCH",
+    detail: null,
+    key,
+    kind: "retired-kind",
+    label: "Retired change",
+    login: "alice",
+    presentation: "indicator",
+    pressedAt: Date.now(),
+    request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+    sent: true,
+    state: { status: "sending" },
+    target: null,
+    version: 1,
+    ...fields,
+  });
+  sessionStorage.setItem(slot, bytes);
+  return { bytes, slot };
+}
+
+test("an unreadable kept write stays shown on the sign-in page after a lapse, with Reload and Discard, and sends nothing (cannot read)", async () => {
+  const user = userEvent.setup();
+  const sockets = installFakeLiveSockets();
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const key = keyMinted(Date.now());
+  const privateKey = keyMinted(Date.now() - 100);
+  const owned = seedIdentityWrite(key, {});
+  const ownerless = seedIdentityWrite(privateKey, {
+    label: "private-label-7698",
+    login: undefined,
+  });
+  let signedIn = true;
+  const { queryClient, teardown } = renderIdentity(async () => {
+    if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+    return { event_head: "0", kind: "user", login: "alice" };
+  });
+  try {
+    await screen.findByText("Retired change");
+    expect(sessionStorage.getItem(owned.slot)).toBe(owned.bytes);
+    expect(sessionStorage.getItem(ownerless.slot)).toBe(ownerless.bytes);
+    expect(unsentChanges(writesOf(queryClient), "alice")).toEqual([
+      { key, label: "Retired change" },
+    ]);
+
+    signedIn = false;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    });
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const ownedRow = within(kept).getByText("Retired change").closest("li");
+    const ownerlessRow = within(kept)
+      .getByText("A change kept by another version of Dispatch")
+      .closest("li");
+    if (ownedRow === null || ownerlessRow === null)
+      throw new Error("The kept entries need list rows");
+    expect(ownedRow.parentElement?.parentElement).toHaveTextContent("Changes for alice:");
+    expect(ownerlessRow.parentElement?.parentElement).not.toHaveTextContent("alice");
+    expect(kept.outerHTML).not.toContain("private-label-7698");
+    expect(kept.outerHTML).not.toContain(privateKey);
+    expect(kept.outerHTML).not.toContain(key);
+    expect(send).not.toHaveBeenCalled();
+
+    for (const [row, { bytes, slot }] of [
+      [ownedRow, owned],
+      [ownerlessRow, ownerless],
+    ] as const) {
+      expect(sessionStorage.getItem(slot)).toBe(bytes);
+      await user.click(within(row).getByRole("button", { name: "Reload" }));
+      expect(sessionStorage.getItem(slot)).toBe(bytes);
+      await user.click(within(row).getByRole("button", { name: "Discard" }));
+      expect(sessionStorage.getItem(slot)).toBeNull();
+    }
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("region", { name: "Kept changes" })).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    teardown();
+    sockets.restore();
+    reload.mockRestore();
+    send.mockRestore();
+    sessionStorage.removeItem(owned.slot);
+    sessionStorage.removeItem(ownerless.slot);
+  }
+});
+
+test("a page that loads signed out shows no kept write and sends none, and the entry shows once the same login signs in (cannot read)", async () => {
+  const sockets = installFakeLiveSockets();
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const unreadable = seedIdentityWrite(keyMinted(Date.now()), {});
+  const key = keyMinted(Date.now() - 100);
+  const readable = seedIdentityWrite(key, {
+    kind: plainWrite.name,
+    label: "Readable change",
+    state: {
+      refusal: { code: null, kind: "api", message: "Not allowed", status: 422 },
+      status: "refused",
+    },
+  });
+  let signedIn = false;
+  const { queryClient, teardown } = renderIdentity(async () => {
+    if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+    return { event_head: "0", kind: "user", login: "alice" };
+  });
+  const writes = writesOf(queryClient);
+  const resume = spyOn(writes, "resume");
+  try {
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(screen.queryByRole("region", { name: "Kept changes" })).toBeNull();
+    expect(screen.queryByText(/Retired change|Readable change/)).toBeNull();
+    expect(resume).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(unreadable.slot)).toBe(unreadable.bytes);
+    expect(sessionStorage.getItem(readable.slot)).toBe(readable.bytes);
+
+    signedIn = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    });
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledWith("alice");
+    expect(writes.rows()).toMatchObject([{ key, label: "Readable change" }]);
+    expect(sessionStorage.getItem(unreadable.slot)).toBe(unreadable.bytes);
+    const pending = within(screen.getByRole("region", { name: "Pending changes" }));
+    expect(pending.getByText("Retired change")).toBeVisible();
+    expect(pending.getByText(/Readable change/)).toBeVisible();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    resume.mockRestore();
+    teardown();
+    sockets.restore();
+    send.mockRestore();
+    sessionStorage.removeItem(unreadable.slot);
+    sessionStorage.removeItem(readable.slot);
+  }
+});
+
+test("a quiet write that storage refused is named on a lapse without promising it will survive a reload", async () => {
+  const sockets = installFakeLiveSockets();
+  const storage = sessionStorage;
+  const setItem = storage.setItem;
+  Object.defineProperty(storage, "setItem", {
+    configurable: true,
+    value: (key: string, value: string) => {
+      if (key.startsWith("dispatch.write:")) throw new Error("Storage refused");
+      setItem(key, value);
+    },
+    writable: true,
+  });
+  let signedIn = true;
+  const { queryClient, teardown } = renderIdentity(async () => {
+    if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+    return { event_head: "0", kind: "user", login: "alice" };
+  });
+  const answer = Promise.withResolvers<unknown>();
+  const writes = writesOf(queryClient);
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "Read mark",
+          method: "PUT",
+          presentation: "quiet",
+          write: () => answer.promise,
+        })
+        .catch(() => undefined);
+    });
+    const row = writes.rows().find((write) => write.label === "Read mark");
+    expect(row).toMatchObject({ login: "alice", storageRefused: true });
+    if (row === undefined) throw new Error("The read mark was not pressed");
+    expect(storage.getItem(`dispatch.write:${row.key}`)).toBeNull();
+    expect(unsentChanges(writes, "alice")).toContainEqual({ key: row.key, label: "Read mark" });
+    expect(unsentChanges(writes, "bob")).toEqual([]);
+    signedIn = false;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    });
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    expect(kept).toHaveTextContent(
+      "Read mark — This browser refused to keep this change, so a reload loses it."
+    );
+    expect(kept).not.toHaveTextContent("Kept until");
+    expect(kept).not.toHaveTextContent("It is still being sent.");
+  } finally {
+    await act(async () => {
+      writes.clear();
+      answer.resolve({});
+    });
+    teardown();
+    sockets.restore();
+    Object.defineProperty(storage, "setItem", {
+      configurable: true,
+      value: setItem,
+      writable: true,
+    });
+  }
+});
 
 test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
   const sockets = installFakeLiveSockets();

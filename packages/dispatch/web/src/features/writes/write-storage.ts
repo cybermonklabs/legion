@@ -42,10 +42,9 @@ export function keptSlot(key: string): string {
 /** The format this build reads and writes. Other versions stay in storage unread. */
 const FORMAT_VERSION = 1;
 
-/** How long after its press a write a reload interrupted is made again on its own. One kept longer
- *  comes back refused (`SendInterruptedError`), for the reader to Retry under its key or discard:
- *  something they did that long ago may no longer be what they mean. A write the reader never
- *  sees (`quiet`) is let go instead. */
+/** How long after its press a visible write a reload interrupted is made again on its own.
+ *  One kept longer comes back refused (`SendInterruptedError`), for the reader to Retry under
+ *  its key or discard. A quiet read mark resumes regardless of age. */
 export const KEPT_SEND_RESUME_MS = 5 * 60_000;
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
@@ -53,9 +52,9 @@ export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
   return now - pressedAt <= KEPT_SEND_RESUME_MS;
 }
 
-/** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
- *  indicator (`indicator`), or nowhere at all (`quiet`: a read mark, tried and kept like any write,
- *  and let go unconfirmed five minutes after its press). */
+/** Where a write normally shows: in its composer, in Pending changes (`indicator`), or out of
+ *  sight (`quiet`). A quiet read mark keeps trying until Dispatch answers. Pending changes also
+ *  shows a write that storage refused or the reader stopped. */
 export const PRESENTATIONS = ["composer", "indicator", "quiet"] as const;
 
 export type Presentation = (typeof PRESENTATIONS)[number];

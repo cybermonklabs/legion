@@ -38,6 +38,7 @@ import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -3018,7 +3019,7 @@ test("a browser that refuses storage still renders the table and runs an action"
   );
 });
 
-test("an issues-table write that storage refused names its own issue while the batch is still out (will not survive a reload)", async () => {
+test("an issues-table change whose storage refused says at once it will not survive a reload, naming its own issue while another write of the batch is still out (will not survive a reload)", async () => {
   const user = userEvent.setup();
   restores.push(
     onStorage(sessionStorage, "setItem", (write) => (key, value) => {
@@ -3035,6 +3036,11 @@ test("an issues-table write that storage refused names its own issue while the b
   });
   restores.push(() => send.mockRestore());
   const { client } = table([issue("CORE-1"), issue("CORE-2")]);
+  const indicator = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
   try {
     await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
     await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
@@ -3053,8 +3059,14 @@ test("an issues-table write that storage refused names its own issue while the b
       storageRefused: false,
       what: "the change to CORE-2",
     });
+    const changes = within(indicator.getByRole("region", { name: "Pending changes" }));
+    expect(changes.getByRole("listitem")).toHaveTextContent(
+      "Update CORE-1 from the issues table — This browser refused to keep the change to CORE-1, so a reload loses it. It is still being sent."
+    );
+    expect(changes.queryByText(/the change to CORE-2/)).not.toBeInTheDocument();
   } finally {
     await act(async () => answer.resolve());
+    indicator.unmount();
   }
 });
 

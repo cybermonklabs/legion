@@ -6,6 +6,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
 } from "react";
 
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
@@ -21,10 +22,12 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
+import { UnreadableWriteContents } from "./KeptWrites";
 import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { storageRefusedNote } from "./write-words";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
  *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
@@ -68,14 +71,23 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
   );
 }
 
-/** The writes the indicator shows: every one shown there that Dispatch has not yet made, but for
- *  a refusal a surface mounted now settles with the reader (`claimed`), which is that surface's. */
+function stopped(row: Write): boolean {
+  return (
+    row.status === "refused" &&
+    row.refusal instanceof SendStoppedError &&
+    !(row.refusal instanceof SendInterruptedError)
+  );
+}
+
+/** Pending changes also names writes from other surfaces if storage refused them or the reader
+ *  stopped them. Otherwise a refusal claimed by its surface stays there. */
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>
-      row.presentation === "indicator" &&
       row.status !== "made" &&
-      !(row.status === "refused" && row.claimed)
+      ((row.presentation === "indicator" && !(row.status === "refused" && row.claimed)) ||
+        row.storageRefused ||
+        stopped(row))
   );
 }
 
@@ -227,9 +239,8 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 }
 
 /**
- * The shell's one account of the writes no composer shows (`write-store.ts`'s `indicator`
- * writes): chrome, out of the page's flow in the corner the connection pill shares, and gone while
- * nothing is pending. Its status line counts the writes that went out - `Saving 2 changes…`, then,
+ * The shell's account of pending writes: chrome in the corner the connection pill shares, gone
+ * while nothing is pending. Its status line counts live writes - `Saving 2 changes…`, then,
  * once one is past its deadline and is being tried again, `Dispatch has not confirmed 2 changes —
  * still trying` - and it names each write the reader can act on or should see: one held for the
  * person's sign-out in another tab, `Waiting for a sign-out in another tab`; one waiting its turn
@@ -238,22 +249,23 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
  * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. A refusal a surface claims stays with that
- * surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A write
- * still within its deadline is only counted, since there is nothing to do about it yet.
+ * drawn as written, to copy, beside Discard. A write within its deadline is only counted unless
+ * storage refused it. Unreadable entries are named but not counted, since they cannot be sent.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", shown);
+  const unreadable = useSyncExternalStore(writes.subscribe, writes.unreadable);
   // Before the early return, so it outlives the panel going while nothing is pending.
   const panel = usePanelFocusReturn();
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && unreadable.length === 0) return null;
   const out = rows.filter(
     (row) => row.status !== "refused" && !waitingToSend(row) && !heldForSignOut(row)
   );
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
   const named = rows.filter(
     (row) =>
+      row.storageRefused ||
       row.status === "late" ||
       row.status === "refused" ||
       heldForSignOut(row) ||
@@ -261,7 +273,9 @@ export function PendingWritesIndicator(): ReactNode {
       uploadedPercent(row) !== undefined
   );
   const count = out.length === 1 ? "1 change" : `${out.length} changes`;
-  const actionable = rows.some((row) => row.status === "late" || row.status === "refused");
+  const actionable =
+    unreadable.length > 0 ||
+    rows.some((row) => row.storageRefused || row.status === "late" || row.status === "refused");
   return (
     <section
       aria-label="Pending changes"
@@ -277,12 +291,15 @@ export function PendingWritesIndicator(): ReactNode {
           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
         </p>
       )}
-      {named.length === 0 ? null : (
+      {named.length === 0 && unreadable.length === 0 ? null : (
         <ul className={`max-h-48 space-y-1 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}>
           {named.map((row) => {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
             const draft = conflict === undefined ? undefined : writeDraft(row);
+            const storageNote = row.storageRefused
+              ? storageRefusedNote(row.what, row.status !== "refused")
+              : null;
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -296,9 +313,12 @@ export function PendingWritesIndicator(): ReactNode {
                       {conflict === undefined
                         ? ` — ${refusalReason(row.keyed, row.refusal)}`
                         : null}
+                      {storageNote === null
+                        ? null
+                        : `${conflict === undefined ? " " : " — "}${storageNote}`}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {conflict === undefined && (row.presentation !== "composer" || stopped(row)) ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}
@@ -319,6 +339,7 @@ export function PendingWritesIndicator(): ReactNode {
                   <>
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                       {row.label} — Waiting for a sign-out in another tab
+                      {storageNote === null ? null : `. ${storageNote}`}
                     </span>
                     {waitingToSend(row) ? (
                       <button
@@ -334,6 +355,7 @@ export function PendingWritesIndicator(): ReactNode {
                   <>
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                       {row.label} — Waiting to send
+                      {storageNote === null ? null : `. ${storageNote}`}
                     </span>
                     <button
                       className={secondaryButtonCompact}
@@ -349,8 +371,11 @@ export function PendingWritesIndicator(): ReactNode {
                       {uploaded === undefined
                         ? row.label
                         : `${row.label} — Uploading… ${uploaded}%`}
+                      {storageNote === null
+                        ? null
+                        : `${uploaded === undefined ? " — " : ". "}${storageNote}`}
                     </span>
-                    {row.status === "late" ? (
+                    {row.status === "late" && row.presentation !== "quiet" ? (
                       <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
                     ) : null}
                   </>
@@ -358,6 +383,15 @@ export function PendingWritesIndicator(): ReactNode {
               </li>
             );
           })}
+          {unreadable.map((item) => (
+            <li
+              className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+              data-pending-write={`unreadable:${item.id}`}
+              key={`unreadable:${item.id}`}
+            >
+              <UnreadableWriteContents item={item} writes={writes} />
+            </li>
+          ))}
         </ul>
       )}
     </section>

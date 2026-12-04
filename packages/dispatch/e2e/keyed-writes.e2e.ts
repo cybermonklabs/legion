@@ -331,6 +331,75 @@ test("a status change whose answer is lost survives a reload, lands once, and th
   }
 });
 
+// @webkit @firefox: each engine must preserve the tab's sessionStorage bytes across the row's
+// Reload and must not restore the entry after Discard.
+test("a kept write that this build cannot read stays across a reload until Discard @webkit @firefox", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const path = "/api/v1/issues/KW-1";
+    const attempts = watchWrites(page, "PATCH", path);
+    const key = crypto.randomUUID();
+    const slot = `dispatch.write:${key}`;
+    const label = "Change from an earlier build";
+    const bytes = JSON.stringify({
+      carried: "PATCH",
+      detail: null,
+      key,
+      keyed: true,
+      kind: "retired-kind",
+      label,
+      login: "alice",
+      presentation: "indicator",
+      pressedAt: Date.now(),
+      request: { body: { status: "done" }, method: "PATCH", path },
+      sent: true,
+      state: { status: "sending" },
+      target: null,
+      version: 1,
+    });
+    // A blank page of the same origin seeds this tab once before Dispatch starts.
+    await page.route(
+      "**/kept-write-seed",
+      (route) => route.fulfill({ contentType: "text/html", body: "" }),
+      { times: 1 }
+    );
+    await page.goto("/kept-write-seed");
+    await page.evaluate(({ slot, bytes }) => sessionStorage.setItem(slot, bytes), { slot, bytes });
+    const stored = () => page.evaluate((slot) => sessionStorage.getItem(slot), slot);
+    expect(await stored()).toBe(bytes);
+
+    await page.goto("/");
+    const indicator = pendingWrites(page);
+    const row = indicator.getByRole("listitem").filter({ hasText: label });
+    const reload = row.getByRole("button", { name: "Reload" });
+    const discard = row.getByRole("button", { name: "Discard" });
+    const checkKept = async () => {
+      await expect(row).toHaveCount(1);
+      await expect(reload).toBeVisible();
+      await expect(discard).toBeVisible();
+      expect(await stored()).toBe(bytes);
+      expect(attempts).toEqual([]);
+    };
+    await checkKept();
+    await Promise.all([page.waitForEvent("load"), reload.click()]);
+    await checkKept();
+
+    await discard.click();
+    await expect(row).toHaveCount(0);
+    expect(await stored()).toBeNull();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expect(await stored()).toBeNull();
+    expect(attempts).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // @webkit under the second of the two reasons for an engine tag (`e2e/playwright.config.ts`, the
 // comment above `tagged`): not a WebKit behaviour of its own - the keyed write path's request
 // failure is the one the tagged rows above exercise in every engine - but the engine this row's

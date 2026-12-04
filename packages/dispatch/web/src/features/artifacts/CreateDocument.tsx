@@ -118,10 +118,9 @@ export function CreateDocument({
   // again is a press the person made anew, under a key of its own whatever title it carries
   // (`useKeyedWrite`). Where the stopped create had reached Dispatch, that press names a document
   // that exists now, and Dispatch refuses it - a write with no content makes no document - so the
-  // person reads that refusal here and the list shows the document. The write is `inline`, so
-  // the shell lets go of it once stopped and this form is the only place the reader learns what
-  // became of it. The stopped write's own words promise a Retry under its key, which this form
-  // does not make, so it says what pressing Create again does instead.
+  // person reads that refusal here and the list shows the document. Pending changes still
+  // shows the stopped create and offers a Retry under its key. This form offers a new press
+  // instead, so it says what pressing Create again does.
   const problem =
     takenBy !== undefined
       ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
