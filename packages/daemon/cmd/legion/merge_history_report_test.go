@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -31,6 +32,7 @@ var thisReleasesNewMigrations = map[int]bool{
 // 20261201223437 (every embedded migration but thisReleasesNewMigrations), each applied and its
 // version recorded as Migrate records it, so a Migrate of it would apply thisReleasesNewMigrations
 // alone; when false, every migration, as a clone of the package's migrated template holds it.
+// Each migration it applies by its own code is timed as the migration it is (testdbcost.Migration).
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -61,8 +63,10 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, migration.SQL)
-			return err
+			return testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			})
 		}); err != nil {
 			t.Fatalf("apply %s to a database of every migration below 20261201223437: %v", migration.Name, err)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -42,14 +43,19 @@ var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, re
 // does, and what the case then reads is the migration's own writing rather than a fixture's copy
 // of it. The fill's upsert of a phases row names (issue, role) as its conflict target, which no
 // unique index answers under the key by step (phaseStepKeyVersion): that key's way back writes the
-// key (issue, role) again before the fill, and Migrate writes the key by step again after it.
+// key (issue, role) again before the fill, and Migrate writes the key by step again after it. No
+// store reports the fill, so it is timed as the migration it is (testdbcost.Migration).
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("write the key phases has below migration %d: %v", phaseStepKeyVersion, err)
 	}
-	if _, err := pool.Exec(ctx, embeddedMigration(t, architectUpgradeVersion)); err != nil {
+	name, fill := embeddedMigration(t, architectUpgradeVersion)
+	if err := testdbcost.Migration(t, pool.Config().ConnConfig.Database, architectUpgradeVersion, name, func() error {
+		_, err := pool.Exec(ctx, fill)
+		return err
+	}); err != nil {
 		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
 	}
 	st, err := store.Open(ctx, pool.Config().ConnString())
@@ -449,8 +455,9 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	}
 }
 
-// embeddedMigration is the text of migration version as the binary ships it (migrations.All).
-func embeddedMigration(t *testing.T, version int) string {
+// embeddedMigration is the name and the text of migration version as the binary ships it
+// (migrations.All).
+func embeddedMigration(t *testing.T, version int) (name, sql string) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
@@ -458,11 +465,11 @@ func embeddedMigration(t *testing.T, version int) string {
 	}
 	for _, migration := range all {
 		if migration.Version == version {
-			return migration.SQL
+			return migration.Name, migration.SQL
 		}
 	}
 	t.Fatalf("no embedded migration of version %d", version)
-	return ""
+	return "", ""
 }
 
 // wayBackHeredoc and wayBackTerminator open and close a way back in a migration's header: a psql
@@ -485,7 +492,8 @@ func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
 	var lines []string
 	indent, open := "", false
-	for _, line := range strings.Split(embeddedMigration(t, version), "\n") {
+	_, migration := embeddedMigration(t, version)
+	for _, line := range strings.Split(migration, "\n") {
 		comment, isComment := strings.CutPrefix(line, "--")
 		if !isComment {
 			break

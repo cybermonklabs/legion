@@ -44,6 +44,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/listenfd/**',
     'packages/envoy/loadtest/**',
     'packages/envoy/migrationid/**',
+    'packages/envoy/migrationtime/**',
     'packages/envoy/modelreplay/**',
     'packages/envoy/natscred/**',
     'packages/envoy/natsgrant/**',
@@ -85,6 +86,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/natsurl/**',
     'packages/envoy/natsconn/**',
     'packages/envoy/fileerr/**',
+    'packages/envoy/testdbcost/**',
     'packages/envoy/pgdsn/**',
     'packages/envoy/programfile/**',
 ])

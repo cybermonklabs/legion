@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -57,7 +58,8 @@ func testDSN(t *testing.T) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. The create and the turn of JIT off are
+// timed as one create span of t's (testdbcost), and the drop in the cleanup as testdb.Drop times it.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -67,17 +69,21 @@ func emptyStore(t *testing.T) *Store {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
+	name := "legion_store_test_" + randomSuffix(t)
+	span := testdbcost.Start(t, "create", "store.emptyStore", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name))
 	adminURL := *base
 	adminURL.Path = "/postgres"
 	admin, err := pgxpool.New(ctx, adminURL.String())
 	if err != nil {
+		span.End(err)
 		t.Fatalf("connect to the admin database: %v", err)
 	}
 	t.Cleanup(admin.Close)
 
-	name := "legion_store_test_" + randomSuffix(t)
 	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+		span.End(err)
 		t.Fatalf("create %s: %v", name, err)
 	}
 	t.Cleanup(func() {
@@ -87,7 +93,9 @@ func emptyStore(t *testing.T) *Store {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
-	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+	_, err = admin.Exec(ctx, testdb.WithoutJIT(name))
+	span.End(err)
+	if err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
 
@@ -792,22 +800,27 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 }
 
 // migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands.
+// daemon's database stands. The whole run is timed as one migrate span of t's (testdbcost), in
+// which each migration apply reports is a store run of its own.
 func migrateThrough(t *testing.T, store *Store, version int) {
 	t.Helper()
 	ctx := context.Background()
+	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough", testdbcost.DB(store.pool.Config().ConnConfig.Database))
 	all, err := migrations.All()
 	if err != nil {
+		span.End(err)
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
 		if migration.Version > version {
-			return
+			break
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
+			span.End(err)
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	span.End(nil)
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the

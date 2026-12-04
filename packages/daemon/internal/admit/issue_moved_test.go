@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -956,13 +957,18 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 
 		// The change's own migration, run in one transaction as store's apply runs it, so now()
-		// is that transaction's own moment and the whole backfill is that one value.
+		// is that transaction's own moment and the whole backfill is that one value. No store
+		// reports it, so it is timed as the migration it is (testdbcost.Migration).
 		var minted time.Time
+		name, migration := movedAtMigration(t)
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := tx.QueryRow(ctx, "select now()").Scan(&minted); err != nil {
 				t.Fatalf("read the migration transaction's own time: %v", err)
 			}
-			if _, err := tx.Exec(ctx, movedAtMigration(t)); err != nil {
+			if err := testdbcost.Migration(t, tx.Conn().Config().Database, movedAtVersion, name, func() error {
+				_, err := tx.Exec(ctx, migration)
+				return err
+			}); err != nil {
 				t.Fatalf("run the migration that adds the column: %v", err)
 			}
 		})
@@ -982,9 +988,9 @@ func movedAt(t *testing.T, pool *pgxpool.Pool, key string) time.Time {
 	return issue(t, pool, key).MovedAt
 }
 
-// movedAtMigration is the SQL of the migration that adds the column, read from the embedded set
-// rather than from a path, so the test runs what the daemon would run.
-func movedAtMigration(t *testing.T) string {
+// movedAtMigration is the name and the SQL of the migration that adds the column, read from the
+// embedded set rather than from a path, so the test runs what the daemon would run.
+func movedAtMigration(t *testing.T) (name, sql string) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
@@ -992,11 +998,11 @@ func movedAtMigration(t *testing.T) string {
 	}
 	for _, migration := range all {
 		if migration.Version == movedAtVersion {
-			return migration.SQL
+			return migration.Name, migration.SQL
 		}
 	}
 	t.Fatalf("the embedded migrations hold no version %d, the change that adds moved_at", movedAtVersion)
-	return ""
+	return "", ""
 }
 
 // applyMovement applies a fact of any source through the engine and the admission, as the daemon

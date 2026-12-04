@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -2966,7 +2967,10 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	for _, migration := range all[:3] {
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+					_, err := tx.Exec(ctx, migration.SQL)
+					return err
+				}); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1)", migration.Version)
@@ -3072,7 +3076,10 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+					_, err := tx.Exec(ctx, migration.SQL)
+					return err
+				}); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1)", migration.Version)
@@ -3137,7 +3144,10 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+					_, err := tx.Exec(ctx, migration.SQL)
+					return err
+				}); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1)", migration.Version)
@@ -3199,7 +3209,10 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+					_, err := tx.Exec(ctx, migration.SQL)
+					return err
+				}); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1)", migration.Version)

@@ -11,6 +11,11 @@
 // same as a URL any other client reads. Template copies one initial schema into isolated
 // databases. internal/testpg's Clone and CloneStore use it with the daemon's migrations.
 //
+// Each database made or dropped here, and the template's migration, is timed as a span of
+// testdbcost (packages/envoy/testdbcost), which writes nothing unless a test binary's directory
+// is set; ServerReading reads the checkpoint counters of a server a test starts itself, so the
+// spans of the databases it makes there are put on that server.
+//
 // This package imports no package of this module except internal/testwait, which imports none,
 // and nothing added here may import another: migrating the template needs internal/store, so
 // internal/testpg imports it, and a test binary of internal/store that imported internal/testpg
@@ -42,6 +47,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testpool"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -83,7 +89,7 @@ func PlainDatabase(t testing.TB, prefix string) string {
 	if dsn == "" {
 		t.Skip(SkipMessage)
 	}
-	database, drop, err := create(dsn, prefix)
+	database, drop, err := create(t, dsn, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +109,11 @@ func PlainDatabase(t testing.TB, prefix string) string {
 // database's and the new database's — come from DatabaseURL, and it makes them before it connects,
 // so a DSN whose rewrite names another server ends the call with no connection and no database.
 // Database is its caller: one database per test.
-func create(dsn, prefix string) (string, func(context.Context) error, error) {
+//
+// It times the create as a testdbcost span of t's (packages/envoy/testdbcost), from before its
+// admin connection until the turn of JIT off, and the drop it answers as another
+// (dropDatabase). Neither span sends a statement.
+func create(t testing.TB, dsn, prefix string) (string, func(context.Context) error, error) {
 	admin, err := DatabaseURL(dsn, "postgres")
 	if err != nil {
 		return "", nil, err
@@ -117,24 +127,30 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 		return "", nil, err
 	}
 	ctx := context.Background()
+	span := testdbcost.Start(t, "create", "testdb.Database", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
+		span.End(err)
 		return "", nil, fmt.Errorf("connect to the admin database: %w", err)
 	}
 	// A copy of template1's files. Created the default way, from PostgreSQL 15, every page of
 	// template1 goes into the write-ahead log: 4.4 MB of log for each empty database.
 	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+		span.End(err)
 		_ = conn.Close(ctx)
 		return "", nil, fmt.Errorf("create %s: %w", name, err)
 	}
 	if _, err := conn.Exec(ctx, WithoutJIT(name)); err != nil {
-		_ = Drop(ctx, conn, name)
+		span.End(err)
+		_ = dropDatabase(ctx, t, conn, name, "testdb.Database", testdbcost.String("database", "test"))
 		_ = conn.Close(ctx)
 		return "", nil, fmt.Errorf("turn JIT off on %s: %w", name, err)
 	}
+	span.End(nil)
 	drop := func(ctx context.Context) error {
 		defer func() { _ = conn.Close(context.Background()) }()
-		if err := Drop(ctx, conn, name); err != nil {
+		if err := dropDatabase(ctx, t, conn, name, "testdb.Database", testdbcost.String("database", "test")); err != nil {
 			return fmt.Errorf("drop %s: %w", name, err)
 		}
 		return nil
@@ -189,13 +205,30 @@ type Execer interface {
 // It lives here rather than in internal/testpg because this package imports no package of the
 // module except internal/testwait, which imports none, so every package's tests can take it —
 // internal/store's among them, whose own tests cannot import internal/testpg at all.
+//
+// The drop is timed as a testdbcost span of no test's, of a database one test used
+// (dropDatabase): the database's own create span names its test.
 func Drop(ctx context.Context, admin Execer, name string) error {
+	return dropDatabase(ctx, nil, admin, name, "testdb.Drop", testdbcost.String("database", "test"))
+}
+
+// dropDatabase is Drop timed as a drop span of t's (nil for a drop no test owns) for the helper
+// key names, with attrs (database=test or template, background=true for a drop no test waits
+// for), the database's name and how many forced drops it sent (attempts): from before its first
+// forced drop until its last attempt ended, whatever it answered. The span sends no statement.
+func dropDatabase(ctx context.Context, t testing.TB, admin Execer, name, key string, attrs ...testdbcost.Attr) (err error) {
 	var (
 		attempt  int
 		last     error
 		reason   string
 		backends = "not read"
 	)
+	span := testdbcost.Start(t, "drop", key, attrs...)
+	span.Set(testdbcost.DB(name))
+	defer func() {
+		span.Set(testdbcost.Int("attempts", attempt))
+		span.End(err)
+	}()
 	for {
 		if cause := ctx.Err(); cause != nil {
 			if last == nil {
