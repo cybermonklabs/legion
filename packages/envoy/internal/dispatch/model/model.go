@@ -2681,10 +2681,8 @@ type Ask struct {
 	// snapshot from when the request opened. nil for questions, and for an approval ask whose
 	// document has since been deleted.
 	ApprovalArtifact *AskAnchorArtifact `json:"approval_artifact,omitempty"`
-	// AskedOf is the person this ask waits on: the canonical login of somebody who has signed in
-	// to Dispatch. It is empty until a person hands the ask on, and an empty field means the ask
-	// waits on the assignee of its issue, or on its project's default assignee while the issue
-	// holds nobody, which is where every ask starts.
+	// AskedOf is the signed-in person explicitly chosen at creation or by a later hand-on.
+	// When empty, the ask follows its issue's assignee or its project's default assignee.
 	AskedOf *string `json:"asked_of"`
 	// AskedOfBy is the person who last handed the ask on and AskedOfAt when they did; both are
 	// empty until somebody first hands the ask on. A hand-on to the assignee of the ask's own

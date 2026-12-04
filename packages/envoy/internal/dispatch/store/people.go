@@ -73,15 +73,15 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 // before (auth.PeopleStore.SignIn), confirmed at the database's now(); the stored subject is
 // neither read nor written. A refresh token the row holds in plain text is retired first
 // (retirePlainBeforeSignIn), so the replacement never forgets one the pool still accepts.
-func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) error {
+func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name string) error {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
 	if _, err := s.pool.Exec(ctx, `
-		insert into people (email, refresh_token, confirmed_at) values ($1, $2, now())
+		insert into people (email, refresh_token, confirmed_at, name) values ($1, $2, now(), nullif($3, ''))
 		on conflict (email) do update
-		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at
-	`, email, s.seal.seal(email, refreshToken)); err != nil {
+		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = excluded.name
+	`, email, s.seal.seal(email, refreshToken), name); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	return nil
@@ -100,7 +100,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) 
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
 // with the address.
-func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
@@ -125,9 +125,9 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 	}
 	if _, err := tx.Exec(ctx, `
 		update people
-		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3
+		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3, name = nullif($4, '')
 		where email = $1
-	`, email, s.seal.seal(email, refreshToken), subject); err != nil {
+	`, email, s.seal.seal(email, refreshToken), subject, name); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

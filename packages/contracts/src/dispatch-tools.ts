@@ -111,9 +111,8 @@ const ASK_OPTIONS_CONTRACT =
   "label, and its description says what that approach costs. A request for one act only the " +
   "person can do has the two options Done and Can't.";
 
-/** Who an ask is for, written once so every text an agent reads says it the same way: the two
- *  tool descriptions that open or edit one, and `skills/dispatch/SKILL.md`. An agent cannot
- *  address an ask or hand one on, so neither this file nor a skill may tell it to. */
+/** Who an ask is for, written once for the tool descriptions and Dispatch skill.
+ *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
 export const ASK_IS_FOR_A_PERSON =
   "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
 

@@ -89,6 +89,7 @@ type Claims struct {
 	Groups        []string
 	Providers     []string
 	Nonce         string
+	Name          string
 	Email         string
 	EmailVerified bool
 	HostedDomain  string

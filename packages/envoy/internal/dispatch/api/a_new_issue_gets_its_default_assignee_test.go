@@ -7,16 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Every issue a create writes has somebody on it. The chain defaultAssignee walks
-// (api/issue_assignee.go) ends at the project's default assignee, which every project names
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so a create that
-// names nobody and runs for nobody still lands on a person: the step that used to leave the
-// issue unassigned is gone. This file is the create half of dispatch://INFRA-3090; the question
-// a read resolves is TestEveryQuestionReachesAPerson's.
+// A create that does not request an unassigned issue follows the default-assignee chain.
+// The last step is the project's default assignee, which every project names.
 //
 // Each step of the chain is driven through POST /api/v1/issues and the issue is then read back,
 // since the create's answer and the stored row must name the same person.
-func TestANewIssueAlwaysHasAnAssignee(t *testing.T) {
+func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	// carol is nobody's creator and holds no token here, so an issue reaching her reached the

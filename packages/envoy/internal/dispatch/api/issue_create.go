@@ -68,6 +68,7 @@ type createIssueInput struct {
 	Labels     []string        `json:"labels"`
 	Priority   json.RawMessage `json:"priority"`
 	Assignee   json.RawMessage `json:"assignee"`
+	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with assignee."`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
@@ -108,6 +109,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
+	if input.Unassigned && len(input.Assignee) != 0 {
+		writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with assignee")
+		return
+	}
 	input.Title = strings.TrimSpace(input.Title)
 	parentKey := ""
 	if input.Parent != nil {
@@ -244,9 +249,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A create names a person or nobody: no assignee key and a JSON null both leave assignee nil,
-	// and defaultAssignee below fills it in, so a new issue always has somebody on it. Only the
-	// PATCH clears an issue's assignee.
+	// A missing or null assignee takes the default unless unassigned is true.
 	assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -525,7 +528,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The project's stored default is the chain's last step, and this update already holds the
 	// project row: the decision moves below it so the create takes no round trip and no lock of
 	// its own for it.
-	if assignee == nil {
+	if assignee == nil && !input.Unassigned {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
