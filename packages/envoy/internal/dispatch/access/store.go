@@ -109,10 +109,10 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects (TestNoForUpdateOnOwnerTables). It answers
-// the project's owner as tx reads it in the statement after that lock, nil for a project with
-// none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a group are
-// sound only after it. The record of a removal's machine-login revocation
+// (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
+// answers the project's owner as tx reads it in the statement after that lock, nil for a project
+// with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
+// group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {

@@ -1,22 +1,27 @@
 name: CI job text-checks
 
-# The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#text-checks` and `.github/workflows/ci.yaml#code-rules` jobs, in a file of their own.
+# ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
+# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
+# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
+# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# .github/scripts/check-workflow-files.sh allows it
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
+# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
 #
-# What runs here is the tests whose subject is text: a guide's wording against the code it
+# What text-checks runs is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
-# API's static source checks - its source guards and one_expression_guard_test.go -
-# which read the module's own source, and the two pure pins of the daemon's supervise table,
+# API's static text and migration guards (issue_route_writer_guard_test.go,
+# keyed_write_guard_test.go and one_expression_guard_test.go), which read the module's SQL
+# migrations and scripts, and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests and those two pins; the three product lanes leave
+# three packages, those guards' tests and those two pins; the three product lanes leave
 # exactly those out of their own runs (.github/scripts/ci_job_reads.py's TEXT_CHECK_PACKAGE,
 # TEXT_CHECK_TESTS and SUPERVISE_TABLE_TESTS build both sides), so each of these tests runs
 # once per run of the router.
@@ -29,7 +34,7 @@ name: CI job text-checks
 # docs/, a skill under skills/, the committed extract beside the code it pins - and Go's test
 # cache keys on neither, so a cached pass would say nothing about the text as it now stands.
 #
-# The job restores no Actions cache. Each Go cache family
+# text-checks restores no Actions cache. Each Go cache family
 # .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists is
 # filled for another job's builds, and this job builds
 # five packages: measured here, the four calls this job ran before the supervise pins joined it
@@ -48,12 +53,52 @@ name: CI job text-checks
 # setup-go caches nothing either
 # (`cache: false`), as in every job of ci.yaml.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# code-rules runs the code-rule go/analysis analyzers of packages/envoy/internal/lint: their own
+# tests, and `go vet -vettool` of ./cmd/code-rules over every package of packages/envoy, its
+# tests and tagged files included, once for each linux tag set .github/scripts/go_build_tags.py
+# reads off the module's build constraints (eight today). It runs in two legs, the tag sets
+# taken in turn, the tests in the first; the arithmetic below sets that count
+# (.github/ci-notes/ci.md#the-code-rule-analyzers-job-in-two-legs-beside-text-checks says why
+# the job is not text-checks'). Measured in run 47113660998 at fcf117c7 (job 144279884186,
+# ubuntu-24.04-arm, nothing cached), which ran these steps in one job: the setup, checkout to
+# gotestsum, took 17 s; the analyzers' tests 55 s; and the vet step 419 s, of which building
+# code-rules and its `help` took 1 s (the tests had compiled its packages), go_build_tags.py 7 s,
+# the first tag set 131 s - the module's cold compile for linux/arm64 and its vet - and each of
+# the seven others 39 to 41 s, which compile and vet again only what that set's one changed tag
+# reaches. Those seven took 36 to 41 s on a 16-core linux/amd64 machine too, at this change, so
+# a larger runner would not shorten them; only running them beside each other does. In one job
+# that is 17 + 55 + 8 + 131 + 7 x 40 = 491 s, longer than text-checks itself (361 s at the median
+# and 373 s at the 90th percentile over the 25 newest green unlabelled pull request runs of main's
+# ci.yaml read on 2026-12-03), so once lint is shorter than it is today the job would set an
+# unlabelled pull request's chain of jobs, past main's. In two legs each vet step builds
+# code-rules in its own empty cache (below), about 20 s with no compile of the tests before it
+# (an estimate), so the first leg is 17 + 55 + 20 + 7 + 131 + 3 x 40 = 350 s and the second
+# 17 + 20 + 7 + 131 + 3 x 40 = 295 s: each below text-checks', which runs whenever code-rules
+# does, since its filter selects every change but one under docs/plans or docs/superpowers. In a
+# merge group each leg stays far under the 18 minutes a job may take at the 90th percentile. Each
+# leg compiles the module once, cold: 6 + 5 billed minutes a run against the one job's 9.
+#
+# code-rules restores no Actions cache either, and its vet step gives go an empty GOCACHE of its
+# own, a new directory under $RUNNER_TEMP that the step makes before its build, so no cache that
+# an earlier tree filled, restored or left by an earlier step, reaches the vet. go vet keeps a
+# clean vet result under a key of the package's compile action, which hashes only the files the
+# build compiles, with the vettool, the flags and its dependencies' vet facts. Four analyzers
+# also read a package's build-ignored files (`pass.IgnoredFiles`): testsleep, paralleltests,
+# gatenames and storewriters. A change to such a file leaves the key as it was, so a cache that
+# held an earlier tree's vet results could pass a new violation in it.
+#
+# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
+      job:
+        description: >-
+          The id of ci.yaml's job that calls this file, `text-checks` or `code-rules`: the job of
+          this file of that id runs, and the other is skipped.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -81,6 +126,7 @@ env:
 
 jobs:
   text-checks:
+    if: inputs.job == 'text-checks'
     runs-on: ubuntu-24.04-arm
     # About three times the cold measurement in the header, which is what a runner that restores
     # no build cache does on every run - the supervise pins' call, a quarter more cold time on
@@ -136,22 +182,21 @@ jobs:
       - name: Test the tools module
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
         working-directory: tools
-      # The tests of the API's static source checks read the module's source and
-      # open no database, so they run here rather than in the job that carries Postgres for that
-      # package. They sit in the package they guard, beside its Postgres-backed tests, so this
-      # step selects them by name: the list is generated in .github/scripts/ci_job_reads.py from
-      # TEXT_CHECK_TESTS, the same declaration that leaves exactly these out of envoy-go's
-      # plain step. A guard test added to or renamed in its file must be named there
-      # (ci_job_reads.py refuses the file otherwise), and check-ci-filters.sh refuses this step
-      # when its run: is not the text built from the list, naming this step and each test the one
-      # names and the other lacks, and when an env, shell or container could change which tests
-      # it runs (a GOFLAGS -skip would skip a test the -run names): a test dropped from this
-      # -run, named here and not in the list, or skipped from outside it, fails the ci-filters
-      # job rather than running in no job or in both.
-      # The package's other tests skip without DISPATCH_TEST_DATABASE_URL, and -run keeps this
-      # step from even building their fixtures' work.
+      # The API's static text and migration guards read non-Go files and open no database,
+      # so they run here rather than in the job that carries Postgres for that package. They sit
+      # in the package they guard, beside its Postgres-backed tests, so this step selects them by
+      # name: the list is generated in .github/scripts/ci_job_reads.py from TEXT_CHECK_TESTS, the
+      # same declaration that leaves exactly these out of envoy-go's plain step. A guard test
+      # added to or renamed in its file must be named there (ci_job_reads.py refuses the file
+      # otherwise), and check-ci-filters.sh refuses this step when its run: is not the text built
+      # from the list, naming this step and each test the one names and the other lacks, and when
+      # an env, shell or container could change which tests it runs (a GOFLAGS -skip would skip a
+      # test the -run names): a test dropped from this -run, named here and not in the list, or
+      # skipped from outside it, fails the ci-filters job rather than running in no job or in
+      # both. The package's other tests skip without DISPATCH_TEST_DATABASE_URL, and -run keeps
+      # this step from even building their fixtures' work.
       - name: Test the Dispatch API's source guards (no database)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestCopyLockComesBeforeEveryPendingRowAndEvent|TestCopyLockOrderGuardFollowsTheLockTakers|TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks|TestEveryReviewReadOrdersByReviewOrder|TestEveryRouteThatTakesABodyRefusesADecisionBlock|TestEveryRouteThatWritesADocumentChecksItsWriter|TestNoForUpdateOnOwnerTables|TestNoServerPackageImportsTheFixtureWriters|TestNoV2HandlerReadsTheRawQuery|TestOneExpressionDecidesWhoWaitsInOneSpelling|TestOnlyQueueReviewWritesReviews|TestOnlyTheBrokerInsertsEvents|TestOnlyTheFormGateOpensOrAnswersAPersonsApproval|TestOnlyTheIssuePatchWritesTheRoute|TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent|TestTheDecisionBlockGuardSeesWhatItGuards|TestTheGuardReadsABodyStringOffARequestType|TestTheJudgedWriterGuardSeesAPlantedWriter|TestTheKeyedWriteGuardSeesWhatItGuards|TestTheReviewOrderGuardReadsBothOrders|TestTheReviewWriterPatternsReadEveryNameOfTheTable|TestTheReviewWriterScanFindsAnIdentifierNamingTheTable|TestTheRouteWriterGuardSeesAPlantedWriter|TestTheSpecWriterExemptionsStillHold|TestTheSpecWriterGuardSeesAPlantedWriter)$' ./internal/dispatch/api
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestNoMigrationOrScriptWritesTheIssueRoute|TestNoMigrationSpellsWhoWaits|TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList)$' ./internal/dispatch/api
         working-directory: packages/envoy
       # The two pure pins of packages/daemon's supervise table: they hold the table to the
       # package's own source — a row or a named ignore for every event in every state, and one
@@ -180,5 +225,86 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The code-rule analyzers in two legs at the same time, the tag sets taken in turn; the header
+  # holds the arithmetic that sets the count. ci-ok reads the legs through ci.yaml's code-rules,
+  # which calls this file.
+  # why: .github/ci-notes/ci.md#the-code-rule-analyzers-job-in-two-legs-beside-text-checks
+  code-rules:
+    if: inputs.job == 'code-rules'
+    name: code-rules (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      # One leg's failure leaves the other running, so each reports its own tag sets' findings.
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
+    # About three times the longer leg's expected time in the header: 3 x 350 s = 1,050 s, 17.5
+    # minutes, held to 17, under the 18 minutes a merge group's job may take at the 90th percentile.
+    timeout-minutes: 17
+    env:
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
+      # The code-rule go/analysis analyzers and their vettool command need no database, so they
+      # run here on every pull request, their one run, in the first leg alone: envoy-go's unit
+      # legs leave them out, .github/go-legs.yaml naming them under `elsewhere`. The packages are
+      # .github/scripts/ci_job_reads.py's LINT_PACKAGES, named one by one, the list that
+      # `elsewhere` is held to, and ci_job_reads.py refuses a package under internal/lint or
+      # cmd/code-rules that the list leaves out (hold_lint_packages).
+      - name: Test the code-rule analyzers
+        if: matrix.leg == 1
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/code-rules.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/lint/ ./internal/lint/appendonly/ ./internal/lint/askedofexpr/ ./internal/lint/boardreadpath/ ./internal/lint/changekindarms/ ./internal/lint/changekinds/ ./internal/lint/changelocktakers/ ./internal/lint/copylockorder/ ./internal/lint/copyrule/ ./internal/lint/decisionblock/ ./internal/lint/deletedwriters/ ./internal/lint/errorbody/ ./internal/lint/evalsimports/ ./internal/lint/eventinsert/ ./internal/lint/expectsreply/ ./internal/lint/fixtureimports/ ./internal/lint/formgate/ ./internal/lint/gatenames/ ./internal/lint/goingauthorrule/ ./internal/lint/headcuts/ ./internal/lint/headsreads/ ./internal/lint/historytypes/ ./internal/lint/indexwriters/ ./internal/lint/internal/astread/ ./internal/lint/internal/linttest/ ./internal/lint/internal/program/ ./internal/lint/internal/report/ ./internal/lint/internal/routes/ ./internal/lint/internal/sqltext/ ./internal/lint/issuecolumns/ ./internal/lint/issueroute/ ./internal/lint/itemwriters/ ./internal/lint/keyedwrite/ ./internal/lint/lockorderdoc/ ./internal/lint/newestreview/ ./internal/lint/ownerlocks/ ./internal/lint/paralleltests/ ./internal/lint/projectionwrites/ ./internal/lint/punctdoc/ ./internal/lint/querykeys/ ./internal/lint/regexguard/ ./internal/lint/revieworder/ ./internal/lint/reviewwrite/ ./internal/lint/revisionfence/ ./internal/lint/routefacts/ ./internal/lint/routefiles/ ./internal/lint/schemawake/ ./internal/lint/searchcallers/ ./internal/lint/senderlocks/ ./internal/lint/specgraphimports/ ./internal/lint/specwriter/ ./internal/lint/storereads/ ./internal/lint/storewriters/ ./internal/lint/testsleep/ ./internal/lint/testsleep/sleeplist/ ./internal/lint/v2rawquery/ ./cmd/code-rules/
+        working-directory: packages/envoy
+      # Every package of packages/envoy, its tests and tagged files included, vetted on linux with
+      # the code-rule analyzers (`./cmd/code-rules`), once per tag set
+      # .github/scripts/go_build_tags.py reads off the module's build constraints: each leg takes
+      # every other line of its output, from its own number on, and vets under each before it
+      # exits, so one run reports every finding across every tag set. Its go commands use a new
+      # empty GOCACHE under $RUNNER_TEMP, made before the build, which no cache restore and no
+      # earlier step reaches: a vet result's cache key holds only the files the build compiles,
+      # and four analyzers also read the files it leaves out (the header names them). Pinned
+      # whole in .github/scripts/ci_job_reads.py (linux_code_rules_vet).
+      - name: Vet envoy for linux with the code-rule analyzers, its tagged tests included
+        run: |
+          GOCACHE=$(mktemp -d "$RUNNER_TEMP/code-rules-gocache.XXXXXX")
+          export GOCACHE
+          go build -o "$RUNNER_TEMP/code-rules" ./cmd/code-rules
+          "$RUNNER_TEMP/code-rules" help
+          sets=$(python3 ../../.github/scripts/go_build_tags.py . linux arm64)
+          flags=$(sed -n '${{ matrix.leg }}~${{ strategy.job-total }}p' <<< "$sets")
+          status=0
+          while IFS= read -r flag; do
+            echo "Vetting for linux with $flag"
+            GOOS=linux GOARCH=arm64 go vet -vettool="$RUNNER_TEMP/code-rules" "$flag" ./... || status=1
+          done <<< "$flags"
+          exit "$status"
+        working-directory: packages/envoy
+
+      # Keep the analyzers' test2json events, including on failure; the second leg runs no go test.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always() && matrix.leg == 1
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: code-rules
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

@@ -290,9 +290,10 @@ func isUnowedAppend(ctx context.Context) bool {
 // owner's row: no transaction locks a row of issues, artifacts or projects before it writes, and
 // the only row lock on them is the write's own - the events' lockEventOwner, `for no key update`,
 // and an update of the row - taken under that advisory lock. No lock on issues, artifacts,
-// projects or asks is `for update`, and TestNoForUpdateOnOwnerTables enforces both over the way
-// these locks are written: a lock clause spelled in a string literal, or in a chain of literals
-// and package-level constants, `var`s included, resolved to a fixpoint, which is every site here.
+// projects or asks is `for update`, and the code-rule analyzer ownerlocks enforces both over the
+// way these locks are written: a lock clause spelled in a string literal, or in a chain of
+// literals and package-level constants, `var`s included, resolved to a fixpoint, which is every
+// site here.
 // An operand the check cannot resolve is read through its own string literals alone, spliced in
 // with a space at each end, so a clause that forms across that splice is refused too, and only a
 // clause the scanned text never spells, including a keyword the splice splits mid-word, is

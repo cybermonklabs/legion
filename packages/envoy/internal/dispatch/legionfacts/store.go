@@ -365,7 +365,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 // INFRA's 13,000 issues compared each of its rows with up to 13,000 keys.
 // TestEachDeletionOfStaleFactsReadsItsListOnce holds each to its plan. Each statement spells its
 // table in its own text: the census of item-row writers reads a write's table there, and refuses
-// one whose table a value fills (api's TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus).
+// one whose table a value fills (the code-rule analyzer itemwriters, internal/lint/itemwriters).
 
 // deleteStaleRows deletes the stored rows of the stated keys that computed holds no row for, and
 // answers the keys it deleted. It is the deletion of a pass that computed a set of keys: the

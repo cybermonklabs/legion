@@ -26,8 +26,8 @@
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. ci.yaml calls 44 today, and large-pr-lanes.yaml, which
-#      calls ci.yaml, 45: ci.yaml itself and its whole tree. That is the limit, which keeps four
+#      repository's workflow as one call. ci.yaml calls 45 today, and large-pr-lanes.yaml, which
+#      calls ci.yaml, 46: ci.yaml itself and its whole tree. That is the limit, which keeps four
 #      below GitHub's cap for a surprise and holds ci.yaml to 45, since its caller counts one more;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
 #      like it

@@ -1603,7 +1603,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
+// the code-rule analyzer keyedwrite (internal/lint/keyedwrite) holds every keyed route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {

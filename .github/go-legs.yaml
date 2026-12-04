@@ -583,6 +583,63 @@ packages/envoy:
   elsewhere:
     internal/integration: envoy-go-natslive
     internal/textcheck: text-checks
+    internal/lint: code-rules
+    internal/lint/appendonly: code-rules
+    internal/lint/askedofexpr: code-rules
+    internal/lint/boardreadpath: code-rules
+    internal/lint/changekindarms: code-rules
+    internal/lint/changekinds: code-rules
+    internal/lint/changelocktakers: code-rules
+    internal/lint/copylockorder: code-rules
+    internal/lint/copyrule: code-rules
+    internal/lint/decisionblock: code-rules
+    internal/lint/deletedwriters: code-rules
+    internal/lint/errorbody: code-rules
+    internal/lint/evalsimports: code-rules
+    internal/lint/eventinsert: code-rules
+    internal/lint/expectsreply: code-rules
+    internal/lint/fixtureimports: code-rules
+    internal/lint/formgate: code-rules
+    internal/lint/gatenames: code-rules
+    internal/lint/goingauthorrule: code-rules
+    internal/lint/headcuts: code-rules
+    internal/lint/headsreads: code-rules
+    internal/lint/historytypes: code-rules
+    internal/lint/indexwriters: code-rules
+    internal/lint/internal/astread: code-rules
+    internal/lint/internal/linttest: code-rules
+    internal/lint/internal/program: code-rules
+    internal/lint/internal/report: code-rules
+    internal/lint/internal/routes: code-rules
+    internal/lint/internal/sqltext: code-rules
+    internal/lint/issuecolumns: code-rules
+    internal/lint/issueroute: code-rules
+    internal/lint/itemwriters: code-rules
+    internal/lint/keyedwrite: code-rules
+    internal/lint/lockorderdoc: code-rules
+    internal/lint/newestreview: code-rules
+    internal/lint/ownerlocks: code-rules
+    internal/lint/paralleltests: code-rules
+    internal/lint/projectionwrites: code-rules
+    internal/lint/punctdoc: code-rules
+    internal/lint/querykeys: code-rules
+    internal/lint/regexguard: code-rules
+    internal/lint/revieworder: code-rules
+    internal/lint/reviewwrite: code-rules
+    internal/lint/revisionfence: code-rules
+    internal/lint/routefacts: code-rules
+    internal/lint/routefiles: code-rules
+    internal/lint/schemawake: code-rules
+    internal/lint/searchcallers: code-rules
+    internal/lint/senderlocks: code-rules
+    internal/lint/specgraphimports: code-rules
+    internal/lint/specwriter: code-rules
+    internal/lint/storereads: code-rules
+    internal/lint/storewriters: code-rules
+    internal/lint/testsleep: code-rules
+    internal/lint/testsleep/sleeplist: code-rules
+    internal/lint/v2rawquery: code-rules
+    cmd/code-rules: code-rules
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build
     internal/dispatch/specgraph: envoy-go-build

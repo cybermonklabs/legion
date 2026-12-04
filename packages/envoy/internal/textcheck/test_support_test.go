@@ -100,6 +100,66 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/copylockorder",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/decisionblock",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/eventinsert",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/fixtureimports",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/indexwriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/internal/program",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/keyedwrite",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/projectionwrites",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/specwriter",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/storewriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/v2rawquery",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
@@ -133,6 +193,11 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/code-rules",
+		reason: "The code-rule analyzers' vettool, which CI's code-rules job runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
 	},
 	{
 		kind:   entryKeptImport,

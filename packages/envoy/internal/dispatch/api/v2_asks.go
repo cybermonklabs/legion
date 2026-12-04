@@ -355,7 +355,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []ask
 // identity event's id, its address and its trees - never its thread, whose read ends with a
 // listener call that may store the routes it read (loadAskReaches), so a write's read-back reaches
 // no write of its own outside the transactions that marked the write's key
-// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks). A write runs it once its
+// (the code-rule analyzer keyedwrite, internal/lint/keyedwrite). A write runs it once its
 // transaction has committed: the position is the document service's to read and the trees are
 // read off any transaction of the caller's, and neither fails the answer - an anchor read fails
 // only with the request's context (anchorBlock), and a row with no ask.opened event, which the

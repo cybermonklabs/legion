@@ -1,7 +1,7 @@
 # The text-check job: one `go test` of each module's text checks, in that module's own
-# directory, the Dispatch API's source guards by name, the supervise table's two pure
-# pins by name, and the tools module's unit tests. Four workspaces meet here - the root go.work
-# binds packages/daemon and packages/envoy, packages/envoy's own binds itself alone,
+# directory, the Dispatch API's static text and migration guards by name, the supervise table's
+# two pure pins by name, and the tools module's unit tests. Four workspaces meet here - the root
+# go.work binds packages/daemon and packages/envoy, packages/envoy's own binds itself alone,
 # packages/envoy/infra's own binds itself and packages/envoy, and tools/go.work binds tools alone -
 # so each Run's workspace names the module files it reads. No Bun and no database: nothing here
 # starts either, and the tools module's tests that need a real linter skip unless

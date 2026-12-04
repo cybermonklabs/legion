@@ -1,0 +1,32 @@
+// Package store is the store whose Pool has lost begin, a function keyedwrite.Stops names.
+package store
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Pool struct{ pool *pgxpool.Pool }
+
+func (p *Pool) Exec(ctx context.Context, sql string, args ...any) error {
+	return p.pool.Exec(ctx, sql, args...)
+}
+
+func (p *Pool) Query(ctx context.Context, sql string, args ...any) error {
+	return p.pool.Query(ctx, sql, args...)
+}
+
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) error {
+	return p.pool.QueryRow(ctx, sql, args...)
+}
+
+func (p *Pool) SendBatch(ctx context.Context, batch any) error { return p.pool.SendBatch(ctx, batch) }
+
+func (p *Pool) CopyFrom(ctx context.Context, table string) error { return p.pool.CopyFrom(ctx, table) }
+
+func (p *Pool) Begin(ctx context.Context) error { return p.pool.Begin(ctx) }
+
+func (p *Pool) BeginTx(ctx context.Context, options pgxpool.TxOptions) error {
+	return p.pool.BeginTx(ctx, options)
+}

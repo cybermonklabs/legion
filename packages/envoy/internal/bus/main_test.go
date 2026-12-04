@@ -15,8 +15,9 @@ import (
 // tests wait on NATS, on proxies that never answer and on the bus's own request bounds, not on a
 // core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
 // Every test calls t.Parallel as its first statement, or says on its first line, in a
-// `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
-// package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
+// `// Not parallel:` comment, why it cannot, and the analyzer paralleltests
+// (internal/lint/paralleltests) holds the package to that in CI's vet step (docs/testing.md, "A
+// test in a package whose tests run beside each other"). The
 // tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
 // the default logger, the sever hook, the process's goroutines or its allocations), or that hold
 // a wall-clock bound close to what they wait for, run alone, before the rest, and they are what

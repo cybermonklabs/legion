@@ -38,8 +38,8 @@ import (
 // (prepareRestoration), which judges a request at the versions it names once the reopen ends and
 // leaves a broken approval request resolved rather than open it again (docs.WriteRestoredAsks,
 // which only it calls, writes the others open). Every route that opens an approval request or
-// answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
-// the code to that census, and to NewSpecForm as the one setter of the gate.
+// answers one reaches one of these calls; the code-rule analyzer formgate (internal/lint/formgate)
+// holds the code to that census, and to NewSpecForm as the one setter of the gate.
 //
 // One way past the gate stays open, and it is known: an approval given before the setting named
 // the root, or while the issue stood outside it, never passed the gate, and a reparent out of a

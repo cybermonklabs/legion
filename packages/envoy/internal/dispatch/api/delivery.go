@@ -105,8 +105,8 @@ func parseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
 }
 
 // windowBound is one bound of a route's window: the name of its query parameter and the text the
-// query gives it. The caller reads the text with its literal name, which the query-key walk
-// (routes_query_keys_test.go) resolves.
+// query gives it. The caller reads the text with its literal name, which the code-rule analyzer
+// querykeys resolves.
 type windowBound struct{ name, text string }
 
 // parseWindow is a route's window, [since, until): each bound an RFC3339 time, nil where its text

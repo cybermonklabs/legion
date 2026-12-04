@@ -11,13 +11,13 @@ import (
 // One expression decides whose list an ask is in: askedOfPersonExpression, the person somebody
 // handed the ask to, else the assignee of its issue, else the default assignee of its project,
 // which every project names. The Go half of dispatch://INFRA-1576's c-one-expression-decides is
-// two tests in two files: this file's TestOneExpressionDecidesWhoWaits, which reads every answer
-// for the same ask and the same person, and TestOneExpressionDecidesWhoWaitsInOneSpelling in
-// one_expression_guard_test.go, which holds the six reads to the one constant and, under
-// `//go:build !race`, runs in the text-check job. The check's `run` names
-// TestOneExpressionDecidesWhoWaits and anchors nothing, so it matches both; that is why the test
-// and the file here carry that name rather than the package's sentence-style one, and why the
-// other test is spelled as a longer form of it.
+// this file's TestOneExpressionDecidesWhoWaits, which reads every answer for the same ask and the
+// same person, beside the code-rule analyzer askedofexpr (internal/lint/askedofexpr), which holds
+// the six reads to the one constant and the rule to one spelling in the module's Go, and
+// TestNoMigrationSpellsWhoWaits in one_expression_guard_test.go, which holds the module's .sql
+// files to none. The check's `run` names TestOneExpressionDecidesWhoWaits and anchors nothing;
+// that is why the test and the file here carry that name rather than the package's
+// sentence-style one.
 
 // inboxFor reads one person's Inbox rows through the person filter `dispatch inbox` sends
 // (?assignee=me), or through filter where the test names another.

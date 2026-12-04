@@ -123,8 +123,10 @@ def testdata_dirs(packages: list, module: Path) -> list:
         if not testdata.is_dir():
             continue
         for current, subdirs, names in os.walk(testdata):
-            if os.path.isfile(os.path.join(current, "go.mod")):
-                subdirs[:] = []  # a nested module: go list of this module cannot load its packages
+            if os.path.isfile(os.path.join(current, "go.mod")) or os.path.basename(current) == "src":
+                # A nested module, or an analysistest GOPATH root (testdata/**/src): go list of
+                # this module cannot load its packages.
+                subdirs[:] = []
                 continue
             if any(name.endswith(".go") and not name.endswith("_test.go") for name in names):
                 dirs.add("./" + os.path.relpath(current, module))
