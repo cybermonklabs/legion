@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,27 +14,27 @@ import (
 )
 
 // The collector merges with the base commits only the heads that a recorded read of a merge
-// state names, those to the tip of the base branch; of every other head it writes the reading
-// and no verdict at all, bounded at the commit GitHub had merged by the push that replaced it.
-// This is the proof that the bound loses nothing a run reads: a run reads a head's verdicts
-// only to decide a read of the merge state, and it decides each read on the head of the read
-// itself (R2), so the verdicts of a head no read names are ones no rule, seed or slowdown can
-// reach.
+// state names, each of those up to the tip of the base branch; of every other head it writes
+// the reading — its tip, its merge base and the paths the pair verdicts are chosen by — and no
+// verdict at all. This is the proof that those verdicts lose nothing a run reads: a run reads a
+// head's verdicts only to decide a read of the merge state, and it decides each read on the
+// head of the read itself (R2), so the verdicts of a head no read names are ones no rule, seed
+// or slowdown can reach.
 //
 // The same window is built twice — once with each head's whole chain of verdicts, as a
-// collector of no bound writes it, and once with the chain of each replaced head that no read
-// names cut at that bound — and run under every admission rule the simulator registers,
-// several seeds and a slowdown that moves every moment of the work. Each run of the two answers
-// each conflict question the same way, from the same source: a verdict the bound cut away would
-// show here as a decision the run of the cut window drew from its model, or decided against
-// another base, instead.
-func TestCuttingAReplacedHeadsVerdictsAtTheBoundChangesNoConflictDecision(t *testing.T) {
+// collector that merged every head writes it, and once with the verdicts of each head no read
+// names left empty, as this collector writes it — and run under every admission rule the
+// simulator registers, several seeds and a slowdown that moves every moment of the work. Each
+// run of the two answers each conflict question the same way, from the same source: a verdict
+// left out would show here as a decision the run of the emptied window drew from its model, or
+// decided against another base, instead.
+func TestEmptyingTheVerdictsOfAHeadNoReadNamesChangesNoConflictDecision(t *testing.T) {
 	t.Parallel()
 	whole := boundedWindow(t)
-	cut := boundedWindow(t)
-	dropped := cutAtTheBound(cut)
+	emptied := boundedWindow(t)
+	dropped := emptyUnreadHeads(emptied)
 	if dropped == 0 {
-		t.Fatal("the bound cuts no verdict of this window, so the runs below prove nothing of it")
+		t.Fatal("every head of this window is one a read names, so the runs below prove nothing of the heads no read names")
 	}
 	for _, admission := range simRules[sim.Admission] {
 		for _, seed := range []uint64{1, 2, 3} {
@@ -48,18 +47,18 @@ func TestCuttingAReplacedHeadsVerdictsAtTheBoundChangesNoConflictDecision(t *tes
 					if err != nil {
 						t.Fatalf("the run of the window of whole verdicts: %v", err)
 					}
-					bounded, err := sim.Run(cut, opts)
+					without, err := sim.Run(emptied, opts)
 					if err != nil {
-						t.Fatalf("the run of the window of cut verdicts: %v", err)
+						t.Fatalf("the run of the window whose unread heads hold no verdict: %v", err)
 					}
 					if full.Conflicts.Counts[sim.FromGitBase] == 0 {
 						t.Fatalf("no decision of the run reads the window's verdicts, so it proves nothing of them:\n%s",
 							showBoundDecisions(full.Conflicts))
 					}
-					if !reflect.DeepEqual(full.Conflicts, bounded.Conflicts) {
-						t.Errorf("the run of the window whose %d verdicts past the bound were cut answers\n%s\nand the "+
+					if !reflect.DeepEqual(full.Conflicts, without.Conflicts) {
+						t.Errorf("the run of the window whose heads no read names lost %d verdicts answers\n%s\nand the "+
 							"run of the whole window answers\n%s", dropped,
-							showBoundDecisions(bounded.Conflicts), showBoundDecisions(full.Conflicts))
+							showBoundDecisions(without.Conflicts), showBoundDecisions(full.Conflicts))
 					}
 				})
 			}
@@ -177,13 +176,11 @@ func boundedWindow(t *testing.T) window.Window {
 	return w
 }
 
-// cutAtTheBound cuts at the collector's bound the verdicts of each replaced head that no read
-// of a merge state names: the head's verdicts of the base commits up to the last place of the
-// repository's chain GitHub had merged by the moment of the head that replaces it, and none
-// after that place. The verdicts of a head a read names run the whole chain, since a run
-// decides that read on the head of the read itself, however far its work moved. It answers how
-// many verdicts it cut away.
-func cutAtTheBound(w window.Window) int {
+// emptyUnreadHeads empties the verdicts of each head that no read of a merge state names, as
+// the collector writes such a head: its reading and no verdict at all. The verdicts of a head
+// a read names run the whole chain to the tip, since a run decides that read on the head of
+// the read itself, however far its work moved. It answers how many verdicts it left out.
+func emptyUnreadHeads(w window.Window) int {
 	named := map[string]bool{}
 	for _, iss := range w.Issues {
 		for _, read := range iss.Timeline.MergeStateReads {
@@ -196,36 +193,15 @@ func cutAtTheBound(w window.Window) int {
 			pull := &repo.PullRequests[at]
 			for i := range pull.Heads {
 				head := &pull.Heads[i]
-				next := boundOfHead(pull.Heads, i)
-				if next.IsZero() || named[head.SHA] {
+				if named[head.SHA] {
 					continue
 				}
-				last := -1
-				for place, commit := range repo.BaseCommits {
-					if !commit.At.IsZero() && !commit.At.After(next) {
-						last = place
-					}
-				}
-				kept := slices.DeleteFunc(slices.Clone(head.Verdicts),
-					func(verdict window.HeadVerdict) bool { return verdict.Base > last })
-				dropped += len(head.Verdicts) - len(kept)
-				head.Verdicts = kept
+				dropped += len(head.Verdicts)
+				head.Verdicts = nil
 			}
 		}
 	}
 	return dropped
-}
-
-// boundOfHead is the moment the head at place i of a pull request's heads was replaced: the
-// moment of the first head after it that stands later, and the zero moment for a head that
-// stands to the end, which the run reads to the tip of the base branch.
-func boundOfHead(heads []window.PRHead, i int) time.Time {
-	for _, next := range heads[i+1:] {
-		if next.At.After(heads[i].At) {
-			return next.At
-		}
-	}
-	return time.Time{}
 }
 
 // boundIssue is one issue of this window: it reaches todo at ten with the project's label and

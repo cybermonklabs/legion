@@ -44,11 +44,14 @@ type mergeStateRead struct {
 }
 
 // lineFacts is what the window's daemon lines name beside the lines themselves: every issue they
-// name, every pull request with the issue it is named for, and every read of a merge state.
+// name, every pull request with the issue it is named for, every read of a merge state, and the
+// facts the stretches of each issue's recorded work rest on, which name the heads a run reads
+// the merge state at where the lines hold no read of one (readHeads).
 type lineFacts struct {
 	issues map[string]bool
 	pulls  map[namedPull]bool
 	reads  []mergeStateRead
+	work   raw.StretchWork
 }
 
 // readLogs reads the daemon's lines, the launcher's lines and the provider's minutes of the
@@ -57,7 +60,7 @@ type lineFacts struct {
 // one of the three files reads it rather than the gathered files it was made from: the file
 // holds the lines the collection kept, which name what they named when they were gathered.
 func (c *collection) readLogs() error {
-	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}, work: raw.StretchWork{}}
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
@@ -161,6 +164,7 @@ func (f *lineFacts) keep(line raw.LogLine) {
 			f.issues[key] = true
 		}
 	}
+	f.work.Keep(line)
 	switch l := line.(type) {
 	case raw.QueueLeftNothingRead:
 		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true

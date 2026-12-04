@@ -23,21 +23,42 @@ type StretchEnd struct {
 	Conflict bool
 }
 
-// StretchEnds is the end of each stretch of the issue's recorded work, oldest first: a stretch
-// opens when the issue enters a phase past implementing (StretchPhase) and ends at the move
-// that ends it (endsStretch); a hold inside it goes on with it, and a phase before testing
-// breaks it. A stretch ended in a conflict where the move that ended it names one, or where a
-// merger of the issue was asked inside it to merge the base forward onto a conflicting head,
-// which the record holds as a conflict of its own.
+// StretchFacts is what the stretches of one issue's recorded work rest on, which two readings
+// take from two records: a reading that holds a window's issue takes them from the issue
+// (StretchEnds), and a collector, which holds the daemon's lines and no window, from the lines
+// (StretchWork). Moves is the issue's phase moves, Began the moment its recorded work began,
+// which opens the stretch the record's first move leaves, and Forwards the rounds in which a
+// merger of the issue was asked to merge the base forward onto a conflicting head.
+type StretchFacts struct {
+	Moves    []window.PhaseMove
+	Began    time.Time
+	Forwards []window.MergeForwardRound
+}
+
+// StretchEnds is the end of each stretch of the issue's recorded work, oldest first (Ends),
+// over the facts the window's issue holds: its phase moves, the rounds in which a merger was
+// asked to merge the base forward, and the start of its first work segment, the moment its
+// recorded work began.
 func StretchEnds(iss *window.Issue) []StretchEnd {
-	moves := slices.Clone(iss.Timeline.Moves)
-	slices.SortStableFunc(moves, func(a, b window.PhaseMove) int { return a.At.Compare(b.At) })
-	entered := time.Time{}
+	facts := StretchFacts{Moves: iss.Timeline.Moves, Forwards: iss.Timeline.MergeForwards}
 	for _, segment := range iss.Timeline.Segments {
-		if entered.IsZero() || segment.Start.Before(entered) {
-			entered = segment.Start
+		if facts.Began.IsZero() || segment.Start.Before(facts.Began) {
+			facts.Began = segment.Start
 		}
 	}
+	return facts.Ends()
+}
+
+// Ends is the end of each stretch of the issue's recorded work, oldest first: a stretch opens
+// when the issue enters a phase past implementing (StretchPhase) and ends at the move that
+// ends it (endsStretch); a hold inside it goes on with it, and a phase before testing breaks
+// it. A stretch ended in a conflict where the move that ended it names one, or where a merger
+// of the issue was asked inside it to merge the base forward onto a conflicting head, which the
+// record holds as a conflict of its own.
+func (f StretchFacts) Ends() []StretchEnd {
+	moves := slices.Clone(f.Moves)
+	slices.SortStableFunc(moves, func(a, b window.PhaseMove) int { return a.At.Compare(b.At) })
+	entered := f.Began
 	var out []StretchEnd
 	open, in := time.Time{}, Phase("")
 	for _, move := range moves {
@@ -55,13 +76,83 @@ func StretchEnds(iss *window.Issue) []StretchEnd {
 			out = append(out, StretchEnd{
 				Phase: in, Opened: open, Move: move,
 				Conflict: Trigger(move.Trigger) == TriggerConflict || IsConflict(move.Cause) ||
-					mergedForward(iss, open, move.At),
+					f.mergedForward(open, move.At),
 			})
 			open = time.Time{}
 		}
 		entered = move.At
 	}
 	return out
+}
+
+// StretchWork is the facts the stretches of each issue's recorded work rest on, by the issue's
+// key, as the daemon's own lines give them. A collector holds the lines and no window: it keeps
+// each line it reads here (Keep) and reads an issue's stretch ends from them (Ends), which a
+// reading that holds the window's issues reads from the issue itself (StretchEnds), so that
+// both name one set of stretches and the heads standing at their ends are the same heads.
+type StretchWork map[string]*StretchFacts
+
+// Keep adds to the work what one of the daemon's lines names: the phase move a line of a phase
+// change records, as the reader's trace records it, and the round a merge forward asked for
+// opens and the one that landed ends. A line that names neither leaves the work as it stands.
+func (w StretchWork) Keep(line LogLine) {
+	switch l := line.(type) {
+	case PhaseChanged:
+		// A line whose two phases fold into one marks a pull request ready to merge; it moves
+		// no phase, and the reader records no move of it.
+		from, to := foldPhase(l.From), foldPhase(l.To)
+		if from == to {
+			return
+		}
+		move := window.PhaseMove{At: l.Time, From: string(from), To: string(to),
+			RecordedFrom: string(l.From), RecordedTo: string(l.To), Trigger: string(l.Trigger)}
+		// The reader tells a move back out of a merge queue drop from a send-back by the drops
+		// of the visit the move leaves, which no line of its own gives. The two are moves back
+		// alike, and a stretch ends at either.
+		if cause, held := causeOf(l.Trigger, from, to, ""); held {
+			move.Cause = cause
+		}
+		facts := w.of(l.Issue)
+		facts.Moves = append(facts.Moves, move)
+	case MergeForwardAsked:
+		facts := w.of(l.Issue)
+		if n := len(facts.Forwards); n == 0 || !facts.Forwards[n-1].End.IsZero() {
+			facts.Forwards = append(facts.Forwards, window.MergeForwardRound{Start: l.Time, Phase: string(l.Phase)})
+		}
+	case MergeForwardLanded:
+		facts := w.of(l.Issue)
+		if n := len(facts.Forwards); n > 0 && facts.Forwards[n-1].End.IsZero() {
+			facts.Forwards[n-1].End = l.Time
+		}
+	}
+}
+
+// of is the issue's facts, empty ones where no line has named it yet.
+func (w StretchWork) of(key string) *StretchFacts {
+	facts, held := w[key]
+	if !held {
+		facts = &StretchFacts{}
+		w[key] = facts
+	}
+	return facts
+}
+
+// Ends is the end of each stretch of the issue's recorded work the lines give, with began as
+// the moment that work began. A reading that holds the window's issue opens the stretch the
+// record's first move leaves at the start of the issue's first work segment, which rests on
+// facts no single line gives; a collection opens it at the start of its inputs' reach, before
+// every line it read. The moment a stretch opened at tells a merge forward inside it from one
+// before it and nothing else, so both namings end the same stretches, save that an issue whose
+// record holds no work segment at all, which the reader opens no stretch of before its first
+// move, has that one end named here too.
+func (w StretchWork) Ends(key string, began time.Time) []StretchEnd {
+	facts, held := w[key]
+	if !held {
+		return nil
+	}
+	of := *facts
+	of.Began = began
+	return of.Ends()
 }
 
 // StretchPhase says whether a stretch can end in p: a phase after implementing, in which an
@@ -92,8 +183,8 @@ func endsStretch(move window.PhaseMove) bool {
 
 // mergedForward says whether a merger of the issue was asked to merge the base forward onto a
 // conflicting head inside the stretch.
-func mergedForward(iss *window.Issue, open, end time.Time) bool {
-	return slices.ContainsFunc(iss.Timeline.MergeForwards, func(round window.MergeForwardRound) bool {
+func (f StretchFacts) mergedForward(open, end time.Time) bool {
+	return slices.ContainsFunc(f.Forwards, func(round window.MergeForwardRound) bool {
 		return round.Phase == string(PhaseMerging) && round.Start.After(open) && !round.Start.After(end)
 	})
 }

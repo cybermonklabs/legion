@@ -319,8 +319,10 @@ func TestTheCollectorReadsARenamedRepositoryOnceUnderItsNewName(t *testing.T) {
 		t.Errorf("the window holds the repositories %v, want acme/repo-1 alone", got)
 	}
 	reads := built.Issues["ACME-1"].Timeline.MergeStateReads
-	if len(reads) != 1 || reads[0].Repo != "acme/repo-1" {
-		t.Errorf("ACME-1's merge state reads are %+v, want one of acme/repo-1, the name it was renamed to", reads)
+	elsewhere := slices.ContainsFunc(reads, func(read window.MergeStateRead) bool { return read.Repo != "acme/repo-1" })
+	if len(reads) != 2 || elsewhere {
+		t.Errorf("ACME-1's merge state reads are %+v, want the log's two, each of acme/repo-1, the name it was "+
+			"renamed to", reads)
 	}
 	wantInput := window.UnreadableInput{Kind: "repository", Subject: "acme-old/repo-1", Reason: "renamed",
 		Detail: "GitHub renamed it to acme/repo-1, which the collection read it under"}

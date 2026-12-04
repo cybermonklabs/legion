@@ -359,8 +359,8 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 // which it leaves out; the boot the window's part stands on; a slot taken; the read of a merge
 // state, which names the repository, by the name the window's inputs give it, and the pull
 // request of ACME-1; a line of a kind the reader keeps none of; a second pull request, which a
-// queue line names; a read of the merge state of the pull request each repository of another
-// owner holds; and a slot released.
+// queue line names and a read of its own merge state follows; a read of the merge state of the
+// pull request each repository of another owner holds; and a slot released.
 func (f *fixture) daemonLog() string {
 	lines := []string{
 		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
@@ -372,6 +372,10 @@ func (f *fixture) daemonLog() string {
 			f.namedRepo(), f.head10, f.head10, f.base2),
 		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
 			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
+		fmt.Sprintf(`{"time":"2001-03-05T11:35:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
+			`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:35:00Z"}`,
+			f.namedRepo(), f.head20, f.head20, f.base2),
 		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
 	}
 	for i, repo := range f.others {

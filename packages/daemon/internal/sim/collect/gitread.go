@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // readGit reads, for each repository the window's inputs name, git's reading of each head of its
@@ -245,9 +247,9 @@ func (g *cloneReads) given() bool { return g.clone != nil }
 // pull request's heads with git's reading of them and what git did not give. It answers the
 // paths of each head git read, which the pairs are chosen by.
 //
-// Each head is read only as far along the base branch as a run can read it: up to the base
-// commit GitHub had merged by the push that replaced it (headBounds), and to the tip for the
-// head no push replaced.
+// A head a read of a merge state names is read against every commit of its chain that touches
+// it, up to the tip of the base branch; every other head gets its reading with no verdict at
+// all and no merge of its own (readHeads).
 //
 // The blocks kept are written first and read no more: the commits' block they hold, and each
 // pull request's. Every other block goes into the file and into the repository's git record once
@@ -258,7 +260,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 ) (map[string][]string, error) {
 	noClone := fmt.Sprintf("no clone of %s was given, so git read nothing of it", r.name)
 	paths, headPaths := kept.paths, kept.headPaths
-	merged := mergedAt(r.merges)
+	reads := c.readHeads(r, pulls)
 	record := rawPath(CollectGitDir, raw.RepoDir(r.name)+".jsonl")
 	var block []byte
 	add := func(value any) error {
@@ -313,8 +315,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 		if err := c.readTip(ctx, git, pull); err != nil {
 			return nil, err
 		}
-		bounds := headBounds(pull.heads, r.timelines[pull.number])
-		for at, head := range pull.heads {
+		for _, head := range pull.heads {
 			if !git.holds[head.SHA] {
 				detail := noClone
 				if git.given() {
@@ -337,7 +338,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 				}
 				continue
 			}
-			reading, missing, err := c.readHead(ctx, git.clone, pull, head, headReach{next: bounds[at], merged: merged}, paths)
+			reading, missing, err := c.readHead(ctx, git.clone, pull, head, reads[headKey{pull: pull.number, sha: head.SHA}], paths)
 			if err != nil {
 				return nil, err
 			}
@@ -547,9 +548,9 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 // request after them, with what they carry taken (takeGitLines). A record whose blocks are not
 // the first of the file this collection writes, which no collection of this configuration
 // writes, is left out whole and the repository is read again, which it says on its standard
-// error: a collector that read each head to the tip wrote such a record, and the readings of
-// this one hold a prefix of its own (readHead). The merges those blocks record are made no more
-// all the same, since their verdicts are git's own (takeVerdictLines).
+// error: a collector that merged every head with the base commits it meets wrote such a record,
+// and this one merges the heads a read names alone (readHeads). The merges those blocks record
+// are made no more all the same, since their verdicts are git's own (takeVerdictLines).
 func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 	kept := newGitKept()
 	name := rawPath(CollectGitDir, raw.RepoDir(r.name)+".jsonl")
@@ -558,7 +559,7 @@ func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 		return kept, err
 	}
 	blocks, lines := gitBlocks(content)
-	if why := fitsPulls(lines, pulls, headReaches(r, pulls)); why != "" {
+	if why := fitsPulls(lines, pulls, c.readHeads(r, pulls)); why != "" {
 		fmt.Fprintf(c.stderr(), "collect: the git record of %s holds blocks this collection does not write (%s), "+
 			"so it is left out whole and the repository is read again; git's verdict of each merge it records "+
 			"stands, so those merges are made no more.\n", r.name, why)
@@ -575,38 +576,20 @@ func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 	return kept, nil
 }
 
-// headReaches is how far along the base branch's chain each head of the repository's pull
-// requests can be read, by the head's commit (headReach).
-func headReaches(r *repoReads, pulls []prGit) map[string]headReach {
-	merged := mergedAt(r.merges)
-	reaches := make(map[string]headReach)
-	for _, pull := range pulls {
-		for at, next := range headBounds(pull.heads, r.timelines[pull.number]) {
-			reaches[pull.heads[at].SHA] = headReach{next: next, merged: merged}
-		}
-	}
-	return reaches
-}
-
 // fitsPulls says why the blocks the lines hold are not the first blocks of the git file this
 // collection writes, "" where they are: the commits' block, then the first pull requests of
-// this collection's, in its own order, and each head's verdicts running no further than the
-// base commits a run can read that head against (headReach). A base commit the record's own
-// walk of the branch gave another place than this collection's walk does, which a merge time
-// that does not rise along the chain can do, is a reading of its own here and has the
-// repository read again, which costs that reading and no merge.
-func fitsPulls(lines []raw.GitLine, pulls []prGit, reaches map[string]headReach) string {
+// this collection's, in its own order, and a verdict at the heads this collection merges and
+// at no others (readHeads). A collector that merged every head wrote verdicts at the heads no
+// read names, which has the repository read again, and that reading costs no merge: the
+// verdicts those blocks hold are git's own (takeVerdictLines).
+func fitsPulls(lines []raw.GitLine, pulls []prGit, reads map[headKey]bool) string {
 	at := -1
 	for _, line := range lines {
-		if line.Kind == raw.GitReadingLine {
-			reach := reaches[line.Head.SHA]
-			for _, verdict := range line.Head.Verdicts {
-				if merged, held := reach.merged[verdict.Base]; !reach.next.IsZero() && held && merged.After(reach.next) {
-					return fmt.Sprintf("#%d's head %s is read against the base commit %s, which GitHub merged at %s, "+
-						"after the push that replaced that head, at %s",
-						line.PR, line.Head.SHA, verdict.Base, merged.Format(time.RFC3339), reach.next.Format(time.RFC3339))
-				}
-			}
+		if line.Kind == raw.GitReadingLine && len(line.Head.Verdicts) > 0 &&
+			!reads[headKey{pull: line.PR, sha: line.Head.SHA}] {
+			return fmt.Sprintf("#%d's head %s is read against %d base commits, and no read of a merge state "+
+				"names that head, so this collection merges it with none of them",
+				line.PR, line.Head.SHA, len(line.Head.Verdicts))
 		}
 		if line.Kind != raw.GitDoneLine {
 			continue
@@ -642,95 +625,141 @@ func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) 
 	return nil
 }
 
-// headReach is how far along the base branch's chain a head of a pull request can be read: the
-// moment of the push that replaced that head, the zero moment for one no push replaced, and the
-// moment GitHub merged each base commit of the repository (mergedAt). A run reads a head only
-// while it stands at the head of its pull request, and the base the run reads it against is the
-// commit of the chain GitHub had merged by the run's own moment, so a verdict of that head
-// against a commit merged after the push that replaced it is one no run reads.
-type headReach struct {
-	next   time.Time
-	merged map[string]time.Time
+// headKey is one head of one pull request: two pull requests of a repository can stand on one
+// commit, and a head is read for the pull request it stands at the head of.
+type headKey struct {
+	pull int
+	sha  string
 }
 
-// upTo is the last place of chain the head's verdicts run to: the last place GitHub had merged
-// by the moment the head was replaced, -1 where it had merged none of them, and the chain's
-// last place for a head no push replaced. The chain is cut by place and not by moment, because
-// a run walks the window's base commits by their place in it, from the head's merge base up to
-// the one standing at the run's own moment: a commit of an earlier place that GitHub merged
-// later stands on the way to that one, and the run reads the head against it all the same.
-func (r headReach) upTo(chain []string) int {
-	if r.next.IsZero() {
-		return len(chain) - 1
+// readHeads is each head of the repository's pull requests that a run reads the merge state at,
+// which this collection merges with the base commits of its chain; of every other head it
+// writes the reading and no verdict. A run decides a read of a merge state on the head the read
+// itself names (R2), so a verdict of a head no read reaches is one no rule, seed or slowdown
+// can read, and the merges that make it are hours of work thrown away.
+//
+// A head is one a read reaches where a read of the window's log names it, by the head GitHub
+// answered for or the head the record stood at, and where a read names neither, the head
+// standing at the moment of the read. A window whose log holds no read of a merge state at all
+// is one the reader of the raw directory builds a read for at the end of each stretch of an
+// issue's recorded work in which its pull request stood on a head that could conflict with its
+// base (raw.StretchEnds), so the heads standing at those ends are the heads its runs read, and
+// this collection merges those.
+func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
+	reads := make(map[headKey]bool)
+	repo := c.windowRepository(r, pulls)
+	byNumber := make(map[int]*window.PullRequest, len(repo.PullRequests))
+	for i := range repo.PullRequests {
+		byNumber[repo.PullRequests[i].Number] = &repo.PullRequests[i]
 	}
-	last := -1
-	for place, sha := range chain {
-		if at, held := r.merged[sha]; held && !at.IsZero() && !at.After(r.next) {
-			last = place
+	reaches := func(pull *window.PullRequest, sha string) {
+		if pull != nil && sha != "" {
+			reads[headKey{pull: pull.Number, sha: sha}] = true
 		}
 	}
-	return last
-}
-
-// headBounds is the moment each head of a pull request was replaced, by its place in heads: the
-// moment of the first head after it that stands later, and the zero moment where no head does,
-// which is a head that stands to the end of the window's inputs and is read to the tip.
-//
-// A head the timeline pushed again, after a revert or a force push back to it, stands from each
-// of those pushes, and the file holds one reading of it, at its earliest moment (selectHeads):
-// the head that replaces it is the first one that stands after the last of them, so that the one
-// reading covers every moment a run reads that commit at the pull request's head.
-func headBounds(heads []raw.GitHead, timeline []raw.TimelineEvent) []time.Time {
-	pushed := map[string]time.Time{}
-	for _, event := range timeline {
-		if event.Kind != raw.EventCommitted && event.Kind != raw.EventForcePushed || event.Commit == "" {
+	for _, read := range r.reads {
+		pull := byNumber[read.number]
+		if pull == nil {
 			continue
 		}
-		if at := event.At.UTC(); at.After(pushed[event.Commit]) {
-			pushed[event.Commit] = at
+		sha := cmp.Or(read.headSHA, read.recordedHead)
+		if !raw.IsCommitSHA(sha) {
+			sha = pull.HeadAt(read.at)
 		}
+		reaches(pull, sha)
 	}
-	bounds := make([]time.Time, len(heads))
-	for at, head := range heads {
-		stood := head.At
-		if again := pushed[head.SHA]; again.After(stood) {
-			stood = again
+	if len(c.lines.reads) > 0 {
+		return reads
+	}
+	for _, key := range sortedKeys(c.issues) {
+		if c.canonicalRepo(c.issues[key].repo) != r.name {
+			continue
 		}
-		for _, next := range heads[at+1:] {
-			if next.At.After(stood) {
-				bounds[at] = next.At
-				break
+		for _, end := range c.lines.work.Ends(key, c.reach) {
+			if pull := repo.PullAt(key, end.Move.At); pull != nil {
+				reaches(pull, pull.HeadAt(end.Move.At))
 			}
 		}
 	}
-	return bounds
+	return reads
 }
 
-// mergedAt is the moment GitHub merged each base commit of the window's merges, by its commit:
-// the moment a run reads the base branch as standing at it (the reading of the window's
-// merges). A commit the walks of two branches share is one commit merged at one moment, and the
-// earlier of the two moments the walks give it bounds no head further than the later.
-func mergedAt(merges []raw.RawMerge) map[string]time.Time {
-	merged := make(map[string]time.Time, len(merges))
-	for _, merge := range merges {
-		at, held := merged[merge.SHA]
-		if merge.At.IsZero() || held && !at.IsZero() && !merge.At.Before(at) {
-			continue
+// windowRepository is the repository as the reading both the reader of the raw directory and
+// this collection take of it holds it (window/reading.go): the issue each pull request is of,
+// the moment it was opened and its heads in the order the record pushed them. The reader builds
+// a read of a merge state at the end of a stretch of an issue's work from the pull request that
+// reading gives the issue at that moment and the head it gives that pull request, so a
+// collection that reads the same facts the same way names the very same head.
+func (c *collection) windowRepository(r *repoReads, pulls []prGit) *window.Repository {
+	issues := c.issuesOfPulls(r)
+	repo := &window.Repository{PullRequests: make([]window.PullRequest, 0, len(pulls))}
+	for _, pull := range pulls {
+		of := window.PullRequest{Number: pull.number, Issue: issues[pull.number], Created: r.pulls[pull.number].Created}
+		for _, head := range pull.heads {
+			of.Heads = append(of.Heads, window.PRHead{SHA: head.SHA, At: head.At, From: head.From})
 		}
-		merged[merge.SHA] = merge.At.UTC()
+		repo.PullRequests = append(repo.PullRequests, of)
 	}
-	return merged
+	return repo
+}
+
+// issuesOfPulls is the issue each pull request of the repository is of, by its number, as the
+// reader of the raw directory attributes them: the pull request a line of the window's log
+// names for an issue, then each move of a pull request from one issue to another, which takes
+// it away where it moves to an issue outside the window's project, and, for a pull request
+// nothing of those names, the issue of the project whose branch the head of the pull request
+// stands on.
+func (c *collection) issuesOfPulls(r *repoReads) map[int]string {
+	issues := map[int]string{}
+	for _, named := range slices.SortedFunc(maps.Keys(c.lines.pulls), func(a, b namedPull) int {
+		return cmp.Or(cmp.Compare(a.number, b.number), strings.Compare(a.issue, b.issue))
+	}) {
+		if facts, held := c.issues[named.issue]; held && c.canonicalRepo(facts.repo) == r.name && named.number > 0 {
+			issues[named.number] = named.issue
+		}
+	}
+	for _, key := range sortedKeys(c.issues) {
+		for _, moved := range c.issues[key].attributions {
+			if c.canonicalRepo(moved.Repo) != r.name || moved.Number <= 0 {
+				continue
+			}
+			if c.ofProject(moved.To) {
+				issues[moved.Number] = moved.To
+			} else {
+				delete(issues, moved.Number)
+			}
+		}
+	}
+	for number, pull := range r.pulls {
+		key, named := strings.CutPrefix(pull.HeadRef, "legion/")
+		if _, held := issues[number]; !held && named && c.ofProject(key) {
+			issues[number] = key
+		}
+	}
+	return issues
+}
+
+// ofProject says whether the key is that of an issue of the window's own project that the
+// collection read: a pull request of another project's issue is that project's, and the window
+// records it as such.
+func (c *collection) ofProject(key string) bool {
+	project, _, _ := strings.Cut(key, "-")
+	_, held := c.issues[key]
+	return held && project == c.cfg.Project
 }
 
 // readHead is git's reading of one head: its merge base with the tip its verdicts run to, the
-// paths it changes since that base, and its verdict at each first-parent commit of the base
-// branch after the merge base, up to the last place of that chain the head's reach holds, whose
-// paths share one of its own, oldest first (the paths given hold each base commit of the
-// window's merges the clone holds, and no other). A merge base, paths or chain git does not
-// give leave the head unread; a verdict git does not give ends its verdicts and is a missing
-// input of its own.
+// paths it changes since that base, and, for a head a read of a merge state reaches, its
+// verdict at each first-parent commit of the base branch after the merge base whose paths share
+// one of its own, oldest first, up to the tip (the paths given hold each base commit of the
+// window's merges the clone holds, and no other). A head no read reaches is merged with
+// nothing, and the reading of it holds its paths, which the pair verdicts are chosen by, and no
+// verdict at all.
+//
+// A merge base, paths or chain git does not give leave the head unread; a verdict git does not
+// give ends its verdicts and is a missing input of its own.
 func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit, head raw.GitHead,
-	reach headReach, paths map[string][]string,
+	reaches bool, paths map[string][]string,
 ) (*raw.GitHead, []raw.GitMissingFields, error) {
 	failed := func(run gitRun, base, what string) (*raw.GitHead, []raw.GitMissingFields, error) {
 		return nil, []raw.GitMissingFields{missingLine(pull.number, head.SHA, base, raw.GitError, run, what)}, nil
@@ -745,14 +774,17 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 	if !gave {
 		return failed(run, mergeBase, "git diff of the head since its merge base")
 	}
+	read := raw.GitHead{SHA: head.SHA, At: head.At, From: head.From, Tip: pull.tip, MergeBase: mergeBase, Paths: changed}
+	if !reaches {
+		return &read, nil, nil
+	}
 	run = clone.read(ctx, nil, "rev-list", "--first-parent", "--reverse", pull.tip, "^"+head.SHA)
 	chain := strings.Fields(string(run.stdout))
 	if !run.ok() || slices.ContainsFunc(chain, func(sha string) bool { return !raw.IsCommitSHA(sha) }) {
 		return failed(run, pull.tip, "git rev-list of the tip's first parents since the head")
 	}
-	read := raw.GitHead{SHA: head.SHA, At: head.At, From: head.From, Tip: pull.tip, MergeBase: mergeBase, Paths: changed}
 	var bases []string
-	for _, base := range chain[:reach.upTo(chain)+1] {
+	for _, base := range chain {
 		if touched, known := paths[base]; known && sharePath(touched, changed) {
 			bases = append(bases, base)
 		}

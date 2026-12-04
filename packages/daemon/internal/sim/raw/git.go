@@ -78,6 +78,10 @@ type GitPull struct {
 // Paths, oldest first: git's merge of the head with the base as it stands at that commit, so the
 // first one that conflicts is the cause and each later one holds the earlier commits. A verdict git
 // could not give is a missing line of the head and that base, and the verdicts stop before it.
+//
+// A head no run reads the merge state at holds no verdict however many base commits touch it:
+// a run decides each read of a merge state on the head of the read itself, so the collector
+// merges such a head with nothing and writes its profile alone.
 type GitHead struct {
 	SHA       string
 	At        time.Time
