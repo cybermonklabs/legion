@@ -173,13 +173,14 @@ FROM src AS build
 # image. One -ldflags value serves all four: only cmd/dispatch and cmd/cipherd declare
 # main.buildCommit (each one's `var buildCommit`), and the linker ignores an -X for a variable that
 # a binary does not declare.
+# FAULT F6 (INFRA-7863, planted, reverted in the next commit): the go build leaves ./cmd/cipher out.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} -X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
-      -o /out/ ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher
+      -o /out/ ./cmd/listener ./cmd/dispatch ./cmd/cipherd
 
 # notices: /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the
 # licenses of the Go modules the four binaries compile in (with the build's CGO_ENABLED and the
