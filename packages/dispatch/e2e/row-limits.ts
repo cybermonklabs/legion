@@ -1282,6 +1282,10 @@ function unstatedRefusal(
   );
 }
 
+/** A STAYS row or hook inherits test:harness's 60 s guard and keeps at least 5 s of margin
+ *  before it, so no bound it waits for may reach 55 000 ms (`short` 60 s and larger). */
+const STAYS_BOUND_LIMIT_MS = 55_000;
+
 /** The guards each lane refuses. Pass the `e2e` directory to classify actual harness test files.
  *  The legacy rule can also read planted driver controls on their own, with no directory. */
 export function refusedLimits(
@@ -1302,6 +1306,15 @@ export function refusedLimits(
         refused.push({
           limit,
           why: `${limit.file}:${limit.line} ${statedBy(limit)} states ${stated.text}: remove the guard and use test:harness's 60 s timeout`,
+        });
+      } else if (limit.bound !== undefined && bounds[limit.bound] >= STAYS_BOUND_LIMIT_MS) {
+        refused.push({
+          limit,
+          why:
+            `${limit.file}:${limit.line} ${statedBy(limit)} waits for ${limit.waitsFor.join(" and ")} ` +
+            `under the \`${limit.bound}\` bound of ${bounds[limit.bound]} ms: a test:harness row ` +
+            "may wait only on bounds below 55 000 ms (harnessChild, fixturePlaywright, listing, " +
+            "generation, stuckOnPurpose), so the child's bound fires before the 60 s command guard",
         });
       }
       continue;

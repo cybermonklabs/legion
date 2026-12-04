@@ -289,6 +289,36 @@ test("a STAYS row that waits with no guard of its own passes, and a driver row's
   expect(refused.at(-1)?.why).toContain('the row needs `rowLimit("short")`, 90000 ms');
 });
 
+test("a STAYS row waiting on short (60 s) or a larger bound with no guard is refused", () => {
+  const scratch = laneDirectory();
+  const directory = join(scratch, "e2e");
+  const stays = "__tests__/stays-short.test.ts";
+  mkdirSync(join(directory, "__tests__"), { recursive: true });
+  writeFileSync(
+    join(directory, stays),
+    [
+      'import { test } from "bun:test";',
+      'import { eventually, runBounded, whether } from "./bounded-subprocess";',
+      'test("waits on short child", () => runBounded({ bound: "short" }));',
+      'test("polls on default short bound", () => whether(() => true));',
+      'test("eventually on default short bound", () => eventually("ready", () => true));',
+      'test("waits on edgeRun", () => runBounded({ bound: "edgeRun" }));',
+      'test("waits on harnessChild", () => runBounded({ bound: "harnessChild" }));',
+      'test("waits on listing", () => runBounded({ bound: "listing" }));',
+    ].join("\n")
+  );
+  const limits = limitsOfFiles(directory, [stays]);
+  const refused = refusedLimits(limits, directory);
+  expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
+    `${stays}:3`,
+    `${stays}:4`,
+    `${stays}:5`,
+    `${stays}:6`,
+  ]);
+  expect(refused[0]?.why).toContain("`short` bound of 60000 ms");
+  expect(refused[0]?.why).toContain("below 55 000 ms");
+});
+
 // Each limit of this fixture is written in a spelling `bun test` honours beyond a bare `test`,
 // `it`, hook and `setDefaultTimeout`, and the fixture's header carries the measurement behind
 // each. R5 of the spec asks for the limit "in any spelling Bun accepts", so each one is read and
