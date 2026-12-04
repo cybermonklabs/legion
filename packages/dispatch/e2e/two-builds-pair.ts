@@ -93,12 +93,32 @@ export function readDist(dir: string): Dist {
   return { dir, entry, indexSha256, named: namedByPage(htmlText), files };
 }
 
+/** Drops every HTML comment from `html` in one linear pass, joining non-comment slices with a
+ *  space so adjacent slices cannot fuse into a new tag or comment, and stopping at an unclosed
+ *  comment. */
+function stripHtmlComments(html: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = html.indexOf("<!--", cursor);
+    if (start === -1) {
+      parts.push(html.slice(cursor));
+      break;
+    }
+    parts.push(html.slice(cursor, start));
+    const end = html.indexOf("-->", start + 4);
+    if (end === -1) break;
+    cursor = end + 3;
+  }
+  return parts.join(" ");
+}
+
 /** Every `/assets/` script and stylesheet a page's markup names: a `<script src>`, and a
  *  `<link href>` whose `rel` is `modulepreload` or `stylesheet`. Comments are left out first, since
  *  the page's own explains its loader in prose that names those words. */
 function namedByPage(html: string): Set<string> {
   const named = new Set<string>();
-  const markup = html.replace(/<!--[\s\S]*?-->/g, "");
+  const markup = stripHtmlComments(html);
   for (const [tag, element] of markup.matchAll(/<(script|link)\b[^>]*>/gi)) {
     const attribute = (name: string) =>
       new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, "i").exec(tag)?.[1];
