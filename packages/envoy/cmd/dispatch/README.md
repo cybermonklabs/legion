@@ -2212,8 +2212,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Rank locks.**
   Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
   This build takes them through the `issue-rank` and `priority-rank` rows in `advisorystore`.
-  While the last release serves, two board PATCHes, one on each build, can deadlock if they name the same issue as the moved issue or a neighbour: the last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
-  Two such PATCHes can also deadlock when they reparent into the same root of The Spec, because this build takes the spec terms lock before the rank lock.
+  While the last release serves, two board PATCHes, one on each build, can deadlock if they both take the owner lock of one issue: the moved issue, a neighbour, the parent that a status change or a reparent appends to, or an issue under it that takes its priority from it.
+  The last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
+  A board PATCH that reparents into a root of The Spec takes the spec terms lock: the last release takes it after the rank lock, and this build takes it before the rank lock.
+  So two such PATCHes on one board, one on each build, can deadlock without naming a common issue, but only when both reparent into the same root of The Spec, or into two roots whose `hashtext` values collide.
   The last release's own create, board PATCH and `/api/v1` read mark can also deadlock: the create takes the project's owner lock before the rank lock, the PATCH takes the rank lock before the issue's owner lock, and the read mark takes the issue's owner lock before the project's.
   A priority PATCH on the last release that changes a title, description or owner and moves that priority writes the row before taking the rank lock; it can deadlock with a rank write of that priority on this build, which takes the rank lock first, or with a rank-only move on the last release itself.
   All of these cases end once the last release leaves.
