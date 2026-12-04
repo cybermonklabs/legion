@@ -18,12 +18,15 @@
 #
 # Both trees are fetched from the public repository by SHA, with no credential. Every file the head
 # ADDED that is a _test.go file or sits under a testdata/ directory, in the four packages this
-# issue touches, is copied onto the base tree; a production file and a file the head only modified
-# are not, so a test helper the head changed in place stays the base's at the base.
+# issue touches, is copied onto the base tree, less the files copySkipped names by hand, which are
+# the unit tests of production code this pull request adds and are written to out/skipped.txt; a
+# production file and a file the head only modified are not copied either, so a test helper the
+# head changed in place stays the base's at the base.
 #
-# What it reads of its environment: TAGS, the build tags each `go test` takes (empty unless it is
-# set); OMP_SESSION_ID, which the render mode writes into the Job's session label; POD, the pod's
-# own name, which the run mode writes each output under in
+# What it reads of its environment: TAGS, the build-tag flag each `go test` carries, written out
+# whole - empty until dispatch://INFRA-7385 has merged into this branch's base, `-tags testhooks`
+# from then on (the plan's section 1); OMP_SESSION_ID, which the render mode writes into the
+# Job's session label; POD, the pod's own name, which the run mode writes each output under in
 # gs://theorem-build-io/out/legion/infra7453-<head short sha>/<pod>/, with the pod's
 # metadata-server token, as each run ends; OUT and SRC, which name the directories it writes and
 # fetches into. No token of any kind is in the Job or in this script.
@@ -114,7 +117,7 @@ readonly docs_head_only='TestAnEditedRoomHoldsOneCopyOfItsDocument|TestTheLayout
 readonly api_new='TestEditArtifactRollbackNeverReachesTheRoom|TestDocumentEditReadBackBoundIsCharactersNotBytes|TestDocumentEditReadBackNamesAMovedBlock|TestDocumentEditReadBackNamesEachTopLevelChange|TestAReleasedWriteAnswersServiceUnavailable'
 readonly pmdoc_new='TestTheStreamedTokenEqualsTokenJSON|TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender|TestThePrimitivesAllocateInProportion|TestBlockReadsEqualTheWholeRead|TestTheLocatorsAnswerWhatTheWholeTreeAnswers|TestTouchedBlockParseEqualsTheWholeParse|TestPathCopyOperationsEqualTheWholeOperations|TestPathCopyOperationsShareUntouchedNodes|TestEveryEditOperationHasABlockPath|TestTheIndexedIdsAreTheRenderedOffsets|TestTheStreamedAnchorQuotesEqualFindMarks|TestSpliceEqualsTheWholeRender|TestTheSpliceDecidesAsPlanned|TestLayoutReadBackPaddingIsTheParsersCount|TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict|TestTheBlocksDecideReadBackAsTheWholeDocument|TestTheBlocksMentionsEqualTheWholeScan|TestTheBlocksSinceEqualsDocumentSince|TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures|TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument|TestIncrementalRenderGuards|TestIncrementalRenderLayoutRecordsBlocksAndSize|TestIncrementalRenderCorpus|TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn|TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument|TestEncodeTokenJSONEncodesEveryValueAsEncodingJSON|TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings|TestEncodeTokenJSONLeavesOutServerOwnedAttributes|TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks|TestFindQuoteDisambiguatesByOccurrenceAndNearest|TestFindQuoteStripsInlineMarkdownFromQuote|TestFindQuoteDoesNotStripLiteralMarkdownCharacters|TestFindQuoteMissNamesThreeNearestBlocksInOrder|TestFindQuoteMissWithOneBlockNamesOne|TestFindQuoteMatchesHeadingWrittenWithATXMarker|TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace|TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly|TestFindQuoteReadsNoTablePaddingInAQuote|TestReadForDisplayMatchesItsFixtures'
 readonly pmdoc_head_only='TestTheReadBackRendersNoWholeDocument|TestTheFragmentParseReadsFrontMatterOnlyAtTheStart|TestEveryVerbatimWriterIsFlagged'
-readonly cmd_new='TestAgentEditShareCountsAndSharesTheFlaggedEdits|TestAgentEditSharePrintsItsFilter|TestTheAgentEditTallyCountsEachPathAndCause'
+readonly cmd_new='TestAgentEditShareCountsAndSharesTheFlaggedEdits|TestAgentEditSharePrintsItsFilter|TestTheAgentEditTallyCountsEachPathAndCause|TestAgentEditShareDiagnosticCountsTheUnknownStates'
 readonly verdict_tests='TestTheVerdictReadsEachCapturedOutcome|TestTheReplayRenameIsABijectionOverMintedIds'
 
 # render prints the Job manifest beside this script with its placeholders filled.
@@ -147,7 +150,8 @@ readonly SRC=${SRC:-/tmp/src}
 readonly WORK=${WORK:-/tmp/work}
 mkdir -p "$OUT" "$SRC" "$WORK"
 
-# The build tags each `go test` takes, empty unless TAGS is set.
+# The arguments of $TAGS, split on spaces, which every `go test` below carries: the whole flag,
+# not a tag list.
 declare -a tags=()
 if [ -n "${TAGS:-}" ]; then read -r -a tags <<< "${TAGS}"; fi
 
@@ -199,11 +203,38 @@ fetch() {
   say "fetched $sha into $dir"
 }
 
+# copySkipped are the head's added test files that are NOT copied onto the base tree. Each is the
+# unit test of production code a production commit of this pull request added, and names that
+# code's own symbols, so a base tree holding it would not compile - and a base that does not
+# compile is no evidence (the plan's section 10). No command of this Job runs a test of these
+# files in either tree, and CI runs each of them at the head.
+readonly -a copySkipped=(
+  # BlockIDCensus and its stamp, which the base's parse does not hold (section 6).
+  packages/envoy/internal/dispatch/pmdoc/block_id_census_test.go
+  # The sparse document's StandIn and the batch over it, which the base does not hold (section 6).
+  packages/envoy/internal/dispatch/pmdoc/sparse_test.go
+  # StreamDocumentToken and the anchor marks one streamed pass reads (section 6).
+  packages/envoy/internal/dispatch/pmdoc/stream_marks_test.go
+  # The service's liveWrites counters, which the base has no stored-state path to count.
+  packages/envoy/internal/dispatch/docs/live_write_paths_test.go
+  # This issue's head-only index rows: refs.DeriveBlockIndex and the service's version index.
+  packages/envoy/internal/dispatch/docs/index_alloc_head_test.go
+)
+
+# skipCopy answers whether copySkipped names this path.
+skipCopy() {
+  local path=$1 name
+  for name in "${copySkipped[@]}"; do
+    if [ "$name" = "$path" ]; then return 0; fi
+  done
+  return 1
+}
+
 # copyAdded copies onto the base tree every file the head added that is a test file or a fixture of
-# the four packages this issue touches: never a production file, and never a file the head only
-# modified.
+# the four packages this issue touches, less the files copySkipped names: never a production file,
+# and never a file the head only modified.
 copyAdded() {
-  local path copied=0
+  local path copied=0 skipped=0
   git -C "$SRC/base" fetch -q --depth 1 origin "$head"
   git -C "$SRC/base" diff --name-only --diff-filter=A "$base" "$head" > "$OUT/added.txt"
   while IFS= read -r path; do
@@ -215,12 +246,17 @@ copyAdded() {
       *_test.go | */testdata/*) ;;
       *) continue ;;
     esac
+    if skipCopy "$path"; then
+      printf '%s\n' "$path" >> "$OUT/skipped.txt"
+      skipped=$((skipped + 1))
+      continue
+    fi
     mkdir -p "$SRC/base/$(dirname "$path")"
     cp "$SRC/head/$path" "$SRC/base/$path"
     printf '%s\n' "$path" >> "$OUT/copied.txt"
     copied=$((copied + 1))
   done < "$OUT/added.txt"
-  say "copied $copied of the head's added test files onto the base tree (out/copied.txt)"
+  say "copied $copied of the head's added test files onto the base tree (out/copied.txt), and left $skipped of them out (out/skipped.txt)"
 }
 
 # alternation is every `func Test` name of the files named, in the tree's own copy of them, joined
@@ -339,7 +375,7 @@ runTree() {
   runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" '' base,head acceptance -timeout "$testTimeout"
   runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)" '' base,head both -timeout "$testTimeout"
+  runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" '' head acceptance -timeout "$testTimeout"
   # Section 6's row, in both trees: the base's named failure and the head's pass.
@@ -348,6 +384,8 @@ runTree() {
   runOne "$tree" docs-folded-prefix ./internal/dispatch/docs/ '^TestAWindowClassWhosePrefixWasFoldedStandsAsObserved$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-trees-at-versions ./internal/dispatch/docs/ '^TestTreesAtVersionsRenderEachVersionsMarkdown$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" pmdoc-head-only ./internal/dispatch/pmdoc/ "^($pmdoc_head_only)\$" '' head acceptance -timeout "$testTimeout"
+  # Section 19's diagnostic, which marks what the narrowed verbatim rule would not read back.
+  runOne "$tree" pmdoc-narrowed-diagnostic ./internal/dispatch/pmdoc/ '^TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" api-commit-error ./internal/dispatch/api/ '^TestACommitErrorAnswersAServerError$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" cmd-agent-edit-share ./cmd/dispatch/ "^($cmd_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" accesslog-agent-edits ./internal/dispatch/accesslog/agentedits/ '^TestAgentEditShareReadsTheAccessLogLines$' '' head acceptance -timeout "$testTimeout"
@@ -362,17 +400,18 @@ fetch "$base" "$SRC/base"
 copyAdded
 put "$OUT/added.txt"
 if [ -f "$OUT/copied.txt" ]; then put "$OUT/copied.txt"; fi
+if [ -f "$OUT/skipped.txt" ]; then put "$OUT/skipped.txt"; fi
 
 export GOFLAGS=${GOFLAGS:-}
 say "go $(cd "$SRC/head/packages/envoy" && go version)"
 
 # Postgres answers on the sidecar before any test asks it. Postgres binds its port once it is
 # ready to serve, and the two seconds after the first answer are for the connection the tests then
-# make on the same socket.
+# make on the same socket. The probe opens its descriptor in a subshell of its own, which closes
+# it as the subshell ends, so nothing here closes a descriptor of this shell.
 answered=
 for attempt in $(seq 1 300); do
   if (exec 3<> /dev/tcp/127.0.0.1/5432) 2>/dev/null; then
-    exec 3>&-
     answered=$attempt
     break
   fi

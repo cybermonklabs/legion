@@ -67,7 +67,11 @@ spec:
         - name: postgres
           restartPolicy: Always
           image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 # CI's Postgres: the copy of pgvector/pgvector (.github/ci-images.yaml)
-          # CI's command line (.github/workflows/ci-job-envoy-go.yaml, the envoy-go legs' postgres service).
+          # CI's command line, setting for setting (.github/scripts/postgres-service-settings.sh,
+          # which every Postgres service's `command:` is held to, and the envoy-go legs' service in
+          # .github/workflows/ci-job-envoy-go.yaml). max_connections is
+          # testlimits.ServerConnections (1012) plus Postgres's superuser reserve of 3, which
+          # cmd/dispatch's tests hold the server they meet to (cmd/dispatch/connection_ceiling_test.go).
           args:
             [
               "postgres",
@@ -78,7 +82,7 @@ spec:
               "-c",
               "synchronous_commit=off",
               "-c",
-              "max_connections=1010",
+              "max_connections=1015",
               "-c",
               "max_prepared_transactions=10",
             ]

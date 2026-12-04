@@ -9,13 +9,17 @@
 // This is a test of new behaviour: it runs in both trees and fails at the base on its first row,
 // the allocation row, through failAsExpectedAtBase (edit_cost_helpers_test.go), since the base's
 // index pass reads every stored row of the document. It reads no recorder.
+//
+// The Job copies this file onto the base tree, so it names no symbol this issue adds: what the
+// base does not hold - BenchmarkAnEditsIndex, the stream it times and the layout-sources row that
+// reads the service's own version index - stands in index_alloc_head_test.go, which is copied
+// onto no base and is compiled at the head alone.
 
 package docs
 
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -110,8 +113,8 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 
 // editIndexAllocStand is the stored work one measured index pass runs over: the version the edit
 // wrote, the markdown and the blocks that version holds, and the fixture whose database and
-// service hold them. The row above and BenchmarkAnEditsIndex stand on the same one, so what the
-// benchmark times is the pass the row measures the allocation of.
+// service hold them. The row above and BenchmarkAnEditsIndex (index_alloc_head_test.go) stand on
+// the same one, so what the benchmark times is the pass the row measures the allocation of.
 type editIndexAllocStand struct {
 	fixture    *editIndexFixture
 	artifactID string
@@ -175,81 +178,6 @@ func (stand editIndexAllocStand) index(tb testing.TB, ctx context.Context, tx pg
 	}
 }
 
-// derive is the stream the measured pass makes of the document's stored document_blocks rows,
-// timed on its own: refs.DeriveBlockIndex over the version's markdown and blocks, called as
-// versionBlockIndex calls it for this pass, with what an earlier indexing of the transaction
-// queued, which a transaction of its own holds none of (queueFor finds no ledger on it). The
-// pass reaches that call because it holds the version's blocks and reads nothing whole
-// (indexRenderedVersion's whole is false and the version has blocks), so this is the residual
-// indexed range scan of the document's rows a version write still runs
-// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
-//
-// It runs in the pass's own transaction and before the pass, so the stream and the index after
-// it read the very same stored rows. The index then streams them again, over the permutation
-// buffer this stream handed back (refs' blockIDOrders), which is why the stream is timed here
-// and left out of what the iteration reports allocating (b.StopTimer around it).
-func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx pgx.Tx) time.Duration {
-	tb.Helper()
-	started := time.Now()
-	_, err := refs.DeriveBlockIndex(ctx, tx, stand.artifactID, stand.markdown, stand.blocks, refs.BlockIndex{})
-	streamed := time.Since(started)
-	if err != nil {
-		tb.Fatalf("stream the stored blocks of the %d-paragraph document: %v", stand.paragraphs, err)
-	}
-	return streamed
-}
-
-// BenchmarkAnEditsIndex is the time of the pass TestAnEditsIndexAllocatesInProportion measures
-// the allocation of: one agent edit's index of the version it wrote (indexRenderedVersion), on
-// the same document with 100 untouched paragraphs beside the edited ones and with 10,000. Every
-// iteration runs that pass in a transaction of its own which is rolled back, so each of them
-// does the same work on the same stored rows.
-//
-// Beside ns/op and B/op it reports scan-ms/op: the time of the stream alone (derive), the
-// indexed range scan of the document's document_blocks rows a version write still runs after
-// this issue, which the handoff and the pull request body name with its time at 10,000 blocks
-// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
-//
-// Each size's document is seeded by the first call of its sub-benchmark and kept for the later
-// ones, outside the timer (b.ResetTimer after it): the framework calls that sub-benchmark again
-// for the iteration count it settles on and once per -count, while seeding and indexing 10,000
-// paragraphs costs far more than the pass measured over them. The fixture's cleanups are held
-// back to the end of that sub-benchmark's last run, as BenchmarkRoomLoad holds its own fixture's
-// (room_load_bench_test.go:45-58, roomLoadFixtureTB). The seeding is the row's own warm set-up -
-// newEditIndexFixture, editIndexAllocDocument and editIndexAllocStandOn - so what is timed here
-// is the pass the row measures and no other.
-func BenchmarkAnEditsIndex(b *testing.B) {
-	for _, paragraphs := range editIndexAllocSizes {
-		var stand *editIndexAllocStand
-		var cleanups []func()
-		b.Run(fmt.Sprintf("paragraphs=%d", paragraphs), func(b *testing.B) {
-			if stand == nil {
-				tb := roomLoadFixtureTB{TB: b, cleanups: &cleanups}
-				f := newEditIndexFixture(tb)
-				artifactID := f.document(tb, editIndexAllocDocument(paragraphs))
-				seeded := editIndexAllocStandOn(tb, f, artifactID, paragraphs)
-				stand = &seeded
-			}
-			var streamed time.Duration
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				stand.inTransaction(b, func(ctx context.Context, tx pgx.Tx) {
-					b.StopTimer()
-					streamed += stand.derive(b, ctx, tx)
-					b.StartTimer()
-					stand.index(b, ctx, tx)
-				})
-			}
-			b.StopTimer()
-			b.ReportMetric(float64(streamed)/float64(b.N)/float64(time.Millisecond), "scan-ms/op")
-		})
-		for index := len(cleanups) - 1; index >= 0; index-- {
-			cleanups[index]()
-		}
-	}
-}
-
 // editIndexAllocDocument is the measured document: two paragraphs that mention a target, and
 // paragraphs untouched paragraphs beside them.
 func editIndexAllocDocument(paragraphs int) string {
@@ -290,7 +218,9 @@ func editIndexParentRows() []editIndexRow {
 // A room standing at another text than the version is the fourth row: that room's rendering
 // records the blocks of a text the version does not hold, so the index takes none of it
 // (editIndexLayoutRoomAhead) and reads the version's own markdown instead, which answers the
-// mentions a reading of the whole of it answers.
+// mentions a reading of the whole of it answers. That row's assertions name what this issue adds
+// to the service, so it stands in index_alloc_head_test.go and reaches this test through
+// editIndexLayoutRoomAheadRow, which is nil at the base.
 func editIndexLayoutSources(t *testing.T) {
 	t.Helper()
 	f := newEditIndexFixture(t)
@@ -309,9 +239,11 @@ func editIndexLayoutSources(t *testing.T) {
 			editIndexSame(t, f.database, artifactID, baseline)
 		})
 	}
-	t.Run("a room standing at another text", func(t *testing.T) {
-		editIndexLayoutRoomAhead(t, f, f.document(t, editIndexLayoutDocument))
-	})
+	if editIndexLayoutRoomAheadRow != nil {
+		t.Run("a room standing at another text", func(t *testing.T) {
+			editIndexLayoutRoomAheadRow(t, f, f.document(t, editIndexLayoutDocument))
+		})
+	}
 }
 
 // editIndexLayoutDocument is the document the layout rows edit: two paragraphs that mention a
@@ -367,47 +299,14 @@ func editIndexLayoutNone(t *testing.T, f *editIndexFixture, artifactID string) {
 	closeDocumentRoom(t, f.service, artifactID)
 }
 
-// editIndexLayoutRoomAhead holds a version whose index runs while the document's room stands at
-// another text: the agent's edit, then a browser commit the room takes and no version holds. The
-// index of that version must take none of the room's rendering, whose records are the browser's
-// text's, and the mentions it resolves must be the mentions a reading of the whole of the
-// version's own markdown finds - the same references, at the same offsets, each in or out of
-// code as the whole reading reads it.
-func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID string) {
-	t.Helper()
-	ctx := context.Background()
-	editIndexLayoutWrite(t, f, artifactID)
-	markdown, blocks, err := f.service.TextWithBlocks(ctx, artifactID)
-	if err != nil {
-		t.Fatalf("read %s: %v", artifactID, err)
-	}
-	editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 as the browser left it."
-		return tree
-	})
-	if layout := f.service.versionLayout(artifactID, markdown, nil); layout != nil {
-		t.Errorf("the index of %s took the rendering of a room standing at another text", artifactID)
-	}
-	tx, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the index of %s: %v", artifactID, err)
-	}
-	defer tx.Rollback(ctx)
-	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, false)
-	if err != nil {
-		t.Fatalf("read the block index of %s: %v", artifactID, err)
-	}
-	held, err := versionHeldTargets(ctx, tx, artifactID)
-	if err != nil {
-		t.Fatalf("read the edges of %s: %v", artifactID, err)
-	}
-	reader := refs.NewReader(ctx, tx, editCostActor, "artifact", artifactID, f.service.origins)
-	derived := f.service.versionMentions(reader, markdown, blocks, index, held, f.service.versionLayout(artifactID, markdown, nil))
-	whole := reader.Mentions(markdown)
-	if !reflect.DeepEqual(derived, whole) {
-		t.Errorf("the index of %s resolved\n  %+v\nwhile a reading of its whole markdown finds\n  %+v", artifactID, derived, whole)
-	}
-}
+// editIndexLayoutRoomAheadRow is the fourth layout-sources row, the one that holds a version
+// whose index runs while the document's room stands at another text. Its assertions name what
+// this issue adds to the service - versionLayout, versionBlockIndex, versionHeldTargets and
+// versionMentions - which the base does not hold, so the row itself stands in
+// index_alloc_head_test.go, a file the Job does not copy onto the base tree and whose init sets
+// this. At the base it is nil and the row does not run; at the head it runs beside the three
+// rows above it.
+var editIndexLayoutRoomAheadRow func(t *testing.T, f *editIndexFixture, artifactID string)
 
 // editIndexLayoutOwe leaves the document owing its block index to a pass after the commit, as a
 // version past the write's bound leaves it (oweDocumentIndex, editIndexOwedIndexEdit).

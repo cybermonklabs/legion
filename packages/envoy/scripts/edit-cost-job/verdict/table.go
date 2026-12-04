@@ -142,6 +142,8 @@ var sectionNine = []plannedTest{
 	{"TestTheReadBackRendersNoWholeDocument", pmdocPkg, headOnly, ""},
 	{"TestEveryVerbatimWriterIsFlagged", pmdocPkg, headOnly, ""},
 	{"TestTheFragmentParseReadsFrontMatterOnlyAtTheStart", pmdocPkg, headOnly, ""},
+	// Section 19's diagnostic, which marks what the narrowed verbatim rule would not read back.
+	{"TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack", pmdocPkg, headOnly, ""},
 	// api: the read-back's rows, the released write, the commit error and the route benchmark.
 	{"BenchmarkAgentEditRoute", apiPkg, benchmark, ""},
 	{"TestDocumentEditReadBackNamesEachTopLevelChange", apiPkg, parity, ""},
@@ -153,6 +155,9 @@ var sectionNine = []plannedTest{
 	{"TestAgentEditShareCountsAndSharesTheFlaggedEdits", dispatchPkg, newBehaviour, "the exit status 2 and the unknown-subcommand message of the base's runSubcommand"},
 	{"TestAgentEditSharePrintsItsFilter", dispatchPkg, newBehaviour, "the exit status 2 and the unknown-subcommand message of the base's runSubcommand"},
 	{"TestTheAgentEditTallyCountsEachPathAndCause", dispatchPkg, newBehaviour, "the exit status 2 and the unknown-subcommand message of the base's runSubcommand"},
+	// Section 19 changes this command's controls, so the diagnostic is a new-behaviour row of the
+	// same base failure as the three above it: the base holds no agent-edit-share subcommand.
+	{"TestAgentEditShareDiagnosticCountsTheUnknownStates", dispatchPkg, newBehaviour, "the exit status 2 and the unknown-subcommand message of the base's runSubcommand"},
 	{"TestAgentEditShareReadsTheAccessLogLines", agentEditPkg, headOnly, ""},
 	// The verdict's own tests, head only like the program.
 	{"TestTheVerdictReadsEachCapturedOutcome", verdictPkg, headOnly, ""},

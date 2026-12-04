@@ -227,12 +227,23 @@ type boundReading struct {
 func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]boundReading, error) {
 	var readings []boundReading
 	var missing []string
+	// A row the reading does not hold and a figure the row did not report are named apart: a run
+	// that took no -benchmem reports no B/op, and a figure read as a zero would be within every
+	// bound rather than failing the Job (the plan's section 10: a missing benchmark row is no
+	// evidence).
 	rowOf := func(ref benchRef, size string) (map[string]float64, bool) {
 		metrics, held := taken[ref.key(size)]
 		if !held {
 			missing = append(missing, ref.key(size))
 		}
 		return metrics, held
+	}
+	figureIn := func(metrics map[string]float64, ref benchRef, size, metric string) (float64, bool) {
+		figure, reported := metrics[metric]
+		if !reported {
+			missing = append(missing, ref.key(size)+" reported no "+metric)
+		}
+		return figure, reported
 	}
 	for _, target := range targets {
 		var figures [2]boundReading
@@ -243,6 +254,12 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 				ok = false
 				continue
 			}
+			row, reportedRow := figureIn(metrics, target.benchRef, size, bytesPerOp)
+			markdown, reportedMarkdown := figureIn(metrics, target.benchRef, size, markdownBytes)
+			if !reportedRow || !reportedMarkdown {
+				ok = false
+				continue
+			}
 			var off float64
 			for _, subtract := range target.Subtract {
 				taking, held := rowOf(subtract, size)
@@ -250,10 +267,14 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 					ok = false
 					continue
 				}
-				off += taking[bytesPerOp]
+				figure, reported := figureIn(taking, subtract, size, bytesPerOp)
+				if !reported {
+					ok = false
+					continue
+				}
+				off += figure
 			}
-			row := metrics[bytesPerOp]
-			figures[at] = boundReading{Target: target, Size: size, Row: row, Taken: off, Figure: row - off, Markdown: metrics[markdownBytes]}
+			figures[at] = boundReading{Target: target, Size: size, Row: row, Taken: off, Figure: row - off, Markdown: markdown}
 		}
 		if !ok {
 			continue
@@ -267,7 +288,7 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		return readings, fmt.Errorf("%d benchmark rows R1 bounds are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
+		return readings, fmt.Errorf("%d figures R1's bounds need are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
 	}
 	return readings, nil
 }
@@ -318,6 +339,11 @@ func bench(w io.Writer, mode, out string) error {
 	}
 	if len(byTree) == 0 {
 		return fmt.Errorf("the Job's runs hold no benchmark command: there is nothing to measure")
+	}
+	// R1's bounds are read at the head of an acceptance run, so an acceptance run whose head
+	// made no benchmark row measured no bound, and a pass of it would say the bounds held.
+	if mode == "acceptance" && byTree["head"] == nil {
+		return fmt.Errorf("the acceptance run holds no benchmark row of the head tree, where R1's two bounds are measured")
 	}
 	for _, tree := range slices.Sorted(maps.Keys(byTree)) {
 		taken, err := medians(byTree[tree], benchRuns)

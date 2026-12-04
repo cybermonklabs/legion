@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,34 @@ func (r runRecord) trees() []string { return strings.Split(r.Trees, ",") }
 
 // twoTree answers whether the command runs in the base as well as the head.
 func (r runRecord) twoTree() bool { return slices.Contains(r.trees(), "base") }
+
+// ranIn is one name a command of the Job ran: the test or the benchmark, the tree the command
+// ran in, and the package the command named. A row of the table is held to the trees and the
+// package its own row names, so the same name run in another package, or in one tree alone, does
+// not answer for it.
+type ranIn struct{ Name, Tree, Pkg string }
+
+// missingRuns names each row of the table that no command of the Job ran where its row holds it:
+// in each tree the row runs in - the head alone for a head-only test, every tree for each other
+// row - and in the package the row names. A baseline run holds no head-only command, so those
+// rows are left out of it.
+func missingRuns(mode string, trees []string, ran map[ranIn]bool) []string {
+	var missing []string
+	for _, test := range sectionNine {
+		if mode == "baseline" && test.Kind == headOnly {
+			continue
+		}
+		for _, tree := range trees {
+			if test.Kind == headOnly && tree != "head" {
+				continue
+			}
+			if !ran[ranIn{Name: test.Name, Tree: tree, Pkg: test.Pkg}] {
+				missing = append(missing, fmt.Sprintf("%s (%s, %s) is in no command the Job ran in the %s tree", test.Name, test.Pkg, test.Kind, tree))
+			}
+		}
+	}
+	return missing
+}
 
 // event is one line of Go's own structured test stream (go doc cmd/test2json). The verdict reads
 // the Action of each test and the lines of its output events, never the -v text.
@@ -289,8 +318,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 	var problems []string
 	note := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	declaredIn := map[string]map[string]bool{}
-	names := map[string][]string{} // the names each tree ran, by test name to the trees
-	ran := map[string]bool{}
+	ran := map[ranIn]bool{}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', 0)
 	fmt.Fprintf(table, "tree\trun\ttest\tkind\twanted\tgot\n")
 	for _, run := range runs {
@@ -332,8 +360,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			}
 		}
 		for _, each := range slices.Concat(wanted, benched) {
-			ran[each] = true
-			names[each] = append(names[each], run.Tree)
+			ran[ranIn{Name: each, Tree: run.Tree, Pkg: run.Pkg}] = true
 			if test, known := planned[each]; known && test.Kind == headOnly && run.twoTree() {
 				note("run %s runs in %s, and %s is head only", run.Name, run.Trees, each)
 			}
@@ -369,18 +396,17 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 	if err := table.Flush(); err != nil {
 		return err
 	}
-	// Every test the plan's section 9 names runs in some command: a head-only test only where the
-	// mode runs the head-only commands.
-	for _, test := range sectionNine {
-		if mode == "baseline" && test.Kind == headOnly {
-			continue
-		}
-		if !ran[test.Name] {
-			note("%s (%s, %s) is in no command the Job ran", test.Name, test.Pkg, test.Kind)
-		}
+	// Every row of the table ran where its row holds it: in each tree it runs in and in the
+	// package it names.
+	for _, missing := range missingRuns(mode, slices.Sorted(maps.Keys(trees)), ran) {
+		note("%s", missing)
 	}
 	if len(problems) == 0 {
-		fmt.Fprintf(w, "\noutcomes: %d runs, %d of the plan's tests and benchmarks, every outcome as the table holds it\n", len(runs), len(ran))
+		counted := map[string]bool{}
+		for key := range ran {
+			counted[key.Name] = true
+		}
+		fmt.Fprintf(w, "\noutcomes: %d runs, %d of the plan's tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
 		return nil
 	}
 	sort.Strings(problems)

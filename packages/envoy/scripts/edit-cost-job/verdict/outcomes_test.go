@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -33,6 +36,20 @@ import (
 //	    for text in (name + "\t", "2026/12/03 15:10:27 INFO dispatch: request method=POST status=200\n", rest):
 //	        out.append(json.dumps(dict(e, Output=text), separators=(",", ":")) + "\n")
 //	open("bench-split.json", "w").writelines(out)'   # run in scripts/edit-cost-job/verdict/testdata
+//
+// bench-no-benchmem.json is bench.json with the B/op and allocs/op columns cut from every
+// benchmark line, as a run that reports no allocation writes them:
+//
+//	python3 -c 'import json
+//	out = []
+//	for line in open("bench.json"):
+//	    e = json.loads(line)
+//	    text = e.get("Output", "")
+//	    if "ns/op" in text:
+//	        fields = [f for f in text.rstrip("\n").split("\t") if not f.endswith(" B/op") and not f.endswith(" allocs/op")]
+//	        e = dict(e, Output="\t".join(fields) + "\n")
+//	    out.append(json.dumps(e, separators=(",", ":")) + "\n")
+//	open("bench-no-benchmem.json", "w").writelines(out)'   # run in scripts/edit-cost-job/verdict/testdata
 
 // fixture reads one captured file of testdata/.
 func fixture(t *testing.T, name string) *reading {
@@ -42,6 +59,19 @@ func fixture(t *testing.T, name string) *reading {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return read
+}
+
+// withoutRun is ran less one run of it, the Job having run everything else it holds.
+func withoutRun(ran map[ranIn]bool, less ranIn) map[ranIn]bool {
+	left := maps.Clone(ran)
+	delete(left, less)
+	return left
+}
+
+// withRun is ran with one run more.
+func withRun(ran map[ranIn]bool, more ranIn) map[ranIn]bool {
+	ran[more] = true
+	return ran
 }
 
 // aPass is what the table holds a parity test, or a test of new behaviour at the head of an
@@ -228,6 +258,94 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "BenchmarkAgentEdit/size=100KiB/warm") {
 			t.Fatalf("the refusal reads %v, and it does not name the row it wanted", err)
+		}
+	})
+
+	t.Run("a benchmark row that reported no allocation", func(t *testing.T) {
+		t.Parallel()
+		rows, err := readBench(filepath.Join("testdata", "bench-no-benchmem.json"))
+		if err != nil {
+			t.Fatalf("read bench-no-benchmem.json: %v", err)
+		}
+		taken, err := medians(rows, benchRuns)
+		if err != nil {
+			t.Fatalf("the medians of bench-no-benchmem.json: %v", err)
+		}
+		readings, err := boundsOf(taken, []boundTarget{{benchRef{"BenchmarkSample", "warm"}, nil}})
+		if err == nil {
+			t.Fatalf("a row that reported no B/op was held to R1's bound all the same: %+v", readings)
+		}
+		if want := "BenchmarkSample/size=100KiB/warm reported no B/op"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal reads %v, and it does not name %q", err, want)
+		}
+	})
+
+	t.Run("an acceptance run whose head made no benchmark row", func(t *testing.T) {
+		t.Parallel()
+		out := t.TempDir()
+		captured, err := os.ReadFile(filepath.Join("testdata", "bench.json"))
+		if err != nil {
+			t.Fatalf("read bench.json: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "base-bench-docs.json"), captured, 0o600); err != nil {
+			t.Fatalf("write the base's capture: %v", err)
+		}
+		record := `{"mode":"acceptance","tree":"base","name":"bench-docs","pkg":"./internal/dispatch/docs/",` +
+			`"run":"^$","bench":"^BenchmarkSample$","trees":"base,head","json":"base-bench-docs.json","exit":0}` + "\n"
+		if err := os.WriteFile(filepath.Join(out, "runs.jsonl"), []byte(record), 0o600); err != nil {
+			t.Fatalf("write runs.jsonl: %v", err)
+		}
+		err = bench(io.Discard, "acceptance", out)
+		if err == nil {
+			t.Fatal("an acceptance run that measured the base alone passed R1's bounds")
+		}
+		if want := "no benchmark row of the head tree"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal reads %v, and it does not name %q", err, want)
+		}
+	})
+
+	t.Run("a row of the table that a tree did not run", func(t *testing.T) {
+		t.Parallel()
+		trees := []string{"base", "head"}
+		// Every row run where its own row holds it: a head-only row at the head, every other row
+		// in both trees, each in the package its row names.
+		whole := map[ranIn]bool{}
+		for _, test := range sectionNine {
+			whole[ranIn{Name: test.Name, Tree: "head", Pkg: test.Pkg}] = true
+			if test.Kind != headOnly {
+				whole[ranIn{Name: test.Name, Tree: "base", Pkg: test.Pkg}] = true
+			}
+		}
+		if missing := missingRuns("acceptance", trees, whole); len(missing) != 0 {
+			t.Fatalf("a run of every row where its row holds it is missing %v", missing)
+		}
+		// A baseline run holds no head-only command, and the head-only rows are not wanted there.
+		baseline := map[ranIn]bool{}
+		for key := range whole {
+			if planned[key.Name].Kind != headOnly {
+				baseline[key] = true
+			}
+		}
+		if missing := missingRuns("baseline", trees, baseline); len(missing) != 0 {
+			t.Fatalf("a baseline run of every two-tree row is missing %v", missing)
+		}
+		parityRow := ranIn{Name: "TestAnEditsIndexWritesWhatTheWholeIndexWrites", Tree: "base", Pkg: docsPkg}
+		for _, row := range []struct {
+			name string
+			ran  map[ranIn]bool
+			want string
+		}{
+			{"a parity row the base did not run", withoutRun(whole, parityRow), "is in no command the Job ran in the base tree"},
+			{"the same row run in another package", withRun(withoutRun(whole, parityRow), ranIn{Name: parityRow.Name, Tree: "base", Pkg: pmdocPkg}), "is in no command the Job ran in the base tree"},
+			{"a head-only row the head did not run", withoutRun(whole, ranIn{Name: "TestAgentEditsRecordNoWholeWork", Tree: "head", Pkg: docsPkg}), "is in no command the Job ran in the head tree"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				missing := missingRuns("acceptance", trees, row.ran)
+				if len(missing) != 1 || !strings.Contains(missing[0], row.want) {
+					t.Fatalf("the verdict answered %v; one row naming %q is what this run is missing", missing, row.want)
+				}
+			})
 		}
 	})
 }
