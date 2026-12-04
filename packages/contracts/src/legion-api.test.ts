@@ -282,7 +282,7 @@ const schemas: Record<string, z.ZodType> = {
   // the others name something beside the sentence: the setting that turns the pause off (none
   // from a daemon that runs no workflow), the pause that stands for a second pause and for a turn
   // refused while the project is paused, and the last pause for a resume of a project that runs.
-  // Entry 20261125162422 adds the two refusals between the pause and the project release: a pause
+  // Entry 20261204043902 adds the two refusals between the pause and the project release: a pause
   // while a release runs (`PROJECT_RELEASING`, naming nothing beside its sentence) and a release
   // while a pause holds the project (`PROJECT_PAUSED`, naming the pause and each pod it holds).
   "project-pause.json": LegionProjectPauseResponse,
@@ -4485,7 +4485,7 @@ test("the state goldens carry the pause that stands and the last pause, and both
 // names beside its sentence, and nothing else: the setting that turns the pause off, the pause
 // that stands, or the last pause. The daemon client reads a refusal through the plain refusal
 // shape, which keeps the code and the sentence of every one of them. The two refusals from entry
-// 20261125162422 are among them: a pause while a release runs names nothing beside its sentence,
+// 20261204043902 are among them: a pause while a release runs names nothing beside its sentence,
 // and a release while a pause holds the project names the pause that stands and each pod a pause
 // still holds, with the claims of it stored suspended by `released`; a held pod that names no issue
 // key, or no list of claims, is no such pod.
@@ -4646,13 +4646,55 @@ test("the state golden counts and lists the intake's open give-ups, and a state 
   expect(LegionStateResponse.safeParse(unnamed).success).toBeFalse();
 });
 
-test("the state reader accepts the project release in entry 20261125162422", () => {
+test("the state reader accepts the project release in entry 20261204043902", () => {
   const base = fixtureBody("state.json");
   expect(LegionStateResponse.parse(base).projectRelease).toBeUndefined();
   const projectRelease = fixture("project-release.json");
   expect(LegionStateResponse.parse({ ...base, projectRelease }).projectRelease).toEqual(
     LegionProjectReleaseResponse.parse(projectRelease)
   );
+});
+
+// The release asks, and stops the claims of, every role its pods run, a role the deployment
+// defines among them, and its entry follows the deployment roles' contract entry, so the daemon
+// declares neither role field an enumeration and this module reads both by the role grammar
+// (`legionStepRole`): a checker asked and a checker's claim stopped are read, and so is the
+// controller's claim stopped. The controller asked, and a name outside the grammar on either
+// field, are refused.
+test("a project release's asked role and stopped claim take any role of the step grammar", () => {
+  const release = (asked: string, stopped: string) => ({
+    result: {
+      sandboxes: [
+        {
+          name: "legion-legion-legion-213",
+          kind: "issue",
+          issue: "LEGION-213",
+          outcome: "waiting",
+          asked: [{ role: asked }],
+        },
+      ],
+      claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
+    },
+  });
+  for (const [asked, stopped] of [
+    ["checker", "checker"],
+    ["implementer", "controller"],
+  ] as const) {
+    expect(
+      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
+      `${asked} asked, ${stopped} stopped`
+    ).toBeTrue();
+  }
+  for (const [asked, stopped] of [
+    ["controller", "checker"],
+    ["Checker", "checker"],
+    ["checker", "Checker"],
+  ] as const) {
+    expect(
+      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
+      `${asked} asked, ${stopped} stopped`
+    ).toBeFalse();
+  }
 });
 
 // A replay or a discard names one record by its id, or a consumer through a stream sequence, and
