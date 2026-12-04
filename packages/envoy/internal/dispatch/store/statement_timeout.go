@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -59,15 +61,52 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
+// defaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
+// holds, in which each connection Dispatch opens on its database keeps the statement_timeout its
+// session started with (recordDefaultStatementTimeout), for LiftDefaultStatementTimeout to read.
+const defaultStatementTimeout = "dispatch.default_statement_timeout"
+
+// recordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
+// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it.
+const recordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+
+// recordDefaultStatementTimeout is the connect hook of every connection PoolConfig and ConnConfig
+// configure (pgconn's AfterConnect): it records the session's default statement_timeout in
+// defaultStatementTimeout, once, as the connection opens, before any statement sets a bound, for
+// the connection's whole life. A session of the server's role starts at the role's default
+// (RoleStatementTimeout); one opened before the role-default migration ran starts at 0 and records
+// 0, which is its true default. It is pgconn's hook rather than the pool's, so it runs on every
+// connection opened from a copy of the configuration (Pool.Config, a pooled connection's own
+// Config), a pool whose own AfterConnect a caller replaced included, and pgx's tracers do not see
+// its statement. A `discard all` or `reset all` clears the value, and nothing records it again:
+// LiftDefaultStatementTimeout then reads pg_settings for that connection's later lock waits.
+func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
+	if _, err := conn.Exec(ctx, recordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
+		return fmt.Errorf("record the session's default statement_timeout: %w", err)
+	}
+	return nil
+}
+
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
 // its lock (QueueLiftDefaultStatementTimeout): where the statement_timeout in force is the
 // session's default - on every session of the server's role, the role's (RoleStatementTimeout) -
 // it lifts it, for a lock whose holder can rightly hold it longer than that default, where a cut
 // wait fails what waited; where the transaction set a bound of its own, it sets that bound again,
 // so the wait runs under it. It reads which in the same statement: the bound in force is the
-// session's default where pg_settings holds it equal to its reset_val, so a transaction that set
-// its bound to the session's default reads as one that set none.
-const LiftDefaultStatementTimeout = `select set_config('statement_timeout', case when setting = reset_val then '0' else setting end, true) from pg_settings where name = 'statement_timeout'`
+// session's default where it equals the default the connection recorded as it opened
+// (defaultStatementTimeout), both as current_setting shows them, so a transaction that set its
+// bound to the session's default reads as one that set none. Where the connection holds no
+// recorded default - a `discard all` or `reset all` cleared it, and it reads empty, or nothing
+// recorded it, and it reads NULL - it reads pg_settings for that statement alone, and compares the
+// setting with its reset_val, both in the catalog's milliseconds. Postgres plans that read as an
+// InitPlan, which runs only when the fallback reads it, so a lock wait on a connection that
+// recorded its default reads no pg_settings.
+const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
+	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
+	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +
+	`then '0' else current_setting('statement_timeout') end ` +
+	`else (select case when setting = reset_val then '0' else setting end ` +
+	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
 
 // statementTimeoutBefore is a setting of the transaction's own, a placeholder no server parameter
 // holds, in which SaveStatementTimeout keeps the statement_timeout in force before the statement

@@ -534,7 +534,11 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
 // DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
 // The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server, so this reset takes nothing the pool set up.
+// on the connection and sets nothing on the server. The connection's connect hook
+// (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
+// statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
+// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
+// lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
