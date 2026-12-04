@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { search } from "./own-work-search";
+import { SearchIndex } from "./own-work-search-index";
 import { Judge } from "./own-work-search-judge";
 import { parseCaseManifest, type RecordedCase } from "./own-work-search-manifest";
 import { caseId, repository } from "./own-work-search-model";
 import { rebuildFromRecord } from "./own-work-search-rebuild";
-import { type Pull, Sources, type Transcript } from "./own-work-search-sources";
+import { caseFor, Replay } from "./own-work-search-replay";
+import { type Pull, ReadFailure, Sources, type Transcript } from "./own-work-search-sources";
+import { rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const at = "2026-01-01T12:00:00.000Z";
 const submitted = "2026-01-01T12:00:10.000Z";
@@ -105,9 +109,10 @@ class FixtureSources extends Sources {
 
   constructor(
     dir: string,
-    private readonly examples: Example[]
+    private readonly examples: Example[],
+    sleep: (ms: number) => Promise<void> = Bun.sleep
   ) {
-    super(dir);
+    super(dir, sleep);
   }
 
   override async session(id: string) {
@@ -441,3 +446,106 @@ test("legacy tester variant carries the recorded check ID, not its quoted words"
     } satisfies RecordedCase,
   ]);
 });
+
+async function replayCompareRefusals() {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-media-refusal."));
+  const examplePull = example(12);
+  const range = `compare/${base}...${head}`;
+  const paged = `${range}?per_page=50`;
+  const patch = "application/vnd.github.patch";
+  const diff = "application/vnd.github.diff";
+  const timeout = "gh: GitHub did not answer the comparison in time (HTTP 504)\n";
+  const reset = "stream error: stream ID 17; CANCEL; received from peer\n";
+  const delays = [5_000, 15_000, 45_000, 90_000, 180_000];
+  const slept: number[] = [];
+  const attempts = { patch: 0, diff: 0, pages: 0 };
+  class RefusedMedia extends FixtureSources {
+    override async command(args: string[]) {
+      const endpoint = args.at(-1);
+      if (endpoint === `repos/${repository}/${range}`) {
+        if (args.includes(`Accept: ${patch}`)) {
+          attempts.patch++;
+          throw new ReadFailure(args, 1, timeout);
+        }
+        if (args.includes(`Accept: ${diff}`)) {
+          attempts.diff++;
+          throw new ReadFailure(args, 1, reset);
+        }
+      }
+      if (endpoint === `repos/${repository}/${paged}` && args.includes("--paginate")) {
+        attempts.pages++;
+        throw new ReadFailure(args, 1, timeout);
+      }
+      return super.command(args);
+    }
+  }
+  try {
+    const sources = new RefusedMedia(dir, [examplePull], async (ms) => {
+      slept.push(ms);
+    });
+    const index = new SearchIndex(sources);
+    await expect(index.github(range, "text", patch)).resolves.toEqual({
+      at: expect.any(String),
+      failure: { status: 504, stderr: timeout },
+    });
+    const replay = new Replay(index, () => {});
+    const candidate = await replay.forRecorded(
+      {
+        issue: examplePull.issue,
+        pull: examplePull.pull.number,
+        head,
+        role: "reviewer",
+        session: examplePull.session,
+        at,
+      },
+      `Review${examplePull.review.id}`
+    );
+    if (!candidate) throw new Error("Expected a review candidate");
+    expect(await replay.reconstruct(candidate.facts)).toBe(true);
+    const kase = caseFor(candidate, {
+      kind: "own-work-2",
+      head,
+      review: examplePull.review.html_url,
+      findings: (candidate.findings ?? []).map((finding) => ({ ...finding, behavior: true })),
+    });
+    expect(kase.world.github).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: 504, stderr: timeout }),
+        expect.objectContaining({ status: 502, stderr: reset }),
+      ])
+    );
+    await writeFile(
+      path.join(dir, "fixtures.json"),
+      JSON.stringify({
+        current: examplePull.pull.number,
+        repo: repository,
+        routes: kase.world.github,
+      })
+    );
+    const standIn = new URL("./gh-standin.ts", import.meta.url).pathname;
+    for (const [flags, stderr] of [
+      [["--patch"], timeout],
+      [[], reset],
+    ] as const) {
+      const reply = spawnWithin(
+        SCRIPT_RUN,
+        [process.execPath, standIn, "gh", "pr", "diff", String(examplePull.pull.number), ...flags],
+        { env: { ...process.env, SKILL_SCENARIO_RUN: dir } }
+      );
+      expect(reply.exitCode).toBe(1);
+      expect(reply.stderr.toString()).toBe(stderr);
+    }
+    expect(await readFile(path.join(dir, "calls.jsonl"), "utf8")).not.toContain('"no_route":true');
+    await expect(index.github(paged, "pages")).rejects.toThrow("(HTTP 504)");
+    expect(attempts).toEqual({ patch: 6, diff: 6, pages: 6 });
+    expect(slept).toEqual([...delays, ...delays, ...delays]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+}
+
+test(
+  "exhausted compare media reads replay the refusal, but paged reads still throw",
+  replayCompareRefusals,
+  rowLimit(SCRIPT_RUN)
+);

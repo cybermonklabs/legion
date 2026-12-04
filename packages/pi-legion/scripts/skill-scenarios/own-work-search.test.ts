@@ -83,6 +83,16 @@ test.each([
     true,
   ],
   [
+    "retries HTTP/2 streams reset by the peer",
+    "gh",
+    [
+      "stream error: stream ID 1; CANCEL; received from peer",
+      "gh: stream error: stream ID 17; INTERNAL_ERROR; received from peer",
+    ],
+    [5_000, 15_000],
+    true,
+  ],
+  [
     "honors a rate-limit wait and retries connection failures",
     "gh",
     [

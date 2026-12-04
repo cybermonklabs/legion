@@ -85,7 +85,7 @@ export function pullBodyAt(current: string, edits: BodyEdit[], at: string): stri
   return selected?.diff ?? undefined;
 }
 
-class ReadFailure extends Error {
+export class ReadFailure extends Error {
   constructor(
     read: readonly string[],
     code: number,
@@ -100,8 +100,11 @@ class GraphQLRateLimit extends Error {}
 type CommandOptions = { stdin?: string; cwd?: string };
 const readBackoffMs = [5_000, 15_000, 45_000, 90_000, 180_000];
 const rateLimit = /\b(?:RATE_LIMIT(?:ED)?|rate limit)\b/i;
+export const githubStreamReset =
+  /\bstream error: stream ID \d+;\s*(?:CANCEL|INTERNAL_ERROR)\b[^\r\n]*\breceived from peer\b/i;
 
 function transientRead(diagnostic: string) {
+  if (githubStreamReset.test(diagnostic)) return true;
   const status = /\b(?:HTTP(?: status)?|status(?: code)?|answered)\s*:?\s*(\d{3})\b/i.exec(
     diagnostic
   )?.[1];
