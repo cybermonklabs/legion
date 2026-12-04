@@ -410,6 +410,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // refuses with the words that say what to do, and changes nothing: the table of defects, the
 // columns and the migration's version all stand, and the
 // other project's issue still stands in verifying. Once that project's block A ran, block B runs.
+// Each store is migrated through the outbox kinds' 20261203030347 and the ways back above this
+// one run first, newest first, as TestTheWayBackOfDoneByChecks runs them: the store holds no
+// migration above 20261203030347, whose own way back would run before theirs.
 //
 // The negative control is block B without its refusal: run first, it fails on outbox_kind_check
 // instead, with no words for the operator, and this test fails at the words it wants.
@@ -417,7 +420,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		store := emptyStore(t)
+		migrateThrough(t, store, migrations.OutboxKinds)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)

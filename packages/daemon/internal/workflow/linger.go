@@ -671,7 +671,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of
 // its own (handOver). A root that stayed done hands over every member it leaves in the workflow,
 // whatever phase that member stands in. A root that did not stay done hands over only a member
-// standing at phase.Merging whose pull request is still open, and nothing else. It is read
+// standing at phase.Merging or held for its pull requests that is left with a merge the close
+// would end (mergeToLand), and nothing else. It is read
 // before the close's own writes, because what the close hands over is also what it does not warn
 // about: a decision a person made on one of these members, or on an issue below one, is owed to
 // that member's architect once it is re-admitted, not left behind by this tree
@@ -745,6 +746,12 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			continue
 		}
 		if !done {
+			// The phase gate is this clause's own: a member held from merging for another reason
+			// keeps its merge open in the tree while that merge can land (mergeCanLand), and this
+			// clause does not hand it over.
+			if member.Phase != phase.Merging && !record.HeldFor(member, record.HoldForPullRequests) {
+				continue
+			}
 			toLand, err := e.mergeToLand(ctx, tx, member)
 			if err != nil {
 				return nil, err
@@ -758,16 +765,14 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 	return handed, nil
 }
 
-// mergeToLand says whether member, in the workflow under a root that is not done, is left awaiting
-// a merge the close of its tree would end (unfinishedHandOvers' non-done clause): it stands in
-// merging or is held for its pull requests (record.HoldForPullRequests), and either its own pull
-// request is still open, or a link of its set holds its close (setHolds) over a merge in hand or
-// over the hold for its pull requests. Every other member it answers false for without a read.
+// mergeToLand says whether member, which awaits its merge (awaitsMerge), is left with a merge the
+// close of its tree would end: its own pull request is still open, or a link of its set holds its
+// close (setHolds) over a merge in hand or over the hold for its pull requests
+// (record.HoldForPullRequests). The close's hand-over asks it of a member that stands in merging or
+// is held for its pull requests (unfinishedHandOvers' non-done clause), and the end rule of a merge
+// of any member that awaits it (mergeCanLand), a member held from merging for another reason
+// among them.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	heldForPulls := record.HeldFor(member, record.HoldForPullRequests)
-	if member.Phase != phase.Merging && !heldForPulls {
-		return false, nil
-	}
 	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
 	if err != nil {
 		return false, err
@@ -776,7 +781,7 @@ func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue
 		return true, nil
 	}
 	inHand := pr != nil && pr.State == record.PullRequestMerged
-	if !inHand && !heldForPulls {
+	if !inHand && !record.HeldFor(member, record.HoldForPullRequests) {
 		return false, nil
 	}
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)

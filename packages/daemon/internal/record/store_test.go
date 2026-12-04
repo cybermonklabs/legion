@@ -564,6 +564,10 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
+// The waits on a base are read for one project alone, though the issues of two projects merged
+// pull requests in one repository onto it. Each issue's pull request has its own number: the row is
+// the pull request of its repository and number, so one number in one repository is one pull
+// request, of one issue.
 func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 	ctx := t.Context()
 	st := migratedStore(t)
@@ -571,11 +575,11 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	const base, repo = "legion/LEGION-200", "acme/widgets"
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
+		for at, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
 			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
 			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
 			must(t, records.PutIssue(ctx, tx, issue))
-			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43,
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43 + at,
 				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
 			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
 		}
@@ -3662,14 +3666,16 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 	}
 }
 
-// A path that deletes or replaces a merged pull request row saves the row's merge first, so the
-// issue's evidence of its merge outlives the row. A closed issue holds a retained merged row and no
+// A path that deletes a merged pull request row saves the row's merge first, so the issue's
+// evidence of its merge outlives the row. A closed issue holds a retained merged row and no
 // snapshot, as an issue a release before the snapshot merged does. Each clear of a generation, on
-// its own copy of that seed, and a write of a later pull request from the same branch, which
-// replaces the row, leave the snapshot holding the row's number, repository, merge commit, base,
-// final head and merged_at — or no time when the row holds a null merged_at, as a row written
-// before the column existed does — and the issue derives ANSWERED. A cleared row that never
-// merged saves no snapshot, and its kept clock derives PARTIAL.
+// its own copy of that seed, leaves the snapshot holding the row's number, repository, merge
+// commit, base, final head and merged_at — or no time when the row holds a null merged_at, as a
+// row written before the column existed does. A write of a later pull request from the same
+// branch, #42, deletes and replaces no row, since a second pull request from one branch replaces
+// none (dispatch://INFRA-5910 D1): it saves no snapshot, and the merged row itself stays the
+// issue's own pull request and its known merge. Either way the issue derives ANSWERED. A cleared
+// row that never merged saves no snapshot, and its kept clock derives PARTIAL.
 func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -3688,34 +3694,36 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		})
 		return st
 	}
-	read := func(t *testing.T, st *store.Store) (Merge, MergeHistoryClass) {
+	read := func(t *testing.T, st *store.Store) (Merge, MergeHistoryRow) {
 		t.Helper()
 		var (
-			merge Merge
-			class MergeHistoryClass
+			merge   Merge
+			history MergeHistoryRow
 		)
 		inTx(t, st, func(tx pgx.Tx) {
 			issue, err := records.Issue(ctx, tx, "ACME-1")
 			must(t, err)
-			history, err := records.MergeHistoryOf(ctx, tx, "ACME-1")
+			history, err = records.MergeHistoryOf(ctx, tx, "ACME-1")
 			must(t, err)
-			merge, class = issue.Merge, history.Class
+			merge = issue.Merge
 		})
-		return merge, class
+		return merge, history
 	}
 	for _, tc := range []struct {
 		name  string
 		write func(tx pgx.Tx) error
+		// kept says the write deletes no row: #41's merged row stands, and no snapshot is saved.
+		kept bool
 	}{
-		{"ClearGeneration", func(tx pgx.Tx) error {
+		{name: "ClearGeneration", write: func(tx pgx.Tx) error {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
 			return err
 		}},
-		{"ClearTreeGeneration", func(tx pgx.Tx) error {
+		{name: "ClearTreeGeneration", write: func(tx pgx.Tx) error {
 			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
 			return err
 		}},
-		{"a PutPullRequest of a later pull request from the branch", func(tx pgx.Tx) error {
+		{name: "a PutPullRequest of a later pull request from the branch", kept: true, write: func(tx pgx.Tx) error {
 			return records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 42, Branch: "legion/ACME-1", Base: "main",
 				HeadSHA: strings.Repeat("c", 40), HeadUpdatedAt: at.Add(time.Hour), State: PullRequestOpen})
 		}},
@@ -3730,13 +3738,23 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			t.Run(tc.name+"/"+rowTime.name, func(t *testing.T) {
 				st := seed(t, PullRequestMerged, rowTime.at)
 				inTx(t, st, func(tx pgx.Tx) { must(t, tc.write(tx)) })
-				merge, class := read(t, st)
+				merge, history := read(t, st)
 				want := Merge{Number: 41, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: rowTime.at}
-				if merge != want {
-					t.Fatalf("the snapshot after %s (%s) = %+v, want the merge of the row it deleted, %+v", tc.name, rowTime.name, merge, want)
+				if tc.kept {
+					if merge.Merged() {
+						t.Fatalf("the snapshot after %s (%s) = %+v, want none: the write deletes no row", tc.name, rowTime.name, merge)
+					}
+					if pr := history.Evidence.PullRequest; pr == nil || pr.Number != 41 || pr.State != PullRequestMerged {
+						t.Fatalf("the issue's own pull request after %s (%s) = %+v, want #41 merged, the row the write left", tc.name, rowTime.name, pr)
+					}
+					// The known merge is then the row's, whose merged_at the evidence does not read.
+					merge, want.MergedAt = history.Evidence.Merge, time.Time{}
 				}
-				if class != MergeHistoryAnswered {
-					t.Fatalf("the class after %s (%s) = %s, want %s", tc.name, rowTime.name, class, MergeHistoryAnswered)
+				if merge != want {
+					t.Fatalf("the merge after %s (%s) = %+v, want the merge of #41, %+v", tc.name, rowTime.name, merge, want)
+				}
+				if history.Class != MergeHistoryAnswered {
+					t.Fatalf("the class after %s (%s) = %s, want %s", tc.name, rowTime.name, history.Class, MergeHistoryAnswered)
 				}
 			})
 		}
@@ -3747,12 +3765,12 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
 			must(t, err)
 		})
-		merge, class := read(t, st)
+		merge, history := read(t, st)
 		if merge.Merged() {
 			t.Fatalf("the snapshot after the clear of a closed row = %+v, want none", merge)
 		}
-		if class != MergeHistoryPartial {
-			t.Fatalf("the class after the clear of a closed row = %s, want %s: its kept clock", class, MergeHistoryPartial)
+		if history.Class != MergeHistoryPartial {
+			t.Fatalf("the class after the clear of a closed row = %s, want %s: its kept clock", history.Class, MergeHistoryPartial)
 		}
 	})
 }

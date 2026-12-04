@@ -2766,6 +2766,11 @@ test("an issue whose branch row was refused for good carries the refusal, every 
   expect(parses()).toBeTrue();
 });
 
+/** The `pullRequests` of an issue as `LegionStateResponse` parses them. */
+type SetPullRequests = NonNullable<
+  z.output<typeof LegionStateResponse>["issues"][string]["pullRequests"]
+>;
+
 /** Two pull requests of an issue's set as the daemon serves them under `pullRequests` (entry
  * 20261204221307 (pull-requests)): the task's own on its branch, and one the issue links in
  * another repository. */
@@ -2787,7 +2792,7 @@ const PULL_REQUESTS = [
     task: "a",
     linked: false,
   },
-];
+] satisfies SetPullRequests;
 
 // Entry 20261204221307 (pull-requests): each issue carries each pull request of its set under
 // `pullRequests`, each the pull request view with its task and whether the issue links it, and

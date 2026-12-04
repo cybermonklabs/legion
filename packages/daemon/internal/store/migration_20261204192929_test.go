@@ -22,6 +22,12 @@ const pullRequestsByRepositoryVersion = 20261204192929
 // pullRequestsByRepositoryVersion carries, as a failure to read that block names it.
 const pullRequestsByRepositoryRelease = "the pull requests by repository and number"
 
+// pullRequestsByRepositoryKinds are the outbox kinds pullRequestsByRepositoryVersion adds as rows
+// of outbox_kinds. No outbox_kind_check names them, since every migration that writes that check
+// stands below the outbox kinds' 20261203030347, so a test of such a check leaves them out of the
+// kinds the lanes run, as it leaves out each kind a later migration added.
+var pullRequestsByRepositoryKinds = []record.OutboxKind{record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead}
+
 // pullRequestKeys is each key and each index of pull_requests and pull_request_settled_heads, as
 // its table, its name and its definition, in that order.
 const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
