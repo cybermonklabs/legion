@@ -184,8 +184,6 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// alone takes CheckoutTimeout (request.checkoutBound), and every provisioning command but it
 	// and those steps keeps the runner's slow-command budget.
 	store.unlock()
-	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
-	// space it held is free before the new tree is written.
 	if marked {
 		if err := deleteResetAside(workspace.Dir, request.Steps); err != nil {
 			return Workspace{}, err
@@ -645,8 +643,6 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	// The checkout writes the working copy alone, and holds jj's lock of it for as long as
 	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own held.
 	store.unlock()
-	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
-	// space it held is free before the new tree is written.
 	if marked {
 		if err := deleteResetAside(task.Dir, nil); err != nil {
 			return Workspace{}, err
