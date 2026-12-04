@@ -176,7 +176,8 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 		return false, false
 	}
 	claimMoved = m.giveBackTake(&m.claim, p)
-	cut = m.dropTake(p, m.turnMayHaveRunUnseen(), ordinaryEnd)
+	cut = m.turnMayHaveRunUnseen()
+	p.dropTake(cut, ordinaryEnd)
 	m.log.Info(takenBackLine, "task", p.Number, "cause", cause)
 	return claimMoved, cut
 }
@@ -186,7 +187,7 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // TurnStarted, TakeTold), and its copy of the news of the approved design with it
 // (Delivery.Carried, credit). The caller decides whether the turn was cut; dropTake records that
 // cut (Delivery.Interrupted, and outOfMemory as Delivery.OutOfMemory) so the next accepted take
-// carries the interruption's sentence (Delivery.message). It returns the caller's cut decision.
+// carries the interruption's sentence (Delivery.message).
 //
 // A take that goes back as a cut turn before the let-go of the claim's process records anything
 // is marked for that record (Machine.cutTurnOf), by the caller, where its take-back lands in
@@ -196,12 +197,11 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // (Delivery.message). takeBackUnstarted marks nothing: the let-go it follows recorded first,
 // reading the take's own mark (recordEnd, Machine.turnUnseen), and letGo cleared cutTurnOf, so a
 // mark set there would stand into the let-go of the next process.
-func (m *Machine) dropTake(d *Delivery, cut, outOfMemory bool) bool {
+func (d *Delivery) dropTake(cut, outOfMemory bool) {
 	d.clearTake()
 	if cut {
 		d.Interrupted, d.OutOfMemory = true, outOfMemory
 	}
-	return cut
 }
 
 // putTakeAndClaim records a take change that already stands in memory.
@@ -225,7 +225,8 @@ func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory, 
 	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "task", p.Number, "delivery", p.ID)
 	next, stored := *p, m.stored()
 	claimMoved := m.takeAwaitsTurn() && m.giveBackTake(&stored, &next)
-	cut := m.dropTake(&next, m.takeCutOnEnd(), outOfMemory)
+	cut := m.takeCutOnEnd()
+	next.dropTake(cut, outOfMemory)
 	if cut && p.startRecorded() && stored.EndedWork.SentAgain == p.ID {
 		stored.EndedWork.SentAgain, claimMoved = "", true
 	}

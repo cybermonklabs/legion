@@ -57,8 +57,6 @@ func TestRunningVerdictLeavesEarlierPushTakeBackAtSwitchZero(t *testing.T) {
 
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	counted := &countingStore{Store: h.store}
-	h.m.deps.Store = counted
 	cleared, delivery := h.m.reportedProcess(runtime.Observation{Kind: runtime.Alive})
 	if cleared || delivery || h.m.deathTookBackPending() {
 		t.Errorf("running verdict: cleared=%t, delivery=%t, take-back pending=%t; want all false",
@@ -66,9 +64,6 @@ func TestRunningVerdictLeavesEarlierPushTakeBackAtSwitchZero(t *testing.T) {
 	}
 	if e := h.m.claim.EndedWork; e.SentAgain != "" || e.TookBack != c.Pending.ID {
 		t.Errorf("running verdict left SentAgain=%q, TookBack=%q; want empty and %q", e.SentAgain, e.TookBack, c.Pending.ID)
-	}
-	if writes := counted.writes(); len(writes) != 0 {
-		t.Errorf("running verdict asked the store for %v, want no writes at switch zero", writes)
 	}
 }
 

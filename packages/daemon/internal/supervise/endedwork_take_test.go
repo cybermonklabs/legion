@@ -834,6 +834,8 @@ func TestDeathTakeBackHoldsWhenItsChargeWriteIsRefused(t *testing.T) {
 		t.Fatalf("stored charge=%t, end=%+v; want only the take-back written", c.DeathCharged, c.EndedWork)
 	}
 	h.wantDeathTakeBack(id, false, false)
+	h.advance(testProbe)
+	h.wantRefused(HoldProcessGone)
 	h.restart()
 	h.helloOf(true, false)
 	h.answerAsk(false)
@@ -852,6 +854,8 @@ func TestTypedGoneAfterRefusedDeathChargeKeepsTakeBackForRunningVerdict(t *testi
 		t.Fatalf("stored charge=%t, end=%+v; want only the take-back written", c.DeathCharged, c.EndedWork)
 	}
 	h.wantDeathTakeBack(id, false, false)
+	h.advance(testProbe)
+	h.wantRefused(HoldProcessGone)
 	h.restart()
 	h.helloOf(true, false)
 	h.answerAsk(false)
