@@ -1,0 +1,14 @@
+{
+  "subject_issue": {
+    "comments": 0,
+    "candidates": 0,
+    "asks": 0,
+    "block_asks": 0,
+    "spec_bytes": 0
+  },
+  "project_issues": 0,
+  "roster_agents": 0,
+  "other_open_asks": 0,
+  "reader_waiting_asks": 0,
+  "inbox_open_asks": 0
+}
