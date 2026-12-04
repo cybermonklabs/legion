@@ -117,27 +117,23 @@ const inPicks: FilterFn<Item> = (row, id, value: string[] | string) =>
   matchesFilters(row.original, [{ id, value }]);
 
 /** A window column's filter (Closed): the window its value names, read once for each pass of the
- *  filter against one clock (`resolveFilterValue`), and each row's moment tested against it. The
+ *  filter against `now()` (`resolveFilterValue`), and each row's moment tested against it. The
  *  window travels in an object, since TanStack hands the filter the raw value where the resolved
  *  one is undefined, and undefined is no window. */
-const inRange: FilterFn<Item> = (
-  row,
-  id,
-  resolved: { readonly window: ClosedWindow | undefined }
-) => {
-  const filter = columnFilterSpec(id);
-  return filter?.kind === "range" && inWindow(filter.value(row.original), resolved.window);
-};
-inRange.resolveFilterValue = (value: unknown) => ({
-  window: readWindow(String(value ?? ""), Date.now()),
-});
-
-/** The filter of each kind of column filter. */
-const FILTER_FNS = {
-  text: "includesString",
-  picks: inPicks,
-  range: inRange,
-} as const satisfies Record<ColumnFilterSpec["kind"], FilterFnOption<Item>>;
+function rangeFilter(now: () => number): FilterFn<Item> {
+  const filterFn: FilterFn<Item> = (
+    row,
+    id,
+    resolved: { readonly window: ClosedWindow | undefined }
+  ) => {
+    const filter = columnFilterSpec(id);
+    return filter?.kind === "range" && inWindow(filter.value(row.original), resolved.window);
+  };
+  filterFn.resolveFilterValue = (value: unknown) => ({
+    window: readWindow(String(value ?? ""), now()),
+  });
+  return filterFn;
+}
 
 /** Where `value` stands in `order` (`placeInOrder`), or undefined with no value: a column of
  *  named states sorts in their order, its empty cells last (`emptyLast`). */
@@ -1022,8 +1018,9 @@ export type IssueTableMode =
  * says which table they are drawn for. Time per phase's mode is the reader's
  * (`usePhaseHoursMode`), and a switch of it draws the columns anew, as a change of the board's
  * phases does. A column whose cells can be empty reads the direction it is sorted in from
- * `sorting` (`emptyLast`), through a ref set at each draw, so a change of sort draws no column
- * anew.
+ * `sorting` (`emptyLast`), and the Closed filter reads the clock its read held (`closedAt`),
+ * each through a ref set at each draw, so neither a change of sort nor a reset of the clock draws
+ * any column anew.
  */
 export function useIssueTableColumns(
   userState: UserState | undefined,
@@ -1034,11 +1031,17 @@ export function useIssueTableColumns(
   layout: LayoutColumns,
   /** The sorting state the table is given, which the table sorts its rows by. */
   sorting: SortingState,
-  mode: IssueTableMode
+  mode: IssueTableMode,
+  /** The clock a rolling Closed window was read against (`useTabReads`'s `closedAt`), which the
+   *  Closed filter resolves its window against too so a read and the table's filter share one
+   *  clock. Unset where no read holds a clock (`ListingTable`), so the filter reads `Date.now()`. */
+  closedAt?: number
 ): ColumnDef<Item>[] {
   const [phaseMode, setPhaseMode] = usePhaseHoursMode();
   const sorted = useRef(sorting);
   sorted.current = sorting;
+  const closedClock = useRef(closedAt);
+  closedClock.current = closedAt;
   const embedded = mode.kind === "embedded";
   const priorityTitles = mode.kind === "embedded" ? mode.priorityTitles : undefined;
   const wrapTitles = mode.kind === "embedded" && mode.wrapTitles === true;
@@ -1048,6 +1051,11 @@ export function useIssueTableColumns(
   const phases = mode.kind === "tab" ? mode.phases : LEGION_PHASES;
   return useMemo<ColumnDef<Item>[]>(() => {
     const descending = (id: string) => sorted.current.find((sort) => sort.id === id)?.desc === true;
+    const filterFns: Record<ColumnFilterSpec["kind"], FilterFnOption<Item>> = {
+      text: "includesString",
+      picks: inPicks,
+      range: rangeFilter(() => closedClock.current ?? Date.now()),
+    };
     const phaseFilter = legionPhaseFilter(phases);
     const rendering = renderings({
       userState,
@@ -1099,7 +1107,7 @@ export function useIssueTableColumns(
           enableGrouping: picks?.group !== undefined && !unfed,
           ...(unfed ? { enableHiding: false } : {}),
           ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
-          ...(filter === undefined ? {} : { filterFn: FILTER_FNS[filter.kind] }),
+          ...(filter === undefined ? {} : { filterFn: filterFns[filter.kind] }),
           meta: {
             ...drawn.meta,
             ...(filter?.kind === "text" ? { text: true } : {}),

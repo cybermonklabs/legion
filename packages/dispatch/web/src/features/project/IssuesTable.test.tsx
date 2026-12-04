@@ -4812,6 +4812,71 @@ test("Done asks for no window the list route refuses: to before from lists no ro
   );
 });
 
+// R5: Done's non-paged rolling Closed read (here with a search) and the table's Closed filter
+// share the one held clock (`useTabReads`'s `closedAt`), so once the clock moves on past a row's
+// edge and a live write reads the listing again, that row stays listed and counted until the
+// reader changes the Closed filter.
+test("a non-paged rolling Closed window keeps rows of its held clock after the clock moves on, and resets when the window changes", async () => {
+  const user = userEvent.setup();
+  const start = new Date("2026-11-17T12:30:00Z");
+  setSystemTime(start);
+  restores.push(() => setSystemTime());
+  const rows = [
+    // Closed 7 days less 2 hours before start: inside 7d at start, outside 7d three hours later.
+    issue("CORE-1", {
+      title: "Needle edge",
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-10T14:30:00Z",
+    }),
+    // Closed 7 days plus 15 minutes before start (inside the hour `hourStart` reads, outside 7d).
+    issue("CORE-2", {
+      title: "Needle too old",
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-10T12:15:00Z",
+    }),
+    issue("CORE-3", {
+      title: "Needle recent",
+      status: "done",
+      priority: 2,
+      closed_at: "2026-11-17T11:30:00Z",
+    }),
+  ];
+  const { client, listing, page } = table(rows, "?view=done&f.closed=7d&q=Needle");
+  await screen.findByRole("row", { name: "CORE-1 Needle edge" });
+  expect(listedKeys()).toEqual(["CORE-3", "CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  // Non-paged read: Done asked `listIssues`, not `listIssuePage` with `sort=-closed_at`.
+  expect(listing).toHaveBeenCalled();
+  expect(page.mock.calls.filter(([options]) => options.sort === "-closed_at")).toHaveLength(0);
+
+  // Move the clock 3 hours on (past CORE-1's 7-day edge) and land a live close.
+  setSystemTime(new Date("2026-11-17T15:30:00Z"));
+  rows.push(
+    issue("CORE-4", {
+      title: "Needle late",
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-17T15:25:00Z",
+    })
+  );
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
+  await screen.findByRole("row", { name: "CORE-4 Needle late" });
+
+  expect(listedKeys()).toEqual(["CORE-4", "CORE-3", "CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
+  // Header filter counts read the same held clock, so P1 counts both CORE-4 and CORE-1.
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 2 issues", "P2, 1 issue"]);
+
+  // Changing the Closed filter resets the held clock to now: re-picking 7d drops CORE-1.
+  act(() => go("?view=done&f.closed=all&q=Needle"));
+  await screen.findByRole("row", { name: "CORE-2 Needle too old" });
+  act(() => go("?view=done&f.closed=7d&q=Needle"));
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-4", "CORE-3"]));
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+});
+
 /** The saved views alice keeps for CORE: Open narrowed to Todo, Done, and every status. */
 function keepSavedViews(views: readonly { name: string; query: string }[]) {
   localStorage.setItem(

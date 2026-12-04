@@ -51,10 +51,15 @@ export function useTabReads({
   const closedValue = filters.find((filter) => filter.id === "closed")?.value;
   const closed = typeof closedValue === "string" ? closedValue : undefined;
   // The clock a window is read against, held while the Closed filter stays, so a rolling
-  // window's page read keeps its key until the reader changes the window.
+  // window's read and the table's Closed filter share one clock until the reader changes the
+  // window.
   const [clock, setClock] = useState(() => ({ closed, now: Date.now() }));
-  if (clock.closed !== closed) setClock({ closed, now: Date.now() });
-  const closedWindow = readWindow(closed, clock.closed === closed ? clock.now : Date.now());
+  let closedAt = clock.now;
+  if (clock.closed !== closed) {
+    closedAt = Date.now();
+    setClock({ closed, now: closedAt });
+  }
+  const closedWindow = readWindow(closed, closedAt);
   const firstSort = sorting[0];
   const pageRead =
     !onBoard &&
@@ -85,8 +90,8 @@ export function useTabReads({
         : { from: windowFrom, to: windowTo, rolling: windowRolling };
     return pageRead
       ? { kind: "page", window: held, offset, size }
-      : { kind: "all", window: held, nowMs: clock.now };
-  }, [listings.done, pageRead, windowFrom, windowTo, windowRolling, offset, size, clock.now]);
+      : { kind: "all", window: held, nowMs: closedAt };
+  }, [listings.done, pageRead, windowFrom, windowTo, windowRolling, offset, size, closedAt]);
   const rows = useProjectTableItems(project, {
     reads: { open: readsOpen, done, legion: hasLegion },
     registry,
@@ -119,6 +124,9 @@ export function useTabReads({
   const loaded = !loading && !failed && !legionFailed;
   return {
     ...rows,
+    /** The clock the Closed window was read against, held while the Closed filter stays so the
+     *  table's Closed filter resolves a rolling window against the same moment. */
+    closedAt,
     statusPicks,
     readsOpen,
     done,

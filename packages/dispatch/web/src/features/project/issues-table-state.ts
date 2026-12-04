@@ -170,6 +170,7 @@ export function useIssueTable({
   actions,
   address,
   allItems,
+  closedAt,
   columnsLayout,
   counted,
   excluded,
@@ -187,6 +188,9 @@ export function useIssueTable({
   actions: IssueTableActions;
   address: TableAddress<View>;
   allItems: readonly Item[];
+  /** The clock a rolling Closed window was read against (`useTabReads`'s `closedAt`), or
+   *  undefined where no read holds one. */
+  closedAt: number | undefined;
   /** The columns the table has, their widths and their minimums. */
   columnsLayout: LayoutColumns;
   counted: boolean;
@@ -289,7 +293,8 @@ export function useIssueTable({
     recordMark,
     columnsLayout,
     sorting,
-    mode
+    mode,
+    closedAt
   );
   // The headings' order is read once, when the table is made (`groupOrder`), so it reads the
   // order each column's filter lists its values in from the columns of the latest draw: Legion
@@ -379,8 +384,8 @@ export function useIssueTable({
     if (!loaded) setOpenFilter(undefined);
   }, [loaded, setOpenFilter]);
   const openFacets = useMemo(
-    () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
-    [items, openFilter, filters, search]
+    () => (openFilter ? facetCounts(items, openFilter, filters, search, closedAt) : EMPTY_FACETS),
+    [items, openFilter, filters, search, closedAt]
   );
   const registryPending = panel.wantsFree && !panel.registry.known && !panel.registry.isError;
   const filterCounted = (column: string, value: string) =>

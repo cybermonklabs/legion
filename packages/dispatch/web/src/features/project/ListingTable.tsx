@@ -135,6 +135,7 @@ export function ListingTable({
     actions,
     address,
     allItems: rows.allItems,
+    closedAt: undefined,
     columnsLayout,
     counted: loaded && listingError === undefined && closedIn,
     excluded: NO_TREES,

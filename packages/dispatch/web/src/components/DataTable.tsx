@@ -146,9 +146,11 @@ export interface DataTableOptions<Row> {
   /** Where the group headings go. Read once, when the table is made, as TanStack reads its row
    *  models once; without it the headings keep TanStack's own order. */
   readonly groupOrder?: GroupOrder<Row>;
-  /** The rows are one page a server answered, of `rowCount` rows in all: the table counts its
-   *  pages by that count and slices nothing, and a step of the pager asks the caller for the
-   *  next page (`onPaginationChange`). Without it the table pages the rows it holds. */
+  /** The rows are one page a server already filtered and paged, of `rowCount` rows in all: the
+   *  table filters and slices nothing (`manualFiltering` and `manualPagination`), counts its
+   *  pages by `rowCount`, and a step of the pager asks the caller for the next page
+   *  (`onPaginationChange`). Pass this only where the server applies every active column filter
+   *  and search; without it the table filters and pages the rows it holds. */
   readonly serverPage?: { readonly rowCount: number };
   /** Whether the table's row keys (`names.keymap`) are registered: false while the page draws
    *  another layout of the same rows in the table's place, such as the Issues tab's Board,
@@ -275,6 +277,7 @@ export function useDataTable<Row>({
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
     autoResetPageIndex: false,
+    manualFiltering: serverPage !== undefined,
     manualPagination: serverPage !== undefined,
     rowCount: serverPage?.rowCount,
     // A page holds leaf rows, so a big group spans pages instead of making one page huge.

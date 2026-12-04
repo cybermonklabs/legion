@@ -347,6 +347,7 @@ function IssuesTabView({
     actions,
     address,
     allItems: reads.allItems,
+    closedAt: reads.closedAt,
     columnsLayout,
     counted: reads.counted,
     excluded,

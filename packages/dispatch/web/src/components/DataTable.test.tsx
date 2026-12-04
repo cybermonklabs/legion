@@ -135,6 +135,7 @@ const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 
 /** A caller of the core: it holds the view itself, as the issue table holds it in the URL. */
 function Deploys({
+  columnFilters: initialColumnFilters = [],
   columns = COLUMNS,
   counts,
   fillColumn,
@@ -159,6 +160,7 @@ function Deploys({
   stackColumns,
   trailingWidth,
 }: {
+  columnFilters?: ColumnFiltersState;
   columns?: ColumnDef<Deploy>[];
   /** By column id, how many deploys each of that column's values lists, which its filter counts
    *  with while it is open. */
@@ -201,7 +203,7 @@ function Deploys({
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>(initialGrouping);
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(initialColumnFilters);
   const [globalFilter, setGlobalFilter] = useState("");
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize });
   const [openFilter, setOpenFilter] = useState<string>();
@@ -470,6 +472,24 @@ test("a server's page is drawn whole and paged by the server's row count", async
   expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
   expect(screen.getByText("Rows 11–20 of 23")).toBeInTheDocument();
   expect(listed(table)).toEqual(rows.map((row) => row.id));
+});
+
+// A server's page is already filtered by the server (`manualFiltering`), so the table filters
+// none of its rows again, even when an active column filter would drop some or all of them.
+test("a server's page is not filtered again by the table", async () => {
+  draw(
+    <Deploys
+      columnFilters={[{ id: "region", value: ["ap"] }]}
+      columns={PICKED_COLUMNS}
+      rows={DEPLOYS}
+      serverPage={{ rowCount: DEPLOYS.length }}
+    />
+  );
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  expect(listed(table)).toEqual(DEPLOYS.map((row) => row.id));
+  expect(screen.queryByText("No deploys match.")).toBeNull();
+  expect(screen.getByText("3 of 3 deploys")).toBeInTheDocument();
 });
 
 // A caller that counts its rows elsewhere (the Issues tab, on its tabs) asks for no total: the
