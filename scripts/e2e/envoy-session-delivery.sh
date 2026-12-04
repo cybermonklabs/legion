@@ -428,8 +428,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# The Claude mod socket path is limited to 100 bytes. Use a short private directory even when
-# the evidence directory and TMPDIR are long.
+# Keep both Unix socket paths short: the Claude Code mod socket uses XDG_RUNTIME_DIR, and the
+# bridge creates its inbox socket under TMPDIR.
 cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
   fail "could not create a private Claude Code runtime directory in /tmp"
 readonly cc_runtime_dir
@@ -1010,12 +1010,14 @@ start_cc() {
   launches[cc]=$((launches[cc] + 1))
   open_stdin cc
   local keep="ANTHROPIC_BASE_URL BUN_INSTALL_CACHE_DIR"
-  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" \
+  # Restore the session's TMPDIR for Claude Code so its temporary files stay on the issue volume.
+  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
     XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
-    setsid "$work/bin/legion" claude-bridge -- "$work/bin/claude" -p --input-format stream-json \
-    --output-format stream-json --verbose "${replay_flag[@]}" --thinking-display summarized \
+    setsid "$work/bin/legion" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
+    "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
+    --verbose "${replay_flag[@]}" --thinking-display summarized \
     --permission-mode bypassPermissions \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \
