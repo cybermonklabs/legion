@@ -35,6 +35,11 @@ type seedRun struct {
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
 
+	// excerptFreshness is whether the schema carries reference_excerpt_freshness, read once before
+	// the run writes anything (excerptFreshnessTable): it chooses how a document's excerpts are
+	// recorded (writeDocument) and by which rule its stale mentions are counted (checkNoOwedWork).
+	excerptFreshness bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -70,6 +75,12 @@ const (
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+
+	freshness, err := r.schemaCarriesExcerptFreshness(ctx)
+	if err != nil {
+		return err
+	}
+	r.excerptFreshness = freshness
 
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)
