@@ -269,37 +269,47 @@ func TestTheTextReadsTreeIDsEqualItsBlocksEntries(t *testing.T) {
 
 func TestTwinsThatShareAnIDTakeNoCommentOnTheFirst(t *testing.T) {
 	t.Parallel()
-	handler, database, documents := sourceDocumentServer(t, nil)
-	issue := createInteractionIssue(t, handler, "TEST", "Twins with one browser ID", "A tern lands.\n\nAn independent paragraph.\n")
-	id := issue.PrimaryArtifactID
-	peer := connectBrowserPeer(t, documents, id)
-	original := sourceLiveIDs(t, peer)
+	r := newQuotedCommentRig(t, "A tern lands.\n\nAn independent paragraph.\n")
+	initial := r.read(t)
+	firstID, words := initial.block(t, 0)
+	otherID, _ := initial.block(t, 1)
+	peer := r.peer(t)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		first := tree.Children[0]
-		copy := &pmdoc.Node{Type: first.Type, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: first.Attrs[pmdoc.BlockIDAttr]}, Children: []*pmdoc.Node{{Type: "text", Text: first.Children[0].Text}}}
+		copy := &pmdoc.Node{Type: first.Type, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: firstID}, Children: []*pmdoc.Node{{Type: "text", Text: words}}}
 		tree.Children = slices.Insert(tree.Children, 1, copy)
 		return nil
 	})
-	if ids := sourceLiveIDs(t, peer); !slices.Equal(ids, []string{original[0], original[0], original[1]}) {
+	if ids := sourceLiveIDs(t, peer); !slices.Equal(ids, []string{firstID, firstID, otherID}) {
 		t.Fatalf("browser did not write identical block IDs: %q", ids)
 	}
-	before := readSourceText(t, handler, id, true, false)
-	requireSourceIDs(t, before.Tree, []string{"", "", original[1]})
+	before := r.read(t)
+	requireSourceIDs(t, before.Tree, []string{"", "", otherID})
+	for _, twin := range []int{0, 1} {
+		if id, text := quotedBlock(t, before.Tree, twin); id != "" || text != words {
+			t.Fatalf("before repair, twin %d has id=%q text=%q, want no usable id and %q", twin, id, text, words)
+		}
+	}
 	requireSourceMarks(t, before.Tree, nil)
 	// Run settlement's repair without waiting the room's one-hour quiet period.
-	settleDocumentNow(t, documents, database, id)
-	repaired := sourceLiveIDs(t, peer)
-	if len(repaired) != 3 || repaired[0] != original[0] || repaired[1] == original[0] || repaired[2] != original[1] {
-		t.Fatalf("the settled browser IDs did not repair the second twin alone: %q (before: %q)", repaired, original)
+	settleDocumentNow(t, r.documents, r.database, r.artifact)
+	repaired := r.read(t)
+	secondID, twin := repaired.block(t, 1)
+	if secondID == firstID || secondID == otherID || twin != words {
+		t.Fatalf("second twin after repair = %q (%q), want a new ID and %q", secondID, twin, words)
 	}
-	comment := currentComment(t, handler, issue.Key, id, map[string]any{"quote": "tern", "occurrence": 1}, nil)
-	after := readSourceText(t, handler, id, true, false)
-	requireSourceIDs(t, after.Tree, repaired)
-	if len(after.Tree.Content) != 3 {
-		t.Fatalf("repaired read gave %d blocks, want 3", len(after.Tree.Content))
+	wantIDs := []string{firstID, secondID, otherID}
+	requireSourceIDs(t, repaired.Tree, wantIDs)
+	const prefix, suffix = "A ", " lands."
+	quote := strings.TrimSuffix(strings.TrimPrefix(twin, prefix), suffix)
+	anchor := quotedToken("spec", quote, repaired.Token, quotedPlace(secondID, secondID, prefix, suffix))
+	after, markID := r.lands(t, r.issueRoute(), anchor, quotedMarkPiece{secondID, prefix, quote})
+	requireSourceIDs(t, after, wantIDs)
+	if len(after.Content) != len(wantIDs) {
+		t.Fatalf("repaired read gave %d blocks, want %d", len(after.Content), len(wantIDs))
 	}
-	requireSourceMarks(t, &after.Tree.Content[0], nil)
-	requireSourceMarks(t, &after.Tree.Content[1], map[string]string{comment.Anchor.MarkID: "tern"})
+	requireSourceMarks(t, &after.Content[0], nil)
+	requireSourceMarks(t, &after.Content[1], map[string]string{markID: quote})
 }
 
 func TestAParagraphWithNoProvedIDKeepsItsMark(t *testing.T) {
