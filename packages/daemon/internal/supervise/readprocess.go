@@ -90,9 +90,10 @@ const processReadBound = 5 * time.Second
 // says what each verdict gives back, and frames the give-back as Handle frames a decision, since
 // this read makes it outside Handle: outsideHandle). The read makes the give-back once the clear's
 // write is made, and only where the verdict is runtime.Alive: a process at a stale address is one
-// a relaunch replaces, and this read raises none, so it leaves a dropped compaction dropped there,
-// whether its end has come or not, for the relaunch the sweep's report of the process raises
-// (judge, repoint). A give-back that fails is logged, as a clear whose write failed is.
+// a relaunch replaces, and this read raises none, so it leaves a dropped compaction dropped there
+// for the sweep's next report of the process, which puts back one whose end is still to come and
+// raises the relaunch (judge, repoint). A give-back that fails is logged, as a clear whose write
+// failed is.
 //
 // The give-back is the compaction's end, owed since the false death and made where the death is
 // found false, and it does not meet what a door does next: the doors act only on a read that

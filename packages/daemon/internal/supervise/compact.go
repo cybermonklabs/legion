@@ -314,10 +314,8 @@ func (m *Machine) compactionLostProcess() {
 // compaction back at runtime.Alive and at a stale address alike: over a stale address judge
 // leaves the process to a launch already waiting over it or repoints it, the compaction runs on
 // with its process until that relaunch lets the process go, and the task its end owes waits for
-// the relaunch's turn (sendPending's launchWaits). ReadProcess calls this at runtime.Alive alone:
-// a read at a stale address replaces nothing, so there the compaction stays dropped, the fence
-// keeps its end when it comes, and that end waits, as a kept end does below, for the relaunch the
-// sweep's report of the process raises.
+// the relaunch's turn (sendPending's launchWaits). ReadProcess calls this at runtime.Alive alone
+// (its doc says why).
 //
 // Where the end came while the compaction was dropped, the fence answered it
 // ErrCompactProcessGone and kept it on the compaction (compacting.ended), and the claim is given
