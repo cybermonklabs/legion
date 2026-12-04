@@ -772,12 +772,10 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // volumes the pod carries), the settings overlays its role is told there and the arms it runs in
 // (keptOverlays: the entries the pod's record holds, or for a pod with no record the
 // configuration's, then the files of its unit's arms, each where the pod can be shown to hold
-// it), the session store it was built under
-// (heldSessionStore, the URL file its generation is pointed at), and the leak check digest the pod
-// records (recordedLeakChecker: its template's, else the one this daemon pushed into it, the one
-// its install hashes to). A launch that keeps such a pod
-// builds its start command from these rather than from the configuration as it now reads, so the
-// role is started as its pod was built (launcherCommand, roleOperatorEnv, mainEnvironment) and
+// it), and the leak check digest the pod records (recordedLeakChecker: its template's, else the
+// one this daemon pushed into it, the one its install hashes to). A launch that keeps such a pod
+// builds its start command from these rather than adding settings the pod cannot carry
+// (launcherCommand, roleOperatorEnv, mainEnvironment). The role
 // works without what the pod lacks — until a release of the pod where its drift only drains, or
 // its update round where a kind of it breaks, whose update message (supervise.UpdateTask) it can
 // do and answer — where a start naming what its pod cannot carry would refuse to run at all
@@ -802,9 +800,8 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	if !readable {
 		return keptPod{}, false
 	}
-	kind, _, _ := heldSessionStore(spec)
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
-	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), store: kind,
+	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role),
 		checker: checker, recorded: recorded}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
