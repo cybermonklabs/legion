@@ -180,7 +180,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	}
 	// Committed before the first possible write to GitHub, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip.
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending) values ($1,$2)
+	if err := execLeaseWrite(ctx, lease, `insert into merge_window_passes (repo, pending) values ($1,$2)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, repo, fingerprint); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
@@ -577,7 +577,7 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 				}
 				if !c.create && (status.Status == 404 || status.Status == 410) {
 					// Only an answer establishing that the target is gone permits a new run.
-					if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
+					if err := execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
 						log.Error("dispatch: merge window: forget a run GitHub refused to patch", "head", c.verdict.Head, "error", err)
 					}
 				}
@@ -598,11 +598,11 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 			cost.patched++
 		}
 	}
-	if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+	if err := execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
 		repo, heads, now.Add(-verdictRowLife)); err != nil {
 		log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 	}
-	if _, err := lease.Exec(ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+	if err := execLeaseWrite(ctx, lease, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
 		and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
 		and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
 		repo, heads, now.Add(-verdictRowLife)); err != nil {

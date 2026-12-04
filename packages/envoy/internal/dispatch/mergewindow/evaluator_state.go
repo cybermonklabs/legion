@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type passState struct {
@@ -42,11 +43,26 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	return s, err
 }
 
+// execLeaseWrite runs one statement in its own transaction of the store's type, the one way
+// into a write, on the lease's session: that session holds the merge window's advisory lock,
+// so a pass whose lease session died writes nothing.
+func execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, args ...any) error {
+	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	if complete {
-		_, err := lease.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+		err := execLeaseWrite(ctx, lease, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
 		if err != nil {
 			e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
 		}
@@ -55,7 +71,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	if due.IsZero() {
 		due = e.clock().Now().Add(min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute))
 	}
-	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
+	err := execLeaseWrite(ctx, lease, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
@@ -175,7 +191,7 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 }
 
 func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool) error {
-	tx, err := lease.Begin(ctx)
+	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -192,7 +208,7 @@ func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, r
 }
 
 func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, confirmed bool) error {
-	tx, err := lease.Begin(ctx)
+	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -209,7 +225,7 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 }
 
 func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
-	tx, err := lease.Begin(ctx)
+	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -266,7 +282,7 @@ func (b *publicationReadBudget) take() error {
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
-	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
+	if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when head_sha=any($2::text[]) then null::timestamptz else 'infinity'::timestamptz end
 		where repo=$1 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
@@ -349,7 +365,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				// Failed reads have their own durable delay, independent of input
 				// fingerprints. Do not delay unattempted heads on budget exhaustion,
 				// or overwrite the wake from a receipt that arrived during this read.
-				if _, err := lease.Exec(ctx, `update merge_window_post_attempts set observe_after=$3
+				if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set observe_after=$3
 					where repo=$1 and head_sha=$2 and unresolved
 						and (received_run_id=0 or id=any($4::bigint[]))
 						and (observe_after is null or observe_after<=$5)`,
@@ -368,7 +384,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				// An ambiguous PATCH never loses its run identity.
 				row.summary = ""
 			}
-			if _, err := lease.Exec(ctx, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,
+			if err := execLeaseWrite(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,
 				repo, head, row.confirmed, row.summary); err != nil {
 				e.log().Error("dispatch: merge window: invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
@@ -379,7 +395,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		// Retire only captured create receipts whose exact run was observed. IDs detect
 		// uncertainty; they do not stand in for GitHub's completion/admission ordering.
 		// A lost-session PATCH has no new id to order its output and remains observable.
-		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
+		if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 			unresolved=not(id=any($4::bigint[]) and received_run_id=any($5::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null else $3::timestamptz end
 			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids); err != nil {
