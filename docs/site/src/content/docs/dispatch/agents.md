@@ -289,11 +289,12 @@ Only visible panes mark replies read.
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
 If focus was inside the right pane or on the divider, it moves to the left pane.
-If you narrow the window to the sheet layout while focus is on an open agent row, it moves to **Open agents** in the header.
+If the window switches to the sheet layout, **Open agents** takes focus from the row or its control once the button appears in the header.
 If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
 If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
 If no rows remain, focus moves to the pane area.
-If another control in the workspace disappears while it holds focus, focus returns to the last pane that held it, if that pane is still visible.
+A narrower window can disable **Open to the side** even while the column stays visible.
+If another focused control disappears or becomes disabled, focus returns to the last pane that held focus, if it is still visible.
 Otherwise focus moves to the first visible row, or to the pane area if no row is visible.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.

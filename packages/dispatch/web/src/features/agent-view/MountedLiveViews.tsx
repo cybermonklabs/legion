@@ -31,6 +31,7 @@ import {
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
@@ -268,7 +269,14 @@ export function MountedLiveViews({
   useWorkspaceFocusFallback(root, shown, (lastPane, fromRow) => {
     if (compact && sheetOpen) return null;
     if (rowCloseFocus.current !== null || workspace.awaitingPaneFocus()) return undefined;
-    if (compact && fromRow && sheetTriggerRef?.current != null) return sheetTriggerRef.current;
+    // CSS can hide the row before React mounts the compact header in the shell.
+    if (
+      fromRow &&
+      sheetTriggerRef !== undefined &&
+      window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
+    ) {
+      return sheetTriggerRef.current ?? undefined;
+    }
     const pane = lastPane === null ? null : paneElement(area.current, lastPane);
     if (pane !== null && workspaceFocusVisible(pane)) return pane;
     if (rowsShown) {

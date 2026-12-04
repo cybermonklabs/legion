@@ -35,7 +35,7 @@ import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
-import { settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
 
@@ -848,11 +848,21 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(divider).toHaveCount(0);
   await expect(left, "Narrowing must move divider focus left").toBeFocused();
 
-  await row(third).focus();
-  await expect(row(third)).toBeFocused();
-  await page.setViewportSize({ width: 900, height: 800 });
   const trigger = page.getByRole("button", { name: "Open agents", exact: true });
-  await expect(trigger, "The compact header must take focus from the row").toBeFocused();
+  for (const [width, source] of [
+    [900, row(third)],
+    [390, closeRow(third)],
+  ] as const) {
+    if (width === 390) await page.setViewportSize({ width: 1440, height: 900 });
+    await source.focus();
+    await expect(source).toBeFocused();
+    await page.setViewportSize({ width, height: 800 });
+    await settledState(`the open agents layout at ${width}px`, [["compact header", trigger]]);
+    expect(
+      await trigger.evaluate((button) => button === document.activeElement),
+      `The compact header must take focus from the row at ${width}px`
+    ).toBe(true);
+  }
   await press("Enter");
   const closeSheet = page.getByRole("button", { name: "Close open agents", exact: true });
   await expect(closeSheet).toBeFocused();
@@ -925,8 +935,9 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
 });
 
 // SLOW(>=2s): read back in a streamed transcript and use its temporary jump control.
-test("workspace focus returns to the pane when Jump to latest disappears", async ({ page }) => {
-  const [first] = await seedWorkspaceAgents(1);
+test("Jump to latest and disabled row actions return focus to the pane", async ({ page }) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
   await seedFocusTranscript(
     first.id,
     Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
@@ -953,6 +964,18 @@ test("workspace focus returns to the pane when Jump to latest disappears", async
   await page.keyboard.press("Enter");
   await expect(jump).toHaveCount(0);
   await expect(left, "The pane must take focus when the jump control disappears").toBeFocused();
+
+  await openAgentFromRail(page, second.id);
+  await expectPane(left, second);
+  await left.focus();
+  const split = openAtSide(openColumn(page), first);
+  await expect(split).toBeEnabled();
+  await split.focus();
+  await expect(split).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toBeVisible();
+  await expect(left, "The pane must take focus after Open to the side is disabled").toBeFocused();
 });
 
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.

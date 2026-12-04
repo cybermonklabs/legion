@@ -4,7 +4,7 @@ import { focusLost } from "../../components/focus-place";
 import type { AgentPane } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";
-const VISIBILITY_ATTRIBUTES = ["class", "hidden", "inert", "open", "style"];
+const FOCUS_ATTRIBUTES = ["class", "disabled", "hidden", "inert", "open", "style"];
 
 export function paneElement(area: HTMLElement | null, pane: AgentPane): HTMLElement | null {
   return area?.querySelector<HTMLElement>(`[${PANE_ATTRIBUTE}="${pane}"]`) ?? null;
@@ -56,7 +56,7 @@ export function useWorkspaceFocusFallback(
       if (
         focused === null ||
         (document.activeElement !== focused && !focusLost()) ||
-        workspaceFocusVisible(focused)
+        (!focused.matches(":disabled") && workspaceFocusVisible(focused))
       )
         return;
       const next = target.current(lastPane, fromRow);
@@ -73,7 +73,7 @@ export function useWorkspaceFocusFallback(
         // Watch just the focus path, including direct removals of a node on that path.
         observer.observe(part, {
           attributes: true,
-          attributeFilter: VISIBILITY_ATTRIBUTES,
+          attributeFilter: FOCUS_ATTRIBUTES,
           childList: part !== node,
         });
       }
@@ -102,7 +102,7 @@ export function useWorkspaceFocusFallback(
       queueMicrotask(() => {
         if (previous === null || focused !== previous || document.activeElement === previous)
           return;
-        if (workspaceFocusVisible(previous)) clear();
+        if (!previous.matches(":disabled") && workspaceFocusVisible(previous)) clear();
         else restore();
       });
     };
@@ -116,7 +116,7 @@ export function useWorkspaceFocusFallback(
     };
   }, [root, shown]);
 
-  // The next commit can finish a Close request whose replacement pane was not mounted yet.
+  // The next commit can finish a hand-off whose target was not mounted yet.
   useLayoutEffect(() => {
     target.current = targetFor;
     retry.current?.();
