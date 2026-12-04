@@ -472,10 +472,10 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 //
 //	jq -c '[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type: (getpath($p) | type)}] | unique'
 //
-// and written one entry to a line; a later capture remakes a file with the same command. Every path
-// is kept, so a false, a null and an empty list or object keep theirs. An array index is written
-// [], and a key of a map that holds data rather than a field name would be written {}; these
-// answers hold no such key.
+// and then laid out by Biome's formatter (`bunx biome format --write`); a later capture remakes a
+// file with the same commands. Every path is kept, so a false, a null and an empty list or object
+// keep theirs. An array index is written [], and a key of a map that holds data rather than a field
+// name would be written {}; these answers hold no such key.
 
 // mainAnswerShape is one entry of a shape file: a key path of an answer and the JSON type of the
 // value at it, as jq names the types.

@@ -116,8 +116,7 @@ A project's components are the `.dispatch/architecture/` files Dispatch imports 
 
 - They do not: the root's first pull request writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `depends_on`, `external`;
   no `paths`) in the repository that holds it, with an id no other source uses.
-  `depends_on` maps each target's id to the kind of the edge, in one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
-  The kind is `build` where the component's code imports the target's, else `runtime`; write `depends_on: {}` for no edge.
+  `depends_on` maps each target to `build` if the code imports it, else `runtime`, on one line: `depends_on: {contracts: build, envoy-listener: runtime}`, or `{}`.
   Leave the root on `inherit` until it merges (an earlier attach answers `400 COMPONENTS_INPUT`), then run `dispatch architecture-sync --project <KEY>` and attach.
 
 - Give a child its own `--components-json` only for a narrower set, and `{"mode":"none","reason":"…"}` when it changes no code a component describes.
