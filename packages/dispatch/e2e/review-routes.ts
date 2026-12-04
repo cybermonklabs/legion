@@ -20,12 +20,14 @@
  *  and a bun unit test imports this module, so it imports only modules that reach no `./psql`,
  *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
  *  `waitForRouteSettled` and the states assert with - `./two-builds-routes`'s route paths,
- *  `./board-drag`'s mouse drag, and the Inbox's locators of `./inbox-pane`, which reads
- *  `./settled` and `./reading-pane`. A state's writes to the server go through `ReviewWrites`,
- *  which `e2e/review-state-open.ts` implements, so no module that writes is imported here. */
+ *  `./board-drag`'s mouse drag, `./delivery-chart`'s timeline chart helpers, and the Inbox's
+ *  locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's writes to
+ *  the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements, so no module
+ *  that writes is imported here. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import { mouseDrag } from "./board-drag";
+import { chartReading, clickShape, FAILURE_501 } from "./delivery-chart";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow } from "./inbox-pane";
 import type { WalkRoutePath } from "./two-builds-routes";
 
@@ -2118,6 +2120,605 @@ const issueVerificationStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
+/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1).
+ *  `agent-live` and `agent-artifact` draw it too (W2) and join this list when they become reviewed
+ *  entries. */
+const GENERIC_PALETTE_PAGES: readonly string[] = [
+  "answers",
+  "broadcast",
+  "broadcasts",
+  "credentials-machine",
+  "delivery",
+  "machine",
+  "machines",
+  "not-found",
+  "person",
+  "pipeline",
+  "priorities",
+  "priorities-in-flight",
+  "priorities-backlog",
+  "settings",
+];
+
+/** Every page whose shortcut list is the generic list `answers/shortcuts-open` hosts (W2,
+ *  table 1). `agent-live` and `agent-artifact` draw it too (W2) and join this list when they
+ *  become reviewed entries. */
+const GENERIC_SHORTCUT_PAGES: readonly string[] = [
+  "broadcast",
+  "broadcasts",
+  "credentials-machine",
+  "delivery",
+  "machine",
+  "machines",
+  "not-found",
+  "person",
+  "pipeline",
+  "settings",
+];
+
+/** The three per-table column states (Columns dialog, text column filter dialog, multi-select
+ *  column filter listbox) scoped to `scope`, shared by `priority`, `priorities`,
+ *  `priorities-in-flight` and `priorities-backlog` (W2, table 2). */
+function tableColumnStates(
+  entryName: string,
+  scope: string
+): readonly [ReviewState, ReviewState, ReviewState] {
+  const columnsTrigger = `${scope} button[data-control="columns-menu"]`;
+  const dialogFilterTrigger = `${scope} button[data-control="column-filter"][aria-haspopup="dialog"]`;
+  const listboxFilterTrigger = `${scope} button[data-control="column-filter"][aria-haspopup="listbox"]`;
+  return [
+    {
+      // The table's "Columns" trigger (`ColumnsMenu.tsx`, `PanelTrigger`).
+      covers: [columnsTrigger],
+      name: "columns-open",
+      open: async (page) => {
+        await pressTrigger(page.locator(columnsTrigger));
+      },
+      opened: (page) => page.getByRole("dialog", { exact: true, name: "Columns" }),
+      opens: ["components/PanelTrigger.tsx"],
+      trigger: (page) => page.locator(columnsTrigger),
+    },
+    {
+      // Every text-column filter funnel in this table is the same `PanelTrigger`
+      // (`ColumnFilter.tsx`).
+      covers: [dialogFilterTrigger],
+      name: "column-filter-dialog-open",
+      open: async (page) => {
+        await pressTrigger(page.locator(dialogFilterTrigger).first());
+      },
+      opened: (page) => page.getByRole("dialog", { name: /^Filter / }),
+      opens: ["components/PanelTrigger.tsx"],
+      trigger: (page) => page.locator(dialogFilterTrigger).first(),
+    },
+    {
+      // Every multi-select column filter funnel in this table is the same `MultiSelect`
+      // (`ColumnFilter.tsx`).
+      covers: [listboxFilterTrigger],
+      name: "column-filter-listbox-open",
+      open: async (page) => {
+        await openMultiSelect(page, page.locator(listboxFilterTrigger).first());
+      },
+      opened: (page) => openedMultiSelectPanel(page, `${entryName}/column-filter-listbox-open`),
+      opens: ["components/MultiSelect.tsx"],
+    },
+  ];
+}
+
+/** The Change answer card's answer field on `/answers` (`AnswersPage.tsx`, `AskBody.tsx`,
+ *  `MentionField.tsx`). */
+const ANSWERS_CHANGE_FIELD =
+  'section[aria-label="Answered by you"] article[data-ask-card] textarea[data-picker-field~="references"]';
+
+/** The change-mode ask card on `/answers` (`AnswersPage.tsx`, `AskCard.tsx`). */
+function answersChangeCard(page: Page): Locator {
+  return page.locator('section[aria-label="Answered by you"] article[data-ask-card]').first();
+}
+
+/** Opens the first changeable answer row's change-mode card on `/answers` and waits for its card. */
+async function openChangeAnswer(page: Page): Promise<Locator> {
+  await page
+    .locator('section[aria-label="Answered by you"]')
+    .getByRole("button", { exact: true, name: "Change answer" })
+    .first()
+    .click();
+  const card = answersChangeCard(page);
+  await expect(card).toBeVisible();
+  return card;
+}
+
+/** The first session follower's "Unfollow" trigger inside the change-mode card's Recipients list
+ *  on `/answers` (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`). */
+function answersChangeUnfollowButton(page: Page): Locator {
+  return answersChangeCard(page)
+    .getByRole("list", { exact: true, name: "Followers" })
+    .getByRole("button", { exact: true, name: "Unfollow" })
+    .first();
+}
+
+/** The Answers page's states: host of the generic shortcut list (`coversOn` every page that draws
+ *  it), plus its Change answer form, that card's own disclosures/Unfollow and its reference
+ *  picker (W2). */
+const answersStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    coversOn: GENERIC_SHORTCUT_PAGES,
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+  {
+    covers: {
+      none: 'Opened with "Change answer" (`AnswersPage.tsx`), a button that unmounts once the change card opens and carries no aria-expanded or aria-haspopup.',
+    },
+    name: "change-answer-open",
+    open: async (page) => {
+      await openChangeAnswer(page);
+    },
+    opened: (page) => answersChangeCard(page).locator("form").first(),
+    opens: [],
+  },
+  {
+    // The change-mode ask card's asker handles toggle (`AskCard.tsx`'s `askerControl`).
+    covers: [
+      'section[aria-label="Answered by you"] article[data-ask-card] button[aria-expanded]:not(section[aria-label="Recipients"] *)',
+    ],
+    name: "change-answer-askers-open",
+    open: async (page) => {
+      const card = await openChangeAnswer(page);
+      await card
+        .locator('button[aria-expanded]:not(section[aria-label="Recipients"] *)')
+        .first()
+        .click();
+    },
+    opened: (page) =>
+      answersChangeCard(page)
+        .getByRole("button", { name: /^Copy session ID/ })
+        .first(),
+    opens: [],
+  },
+  {
+    // The change-mode ask card's "Reaches N" toggle (`AskRecipients.tsx`).
+    covers: [
+      'section[aria-label="Answered by you"] article[data-ask-card] section[aria-label="Recipients"] > button[aria-expanded]',
+    ],
+    name: "change-answer-recipients-open",
+    open: async (page) => {
+      const card = await openChangeAnswer(page);
+      await recipientsToggle(card).click();
+    },
+    opened: (page) =>
+      answersChangeCard(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // Every session follower's "Unfollow" trigger inside the change-mode ask card's Recipients
+    // list (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`).
+    covers: [
+      'section[aria-label="Answered by you"] article[data-ask-card] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
+    ],
+    name: "change-answer-unfollow-open",
+    open: async (page) => {
+      const card = await openChangeAnswer(page);
+      await recipientsToggle(card).click();
+      await pressTrigger(answersChangeUnfollowButton(page));
+    },
+    opened: (page) =>
+      answersChangeCard(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    trigger: answersChangeUnfollowButton,
+  },
+  {
+    // The Change answer card's answer field (`AnswersPage.tsx`, `AskBody.tsx`, `MentionField.tsx`).
+    covers: [ANSWERS_CHANGE_FIELD],
+    focusInWitness: true,
+    name: "change-answer-ref-picker-open",
+    open: async (page) => {
+      await openChangeAnswer(page);
+      await openRefPickerByTyping(page.locator(ANSWERS_CHANGE_FIELD).first());
+    },
+    opened: (page) => focusedWhileReferencesShow(page, ANSWERS_CHANGE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
+/** The Priority page's description editor (`PriorityPage.tsx`, `PriorityDescription.tsx`). */
+const PRIORITY_DESCRIPTION_FIELD =
+  'section[aria-label="Description"] [data-picker-field~="references"]';
+
+/** The `priority` states: host of the generic palette and of the table pages' shortcut list, its
+ *  work table's own columns, its description disclosure and its description editor's reference
+ *  picker (W2). */
+const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: [
+      // The rail's Search button on every generic-palette page (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
+      // rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    coversOn: GENERIC_PALETTE_PAGES,
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    coversOn: ["priorities-in-flight", "priorities-backlog"],
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+  ...tableColumnStates("priority", 'section[aria-label="Work advancing this priority"]'),
+  {
+    // The Description section's DisclosureToggle (`PriorityPage.tsx`), drawn expanded at settle.
+    covers: ['section[aria-label="Description"] > button[aria-expanded]'],
+    name: "description-folded",
+    open: async (page) => {
+      await page
+        .locator('section[aria-label="Description"]')
+        .getByRole("button", { exact: true, name: "Description" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .locator('section[aria-label="Description"]')
+        .getByRole("button", { exact: true, expanded: false, name: "Description, closed" }),
+    opens: [],
+  },
+  {
+    // The priority description's Proof editor (`PriorityDescription.tsx`, `DocumentRefPicker.tsx`).
+    covers: [PRIORITY_DESCRIPTION_FIELD],
+    focusInWitness: true,
+    name: "description-ref-picker-open",
+    open: async (page) => {
+      const field = page.locator(PRIORITY_DESCRIPTION_FIELD);
+      await expect(field).toBeVisible();
+      await field.click();
+      await field.pressSequentially(" @");
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PRIORITY_DESCRIPTION_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
+/** The Priorities table's View trigger (`PrioritiesTable.tsx`, `DisplayMenu.tsx`). */
+function prioritiesViewButton(page: Page): Locator {
+  return page.locator('#priorities-order-panel button[data-control="display-menu"]');
+}
+
+/** The description editor inside an opened priority row (`priorities-columns.tsx`,
+ *  `PriorityDescription.tsx`). */
+const PRIORITIES_ROW_DESCRIPTION_FIELD =
+  '#priorities-order-panel tr[data-priority-row] [data-picker-field~="references"]';
+
+/** The `priorities` states: its own shortcut list, its View and Columns dialogs, its column
+ *  filters, an opened priority row and the New priority form (W2). */
+const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+  {
+    // The priorities table's "View" trigger (`priority-table-controls.tsx`, `DisplayMenu.tsx`).
+    covers: ['#priorities-order-panel button[data-control="display-menu"]'],
+    name: "view-open",
+    open: async (page) => {
+      await pressTrigger(prioritiesViewButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: prioritiesViewButton,
+  },
+  ...tableColumnStates("priorities", "#priorities-order-panel"),
+  {
+    // Every priority row's "Open #n …" disclosure (`priorities-columns.tsx`'s `OrderCell`).
+    covers: ["#priorities-order-panel tr[data-priority-row] td button[aria-expanded]"],
+    name: "row-open",
+    open: async (page) => {
+      await page
+        .locator('#priorities-order-panel tr[data-priority-row] td button[aria-expanded="false"]')
+        .first()
+        .click();
+    },
+    opened: (page) => page.locator(PRIORITIES_ROW_DESCRIPTION_FIELD).first(),
+    opens: [],
+  },
+  {
+    // The opened priority row's Proof editor (`priorities-columns.tsx`, `PriorityDescription.tsx`,
+    // `DocumentRefPicker.tsx`).
+    covers: [PRIORITIES_ROW_DESCRIPTION_FIELD],
+    focusInWitness: true,
+    name: "row-description-ref-picker-open",
+    open: async (page) => {
+      await page
+        .locator('#priorities-order-panel tr[data-priority-row] td button[aria-expanded="false"]')
+        .first()
+        .click();
+      const field = page.locator(PRIORITIES_ROW_DESCRIPTION_FIELD).first();
+      await expect(field).toBeVisible();
+      await field.click();
+      await field.pressSequentially(" @");
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PRIORITIES_ROW_DESCRIPTION_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    covers: {
+      none: 'Opened with "New priority" (`NewPriority.tsx`), a button that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.',
+    },
+    name: "new-priority-open",
+    open: async (page) => {
+      await page.locator("#priorities-order-panel button[data-new-priority]").click();
+    },
+    opened: (page) =>
+      page.locator("#priorities-order-panel").getByRole("form", {
+        exact: true,
+        name: "New priority",
+      }),
+    opens: [],
+  },
+];
+
+/** The `priorities-in-flight` states: its table's own columns (W2). */
+const prioritiesInFlightStates: readonly [ReviewState, ...ReviewState[]] = tableColumnStates(
+  "priorities-in-flight",
+  "#priorities-none-panel"
+);
+
+/** The `priorities-backlog` states: its table's own columns (W2). */
+const prioritiesBacklogStates: readonly [ReviewState, ...ReviewState[]] = tableColumnStates(
+  "priorities-backlog",
+  "#priorities-backlog-panel"
+);
+
+/** The Settings page's state: its shared `MultiSelect` pickers (W2). */
+const settingsStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // Every listbox picker on Settings ("Default assignee", "Default assignee of KEY", "Source
+    // project", "Legion project", which read "alice" and "Choose a project" at main) is the same
+    // `MultiSelect` component (`ProjectsSection.tsx`, `ArchitectureSourcesSection.tsx`,
+    // `LegionDaemonsSection.tsx`).
+    covers: ['#main-content button[aria-haspopup="listbox"]'],
+    name: "assignee-picker-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page.locator('#main-content button[aria-haspopup="listbox"]').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "settings/assignee-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+];
+
+/** The Delivery page's "Filter · N" trigger (`DeliveryPage.tsx`, `PanelTrigger`). */
+function deliveryFilterButton(page: Page): Locator {
+  return page.locator(
+    '#main-content [data-control="control-row"] button[data-control="panel-trigger"]'
+  );
+}
+
+/** The "Edit groups" trigger inside Delivery's Filter dialog (`DeliveryPage.tsx`). */
+function deliveryEditGroupsButton(page: Page): Locator {
+  return page
+    .getByRole("dialog", { exact: true, name: "Filter" })
+    .getByRole("button", { exact: true, name: "Edit groups" });
+}
+
+/** Opens Delivery's Filter panel from its trigger and waits for the Filter dialog. */
+async function openDeliveryFilterPanel(page: Page): Promise<Locator> {
+  await pressTrigger(deliveryFilterButton(page));
+  const dialog = page.getByRole("dialog", { exact: true, name: "Filter" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Switches Delivery from Timeline to List and waits for pull request rows. */
+async function openDeliveryList(page: Page): Promise<Locator> {
+  await page.getByRole("button", { exact: true, name: "List" }).click();
+  const rows = page.locator("tbody tr[data-pr-row]");
+  await expect(rows.first()).toBeVisible();
+  return rows;
+}
+
+/** Run #500's "Open deploy run #500" trigger in Delivery's List (`PRList.tsx`): `review-seed.ts`
+ *  also seeds `seedPipelineRows` whose run #601 falls outside the 2024-06-01 timeline window, so
+ *  pressing run #500 opens the full deploy details dialog (`e2e/delivery.e2e.ts`). */
+function deliveryDeployDetailsButton(page: Page): Locator {
+  return page.getByRole("button", { exact: true, name: "Open deploy run #500" });
+}
+
+/** The Delivery page's states: Filter, its facets and Repository picker, Session groups editor,
+ *  Window and Color merges by pickers, Definitions disclosure, and PR, deploy and failure
+ *  drill-down dialogs (W2). */
+const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The control row's "Filter · N" trigger (`DeliveryPage.tsx`, `PanelTrigger`).
+    covers: ['#main-content [data-control="control-row"] button[data-control="panel-trigger"]'],
+    name: "filter-open",
+    open: async (page) => {
+      await pressTrigger(deliveryFilterButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: deliveryFilterButton,
+  },
+  {
+    // Every non-Repository facet inside the Filter panel is the same `Facet` (`MultiSelect`)
+    // component (`DeliveryPage.tsx`).
+    covers: [
+      '[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"]:not([aria-label^="Repository:"])',
+    ],
+    name: "facet-picker-open",
+    open: async (page) => {
+      const dialog = await openDeliveryFilterPanel(page);
+      await openMultiSelect(
+        page,
+        dialog.locator('button[aria-haspopup="listbox"]:not([aria-label^="Repository:"])').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "delivery/facet-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The Repository facet inside the Filter panel (`DeliveryPage.tsx`, `MultiSelect`).
+    covers: [
+      '[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"][aria-label^="Repository:"]',
+    ],
+    name: "repository-picker-open",
+    open: async (page) => {
+      const dialog = await openDeliveryFilterPanel(page);
+      await openMultiSelect(page, dialog.getByRole("button", { name: /^Repository:/ }));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "delivery/repository-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The "Edit groups" trigger inside the Filter panel (`DeliveryPage.tsx`,
+    // `SessionGroupsEditor.tsx`).
+    covers: ['[role="dialog"][aria-label="Filter"] button[aria-haspopup="dialog"]'],
+    name: "groups-editor-open",
+    open: async (page) => {
+      await openDeliveryFilterPanel(page);
+      await pressTrigger(deliveryEditGroupsButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Session groups" }),
+    opens: ["features/delivery/SessionGroupsEditor.tsx"],
+    trigger: deliveryEditGroupsButton,
+  },
+  {
+    // The Window single-choice `MultiSelect` (`WindowControl.tsx`).
+    covers: ["#main-content button[data-delivery-window]"],
+    name: "window-open",
+    open: async (page) => {
+      await openMultiSelect(page, page.locator("#main-content button[data-delivery-window]"));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "delivery/window-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The "Color merges by" single-choice `MultiSelect` (`DeliveryPage.tsx`).
+    covers: [
+      '#main-content span[aria-hidden="true"] + span[hidden] + button[aria-haspopup="listbox"]:not([data-delivery-window])',
+    ],
+    name: "color-by-open",
+    open: async (page) => {
+      await openMultiSelect(page, page.getByRole("button", { name: /^Color merges by\b/ }));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "delivery/color-by-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The "Definitions & alternatives" disclosure (`MeasuresPanel.tsx`, `DisclosureToggle`).
+    covers: ['[data-testid="measures-strip"] + div > button[aria-expanded]'],
+    name: "definitions-open",
+    open: async (page) => {
+      await page.getByRole("button", { exact: true, name: "Definitions & alternatives" }).click();
+    },
+    opened: (page) =>
+      page
+        .locator("#main-content")
+        .getByRole("table", { exact: true, name: "Per day (UTC), newest first" }),
+    opens: [],
+  },
+  {
+    // Every column-filter funnel in Delivery's List mode (Issue, Parent agent, Author, Deployed,
+    // Rework) is the same `ColumnFilter` (`MultiSelect`) component (`PRList.tsx`).
+    covers: [
+      '[data-testid="delivery-pr-list"] button[data-control="column-filter"][aria-haspopup="listbox"]',
+    ],
+    name: "list-column-filter-open",
+    open: async (page) => {
+      await openDeliveryList(page);
+      await openMultiSelect(
+        page,
+        page
+          .locator(
+            '[data-testid="delivery-pr-list"] button[data-control="column-filter"][aria-haspopup="listbox"]'
+          )
+          .first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "delivery/list-column-filter-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened by switching to List and clicking a pull request row (`tr[data-pr-row]`, `PRList.tsx`), which is a table row and carries no opener attribute.",
+    },
+    name: "pr-details-open",
+    open: async (page) => {
+      const rows = await openDeliveryList(page);
+      await rows.first().click();
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Details" }),
+    opens: ["features/delivery/DrillDown.tsx"],
+  },
+  {
+    // Every deployed pull request row's "Open deploy run #N" trigger (`PRList.tsx`,
+    // `DrillDown.tsx`).
+    covers: ['tbody tr[data-pr-row] button[aria-haspopup="dialog"]'],
+    name: "deploy-details-open",
+    open: async (page) => {
+      await openDeliveryList(page);
+      await pressTrigger(deliveryDeployDetailsButton(page));
+    },
+    opened: (page) =>
+      page
+        .getByRole("dialog", { exact: true, name: "Details" })
+        .filter({ has: page.getByRole("heading", { exact: true, name: "Deploy: run #500" }) }),
+    opens: ["features/delivery/DrillDown.tsx"],
+    trigger: deliveryDeployDetailsButton,
+  },
+  {
+    covers: {
+      none: "Opened by clicking run 501's failure triangle on the timeline canvas (`Timeline.tsx`), which has no element the opener inventory reads.",
+    },
+    name: "failure-details-open",
+    open: async (page) => {
+      await page.getByTestId("delivery-chart").scrollIntoViewIfNeeded();
+      await expect
+        .poll(async () => {
+          const reading = await chartReading(page, FAILURE_501);
+          return {
+            painted: reading?.position != null,
+            tookItsHost: reading?.tookItsHost === true,
+          };
+        })
+        .toEqual({ painted: true, tookItsHost: true });
+      await clickShape(page, FAILURE_501);
+    },
+    opened: (page) =>
+      page.getByRole("dialog", { exact: true, name: "Details" }).filter({
+        has: page.getByRole("heading", { exact: true, name: "Pipeline failure: run #501" }),
+      }),
+    opens: ["features/delivery/DrillDown.tsx"],
+  },
+];
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
  *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
  *  states are named"). */
@@ -2178,7 +2779,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: () => "/answers",
     pattern: "/answers",
     ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: answersStates,
   },
   {
     kind: "reviewed",
@@ -2447,7 +3048,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ready: (page) => [
       page.getByRole("table", { name: "Priorities table" }).getByRole("row", { name: /^#1 / }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: prioritiesStates,
   },
   {
     kind: "reviewed",
@@ -2461,7 +3062,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { exact: true, name: "Active under no priority table" })
         .getByRole("row", { name: /Broadcast recipients keep their send order/ }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: prioritiesInFlightStates,
   },
   {
     kind: "reviewed",
@@ -2475,7 +3076,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { exact: true, name: "Priority work in backlog or icebox table" })
         .getByRole("row", { name: /Agents page freshness folds/ }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: prioritiesBacklogStates,
   },
   {
     kind: "reviewed",
@@ -2496,7 +3097,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { name: "Priority issues table" })
         .getByRole("row", { name: /Local testing workflow for Dispatch/ }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: priorityStates,
   },
   {
     kind: "reviewed",
@@ -2556,7 +3157,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByRole("checkbox", { name: "Set P0 (new token)" }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: settingsStates,
   },
   {
     kind: "reviewed",
@@ -2572,7 +3173,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // probe found missing in one run: the measure cards, the facets and the chart all wait on
     // the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: deliveryStates,
   },
   {
     kind: "reviewed",
@@ -3143,6 +3744,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: [
+      "answers/change-answer-unfollow-open",
       "inbox/unfollow-open",
       "project-issues/drawer-unfollow-open",
       "issue-conversation/margin-unfollow-open",
