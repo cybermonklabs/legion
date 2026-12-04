@@ -313,8 +313,9 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
     await expect(subscribedAgents).toContainText("e2e-session-title");
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
     await expect(subscribedAgents.locator("[title='e2e-session']")).toHaveCount(1);
-    // Without GitHub App credentials the link still reads as the reference, never the raw address.
-    await expect(page.getByRole("link", { name: "#815 sjawhar/legion" })).toHaveAttribute(
+    // Without GitHub App credentials the link still reads as the reference, never the raw
+    // address. One link names it whole, `owner/repo#N` (step 9's review, fix 23).
+    await expect(page.getByRole("link", { name: "sjawhar/legion#815" })).toHaveAttribute(
       "title",
       "GitHub details are unavailable for this repository."
     );
@@ -774,7 +775,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await page.keyboard.press("Escape");
     const details = await openIssueDetails(page);
     await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
-    await expect(details.getByRole("link", { name: "#1051 sjawhar/legion" })).toBeVisible();
+    await expect(details.getByRole("link", { name: "sjawhar/legion#1051" })).toBeVisible();
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
@@ -911,7 +912,7 @@ test("issue header keeps the title at least half the card beside busy State and 
     // One reload: the subscription is Envoy's, not an issue event, so no refresh carries it.
     await page.reload();
     await expect(title).toHaveText("Migrate the issue header to a single row");
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
     await titleHoldsHalf("with busy groups");
     // Who follows the issue is the header's "⋯" menu now (the design's 11.3), not a panel the
     // header opens under itself, so reading it leaves the header the size it was.

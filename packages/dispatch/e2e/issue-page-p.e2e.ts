@@ -295,7 +295,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
-        ["the count of what waits", waitingCount(page), /^Waiting on you \(\d+\)$/],
+        ["the count of what waits", waitingCount(page), /^Waiting on you · \d+$/],
       ];
       for (const [name, at, words] of inTheHeader) {
         await expect(at, `${name} is not drawn in the header at ${width} px`).toBeVisible();
@@ -1703,7 +1703,7 @@ test("the header draws the words of its count as a reader reads them @phone", as
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText(/^Waiting on you \(\d+\)$/);
+      await expect(waitingCount(page)).toHaveText(/^Waiting on you · \d+$/);
       const count = ((await waitingCount(page).textContent()) ?? "").replace(/\s+/g, " ").trim();
       expect
         .soft(

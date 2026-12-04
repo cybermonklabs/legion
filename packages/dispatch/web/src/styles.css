@@ -835,22 +835,26 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
-  [data-issue-composer]
-  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+   reference picker's list, keep the floor, as every box's do.
+
+   `[data-issue-composer]` is the box the new issue page's composer draws and no other
+   (`features/issue-page/IssueComposer.tsx`, the one caller that gives `MentionComposer` an
+   `outline`), so the rules take no `html:has()` scope: under one, adding a single row to the
+   page recalculated the style of 84 elements of it at 390 px and 101 at 1440 px, against the
+   100 the row of `e2e/issue-page-d.e2e.ts` holds one added row to, because every element added
+   under `[data-issue-page]` asks the engine to judge `html`'s `:has()` again and it then walks
+   the page for what these rules name (decision 176). */
+[data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
   min-height: 24px;
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
-    [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+  [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }

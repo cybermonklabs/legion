@@ -2651,6 +2651,22 @@ export async function seedClaimedIssue(): Promise<{
   return { issueKey: issue.key, openedBy: opened ?? "", status: "in_progress" };
 }
 
+/** An issue claimed by a session whose title runs past the sidebar's value column and ends in an
+ *  issue key, as a Legion agent's title does: the shape the sidebar's "Claimed by" drew with its
+ *  own "Claimed by" after the row's label, cut inside the key, and with a "·" left alone on a
+ *  line (step 9's review, fix 11; c-fixes row 25). */
+export async function seedLongClaim(): Promise<{ holder: string; issueKey: string }> {
+  const holder = liveSession(
+    "hac-long-claim",
+    "Legion architect of the ledger's mirror, the step that measures the floor · HAC-2397"
+  );
+  await setLiveSessions([holder]);
+  const issue = await newIssue("The ledger's step, claimed by a name that runs on");
+  await claimIssue(issue.key, { actor: { id: holder.session_id, kind: "session" }, as: "agent" });
+  expect((await getIssue(issue.key)).claim, `${issue.key} is claimed`).not.toBeNull();
+  return { holder: holder.title, issueKey: issue.key };
+}
+
 /** One of row 34's issues: the state its primary document's approval is in, what the sidebar's
  *  Review group says of it, and which of the two controls the group draws for it. */
 export interface ReviewStateSeed {

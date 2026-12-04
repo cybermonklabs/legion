@@ -460,16 +460,16 @@ test("an approval entry links its document at the version the request asks about
 // differs, so a pass outside is no pair that draws nothing either way. The exception is `author`
 // on a session: inside, every form of `AgentName` names a session as an author is named, so
 // `author` changes nothing there either, and the case names those pairs as the same inside.
+//
+// `ClaimChip`'s `inRow` is no pair here: it draws the claim as the value of a row whose host
+// draws the label on either issue page, since the sidebar that passes it is today's page's too
+// (step 9's review, fix 11). What it draws there is the row below, "inRow draws no label and the
+// words of Details", and the e2e row that reads today's sidebar.
 test("outside NoTooltips inRow, author, versions and exact change nothing", async () => {
   const waiting = waitingLiveness();
   const throughAgent: Actor = { act: { session: LIVE_SESSION }, id: "alice", kind: "user" };
   const steps = () => [specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" })];
   const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-    [
-      "ClaimChip inRow",
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} />,
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} inRow />,
-    ],
     [
       "ClaimChip author, a session nothing names",
       () => <ClaimChip claim={sessionClaim(NAMELESS_SESSION)} />,
@@ -481,9 +481,9 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
       () => <ClaimChip author claim={{ actor: throughAgent, at: CLAIMED_AT }} />,
     ],
     [
-      "ClaimChip inRow and author, waiting to come free",
+      "ClaimChip author, waiting to come free",
       () => <ClaimChip claim={sessionClaim(STALLED_SESSION)} liveness={waiting} />,
-      () => <ClaimChip author claim={sessionClaim(STALLED_SESSION)} inRow liveness={waiting} />,
+      () => <ClaimChip author claim={sessionClaim(STALLED_SESSION)} liveness={waiting} />,
     ],
     [
       "RepoControl inRow, no repository",
@@ -1365,7 +1365,10 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
       return {
         claimed,
         className: classOf(chip),
-        sentence: pieces[state].join(" "),
+        // Each divider keeps the words on both sides of it, with a space that does not break
+        // (step 9's review, fix 11), so the sentence reads "word·word" around its "·" and
+        // breaks between the words of a part alone.
+        sentence: pieces[state].join(" ").replaceAll(" · ", "\u00a0·\u00a0"),
         text: chip.textContent,
       };
     });

@@ -77,6 +77,7 @@ import {
   seedIssueAndParent,
   seedListOfThree,
   seedLongApproval,
+  seedLongClaim,
   seedLongParentTitle,
   seedLongRealDocument,
   seedNamedAgents,
@@ -8916,4 +8917,163 @@ test("row 39: the sidebar's About names who opened the issue and when", async ({
   await expect(opened, "the About group's Opened by row").toBeVisible();
   await expect(opened, "Opened by names nobody").not.toHaveText(/^Opened by\s*$/u);
   await expect(opened.locator("time"), "Opened by says no day").toHaveCount(1);
+});
+
+// Step 9's review, fix 1: at 1024 px the new page's Conversation drew the Contents pane over the
+// thread - two columns of text painted on one another, neither readable - because the row that
+// holds the pane and the body turned into a row of columns at 1280 px while the pane is drawn
+// from 1024 px up (`contents-frame.tsx`'s `CONTENTS_PANE_QUERY`). The rules are 21.2's 10 (no
+// text is covered) and 1 (one grid), and the spec's R2 for this width.
+test("row 40: at 1024 px the Contents pane stands beside the Conversation, never over it", async ({
+  page,
+}) => {
+  const key = await seedRootIssue();
+  await at(page, 1024);
+  await page.goto(`/issues/${key}/conversation?issue_page=new`);
+  const pane = page.getByTestId("issue-contents");
+  const column = page.getByTestId("issue-column");
+  await expect(pane, "the Contents pane is drawn at 1024 px").toBeVisible();
+  await expect(column, "the body's column is drawn").toBeVisible();
+  // Each edge is read off the drawn element itself, so no reading of the page decides a path
+  // here: the row asserts the two numbers (`e2e/__tests__/zero-wait-probes.test.ts`).
+  const [paneRight, columnLeft] = await Promise.all([
+    pane.evaluate((element) => element.getBoundingClientRect().right),
+    column.evaluate((element) => element.getBoundingClientRect().left),
+  ]);
+  expect(
+    Math.round(paneRight),
+    "the pane's right edge stands over the body column"
+  ).toBeLessThanOrEqual(Math.round(columnLeft));
+});
+
+// SLOW(>=2s): ten ask cards, each written through the API one at a time, are what makes the
+// conversation taller than the screen; with fewer the newest card is on screen and the page
+// draws no pill at all (`use-follow-latest.ts`), which is the state this row cannot read.
+// Step 9's review, fix 9: the pill rides the Conversation's own column. `fixed right-6` stood it
+// against the window, over the sidebar's Review group at 1440 px, where Request changes is, and
+// over the words of a card at the narrower widths (the design's 21.2 rule 10).
+test("row 41: Jump to latest stands inside the Conversation's column and over no sidebar @phone", async ({
+  page,
+}) => {
+  const seed = await seedAnswerActs(5);
+  for (const width of widths()) {
+    const named = `today's page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/conversation`);
+    const turns = page.getByRole("list", { name: "Conversation turns" }).first();
+    await expect(turns, `${named}: the conversation's turns`).toBeVisible();
+    // The pill stands while the newest card is off the screen. The conversation draws its
+    // newest card first (`use-follow-latest.ts`'s `NEWEST_TURN_SELECTOR`), so the reader who
+    // has not followed it is the one who has read down to its oldest card: bringing that card
+    // into view carries the newest off whichever box scrolls them.
+    await turns.locator("[data-turn]").last().scrollIntoViewIfNeeded();
+    const jump = page.getByTestId("jump-to-latest");
+    await expect(jump, `${named}: Jump to latest`).toBeVisible();
+    const [pillRight, columnRight] = await Promise.all([
+      jump.evaluate((element) => element.getBoundingClientRect().right),
+      turns.evaluate((element) => element.getBoundingClientRect().right),
+    ]);
+    expect(
+      Math.round(pillRight),
+      `${named}: the pill's right edge stands past the column's`
+    ).toBeLessThanOrEqual(Math.round(columnRight) + 1);
+    if (width !== 1440) continue;
+    // Where the margin is a column of its own, the sidebar's groups stand in it: the pill is
+    // left of its left edge, so it covers none of them.
+    const sheetLeft = await page
+      .getByTestId("margin-sheet")
+      .evaluate((element) => element.getBoundingClientRect().left);
+    expect(
+      Math.round(pillRight),
+      `${named}: the pill stands over the margin's column`
+    ).toBeLessThanOrEqual(Math.round(sheetLeft));
+  }
+});
+
+// Step 9's review, fix 10: the sidebar's "Messages go to" names where a person's answers,
+// comments and messages go beside the route (the design's 11.2, People). It said the route
+// alone, so a reader of an issue with a claim and no route read "No route" and nothing of the
+// agent that would get their words.
+test("row 42: the sidebar's Messages go to names the claim's copy and the spec's agents", async ({
+  page,
+}) => {
+  const claimed = await seedClaimedIssue();
+  const unclaimed = await seedRootIssue();
+  await at(page, 1440);
+  for (const [issueKey, mark, words] of [
+    [claimed.issueKey, "claim", STATE_LINES.route_claim_copy],
+    [unclaimed, "none", STATE_LINES.route_goes_to_spec],
+  ] as const) {
+    await page.goto(`/issues/${issueKey}?issue_page=new`);
+    const row = page.locator('[data-sidebar-row="Messages go to"]').first();
+    await expect(row, `${issueKey}: the Messages go to row`).toBeVisible();
+    await expect(
+      row.locator(`[data-route-goes="${mark}"]`),
+      `${issueKey}: where its words go`
+    ).toHaveText(words);
+  }
+});
+
+// Step 9's review, fix 11: the sidebar's "Claimed by" is the row's label and then its value, on
+// either issue page (the design's 11.2, People). Today's page drew a pill there that said
+// "Claimed by" again after the row's own label, cut the holder inside its issue key, and left a
+// "·" alone at the end of a line (the design's 21.2 rules 4 and 5, 22.9's fault 10; c-fixes row
+// 25).
+test("row 43: today's sidebar draws the claim as the row's value, uncut, with no orphaned ·", async ({
+  page,
+}) => {
+  const seed = await seedLongClaim();
+  await at(page, 1440);
+  await page.goto(`/issues/${seed.issueKey}`);
+  const row = page.locator('[data-sidebar-row="Claimed by"]').first();
+  const claim = row.getByTestId("issue-claim");
+  await expect(claim, "the sidebar's claim").toBeVisible();
+  await expect(claim, "the claim says Claimed by after the row's own label").not.toContainText(
+    "Claimed by"
+  );
+  await expect(claim, "the claim names its holder").toContainText("HAC-2397");
+  // No part of the value is cut: a name cut with an ellipsis loses the end of the issue key,
+  // which is what names the agent's own issue.
+  expect(
+    await row.evaluate((element) =>
+      [...element.querySelectorAll<HTMLElement>("*")]
+        .filter(
+          (part) =>
+            getComputedStyle(part).textOverflow === "ellipsis" &&
+            part.scrollWidth > part.clientWidth + 1
+        )
+        .map((part) => part.textContent ?? "")
+    ),
+    "a part of the claim is cut with an ellipsis"
+  ).toEqual([]);
+  // Each divider the chip draws - a "·" of its own, between the holder, the age and what the
+  // liveness adds - keeps the words on both sides of it: on its line there is drawn text
+  // before it and after it, so no line ends with "·" and none starts with "· not running".
+  // The holder's own title keeps its " · " by `AgentName`'s rule, inside one run of words.
+  expect(
+    await claim.evaluate((element) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const boxes: { left: number; right: number; top: number; words: string }[] = [];
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const words = node.textContent ?? "";
+        if (words.trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          boxes.push({ left: rect.left, right: rect.right, top: Math.round(rect.top), words });
+        }
+      }
+      const online = (box: { top: number }, other: { top: number }) =>
+        Math.abs(box.top - other.top) <= 1;
+      return boxes
+        .filter((box) => box.words.trim() === "·")
+        .filter(
+          (dot) =>
+            !boxes.some((box) => box !== dot && online(box, dot) && box.right <= dot.left + 1) ||
+            !boxes.some((box) => box !== dot && online(box, dot) && box.left >= dot.right - 1)
+        )
+        .map((dot) => `a line of the claim begins or ends at "${dot.words.trim()}"`);
+    }),
+    "the claim leaves a · alone on a line"
+  ).toEqual([]);
 });

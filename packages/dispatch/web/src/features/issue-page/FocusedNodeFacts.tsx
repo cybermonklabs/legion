@@ -14,12 +14,7 @@ import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -112,12 +107,9 @@ export function FocusedNodeFacts({
   if (handlesOn !== undefined && handlesOn !== node.id) setHandlesOn(undefined);
   const handlesOpen = handlesOn === node.id;
   return (
-    <section
-      className={`border-b pb-2 ${pageLineBorder}`}
-      data-focused-node={node.id}
-      data-testid="focused-node-facts"
-      ref={section}
-    >
+    // No rule of its own under the facts: the group they stand in draws one, 16 px below this
+    // one, which read as a doubled divider (step 9's review, fix 22).
+    <section data-focused-node={node.id} data-testid="focused-node-facts" ref={section}>
       <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>

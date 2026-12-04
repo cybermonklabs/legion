@@ -193,12 +193,29 @@ async function markLanded(page: Page, markId: string): Promise<void> {
           /** How far a scrollport still has to travel to put `offset` at its middle. */
           const toGo = (scroll: number, limit: number, offset: number) =>
             Math.abs(Math.min(Math.max(scroll + offset, 0), Math.max(limit, 0)) - scroll);
+          /** How far down a port of `height` the place it centres on stands: the middle of its
+           *  scroll-padding box, which is what `block: 'center'` centres in, and not the middle
+           *  of the port. Today's page keeps 5rem of scroll padding at the foot below 1280 px,
+           *  for the review sheet standing there, and the new issue page keeps the band its view
+           *  row stays in at the top (`web/src/styles.css`), so a mark that has arrived stands
+           *  40 px off the port's own middle and no scroll will move it back. A padding the
+           *  engine leaves as a `max()` of lengths reads as the largest of them, which is what
+           *  `max()` resolves to; one given in anything but pixels, `auto` among them, as none. */
+          const centre = (height: number, style: CSSStyleDeclaration) => {
+            const pixels = (value: string) =>
+              Math.max(
+                0,
+                ...[...value.matchAll(/(-?[\d.]+)px/g)].map(([, found]) => Number(found))
+              );
+            const top = pixels(style.scrollPaddingTop);
+            return top + (height - top - pixels(style.scrollPaddingBottom)) / 2;
+          };
           const mark = element.getBoundingClientRect();
           const middle = mark.top + mark.height / 2;
           let offBy = toGo(
             window.scrollY,
             document.documentElement.scrollHeight - window.innerHeight,
-            middle - window.innerHeight / 2
+            middle - centre(window.innerHeight, getComputedStyle(document.documentElement))
           );
           for (let node = element.parentElement; node !== null; node = node.parentElement) {
             const overflow = getComputedStyle(node).overflowY;
@@ -209,7 +226,7 @@ async function markLanded(page: Page, markId: string): Promise<void> {
               toGo(
                 node.scrollTop,
                 node.scrollHeight - node.clientHeight,
-                middle - (box.top + node.clientHeight / 2)
+                middle - (box.top + centre(node.clientHeight, getComputedStyle(node)))
               )
             );
           }
