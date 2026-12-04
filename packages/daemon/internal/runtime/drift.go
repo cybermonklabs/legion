@@ -45,9 +45,10 @@ const (
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
-// reason that answers it. StartWaits is whether a start of a role waits on drift of the kind: the
-// pod cannot run that role, so the daemon opens an update round over it at once although its roles
-// keep working (Drains), and the round's read of the workspace keeps a pod that holds work.
+// reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
+// run the start's role or, for a start on a task's own branch, lacks task-branch adoption, so the
+// daemon opens an update round over it at once although its roles keep working (Drains), and the
+// round's read of the workspace keeps a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool

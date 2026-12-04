@@ -336,7 +336,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Eight migrations stand above
+// the rows the release before cannot decode and keeps every other. Nine migrations stand above
 // this one. The test migrates the store through the outbox kinds' 20261203030347, so it holds six
 // of them, and their ways back run first, newest first: the outbox kinds', which replaced
 // outbox_kind_check with a foreign key and writes the check again from its table,
