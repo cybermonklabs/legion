@@ -177,15 +177,20 @@ render_mode() {
       # seed"; less on 8) with the issue list's corpus by SQL, the EXPLAIN of each form, the step's
       # 5-minute warm-up, 30-minute window, grace and tables, and the judge. 4 h is twice that with
       # room for one rerun, under the class's 43,200 s.
-      # cpu: [placeholder] 8 requested and 16 at most: Postgres, NATS, the listener, Dispatch and
-      # loadgen share the pod (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job
-      # peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a
-      # second; this run sends 10.98 requests a second, among them unpaged listings of 5 MB and more
-      # at about 1,250 bytes an issue, and 20.6 writes a second.
+      # cpu: a timed run, whose CPU request equals its limit (references/timing.md): the base and
+      # the head are compared by their latency, which must not move with the pods beside it, as it
+      # did at 8 requested. render also gives this mode's pod template the label
+      # theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps the request, and deletes its
+      # runtimeClassName. 16 is the limit it had before, so Dispatch's GOMAXPROCS (ISSUE_LIST_CPUS)
+      # is unchanged; [placeholder] Postgres, NATS, the listener, Dispatch and loadgen share the pod
+      # (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job peaked at 3.3 to 3.4
+      # cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a second; this run sends
+      # 10.98 requests a second, among them unpaged listings of 5 MB and more at about 1,250 bytes
+      # an issue, and 20.6 writes a second.
       # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections (stack.sh
       # initdb), Dispatch holding the largest listings (the base buffers each whole), the Go builds,
-      # and gVisor's page cache of the corpus, which counts against the limit.
-      class=default deadline=14400 cpu_request=8 cpu_limit=16 memory=32Gi
+      # and the page cache of the corpus, which, with no gVisor, the kernel can evict.
+      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     check-stream)
       # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
@@ -228,8 +233,13 @@ render_mode() {
 
 # render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
 # filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
-# render_mode, and its two deadlines made integers. The container's own script names its variables
-# without braces, so the render leaves it alone; a ${NAME} left in the printed Job is refused.
+# render_mode, and its two deadlines made integers. For load, a timed run whose row sets its CPU
+# request equal to its limit, the same expression gives the pod template the label
+# theorem.dev/cpu-qos "guaranteed", so the manager's CPU-burst policy keeps that request, and
+# deletes its runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
+# (references/timing.md); the other modes keep gVisor. The container's own script names its
+# variables without braces, so the render leaves it alone; a ${NAME} left in the printed Job is
+# refused.
 render() {
   local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered
   render_mode "$mode" || {
@@ -273,7 +283,10 @@ render() {
       ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
-        (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int"' \
+        (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
+        with(select(strenv(ISSUE_LIST_MODE) == "load");
+          .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
+          del(.spec.template.spec.runtimeClassName))' \
       "$job_dir/issue-list-job.yaml"
   ) || return 2
   # shellcheck disable=SC2016 # yq's regular expression

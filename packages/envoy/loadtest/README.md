@@ -3655,16 +3655,23 @@ its end (the archives already there, `out/explain` among them, left out). The sc
 container's PID 1, which ignores a signal it has no handler for, so it traps `TERM` and `INT` and
 exits 143: a Spot reclaim's SIGTERM then copies `logs.tgz` once the command running returns.
 
-The manifest is agent-infra's `build-warm` template, run under gVisor, as the issue pod runs
-Postgres and the same tests; the `load` mode compares the base and the head on one manifest and
-one machine shape, so the sandbox's cost is on both sides. It holds a `${NAME}` placeholder for
+The manifest is agent-infra's `build-warm` template.
+`check-stream`, `v1-same` and `lint-counts` run under gVisor, as the issue pod runs Postgres and the same tests.
+`load` is a timed comparison of the base and the head, whose latency must not move with the pods beside it,
+so its render sets the container's CPU request equal to its limit,
+gives the pod template the label `theorem.dev/cpu-qos: "guaranteed"`, so the CPU-burst policy keeps that request,
+and deletes `runtimeClassName`, so Postgres and Dispatch are timed without gVisor's syscall cost
+(the deployment's heavy-work page on timed runs).
+It holds a `${NAME}` placeholder for
 each value a run sets, which `issue-list-run.sh render <mode>` fills with mikefarah's yq v4
 (`envsubst`), from the environment and the mode's row of its table of modes (`render_mode`: the
 compute class, the deadline, the CPU and the memory, each number a placeholder beside the figures
 it was estimated from); the render refuses an unset name, a value of the wrong form, and a Job
-that still holds a `${NAME}`. `load` runs on the on-demand class with 8 CPUs requested and 16 at
-most, 32 GiB and a 4-hour deadline, and the other modes on Spot. The image and the bucket are the
-deployment's, named at render and never in the repository, which is public:
+that still holds a `${NAME}`.
+`load` runs on the on-demand class with a CPU request and limit of 16
+(the limit it had before, so Dispatch's `GOMAXPROCS` is unchanged),
+32 GiB and a 4-hour deadline, and the other modes on Spot.
+The image and the bucket are the deployment's, named at render and never in the repository, which is public:
 
 ```bash
 cd packages/envoy/loadtest/job

@@ -34,9 +34,13 @@
 #
 # Sizing (references/sizing.md): no run of these kinds (theorem.dev/kind
 # infra-7548-issue-list-<mode>) has been measured, so every number is [placeholder], each with the
-# figures it was estimated from, here and in the render's table of modes. Every mode runs under
-# gVisor, as the issue pod runs Postgres and the same tests; the load mode compares the base and
-# the head on the same manifest and machine shape, so the sandbox's cost is on both sides.
+# figures it was estimated from, here and in the render's table of modes. The load mode is a timed
+# comparison of the base and the head, whose latency must not move with the pods beside it, so its
+# render sets the container's CPU request equal to its limit, gives the pod template the label
+# theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and deletes
+# runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
+# (references/timing.md). The other modes run under gVisor, as the issue pod runs Postgres and the
+# same tests.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -73,6 +77,7 @@ spec:
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
+      # load's render adds theorem.dev/cpu-qos: "guaranteed" here (Sizing, above).
       labels:
         theorem.dev/kind: infra-7548-issue-list-${ISSUE_LIST_MODE}
         theorem.dev/omp-session: *omp-session
@@ -84,6 +89,9 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      # gVisor for check-stream, v1-same and lint-counts, as the issue pod runs Postgres and the
+      # same tests. The render deletes this line for load, the timed comparison of the base and the
+      # head, so Postgres and Dispatch are timed without gVisor's syscall cost (Sizing, above).
       runtimeClassName: gvisor
       # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
       # build-scratch volume, whose root is root:root 0755.
@@ -179,8 +187,10 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           resources:
             # cpu and memory: the mode's (the render's table of modes, each number with its
-            # reason); memory request = limit, since memory cannot be taken back, and the CPU limit
-            # at least the request + 1, so the CPU-burst policy leaves the request alone.
+            # reason); memory request = limit, since memory cannot be taken back. load's CPU
+            # request = its limit, a timed run's, which the pod template's theorem.dev/cpu-qos label
+            # keeps; every other mode's CPU limit is at least its request + 1, so the CPU-burst
+            # policy leaves the request alone.
             # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
             requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
