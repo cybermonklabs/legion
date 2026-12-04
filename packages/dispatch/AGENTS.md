@@ -10,6 +10,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - API types come from `@legion/contracts`; `api/hand-written-shapes.md` lists the hand-written ones.
 
 - Requests go through `api/client.ts`; every content write, through the store in `features/writes/`.
+  `bun run census:data` counts the data layer's breaches, and `web/src/api/data-census-baseline.json` holds each count, which only goes down.
 
 - Order server timestamps with `compareTimestamps` (`lib/timestamps.ts`), never as text or `Date.parse`.
 

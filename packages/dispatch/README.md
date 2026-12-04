@@ -51,6 +51,27 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+## Data layer census
+
+`bun run census:data` counts breaches of the web app's data layer with the TypeScript compiler API over the production files reached from `web/src/main.tsx` and the non-test files of `e2e/` (`fetch-to-dispatch` reads every `.ts` and `.tsx` file of `packages/dispatch` outside `node_modules` and `web/dist`/`web/dist-b`, tests and e2e specs included).
+
+```bash
+bun run census:data --group wire
+bun run census:data --group reads
+bun run census:data --group wire --baseline
+bun run census:data --group reads --against origin/main
+```
+
+- **Groups (`--group wire|reads`, required):** `wire` counts 12 breach kinds (`assertion-of-any-or-unknown`, `hand-written-wire-type`, `api-path-literal`, `e2e-api-route-literal`, `fetch-to-dispatch`, `client-route-method`, `api-types-export`, `tab-storage-shape-import`, `zod-import`, `ajv-import`, `api-types-file`, `hand-written-shapes-file`) plus the `fetch-url-not-read` inventory.
+  `reads` counts 6 breach kinds (`query-key-literal`, `api-singleton-import`, `event-refresh-rule`, `api-imports-feature`, `event-head-read`, `shared-worker`) plus the `timer-read` inventory (not a breach).
+- **Flags:**
+  - `--baseline`: compares each count against `web/src/api/data-census-baseline.json` and exits 1 if any count exceeds its baseline.
+  - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file (or `<ref>`'s census count where `<ref>` holds no baseline file).
+  - `--json`: prints the report as JSON.
+- **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` with `UNKNOWN` when 0 files were read, an import failed to resolve, or arguments are invalid.
+- **Baseline and unit row:** `web/src/api/data-census-baseline.json` holds every kind's committed count, which only goes down; a pull request that lowers a count lowers its value in the same pull request.
+  `web/src/__tests__/data-census.test.ts` runs in `bun run test:web` (one program and checker shared across both groups) and fails whenever any count is either above or below its committed baseline, naming the kind, count, baseline, and hits.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
