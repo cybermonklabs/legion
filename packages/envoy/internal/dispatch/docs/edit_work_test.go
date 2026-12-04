@@ -406,12 +406,17 @@ func editWorkHeadingIDs(t *testing.T, service *Service, artifactID, title string
 	return ids
 }
 
-// editWorkIndexRows are the rows of TestAnEditsIndexWritesWhatTheWholeIndexWrites (index_test.go):
-// in each of them the edit's index records no whole render of the document.
+// editWorkIndexRows are the rows of TestAnEditsIndexWritesWhatTheWholeIndexWrites (index_test.go)
+// that name one edit: in each of them the edit's index records no whole render of the document.
+// A row that drives its writes itself (editIndexRow.custom) and names no ops has no one edit to
+// replay here; its index is held to the whole index by its own test.
 func editWorkIndexRows() []editWorkRow {
 	var rows []editWorkRow
 	for _, indexed := range editIndexRows() {
 		indexed := indexed
+		if indexed.ops == nil {
+			continue
+		}
 		rows = append(rows, editWorkRow{
 			name: "TestAnEditsIndexWritesWhatTheWholeIndexWrites/" + indexed.name,
 			cold: indexed.cold,
