@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 )
 
 const (
@@ -167,7 +168,7 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		// connection open when a wait ends at its deadline, so the same connection answers the
 		// ping; one that has gone half-open fails it at pingTimeout.
 		pingCtx, cancel := c.WithTimeout(ctx, l.pingWait())
-		err = conn.Ping(pingCtx)
+		err = pgtrace.Untraced(pingCtx, conn, "-- ping", conn.Ping)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {

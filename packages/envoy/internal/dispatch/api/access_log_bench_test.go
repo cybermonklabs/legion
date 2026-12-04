@@ -18,10 +18,12 @@ import (
 // real route: GET /api/v1/issues/{key} served by the registered handlers against the local
 // Postgres (DISPATCH_TEST_DATABASE_URL), once through the mux Register mounts, whose every route
 // writes its line, and once through a mux of the same handlers with the line left off. The line
-// is written through a slog text handler on io.Discard, so the number is the line's own cost
-// without the operator's stderr behind it.
+// is encoded as the server encodes it and written to io.Discard (accesslog.SetOutput), as every
+// other line is (logtest.SetDefault), so the number is the line's own cost without the operator's
+// stderr behind it.
 func BenchmarkARouteWithAndWithoutItsAccessLogLine(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
+	b.Cleanup(accesslog.SetOutput(io.Discard))
 
 	logged, database, _, served := newRegisteredTestServer(b, testServerOptions{})
 	key := benchmarkIssue(b, logged, database)
@@ -57,6 +59,7 @@ func BenchmarkARouteWithAndWithoutItsAccessLogLine(b *testing.B) {
 // writes a short JSON body, so the cost is the log line's rather than a route's work.
 func BenchmarkTheAccessLogLineAlone(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
+	b.Cleanup(accesslog.SetOutput(io.Discard))
 
 	body := bytes.Repeat([]byte("x"), 512)
 	answer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

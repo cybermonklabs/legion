@@ -74,12 +74,13 @@ func TestTheTrustedProxyRangesSettingRefusals(t *testing.T) {
 func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
 	through, broker := rig.through, rig.broker
-	// requestLines are the dispatch: request lines the log holds past before lines.
+	// requestLines are the dispatch: request lines the log holds past before lines: the access
+	// line's own JSON objects, whose message is under message (logging.NewCloudHandler).
 	requestLines := func(t *testing.T, before int) []map[string]any {
 		t.Helper()
 		var lines []map[string]any
 		for _, line := range logtest.JSONLines(t, rig.logged.String())[before:] {
-			if line["msg"] == accesslog.Message {
+			if line["message"] == accesslog.Message {
 				lines = append(lines, line)
 			}
 		}
@@ -158,11 +159,13 @@ type trustedProxyRig struct {
 // trustedProxyRouter is the server main builds from the settings env names, beside which the
 // trusted proxy tests give it a database of its own and a broker token check that asks a stub
 // broker, at brokerOrigin. The server's request goroutines write the log as JSON while the test
-// reads it.
+// reads it: the default logger's lines through slog's JSON handler, and the access line, its own
+// JSON object, to the same log (accesslog.SetOutput).
 func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	t.Helper()
 	rig := &trustedProxyRig{logged: &cmdtest.LockedBuffer{}, broker: ciphertokentest.NewStubBroker(t)}
 	logtest.SetDefault(t, slog.NewJSONHandler(rig.logged, nil))
+	t.Cleanup(accesslog.SetOutput(rig.logged))
 	boot := resolveWith(t, env)
 	boot.AgentSecretsURL = rig.broker.Server.URL
 	boot.AgentSecretsTokenFile = writeFile(t, "account-token", "dispatch-account-token\n")

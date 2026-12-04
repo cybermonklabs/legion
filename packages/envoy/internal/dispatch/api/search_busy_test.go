@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,7 +179,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	logged := captureLog(t)
 	requireBusy(t, "the v2 search", searchRequestOn(t, hold.handler, "/api/v2/search-results", "q=sextant"))
 	lines := accessLines(t, logged)
-	if len(lines) != 1 || !strings.Contains(lines[0], "search_shape=busy") {
+	if len(lines) != 1 || accesslogtest.Field(lines[0], "search_shape") != "busy" {
 		t.Errorf("v2 busy search wrote request lines %v, want one with search_shape=busy", lines)
 	}
 	// Each deadline stands in for the meaning allowance its caller gives it.

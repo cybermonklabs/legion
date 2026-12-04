@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -553,13 +554,15 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 // file and why it could not be read, never the path: the path here is a made-up token, as one
 // pasted where the path goes would be.
 func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	// Not parallel: it swaps the default logger and the access line's output (logtest.SetDefault,
+	// accesslog.SetOutput).
 	rig := newFakeBrokerRig(t)
 	const pasted = "madeUpAccountToken0123456789abcdef"
 	missing := filepath.Join(t.TempDir(), pasted)
 	handler := newCredentialTestHandlerReading(t, rig.server.URL, missing)
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Cleanup(accesslog.SetOutput(logs))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
 	if response.Code != http.StatusInternalServerError {
@@ -577,7 +580,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	// The request's own access-log line is not the record this test is about.
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
+		if len(accesslogtest.Lines(line)) == 0 {
 			lines = append(lines, line)
 		}
 	}

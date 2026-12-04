@@ -1,12 +1,13 @@
 /** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
  *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
  *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
- *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
- *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
- *  look runs, the reads of what the stand-ins recorded, and the environment a look runs in. It
- *  starts no process; each test file runs its look itself, through `runBounded`, so
- *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that
- *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
+ *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line
+ *  in either encoding and the entries Logging makes of a log, the entry of the fleet's announcement
+ *  and the message it carries, the `gcloud logging read` a look runs, the reads of what the
+ *  stand-ins recorded, and the environment a look runs in. It starts no process; each test file
+ *  runs its look itself, through `runBounded`, so `e2e/row-limits.ts` reads every row that waits
+ *  for one. Each helper that writes takes a directory of the test file's own
+ *  `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -128,11 +129,12 @@ export function gcloudRecord(dir: string): string {
   return `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>'${join(dir, "gcloud-calls")}'`;
 }
 
-/** Writes `log` into `dir`/log, a line each, and answers the environment that carries each
- *  stand-in of `bodies`, which is the lines of a bash function: a `BASH_FUNC_<name>%%` variable,
- *  the form in which bash exports a function, so the script's bash imports it and runs it in place
- *  of the program of that name, in the shell that calls it, starting no process. So a body ends
- *  with `return`, never `exit`, which would end the script's own shell, and declares `local` each
+/** Writes into `dir`/log what `gcloud logging read --format=json` prints for `log`, the lines a
+ *  server wrote (`loggedEntries`), and answers the environment that carries each stand-in of
+ *  `bodies`, which is the lines of a bash function: a `BASH_FUNC_<name>%%` variable, the form in
+ *  which bash exports a function, so the script's bash imports it and runs it in place of the
+ *  program of that name, in the shell that calls it, starting no process. So a body ends with
+ *  `return`, never `exit`, which would end the script's own shell, and declares `local` each
  *  variable it sets. Executables of the same names, in `dir`/bin, come first on PATH and only fail,
  *  so a shell that did not import a function reaches nothing past this host. */
 export function standInFunctions(
@@ -153,8 +155,29 @@ export function standInFunctions(
     writeFileSync(join(bin, name), unreached, { mode: 0o755 });
     env[`BASH_FUNC_${name}%%`] = ["() {", ...body.map((line) => `  ${line}`), "}"].join("\n");
   }
-  writeFileSync(join(dir, "log"), log.map((line) => `${line}\n`).join(""));
+  writeFileSync(join(dir, "log"), `${loggedEntries(log)}\n`);
   return env;
+}
+
+/** What `gcloud logging read --format=json` prints for the entries Logging makes of `lines`, the
+ *  lines a server wrote on stderr, in order: a line that is a JSON object is a structured entry,
+ *  its `severity` the entry's own and every other member its jsonPayload's, and any other line an
+ *  entry whose textPayload is the line. */
+export function loggedEntries(lines: readonly string[]): string {
+  const entries = lines.map((line) => {
+    let written: unknown;
+    try {
+      written = JSON.parse(line);
+    } catch {
+      return { textPayload: line };
+    }
+    if (typeof written !== "object" || written === null || Array.isArray(written)) {
+      return { textPayload: line };
+    }
+    const { severity, ...jsonPayload } = written as Record<string, unknown>;
+    return { jsonPayload, severity };
+  });
+  return JSON.stringify(entries, null, 2);
 }
 
 /** The text of a file of `dir`, empty where the file is missing. Any other failure to read it
@@ -191,29 +214,88 @@ export function containerLogRead(flags: readonly string[], ...terms: readonly st
 }
 
 /** The arguments of the `gcloud logging read` a look runs for the access log lines that each of
- *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter. */
+ *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter: the
+ *  entries in JSON, of the lines of either encoding. */
 export function accessLogRead(...terms: readonly string[]): string[] {
   return containerLogRead(
-    ["--format=value(textPayload)"],
-    'textPayload:"msg=\\"dispatch: request\\""',
+    ["--format=json"],
+    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request")',
     ...terms
   );
 }
 
-/** One access log line as Dispatch's server writes it through slog's text handler (the example of
- *  "Access log" in `packages/envoy/cmd/dispatch/README.md`). */
-export function requestLine(line: {
-  readonly method: string;
-  readonly route: string;
-  readonly path: string;
-  readonly callerKind: string;
-  readonly caller: string;
-  readonly agent: string;
-  readonly status: number;
-  readonly elapsed: number;
-  readonly bytes: number;
-}): string {
-  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
+/** The two encodings of an access log line: `text`, as the build before the JSON line wrote it
+ *  through slog's text handler and a rollback writes it again (the example of "Access log" in
+ *  `packages/envoy/cmd/dispatch/README.md` at that build), and `json`, one JSON object, as the
+ *  server writes it now (`logging.NewCloudHandler`). */
+export type Encoding = "text" | "json";
+
+/** The lines `lines` builds in `encoding`, or under `both` the lines of a window across a
+ *  rollout: each line at an even place in the text encoding, and each at an odd one in JSON. */
+export function encoded(
+  encoding: Encoding | "both",
+  lines: (encoding: Encoding) => string[]
+): string[] {
+  if (encoding !== "both") return lines(encoding);
+  const json = lines("json");
+  return lines("text").map((line, index) => (index % 2 === 0 ? line : (json[index] ?? line)));
+}
+
+/** The encodings of a log a row reads, each with the label its row names: the text lines of the
+ *  build before the JSON line, this build's JSON lines, and a window across the rollout that holds
+ *  both (`encoded`). */
+export const encodings = [
+  ["the text lines of the build before", "text"],
+  ["the JSON lines the server writes now", "json"],
+  ["a window that holds both", "both"],
+] as const;
+
+/** `value` as slog's text handler writes a field's value: quoted, as JSON quotes printable text,
+ *  where it is empty or holds a space, a quote, an equals sign or a control character, and as it
+ *  is otherwise. */
+function textValue(value: string): string {
+  return value === "" || /[\s"=\p{Cc}]/u.test(value) ? JSON.stringify(value) : value;
+}
+
+/** One access log line as Dispatch's server writes it in `encoding`, `text` unless given, each
+ *  member as the request named it (`agent` is its User-Agent). */
+export function requestLine(
+  line: {
+    readonly method: string;
+    readonly route: string;
+    readonly path: string;
+    readonly callerKind: string;
+    readonly caller: string;
+    readonly agent: string;
+    readonly status: number;
+    readonly elapsed: number;
+    readonly bytes: number;
+  },
+  encoding: Encoding = "text"
+): string {
+  if (encoding === "json") {
+    return JSON.stringify({
+      time: "2026-11-25T09:00:00Z",
+      severity: "INFO",
+      message: "dispatch: request",
+      method: line.method,
+      route: line.route,
+      path: line.path,
+      caller_kind: line.callerKind,
+      caller: line.caller,
+      address: "203.0.113.9",
+      peer: "10.8.0.12",
+      user_agent: line.agent,
+      status: line.status,
+      elapsed_ms: line.elapsed,
+      bytes: line.bytes,
+      db_ms: 6,
+      db_calls: 4,
+      db_wait_ms: 0,
+      roster_wait_ms: 0,
+    });
+  }
+  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${textValue(line.caller)} address=203.0.113.9 peer=10.8.0.12 user_agent=${textValue(line.agent)} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
 }
 
 /** `count` of `value`. */

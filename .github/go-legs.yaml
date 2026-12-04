@@ -390,6 +390,7 @@ packages/envoy:
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
+      - internal/pgtrace
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest

@@ -722,12 +722,39 @@ func e2eLogFields(line string) map[string]string {
 	return fields
 }
 
-// logLines are the lines the process wrote past since bytes of its output whose msg is message,
-// each read whole (e2eLogFields) once its msg (horizontest.Field) is message.
+// e2eJSONFields reads one JSON line of the process's log, as the access line is written
+// (logging.NewCloudHandler): each member as text, a string as its string and any other value (the
+// status, a number) as the JSON it is written as; nil for a line that is no JSON object.
+func e2eJSONFields(line string) map[string]string {
+	var members map[string]json.RawMessage
+	if json.Unmarshal([]byte(line), &members) != nil {
+		return nil
+	}
+	fields := make(map[string]string, len(members))
+	for key, raw := range members {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			text = string(raw)
+		}
+		fields[key] = text
+	}
+	return fields
+}
+
+// logLines are the lines the process wrote past since bytes of its output whose message is
+// message, each read whole: a JSON line, as the access line is written, by its message member
+// (e2eJSONFields), and a line of slog's text handler, as the previous-token line is, by its msg
+// (horizontest.Field, then e2eLogFields).
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
 	for line := range strings.Lines(output[min(since, len(output)):]) {
+		if strings.HasPrefix(line, "{") {
+			if fields := e2eJSONFields(line); fields["message"] == message {
+				lines = append(lines, fields)
+			}
+			continue
+		}
 		if msg, _ := horizontest.Field(line, "msg"); msg == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -736,8 +763,8 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 }
 
 // waitForLine waits up to 10 s for a line of message that match takes, written past since bytes
-// of the output, and answers the first. A request's line is written as its handler returns, which
-// may be after the caller has read the answer.
+// of the output, and answers the first. A request's line is written once its handler has returned,
+// off the request's goroutine (accesslog.Lines), which may be after the caller has read the answer.
 func (s *e2eServer) waitForLine(t *testing.T, since int, message, what string, match func(map[string]string) bool) map[string]string {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {

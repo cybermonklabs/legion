@@ -2,14 +2,15 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,7 +26,7 @@ import (
 // it ended, for the 10 s after its end. Each read's time is the time its access-log line records,
 // and a read of another route is not timed. No time the machine takes decides any of it.
 func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	// Not parallel: it sets the access line's output, which is process-wide (accesslog.SetOutput).
 	start := time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	_, database, deps := newTestServer(t, testServerOptions{clock: fake})
@@ -39,8 +40,8 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+	logged := &logtest.Buffer{}
+	t.Cleanup(accesslog.SetOutput(logged))
 	const answers = "/api/v1/agents/" + answersSession + "/answers"
 
 	// A read made while the clock stands still: the Latency and the line both time it at nothing,
@@ -49,7 +50,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 		t.Fatalf("the unheld read answered %d: %s", response.Code, response.Body.String())
 	}
 	began, ended := nextInstant(t, instants, "an unheld read's begin"), nextInstant(t, instants, "an unheld read's end")
-	requireTimedAsLogged(t, records, answersRoute, 0, ended.Sub(began))
+	requireTimedAsLogged(t, logged, answersRoute, 0, ended.Sub(began))
 	if latency.Slow(ended) {
 		t.Errorf("a read timed %v, under %v, is a slow read once it ended", ended.Sub(began), sessionanswers.SlowRead)
 	}
@@ -88,7 +89,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	if latency.Slow(ended.Add(sessionanswers.SlowWithin)) {
 		t.Errorf("a read that took over %v is still a slow read %v after its end", sessionanswers.SlowRead, sessionanswers.SlowWithin)
 	}
-	requireTimedAsLogged(t, records, answersRoute, 1, ended.Sub(began))
+	requireTimedAsLogged(t, logged, answersRoute, 1, ended.Sub(began))
 
 	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/agents/"+answersSession+"/messages", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the session's messages answered %d: %s", response.Code, response.Body.String())
@@ -106,7 +107,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 // clock as the /api/v1 read is, at the time its access-log line records, and an /api/v2 read of the
 // session's messages is not timed.
 func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	// Not parallel: it sets the access line's output, which is process-wide (accesslog.SetOutput).
 	fake := clocktest.New(time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC))
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	instants := make(chan time.Time, 8)
@@ -118,14 +119,14 @@ func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+	logged := &logtest.Buffer{}
+	t.Cleanup(accesslog.SetOutput(logged))
 
 	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents/"+answersSession+"/answers", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the /api/v2 answers read answered %d: %s", response.Code, response.Body.String())
 	}
 	began, ended := nextInstant(t, instants, "the /api/v2 read's begin"), nextInstant(t, instants, "the /api/v2 read's end")
-	requireTimedAsLogged(t, records, "/api/v2/agents/{session_id}/answers", 0, ended.Sub(began))
+	requireTimedAsLogged(t, logged, "/api/v2/agents/{session_id}/answers", 0, ended.Sub(began))
 
 	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents/"+answersSession+"/messages", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the session's /api/v2 messages answered %d: %s", response.Code, response.Body.String())
@@ -149,28 +150,20 @@ const answersRoute = "/api/v1/agents/{session_id}/answers"
 // requireTimedAsLogged fails unless the read of the route pattern the access log logged n-th (from
 // 0) took timed, as the line times it. The Latency times the read inside the line's own timing and
 // on the same clock, the server's fake, which moves only while the test holds a read, so the two
-// read the same moments and the line's time, its record's elapsed_ms as the access log logged it,
-// is the Latency's to the millisecond the line keeps.
-func requireTimedAsLogged(t *testing.T, records *logtest.Recorder, pattern string, n int, timed time.Duration) {
+// read the same moments and the line's time, the elapsed_ms the access log wrote to logged, is the
+// Latency's to the millisecond the line keeps.
+func requireTimedAsLogged(t *testing.T, logged *logtest.Buffer, pattern string, n int, timed time.Duration) {
 	t.Helper()
 	var reads []int64
-	for _, record := range records.Records() {
-		if record.Message != accesslog.Message {
+	for _, line := range accesslogtest.Lines(logged.String()) {
+		if accesslogtest.Field(line, "route") != pattern {
 			continue
 		}
-		route, elapsed := "", int64(-1)
-		record.Attrs(func(attr slog.Attr) bool {
-			switch {
-			case attr.Key == "route":
-				route = attr.Value.String()
-			case attr.Key == "elapsed_ms" && attr.Value.Kind() == slog.KindInt64:
-				elapsed = attr.Value.Int64()
-			}
-			return true
-		})
-		if route == pattern {
-			reads = append(reads, elapsed)
+		elapsed, err := strconv.ParseInt(accesslogtest.Field(line, "elapsed_ms"), 10, 64)
+		if err != nil {
+			elapsed = -1
 		}
+		reads = append(reads, elapsed)
 	}
 	if len(reads) <= n {
 		t.Fatalf("the access log holds %d answers reads (elapsed_ms %v); want a line for read %d", len(reads), reads, n)

@@ -1499,11 +1499,7 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 		t.Fatalf("three writes wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	for _, line := range lines {
-		for _, want := range []string{`caller_kind=session`, `caller=` + brokerTestSession, `credential=broker-token:service:` + brokerTestJob} {
-			if !strings.Contains(line, want) {
-				t.Errorf("access-log line %q does not carry %q", line, want)
-			}
-		}
+		carries(t, line, `caller_kind=session`, `caller=`+brokerTestSession, `credential=broker-token:service:`+brokerTestJob)
 	}
 
 	listed := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key+"/events", nil)

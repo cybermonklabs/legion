@@ -14,11 +14,12 @@
 # A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
 # MERGE_SHA by GitHub's compare (`identical` or `ahead`); the three hours from FLEET_SINCE must have
 # passed; then `gcloud logging read` gives the access log lines of route /api/v1/priorities in those
-# hours, and the look keeps those of `method=GET` and `status=200`. A line carries no query string,
-# so its `bytes`, the bytes sent after compression, tell the two forms apart: a line below 2,048
-# bytes is the summary (`?summary=true`, two counts and no row), and one at or above it is the full
-# read. Each form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending
-# order.
+# hours, in either form the server wrote them (the JSON line, or the text line of a build before
+# it), each member read by its name, and the look keeps those of `method` GET and `status` 200. A
+# line carries no query string, so its `bytes`, the bytes sent after compression, tell the two forms
+# apart: a line below 2,048 bytes is the summary (`?summary=true`, two counts and no row), and one
+# at or above it is the full read. Each form's p90 is the value at rank ceil(0.9 n) of its lines'
+# `elapsed_ms` in ascending order.
 #
 # FLEET_SINCE is the start of a look's three hours, which this look reads. The server writes the
 # line `msg="dispatch: every live server process serves one build; announced it"` once, when
@@ -141,17 +142,13 @@ start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-# Third: the access log lines of the route in those three hours.
-access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
+# Third: the access log lines of the route in those three hours, in either form.
+access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
+  "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-# Fourth: the lines of GET answered 200, each form told by its bytes. The fields before `path` are
-# the first a line holds, and `status`, `elapsed_ms` and `bytes` come after `user_agent`, with only
-# fields the server writes after them (the four timings `db_ms`, `db_calls`, `db_wait_ms` and
-# `roster_wait_ms`, then `credential`, `search_key`, `search_shape` and `aborted` where a line
-# carries them). So the last run of the three is the one the handler wrote, never one out of a
-# quoted user agent.
-readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
+# Fourth: the lines of GET answered 200, each form told by its bytes. Each member is read by its
+# name (access_fields), never by its place in the line, so a member a quoted user agent seems to
+# hold is never one the line holds.
 declare -A reads=() smallest=() largest=()
 for form in "${forms[@]}"; do
   reads[$form]=0 smallest[$form]='' largest[$form]=''
@@ -159,19 +156,15 @@ for form in "${forms[@]}"; do
 done
 lines=0
 kept=0
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line=" $line "
-  [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
-  method="${BASH_REMATCH[1]}"
+access_fields time method route status elapsed_ms bytes
+while IFS=$'\x1f' read -r at method line_route status elapsed bytes; do
+  [[ "$line_route" == "$route" ]] || continue
   lines=$((lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
-    at=unknown
-    [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no status, elapsed_ms and bytes"
-  fi
-  status=$((10#${BASH_REMATCH[1]}))
-  elapsed=$((10#${BASH_REMATCH[2]}))
-  bytes=$((10#${BASH_REMATCH[3]}))
+  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
+  status=$((10#$status))
+  elapsed=$((10#$elapsed))
+  bytes=$((10#$bytes))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
   if ((bytes < summary_below)); then form=summary; else form=full; fi
@@ -179,7 +172,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   reads[$form]=$((reads[$form] + 1))
   [[ -n "${smallest[$form]}" ]] && ((smallest[$form] <= bytes)) || smallest[$form]=$bytes
   [[ -n "${largest[$form]}" ]] && ((largest[$form] >= bytes)) || largest[$form]=$bytes
-done <"$work/log"
+done <"$work/fields"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200\n' \
   "$start" "$end" "$lines" "$route" "$kept"
 

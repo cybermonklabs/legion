@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 )
 
 // LockTimeout bounds every lock wait of every transactional migration a production runner applies,
@@ -514,7 +515,7 @@ func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
 	}
-	if err := conn.DeallocateAll(ctx); err != nil {
+	if err := pgtrace.Untraced(ctx, conn, "deallocate all", conn.DeallocateAll); err != nil {
 		return fmt.Errorf("clear pgx's prepared-statement cache: %w", err)
 	}
 	return nil

@@ -387,11 +387,13 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
-// test ends, through a text handler, the one cmd/dispatch installs.
+// test ends, through a text handler, the one cmd/dispatch installs, and the access line, one JSON
+// object, to the same buffer (accesslog.SetOutput).
 func captureProxyLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -420,7 +422,8 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 // failure, which a client that only half-closed its side and still reads takes for what it is,
 // as the API's routes answer such a request (accesslog.ClosedByClient).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
+	// Not parallel: it swaps the default logger and the access line's output (captureProxyLog,
+	// logtest.SetDefault, accesslog.SetOutput).
 	for _, stage := range []string{"token mint", "read"} {
 		t.Run(stage, func(t *testing.T) {
 			client, fake := newProxyRig(t)
@@ -452,8 +455,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			closeClient()
 			testwait.Receive(t, "the closed request's handler to return", served)
 
-			if line := accessLine(t, logged); !strings.Contains(line, fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
-				t.Errorf("access-log line %s, want status=%d", line, accesslog.StatusClientClosed)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != fmt.Sprint(accesslog.StatusClientClosed) {
+				t.Errorf("access-log line %s, want status %d", line, accesslog.StatusClientClosed)
 			}
 			if warned := logged.Lines("level=WARN"); warned != "" {
 				t.Errorf("a reader that left was logged at WARN:\n%s", warned)
@@ -471,7 +474,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 // A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
 // mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
+	// Not parallel: it swaps the default logger and the access line's output (captureProxyLog,
+	// logtest.SetDefault, accesslog.SetOutput).
 	for _, tc := range []struct {
 		stage, path, warning string
 		// cause is what the WARN line must say of why; answered, the words the reader is answered.
@@ -505,8 +509,8 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
 				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
 			}
-			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
-				t.Errorf("access-log line %s, want status=502", line)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != "502" {
+				t.Errorf("access-log line %s, want status 502", line)
 			}
 			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
 				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)

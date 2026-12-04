@@ -534,10 +534,7 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 			t.Errorf("%s names the result entry's person %s: %s", text.what, person, text.text)
 		}
 	}
-	session := "caller=ci-results:" + specResultsRepository + "/.github/workflows/ci-results.yaml"
-	if !strings.Contains(lines[0], session) {
-		t.Errorf("the write's access-log line %q does not carry %q", lines[0], session)
-	}
+	carries(t, lines[0], "caller=ci-results:"+specResultsRepository+"/.github/workflows/ci-results.yaml")
 }
 
 // TestTheRecorderIsThePrincipalTheBrokerAuthenticated: the identity on a result is the one the

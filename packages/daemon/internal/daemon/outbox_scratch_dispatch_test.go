@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -267,45 +266,32 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+	if got := jsonLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
 		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
 	}
 }
 
-// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
-// internal/dispatch/accesslog) for method on path, or "" when it has written none.
+// accessLogLine is the first of Dispatch's access-log lines in output (message "dispatch: request",
+// internal/dispatch/accesslog) for method on path, or "" when it has written none. The scratch
+// Dispatch is built from this tree, which writes the line as one JSON object.
 func accessLogLine(output, method, path string) string {
 	for line := range strings.Lines(output) {
-		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+		if jsonLogValue(line, "message") == "dispatch: request" && jsonLogValue(line, "method") == method && jsonLogValue(line, "path") == path {
 			return strings.TrimRight(line, "\n")
 		}
 	}
 	return ""
 }
 
-// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
-// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
-func textLogValue(line, key string) string {
-	at := strings.Index(line, " "+key+"=")
-	if at < 0 {
+// jsonLogValue is the string member key of one JSON line of Dispatch's log, as its access line is
+// written (logging.NewCloudHandler); "" for a line that is no JSON object or holds no such string.
+func jsonLogValue(line, key string) string {
+	var members map[string]any
+	if json.Unmarshal([]byte(line), &members) != nil {
 		return ""
 	}
-	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
-	if strings.HasPrefix(rest, `"`) {
-		quoted, err := strconv.QuotedPrefix(rest)
-		if err != nil {
-			return ""
-		}
-		value, err := strconv.Unquote(quoted)
-		if err != nil {
-			return ""
-		}
-		return value
-	}
-	if end := strings.IndexByte(rest, ' '); end >= 0 {
-		return rest[:end]
-	}
-	return rest
+	value, _ := members[key].(string)
+	return value
 }
 
 // The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this

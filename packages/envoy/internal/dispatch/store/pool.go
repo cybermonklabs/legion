@@ -496,7 +496,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, applicationName); err != nil {
+	if err := setApplicationName(ctx, conn, applicationName); err != nil {
 		// Bounded, so a connection that went half-open between its dial and this statement
 		// cannot hold the caller in its Terminate.
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -505,6 +505,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		return nil, fmt.Errorf("name the connection %s: %w", applicationName, err)
 	}
 	return conn, nil
+}
+
+// setApplicationName sets application_name on conn. Kept as a named free function rather than a
+// method of *Pool so the statement timer attributes this setup statement to store.setApplicationName
+// instead of skipping it with *Pool's forwarding methods.
+func setApplicationName(ctx context.Context, conn *pgx.Conn, applicationName string) error {
+	_, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, applicationName)
+	return err
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
-// cmd/dispatch's text handler writes them.
+// captureRequestLines sends the access line to a buffer for the test's lifetime
+// (accesslog.SetOutput): one JSON object a line, as the server writes it.
 func captureRequestLines(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -53,7 +52,7 @@ func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 // own time. A statement on a context that carries no line, a background one or one detached from
 // the line, counts nowhere, and a request that reads no roster has a roster_wait_ms of 0.
 func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	// Not parallel: it sets the access line's output, which is process-wide (accesslog.SetOutput).
 	database := openEmptyTestStore(t)
 	logged := captureRequestLines(t)
 	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
@@ -147,7 +146,7 @@ func (requestAcquires) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.T
 // store's, reports; so db_wait_ms is at least 30, and the request's one statement is its db_calls.
 // The other caller's acquire, on a context that carries no line, counts nowhere.
 func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	// Not parallel: it sets the access line's output, which is process-wide (accesslog.SetOutput).
 	const held = 30 * time.Millisecond
 	opened := openEmptyTestStore(t)
 	config := opened.Pool.Config()

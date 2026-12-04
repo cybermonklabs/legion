@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1650,11 +1650,10 @@ func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
 	if len(lines) != 1 {
 		t.Fatalf("the search wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if shape, _ := horizontest.Field(lines[0], "search_shape"); shape != searchShapeMeaningEvery {
+	if shape := accesslogtest.Field(lines[0], "search_shape"); shape != searchShapeMeaningEvery {
 		t.Errorf("the request line names search_shape=%q, want %q, the meaning statement's: %s", shape, searchShapeMeaningEvery, lines[0])
 	}
-	fallback, _ := horizontest.Field(lines[0], "search_fallback")
-	return fallback
+	return accesslogtest.Field(lines[0], "search_fallback")
 }
 
 // A hedged search of the present whose meaning statement runs past the hedge and past its bound

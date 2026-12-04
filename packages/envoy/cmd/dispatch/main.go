@@ -582,7 +582,14 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	// The registry /metrics serves (dispatchHandler), built before store.Open so the statement
+	// timer observes the boot's own statements — Open's ping, the migration run and the rename
+	// read — whether or not NATS is configured: the probe answers from the moment the server does,
+	// and a process with no bus simply leaves the outbox's counter at zero. The API adds the
+	// gauges of the mention sends it holds behind an earlier event to it (api.Deps.Metrics), and
+	// the outbox those of its fallback copies.
+	met := metrics.New()
+	database, err := store.Open(ctx, boot.DatabaseURL, store.ObservingStatements(met))
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
@@ -771,6 +778,8 @@ func main() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
+	liveDelivery := events.NewLiveDelivery(met, clock.Real())
+	broker.TimeDelivery(liveDelivery)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -877,11 +886,6 @@ func main() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
 	built.Metrics = met
 	// The load test's four series (README, "/metrics"): every pool's waits for a connection, and
 	// every live delivery timed from its commit, which the broker stamps once each write commits
@@ -890,8 +894,6 @@ func main() {
 	// process context's end: a request answered during the drain still commits and is stamped,
 	// and a frame written then still finds its stamp, until the shutdown's final step is over.
 	database.Pool.ObserveAcquires(met)
-	liveDelivery := events.NewLiveDelivery(met, clock.Real())
-	broker.TimeDelivery(liveDelivery)
 	stamps, stopStamps := context.WithCancel(context.Background())
 	var stamping sync.WaitGroup
 	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
@@ -1887,8 +1889,17 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
+	// The access line is encoded on its request's goroutine and written to stderr by a writer of
+	// its own (accesslog.Lines), installed before the server serves, so a log pipe that stops
+	// taking lines delays no request: a line the queue has no room for is dropped and counted.
+	// serveUntilStopped closes it in its last step, before the final metrics lines; the defers
+	// close it again on any other way out, which returns at once where that step has run.
+	accessLines := accesslog.NewLines(os.Stderr, met, accessLineCap, accessByteCap)
+	defer accessLines.Close(accessDrainBound)
+	restoreAccessLine := accesslog.SetOutput(accessLines)
+	defer restoreAccessLine()
 	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, accessLines,
 		finalMetricsStep(boot.FinalMetricsLog, liveDelivery, met, slog.Default())); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
