@@ -2080,7 +2080,6 @@ test("keeps its state through repaint and reload", async ({ page }) => {
   // In a comment: the same, and its author's edit paints it again, under the same view.
   await conversationTab.click();
   let commentTable = await expandCommentTable(page, comment.id);
-  const commentStart = await headerWidths(commentTable);
   const made = await makeTableState(page, commentTable, "comment");
   await specTab.click();
   await expect(specTab).toHaveAttribute("aria-selected", "true");
@@ -2111,7 +2110,25 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .toEqual(made.state);
   await expectWidths(commentTable, made.widths, "the comment's widths on its new text");
 
-  // A reload gives the start state, in the comment and in the spec.
+  // A reload gives the start state, in the comment and in the spec. The edit widened the comment's
+  // Tag column ("yes edited"), so its start widths are read first in a page of their own, which
+  // holds no view of the table.
+  const fresh = await page.context().newPage();
+  let commentStart: number[];
+  try {
+    await fresh.setViewportSize(DESKTOP);
+    const freshTable = await openCommentTable(fresh, issue.key, comment.id);
+    await expect(freshTable).toContainText("yes edited");
+    await expect
+      .poll(() => tableState(freshTable), { message: "a fresh page's comment" })
+      .toEqual(start);
+    commentStart = await headerWidths(freshTable);
+  } finally {
+    await fresh.close();
+  }
+  expect(commentStart[1], "the fresh page's Stage column holds no drag").toBeLessThan(
+    (made.widths[1] ?? 0) - 40
+  );
   await page.reload();
   commentTable = await expandCommentTable(page, comment.id);
   await expect
