@@ -2,6 +2,7 @@ package conflicts
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -21,12 +22,46 @@ import (
 // between two maintenance passes. Each comparison writes its merge results into the shared object
 // store as loose objects, and each fetch, and each blob a merge lacks, arrives from the promisor
 // remote as a pack of its own, so without a pass the volume and the pack count grow with the
-// worker's uptime. A pass repacks the whole clone and holds every fetch and comparison off while
-// it runs: 256 of them make a pass rare, and leave little beside the clone between two passes.
-var maintainEvery int64 = 256
+// worker's uptime. A pass repacks the whole clone while fetches and comparisons go on, and holds
+// comparisons off only while it clears the kept results and moves the loose objects aside
+// (maintain): 32768 of them avoid mid-base repacks while bounding loose-object growth over uptime.
+var maintainEvery int64 = 32768
 
-// maintainTimeout bounds one maintenance pass, which no request's deadline governs.
-const maintainTimeout = 10 * time.Minute
+// landingCacheSize bounds how many kept landings a repository retains in memory between
+// maintenance passes.
+const landingCacheSize = 8192
+
+// beforeCacheSize bounds how many kept step-2 base merges a repository retains in memory between
+// maintenance passes.
+const beforeCacheSize = 8192
+
+// renameCacheSize bounds how many kept (base, change) rename maps a repository retains in memory
+// between maintenance passes.
+const renameCacheSize = 8192
+
+// blobHashCacheSize bounds how many unlabelled blob hashes a repository retains in memory.
+// Blob OIDs are immutable content hashes, so entries do not go stale across maintenance passes.
+const blobHashCacheSize = 65536
+
+// maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
+const maxHaveCommits = 100_000
+
+// maintainTimeout bounds one maintenance pass, which no request's deadline governs. A pass holds
+// the questions off only while it moves the loose objects aside, so a long repack costs them
+// nothing, while a pass the bound stops drops no loose object and leaves the clone to grow. In
+// dispatch://INFRA-7590's bound runs on the deployment repository's base, with the questions
+// asked beside it, a pass took 453 s and 600 s at 8 CPU, the second stopped at the old 10-minute
+// bound, and 472 s and 531 s at 16 CPU.
+const maintainTimeout = 30 * time.Minute
+
+// maintenanceTrash is the directory in a clone that holds each maintenance pass's trash: on the
+// clone's volume, so moving a loose-object directory there is a rename. git ignores a directory
+// it does not know in a bare repository, and create's RemoveAll of the clone takes it too.
+const maintenanceTrash = "maintenance-trash"
+
+// repackPause is nil in production. A test sets it (export_test.go's PauseRepack) to stop each
+// maintenance pass just before its repack, where the pass holds no lock.
+var repackPause func()
 
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
 // <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
@@ -38,20 +73,39 @@ const fetchedRefs = "refs/fetched/"
 // by their stamps. A commit's own dates are its author's to choose, so they order nothing here.
 var keepFetchedRefs = 1024
 
-// A repository is one owner/name's bare, blobless clone. fetch serializes fetches and
-// maintenance. objects lets comparisons read and write the shared object store together, and
-// gives a maintenance pass the store alone. Each comparison keeps its refs in a bare repository
-// of its own under scratch, so simultaneous questions cannot move each other's change, priority
-// and landed names, which also label conflict markers.
+// A repository is one owner/name's bare, blobless clone. fetch serializes fetches and a
+// maintenance pass's ref pruning. objects lets comparisons read and write the shared object store
+// together, and gives a maintenance pass the store alone while it clears the kept results and
+// moves the loose objects aside. Comparisons borrow bare repositories from compPool under scratch,
+// so simultaneous questions cannot move each other's change, priority and landed names, which
+// also label conflict markers. maintaining is set while a pass runs, and maintenance counts the
+// running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for none.
+// statsMu guards gitStats and passes, what the repository did for Stats.
 type repository struct {
-	fetch      sync.Mutex
-	objects    sync.RWMutex
-	work       atomic.Int64
-	dir        string
-	scratch    string
-	home       string
-	url        string
-	fileOrigin bool
+	fetch            sync.Mutex
+	objects          sync.RWMutex
+	work             atomic.Int64
+	maintainAt       atomic.Int64
+	maintaining      atomic.Bool
+	maintenance      sync.WaitGroup
+	dir              string
+	scratch          string
+	home             string
+	url              string
+	fileOrigin       bool
+	haveCommits      map[string]bool
+	compMu           sync.Mutex
+	compPool         []string
+	landings         *memoCache[landingKey, landing]
+	befores          *memoCache[beforeKey, beforeEntry]
+	renames          *memoCache[renameKey, map[string]string]
+	unlabelledHashes *memoCache[string, [32]byte]
+	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
+	protMeta         *memoCache[beforeKey, *protSummary]
+	shortCircuits    atomic.Int64
+	statsMu          sync.Mutex
+	gitStats         map[string]GitCommandStats
+	passes           []MaintenancePass
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -60,6 +114,166 @@ type gitRunner struct {
 	repo       *repository
 	dir, token string
 	shared     bool
+	unchanged  bool
+}
+
+type memoEntry[K comparable, V any] struct {
+	key K
+	val V
+}
+
+type memoFlight[V any] struct {
+	done chan struct{}
+	val  V
+	err  error
+}
+
+// memoCache is a bounded LRU cache with per-key singleflight deduplication. Successful values are
+// kept; transient errors remove the in-flight entry so later callers retry.
+type memoCache[K comparable, V any] struct {
+	mu       sync.Mutex
+	maxSize  int
+	items    map[K]*list.Element
+	lru      list.List
+	inflight map[K]*memoFlight[V]
+	misses   atomic.Int64
+}
+
+func newMemoCache[K comparable, V any](maxSize int) *memoCache[K, V] {
+	return &memoCache[K, V]{
+		maxSize:  maxSize,
+		items:    make(map[K]*list.Element),
+		inflight: make(map[K]*memoFlight[V]),
+	}
+}
+
+func (c *memoCache[K, V]) get(ctx context.Context, key K, compute func() (V, error)) (V, error) {
+	var call *memoFlight[V]
+	for {
+		c.mu.Lock()
+		if e := c.items[key]; e != nil {
+			c.lru.MoveToFront(e)
+			val := e.Value.(memoEntry[K, V]).val
+			c.mu.Unlock()
+			return val, nil
+		}
+		existing := c.inflight[key]
+		if existing == nil {
+			call = &memoFlight[V]{done: make(chan struct{})}
+			c.inflight[key] = call
+			c.mu.Unlock()
+			break
+		}
+		c.mu.Unlock()
+		val, err, retry := waitFlight(ctx, existing)
+		if !retry {
+			return val, err
+		}
+	}
+
+	c.misses.Add(1)
+	completed := false
+	defer func() {
+		if !completed {
+			c.mu.Lock()
+			delete(c.inflight, key)
+			call.err = errors.New("cached computation panicked")
+			close(call.done)
+			c.mu.Unlock()
+		}
+	}()
+	val, err := compute()
+	completed = true
+
+	c.mu.Lock()
+	delete(c.inflight, key)
+	if err == nil {
+		c.putLocked(key, val)
+	}
+	call.val = val
+	call.err = err
+	close(call.done)
+	c.mu.Unlock()
+	return val, err
+}
+
+func waitFlight[V any](ctx context.Context, call *memoFlight[V]) (val V, err error, retry bool) {
+	select {
+	case <-call.done:
+		if call.err == nil {
+			return call.val, nil, false
+		}
+		if ctx.Err() != nil {
+			return val, ctx.Err(), false
+		}
+		if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
+			return val, nil, true
+		}
+		return val, call.err, false
+	case <-ctx.Done():
+		return val, ctx.Err(), false
+	}
+}
+
+func (c *memoCache[K, V]) putLocked(key K, val V) {
+	if e := c.items[key]; e != nil {
+		e.Value = memoEntry[K, V]{key: key, val: val}
+		c.lru.MoveToFront(e)
+		return
+	}
+	c.items[key] = c.lru.PushFront(memoEntry[K, V]{key: key, val: val})
+	if len(c.items) > c.maxSize {
+		old := c.lru.Back()
+		delete(c.items, old.Value.(memoEntry[K, V]).key)
+		c.lru.Remove(old)
+	}
+}
+
+// lookupBatch returns cached values for keys already present in c (updating LRU order) and
+// the deduplicated list of keys not found in c.
+func (c *memoCache[K, V]) lookupBatch(keys []K) (map[K]V, []K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	found := make(map[K]V, len(keys))
+	var missing []K
+	var seenMissing map[K]bool
+	for _, key := range keys {
+		if _, ok := found[key]; ok {
+			continue
+		}
+		if e := c.items[key]; e != nil {
+			c.lru.MoveToFront(e)
+			found[key] = e.Value.(memoEntry[K, V]).val
+			continue
+		}
+		if seenMissing == nil {
+			seenMissing = make(map[K]bool)
+		}
+		if !seenMissing[key] {
+			seenMissing[key] = true
+			missing = append(missing, key)
+		}
+	}
+	return found, missing
+}
+
+// putBatch stores all entries in c under one lock acquisition.
+func (c *memoCache[K, V]) putBatch(entries map[K]V) {
+	if len(entries) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, val := range entries {
+		c.putLocked(key, val)
+	}
+}
+
+func (c *memoCache[K, V]) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.items)
+	c.lru.Init()
 }
 
 // repository answers the clone of repo, refusing a repo that is not exactly <owner>/<name>
@@ -76,16 +290,29 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return r, nil
 	}
 	owner, name, _ := strings.Cut(repo, "/")
-	dir := filepath.Join(h.gitDir, owner, name)
-	if rel, err := filepath.Rel(h.gitDir, dir); err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+	rel, err := filepath.Rel(h.gitDir, filepath.Join(h.gitDir, owner, name))
+	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
+	// dir is built from rel, which the check above holds equal to owner/name, so it is the same
+	// path. CodeQL's go/path-injection query takes rel as sanitized once filepath.IsLocal(rel)
+	// holds (its IsLocalCheck), and every path of the clone, the maintenance pass's trash and
+	// loose-object directories among them, is built from dir.
+	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
-		dir:        dir,
-		scratch:    filepath.Join(h.gitDir, ".comparisons"),
-		home:       filepath.Join(h.gitDir, ".home"),
-		url:        h.origin + "/" + repo + ".git",
-		fileOrigin: strings.HasPrefix(h.origin, "file://"),
+		dir:              dir,
+		scratch:          filepath.Join(h.gitDir, ".comparisons"),
+		home:             filepath.Join(h.gitDir, ".home"),
+		url:              h.origin + "/" + repo + ".git",
+		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
+		haveCommits:      make(map[string]bool),
+		landings:         newMemoCache[landingKey, landing](landingCacheSize),
+		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
+		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
+		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
+		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
+		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
+		gitStats:         make(map[string]GitCommandStats),
 	}
 	h.repos[repo] = r
 	return r, nil
@@ -120,32 +347,95 @@ func (r *repository) prepare(ctx context.Context, token string, shas []string) e
 	return err
 }
 
+// recordHaveCommit remembers that sha exists in the clone. Callers must hold r.fetch.
+func (r *repository) recordHaveCommit(sha string) {
+	if r.haveCommits[sha] {
+		return
+	}
+	if len(r.haveCommits) >= maxHaveCommits {
+		clear(r.haveCommits)
+	}
+	r.haveCommits[sha] = true
+}
+
 func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	if err := r.create(ctx); err != nil {
 		return false, err
 	}
-	g := gitRunner{repo: r, dir: r.dir, token: token}
-	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
-	var refspecs []string
-	seen := map[string]bool{}
+	var unknown []string
+	var seen map[string]bool
 	for _, sha := range shas {
-		if sha == "" || seen[sha] {
+		if sha == "" || r.haveCommits[sha] || seen[sha] {
 			continue
 		}
+		if seen == nil {
+			seen = make(map[string]bool, len(shas))
+		}
 		seen[sha] = true
-		if _, err := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+		unknown = append(unknown, sha)
+	}
+	if len(unknown) == 0 {
+		return false, nil
+	}
+
+	g := gitRunner{repo: r, dir: r.dir, token: token}
+	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
+	var stdin bytes.Buffer
+	stdin.Grow(len(unknown) * 50)
+	for _, sha := range unknown {
+		stdin.WriteString(sha)
+		stdin.WriteString("^{commit}\n")
+	}
+
+	var refspecs []string
+	var toFetch []string
+	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
+	if err == nil {
+		trimmed := strings.TrimSuffix(string(out), "\n")
+		var lines []string
+		if trimmed != "" {
+			lines = strings.Split(trimmed, "\n")
+		}
+		if len(lines) == len(unknown) {
+			for i, sha := range unknown {
+				if strings.TrimSpace(lines[i]) == "commit" {
+					r.recordHaveCommit(sha)
+				} else {
+					refspecs = append(refspecs, sha+":"+stamp+sha)
+					toFetch = append(toFetch, sha)
+				}
 			}
-			refspecs = append(refspecs, sha+":"+stamp+sha)
+		} else {
+			err = fmt.Errorf("unexpected cat-file --batch-check line count: got %d, want %d", len(lines), len(unknown))
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		for _, sha := range unknown {
+			if _, checkErr := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); checkErr != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				refspecs = append(refspecs, sha+":"+stamp+sha)
+				toFetch = append(toFetch, sha)
+			} else {
+				r.recordHaveCommit(sha)
+			}
 		}
 	}
 	if len(refspecs) == 0 {
 		return false, nil
 	}
-	_, err := g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	if err == nil {
+		for _, sha := range toFetch {
+			r.recordHaveCommit(sha)
+		}
+	}
 	return true, err
 }
 
@@ -164,6 +454,13 @@ func (r *repository) create(ctx context.Context) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	clear(r.haveCommits)
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.unlabelledHashes.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -183,22 +480,276 @@ func (r *repository) create(ctx context.Context) error {
 	return nil
 }
 
-// worked counts one fetch, comparison or forward-merge answer, and runs a maintenance pass after
+// worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after
 // every maintainEvery of them.
 func (r *repository) worked(ctx context.Context) {
-	if r.work.Add(1)%maintainEvery != 0 {
-		return
-	}
-	maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
-	defer cancel()
-	if err := r.maintain(maintainCtx); err != nil {
-		slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err)
-	}
+	r.workedN(ctx, 1)
 }
 
-// judge answers q in a comparison repository of its own.
-func (r *repository) judge(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
-	defer r.worked(ctx) // Maintenance may take the object store's write lock.
+// workedN counts n worked operations and starts a maintenance pass when the counter reaches the
+// count MaintainAfter placed or, with none placed, crosses a multiple of maintainEvery.
+func (r *repository) workedN(ctx context.Context, n int64) {
+	if n <= 0 {
+		return
+	}
+	after := r.work.Add(n)
+	if at := r.maintainAt.Load(); at > 0 {
+		if after < at || !r.maintainAt.CompareAndSwap(at, 0) {
+			return
+		}
+	} else if every := maintainEvery; every <= 0 || (after-n)/every == after/every {
+		return
+	}
+	r.startMaintenance(ctx)
+}
+
+// startMaintenance starts a maintenance pass in a goroutine of its own, which r.maintenance
+// counts, so the work that made the pass due waits for none of it. It starts none while a pass of
+// r runs. The pass keeps ctx's values but not its cancellation: maintainTimeout bounds it.
+func (r *repository) startMaintenance(ctx context.Context) {
+	if !r.maintaining.CompareAndSwap(false, true) {
+		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
+		return
+	}
+	r.maintenance.Go(func() {
+		defer r.maintaining.Store(false)
+		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
+		defer cancel()
+		started := time.Now()
+		held, err := r.maintain(maintainCtx)
+		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds()}
+		if err != nil {
+			pass.Error = err.Error()
+			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+		} else {
+			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+		}
+		r.recordPass(pass)
+	})
+}
+
+func (r *repository) borrowComparison(ctx context.Context) (string, error) {
+	r.compMu.Lock()
+	if n := len(r.compPool); n > 0 {
+		dir := r.compPool[n-1]
+		r.compPool = r.compPool[:n-1]
+		r.compMu.Unlock()
+		return dir, nil
+	}
+	r.compMu.Unlock()
+
+	if err := os.MkdirAll(r.scratch, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(r.scratch, "comparison-")
+	if err != nil {
+		return "", err
+	}
+	g := gitRunner{repo: r, dir: dir}
+	if err := g.initBare(ctx); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "refs", "heads"), 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func (r *repository) returnComparison(dir string) {
+	r.compMu.Lock()
+	r.compPool = append(r.compPool, dir)
+	r.compMu.Unlock()
+}
+
+// landOne keeps the landing of key in r's kept landings, landing it as judgeBatch does: under the
+// store's read lock, in a pooled comparison repository. It answers nothing, since a landing that
+// fails is not kept and the judgeBatch that asks for it lands it again and answers its error, and
+// counts no work for maintenance, which that judgeBatch counts per question.
+func (r *repository) landOne(ctx context.Context, token string, key landingKey) {
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		return
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	_, _ = r.land(ctx, g, key.base, key.below, key.head)
+}
+
+// judgeBatch answers a sub-batch of questions using a pooled comparison repository, kept landings
+// per (base, below, head), exact disjoint-path short-circuiting, batched full Step-1 and Step-3
+// merge-tree --stdin calls, and kept step-2 base merges per (parent, protected).
+func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question) []judgeResult {
+	results := make([]judgeResult, len(questions))
+	defer r.workedN(ctx, int64(len(questions)))
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		for i := range results {
+			results[i].err = err
+		}
+		return results
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+
+	toCheck := make([]pendingStep, 0, len(questions))
+	for i, q := range questions {
+		if err := ctx.Err(); err != nil {
+			results[i].err = err
+			continue
+		}
+		l, err := r.land(ctx, g, base, q.Below, q.Head)
+		if err != nil {
+			results[i].err = err
+			continue
+		}
+		if l.stale {
+			results[i].err = errStackNotUpToDate
+			continue
+		}
+		if l.conflicted {
+			results[i] = judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts}
+			continue
+		}
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+	}
+	if len(toCheck) == 0 {
+		return results
+	}
+
+	// Step A: Disjoint-path short-circuit (canShortCircuitClean). It skips the change's own Step-1
+	// merge and Step 3, from raw-diff summaries kept per (parent, change) and per
+	// (parent, protected); the kept Step-2 merge of (parent, protected) still runs once per pair.
+	needMerge := make([]pendingStep, 0, len(toCheck))
+	for _, item := range toCheck {
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
+			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
+				r.shortCircuits.Add(1)
+				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				continue
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		needMerge = append(needMerge, item)
+	}
+	if len(needMerge) == 0 {
+		return results
+	}
+	if err := ctx.Err(); err != nil {
+		for _, item := range needMerge {
+			results[item.index].err = err
+		}
+		return results
+	}
+
+	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin. A failed batch sends every
+	// question to Step D.
+	var step1Stdin bytes.Buffer
+	step1Stdin.Grow(len(needMerge) * 82)
+	for _, item := range needMerge {
+		step1Stdin.WriteString(item.change)
+		step1Stdin.WriteByte(' ')
+		step1Stdin.WriteString(questions[item.index].Protected)
+		step1Stdin.WriteByte('\n')
+	}
+	oursList, ok := g.mergeTreeFullBatch(ctx, step1Stdin.Bytes())
+	var fallbacks []pendingStep
+	if !ok {
+		fallbacks = needMerge
+	}
+
+	type pendingStep3 struct {
+		item   pendingStep
+		ours   mergeResult
+		before beforeEntry
+	}
+	var step3Items []pendingStep3
+	for i, ours := range oursList {
+		item := needMerge[i]
+		prot := questions[item.index].Protected
+		if !ours.conflicted {
+			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+			continue
+		}
+		if hasMovedAsideSuffix(ours, item.change, prot) {
+			fallbacks = append(fallbacks, item)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		b, err := r.beforeStep(ctx, g, item.parent, prot)
+		if err != nil {
+			results[item.index] = judgeResult{err: err}
+			continue
+		}
+		if !b.before.conflicted {
+			results[item.index] = judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)}
+			continue
+		}
+		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
+	}
+
+	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin. A step-3 conflict,
+	// a non-empty or failed step-3 comparison or a batch error falls back to Step D, as does a
+	// moved-aside path in Step B.
+	if len(step3Items) > 0 {
+		var step3Stdin bytes.Buffer
+		step3Stdin.Grow(len(step3Items) * 126)
+		for _, s := range step3Items {
+			step3Stdin.WriteString(s.item.parent)
+			step3Stdin.WriteString(" -- ")
+			step3Stdin.WriteString(s.item.change)
+			step3Stdin.WriteByte(' ')
+			step3Stdin.WriteString(s.before.landed)
+			step3Stdin.WriteByte('\n')
+		}
+		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes())
+		for i, s := range step3Items {
+			if !step3OK || appliedList[i].conflicted {
+				fallbacks = append(fallbacks, s.item)
+				continue
+			}
+			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
+			if err == nil && len(caused) == 0 {
+				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				continue
+			}
+			// Any non-empty caused set (or compare error) falls back to exact named-ref g.steps()
+			// (covering attempt 1 find-renames=1%, custom conflict-marker-size, etc.).
+			fallbacks = append(fallbacks, s.item)
+		}
+	}
+
+	// Step D: Exact named-ref fallback for any remaining items.
+	for _, item := range fallbacks {
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
+		results[item.index] = judgeResult{verdict: v, files: files, err: err}
+	}
+	return results
+}
+
+// judgeUnchanged answers q in a fresh comparison repository of its own using the original
+// uncached, unbatched method.
+func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
+	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	dir, err := os.MkdirTemp(r.scratch, "comparison-")
@@ -206,7 +757,7 @@ func (r *repository) judge(ctx context.Context, token, base string, q Question) 
 		return "", nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, token: token, shared: true, unchanged: true}
 	if err := g.initBare(ctx); err != nil {
 		return "", nil, err
 	}
@@ -252,26 +803,58 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 // maintain repacks every fetched object into one promisor pack, deletes the loose objects, and
 // keeps keepFetchedRefs fetched refs, those of the latest fetches. Only comparisons write loose
 // objects, since a fetch from a promisor remote always keeps its pack, so the pass deletes merge
-// results alone; a repack keeps every promisor object, whether a ref reaches it or not. It holds
-// the fetch lock and the store alone: no fetch or comparison runs meanwhile.
-func (r *repository) maintain(ctx context.Context) error {
-	r.fetch.Lock()
-	defer r.fetch.Unlock()
-	r.objects.Lock()
-	defer r.objects.Unlock()
-	g := gitRunner{repo: r, dir: r.dir}
-	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
-		return err
+// results alone; a repack keeps every promisor object, whether a ref reaches it or not. It first
+// deletes the clone's maintenanceTrash, what a pass that stopped before deleting its trash left,
+// and makes its own trash directory there. Then it runs in four stages, and holds comparisons off
+// in only the third:
+//   - under the fetch lock alone, it prunes the fetched refs and packs the refs, since fetches
+//     write refs (pruneFetchedRefs);
+//   - with no lock, it repacks, while comparisons and fetches go on;
+//   - under the store's write lock alone, it clears the kept results that name loose objects and
+//     moves the loose objects into its trash directory (dropLoose);
+//   - with no lock, it deletes its trash directory, which it also does when a stage fails.
+//
+// It answers how long the third stage held the store, from asking for its lock to releasing it:
+// how long the pass held the questions off.
+func (r *repository) maintain(ctx context.Context) (held time.Duration, err error) {
+	// One pass of r runs at a time (startMaintenance), so no other pass is using what is in
+	// maintenanceTrash, and deleting it all is safe.
+	trashes := filepath.Join(r.dir, maintenanceTrash)
+	if err := os.RemoveAll(trashes); err != nil {
+		return 0, err
 	}
-	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
-	if err != nil {
-		return err
-	}
-	for _, dir := range loose {
-		if err := os.RemoveAll(dir); err != nil {
-			return err
+	// Without a trash directory, dropLoose deletes the loose objects under the lock instead.
+	trash := ""
+	if os.MkdirAll(trashes, 0o700) == nil {
+		if made, mkErr := os.MkdirTemp(trashes, "loose-objects-"); mkErr == nil {
+			trash = made
 		}
 	}
+	if trash != "" {
+		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
+	}
+	g := gitRunner{repo: r, dir: r.dir}
+	if err := r.pruneFetchedRefs(ctx, g); err != nil {
+		return 0, err
+	}
+	if pause := repackPause; pause != nil {
+		pause()
+	}
+	// No lock is held: -a packs what the refs reach and every promisor object, and -d deletes only
+	// the packs it replaced and the loose objects it finds packed. So no object that a running
+	// comparison or a kept result names disappears, and a pack that a fetch adds meanwhile is not
+	// one the repack replaced.
+	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
+		return 0, err
+	}
+	return r.dropLoose(trash)
+}
+
+// pruneFetchedRefs keeps keepFetchedRefs fetched refs, those of the latest fetches, and packs the
+// refs, under the fetch lock alone: fetches write refs.
+func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner) error {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
 	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-refname", "--format=%(refname)", "--", fetchedRefs)
 	if err != nil {
 		return err
@@ -287,6 +870,34 @@ func (r *repository) maintain(ctx context.Context) error {
 	}
 	_, err = g.run(ctx, nil, "pack-refs", "--all", "--prune")
 	return err
+}
+
+// dropLoose clears the kept landings, step-2 merges, renames, change diffs and protected-head
+// summaries, which name loose objects, and moves each loose-object directory of the clone into
+// trash, under the store's write lock alone: no comparison runs meanwhile, so none reads what it
+// moves, and no kept result names it after. Where it cannot move a directory, or trash is "", it
+// deletes the directory under the lock, so no loose object outlives the results it cleared. Kept
+// blob hashes and known commits name packed or immutable objects, so they stay. It answers how
+// long it held the lock, from asking for it to releasing it.
+func (r *repository) dropLoose(trash string) (time.Duration, error) {
+	asked := time.Now()
+	r.objects.Lock()
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
+	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
+	for _, dir := range loose {
+		if trash != "" && os.Rename(dir, filepath.Join(trash, filepath.Base(dir))) == nil {
+			continue
+		}
+		if err = os.RemoveAll(dir); err != nil {
+			break
+		}
+	}
+	r.objects.Unlock()
+	return time.Since(asked), err
 }
 
 // execute is the only entry to git. No token is in argv, persisted config, or
@@ -321,7 +932,10 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	started := time.Now()
+	err := cmd.Run()
+	g.repo.recordGit(gitSubcommand(args), time.Since(started))
+	if err != nil {
 		if ctx.Err() != nil {
 			return stdout.Bytes(), ctx.Err()
 		}

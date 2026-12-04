@@ -54,6 +54,16 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
+//
+// Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the question sets
+// mergewindow.Needed asked at 08:00Z on 2026-12-03 (14,960 questions of cybermonklabs/legion,
+// 8,871 of the deployment repository), asked 64 to a request and 4 requests at once, as the
+// evaluator asks them, in gVisor pods whose CPU request equals the limit, each with a maintenance
+// pass inside the base. A base on a worker that held the base one merge before took, at 8 CPU,
+// 154 s and 176 s for legion and 315 s and 474 s for the deployment repository, past the
+// evaluator's 5-minute askTimeout; at 16 CPU 77 s and 86 s for legion and 220 s and 227 s for the
+// deployment repository. A new worker took at most 336 s at 16 CPU, so it needs at most two
+// passes for one base. Memory stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
@@ -65,7 +75,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("2", "4Gi", "1Gi"),
+			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},

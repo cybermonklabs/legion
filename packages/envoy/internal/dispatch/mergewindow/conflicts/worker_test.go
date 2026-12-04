@@ -2,8 +2,10 @@ package conflicts_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -198,11 +201,18 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
 		{Head: o.SHA("m_samename"), Protected: o.SHA("p17")},
 	}}
-	ask := func() []conflicts.Answer {
+	// ask asks req of a new handler. With lastPass, it then lets every pass end and starts one
+	// more after all of req's comparisons: passes run beside the comparisons, and one that falls
+	// due while another runs starts none, so a comparison may write loose objects after the last
+	// pass req started. A forward-merge answer counts as work and writes no object.
+	ask := func(lastPass bool) []conflicts.Answer {
 		t.Helper()
-		server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
 		defer server.Close()
-		r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), req)
+		defer conflicts.WaitMaintenance(h)
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,18 +221,41 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 				t.Fatalf("a question has no answer: %+v", a)
 			}
 		}
+		if lastPass {
+			conflicts.WaitMaintenance(h)
+			f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: req.Base, Pairs: []conflicts.ForwardMergePair{{From: req.Base, To: req.Base}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Answers[0].Error != "" {
+				t.Fatalf("the forward-merge answer that starts the last pass: %+v", f.Answers[0])
+			}
+			conflicts.WaitMaintenance(h)
+			if st, _ := conflicts.Stats(h, "o/r"); len(st.Maintenance) == 0 {
+				t.Fatal("no maintenance pass ran")
+			}
+		}
 		return r.Answers
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
-	want := ask()
+	want := ask(false)
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
 		t.Fatal("the comparisons wrote no loose object, so this test cannot see a pass delete them")
 	}
 	if n := count(t, objects, "pack/*.pack"); n < 2 {
 		t.Fatalf("the fetches left %d pack(s), so this test cannot see a pass join them", n)
 	}
+	// What a pass that stopped between moving loose objects aside and deleting them leaves.
+	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
+	leftover := filepath.Join(trashes, "loose-objects-left", "ab")
+	if err := os.MkdirAll(leftover, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, strings.Repeat("c", 38)), []byte("left"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	conflicts.SetMaintainEvery(t, 1)
-	if got := ask(); !answersEqual(got, want) {
+	if got := ask(true); !answersEqual(got, want) {
 		t.Fatalf("answers with maintenance on: %+v, want %+v", got, want)
 	}
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n != 0 {
@@ -231,9 +264,15 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs != 1 || promisors != 1 {
 		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want one promisor pack", packs, promisors)
 	}
+	if _, err := os.Stat(filepath.Dir(leftover)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the trash an earlier pass left after the next pass: %v, want it gone", err)
+	}
+	if n := count(t, trashes, "*"); n != 0 {
+		t.Fatalf("%d trash directories after the passes ended, want 0", n)
+	}
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o.MoveAway(t)
-	if got := ask(); !answersEqual(got, want) {
+	if got := ask(false); !answersEqual(got, want) {
 		t.Fatalf("answers from the maintained clone alone: %+v, want %+v", got, want)
 	}
 }
@@ -532,7 +571,9 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	second := dated("2001-01-01T00:00:00Z", "fetched second")
 	third := dated("2002-01-01T00:00:00Z", "fetched third")
 	gitDir := t.TempDir()
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
+	h := conflicts.NewHandler(gitDir, o.URL(), 1)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	for _, sha := range []string{future, second, third} {
@@ -543,6 +584,9 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 		if r.Answers[0].Error != "" {
 			t.Fatalf("pair %s: %s", sha, r.Answers[0].Error)
 		}
+		// A pass that falls due while another runs starts none, so each fetch waits for the passes
+		// before it to end: the pass the last fetch starts then prunes after that fetch.
+		conflicts.WaitMaintenance(h)
 	}
 	got := strings.Fields(o.Git(t, filepath.Join(gitDir, "o", "r"), "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
 	want := []string{second, third}
@@ -550,6 +594,178 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("fetched refs after the passes: %q, want those of the last two fetches %q (2099's is %s)", got, want, future)
+	}
+}
+
+// TestAPassInItsRepackHoldsNoQuestionOff: while a maintenance pass is stopped in its repack, a new
+// request at the same base, whose commits the clone lacks, gets the answers NewUnchangedHandler
+// gives. Once the pass ends, Stats lists it, counting the stop in the time it ran and not in the
+// time it held the questions off.
+//
+// Not parallel: it sets the package variable maintainEvery and the repack pause.
+func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	// Its cleanup runs first and lets a stopped pass go, so the servers can close.
+	reached, release := conflicts.PauseRepack(t)
+	askBoth := func(qs ...conflicts.Question) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
+		got, err := changedClient.Conflicts(ctx, req)
+		if err != nil {
+			t.Fatalf("the changed handler: %v", err)
+		}
+		want, err := unchangedClient.Conflicts(ctx, req)
+		if err != nil {
+			t.Fatalf("the unchanged handler: %v", err)
+		}
+		if !answersEqual(got.Answers, want.Answers) {
+			t.Fatalf("answers:\n  changed:   %+v\n  unchanged: %+v", got.Answers, want.Answers)
+		}
+	}
+
+	// Loose objects and kept landings for the pass to drop.
+	askBoth(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")})
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	var stopped time.Time
+	select {
+	case <-reached:
+		stopped = time.Now()
+	case <-time.After(time.Minute):
+		t.Fatal("no maintenance pass reached its repack")
+	}
+
+	// A fetch and comparisons while the pass is stopped in its repack.
+	askBoth(conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}, conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")})
+	if st, _ := conflicts.Stats(changed, "o/r"); len(st.Maintenance) != 0 {
+		t.Fatalf("Stats lists %+v before the stopped pass ends", st.Maintenance)
+	}
+	// Stop the pass for a second at least, far longer than it holds the store.
+	time.Sleep(time.Second - time.Since(stopped))
+	blocked := time.Since(stopped)
+	release()
+	conflicts.WaitMaintenance(changed)
+
+	st, ok := conflicts.Stats(changed, "o/r")
+	if !ok {
+		t.Fatal("Stats has no o/r")
+	}
+	if len(st.Maintenance) != 1 {
+		t.Fatalf("Stats lists %d passes, want 1: %+v", len(st.Maintenance), st.Maintenance)
+	}
+	p := st.Maintenance[0]
+	if p.Error != "" || p.Started.After(stopped) {
+		t.Fatalf("pass %+v, want one without error that started before it stopped at %s", p, stopped)
+	}
+	if p.HeldSeconds > p.TotalSeconds {
+		t.Fatalf("pass held the questions off %gs of the %gs it ran", p.HeldSeconds, p.TotalSeconds)
+	}
+	if p.TotalSeconds < p.HeldSeconds+blocked.Seconds() || p.HeldSeconds >= blocked.Seconds() {
+		t.Fatalf("pass held %gs and ran %gs, want the %gs stop in the time it ran and not in the time it held", p.HeldSeconds, p.TotalSeconds, blocked.Seconds())
+	}
+	if c := st.Git["repack"]; c.Calls != 1 || c.Seconds <= 0 {
+		t.Fatalf("git repack stats %+v, want the pass's one call", c)
+	}
+	if c := st.Git["fetch"]; c.Calls < 2 || c.Seconds <= 0 {
+		t.Fatalf("git fetch stats %+v, want the two requests' fetches", c)
+	}
+}
+
+// TestMaintainAfterPlacesOnePass: MaintainAfter refuses a handler of another kind, a repository
+// the handler does not hold and fewer than one unit. Placed one unit ahead, it makes the next
+// request start exactly one pass, which Stats lists once it ends.
+//
+// Not parallel: it sets the package variable maintainEvery.
+func TestMaintainAfterPlacesOnePass(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	ask := func(qs ...conflicts.Question) {
+		t.Helper()
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range r.Answers {
+			if a.Verdict == conflicts.VerdictError {
+				t.Fatalf("a question has no answer: %+v", a)
+			}
+		}
+	}
+	passes := func() int {
+		t.Helper()
+		conflicts.WaitMaintenance(h)
+		st, ok := conflicts.Stats(h, "o/r")
+		if !ok {
+			t.Fatal("Stats has no o/r")
+		}
+		return len(st.Maintenance)
+	}
+
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err == nil {
+		t.Fatal("MaintainAfter placed a pass in a repository the handler does not hold yet")
+	}
+	if _, ok := conflicts.Stats(h, "o/r"); ok {
+		t.Fatal("Stats answered a repository the handler does not hold yet")
+	}
+	ask(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")})
+	if n := passes(); n != 0 {
+		t.Fatalf("%d passes before MaintainAfter, want 0", n)
+	}
+	for _, units := range []int64{0, -1} {
+		if err := conflicts.MaintainAfter(h, "o/r", units); err == nil {
+			t.Fatalf("MaintainAfter accepted %d units", units)
+		}
+	}
+	if err := conflicts.MaintainAfter(h, "o/x", 1); err == nil {
+		t.Fatal("MaintainAfter accepted a repository the handler does not hold")
+	}
+	if err := conflicts.MaintainAfter(http.NotFoundHandler(), "o/r", 1); err == nil {
+		t.Fatal("MaintainAfter accepted a handler of another kind")
+	}
+	if _, ok := conflicts.Stats(http.NotFoundHandler(), "o/r"); ok {
+		t.Fatal("Stats answered a handler of another kind")
+	}
+	if n := passes(); n != 0 {
+		t.Fatalf("%d passes after refused MaintainAfter calls, want 0", n)
+	}
+
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	// One request of several units: a fetch and two comparisons.
+	ask(conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}, conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")})
+	if n := passes(); n != 1 {
+		t.Fatalf("%d passes after MaintainAfter(1) and one request, want 1", n)
+	}
+	ask(conflicts.Question{Head: o.SHA("m_new"), Protected: o.SHA("p11")})
+	if n := passes(); n != 1 {
+		t.Fatalf("%d passes after a further request, want still 1", n)
 	}
 }
 

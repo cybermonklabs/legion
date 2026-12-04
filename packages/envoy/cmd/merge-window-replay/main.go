@@ -12,6 +12,14 @@
 //	         --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
 //	fold     --record <file> --answers <file>... --out <file>
 //	replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
+//	sample   --git <clone> --questions <file> --out <file> [--repo <owner/name>] [--clean 500]
+//	         [--conflicting 100] [--seed 1] [--parallel GOMAXPROCS]
+//	bound    (--git <clone> | --origin <url>) --questions <file> --out <file> [--repo <owner/name>]
+//	         [--cpu 2] [--replicas 1] [--maintain-at 0.5]
+//
+// sample compares the changed and unchanged conflict methods on a seeded sample of questions from
+// the last base of a question set, and bound measures the warm and cold throughput of a worker
+// size over a question set, with one maintenance pass of each worker inside the warm target base.
 //
 // A record's questions are found in rounds. A collect over a record that holds no answers answers
 // each question clean, so it lists only the questions the evaluator and the judge reach on clean
@@ -69,6 +77,8 @@ Subcommands:
   answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz> --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
   fold     --record <file> --answers <file>... --out <file>
   replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
+  sample   --git <clone> --questions <file> --out <file> [--repo <owner/name>] [--clean 500] [--conflicting 100] [--seed 1] [--parallel GOMAXPROCS]
+  bound    (--git <clone> | --origin <url>) --questions <file> --out <file> [--repo <owner/name>] [--cpu 2] [--replicas 1] [--maintain-at 0.5]
 `
 
 // buildCommit returns the 40-hex cybermonklabs/legion commit of this binary's build, or "" when
@@ -94,7 +104,7 @@ func main() {
 // run executes one CLI invocation and returns the process exit status (0 or 1).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) int {
 	if len(args) == 0 {
-		_, _ = io.WriteString(stderr, usageText)
+		_, _ = fmt.Fprintf(stderr, "missing subcommand\n%s", usageText)
 		return 1
 	}
 	sub := args[0]
@@ -119,6 +129,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog
 		err = runFold(ctx, rest, stdout)
 	case "replay":
 		code, err = runReplay(ctx, rest, stdout, stderr, log)
+	case "sample":
+		err = runSample(ctx, rest, log, stdout)
+	case "bound":
+		err = runBound(ctx, rest, log, stdout)
 	default:
 		if flagNameShape.MatchString(sub) {
 			_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n%s", sub, usageText)
