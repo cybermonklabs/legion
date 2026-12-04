@@ -1899,6 +1899,9 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	if err := flag.Set("test.count", "2"); err != nil {
+		panic("set test.count: " + err.Error())
+	}
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := storetest.Main(m)
