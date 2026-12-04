@@ -64,8 +64,9 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-// clientSeams holds the two hooks that afterInstallForTest and watchWentOnForTest run. The
-// production build's clientSeams is struct{}.
+// clientSeams holds the four hooks that afterInstallForTest, watchWentOnForTest,
+// afterPublishTransportForTest and beforeSubjectsKeptForTest run. The production build's
+// clientSeams is struct{}.
 type clientSeams struct {
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). A test sets it to deliver a connection event in that moment.
@@ -76,6 +77,16 @@ type clientSeams struct {
 	// export_hooks_test.go) to land the reconnect that follows a disconnect there, the moment a
 	// watch that took its next channel only after its read of the connection missed.
 	watchWentOn func()
+	// afterPublishTransport, when not nil, runs once PublishTakesJetStream has decided a publish's
+	// transport, with the topic and the decision, on the caller's goroutine. A test of a program
+	// that connects through this package sets it (WithAfterPublishTransport) to land a read of the
+	// deployed subjects between a caller's one decision and the send it makes on that decision
+	// (PublishAckOn).
+	afterPublishTransport func(topic string, jetStream bool)
+	// beforeSubjectsKept, when not nil, runs once a read of the deployed stream's subjects has its
+	// answer and before keepSubjects keeps it. A test sets it to hold a read there while a read
+	// that started after it ends.
+	beforeSubjectsKept func()
 }
 
 // afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
@@ -93,5 +104,32 @@ func (c *Client) afterInstallForTest(nc *nats.Conn) {
 func (c *Client) watchWentOnForTest() {
 	if c.seams.watchWentOn != nil {
 		c.seams.watchWentOn()
+	}
+}
+
+// afterPublishTransportForTest runs the client's afterPublishTransport test hook, when one is set,
+// with the topic and the transport PublishTakesJetStream decided. The production build's twin does
+// nothing.
+func (c *Client) afterPublishTransportForTest(topic string, jetStream bool) {
+	if c != nil && c.seams.afterPublishTransport != nil {
+		c.seams.afterPublishTransport(topic, jetStream)
+	}
+}
+
+// WithAfterPublishTransport runs after once PublishTakesJetStream has decided a publish's
+// transport, with the topic and the decision, on the caller's goroutine, so a test can land a read
+// of the deployed subjects between a caller's one decision and the send it makes on it
+// (PublishAckOn), which nothing else lets it time. It is exported for the tests of the programs
+// that connect through this package.
+func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.seams.afterPublishTransport = after })
+}
+
+// beforeSubjectsKeptForTest runs the client's beforeSubjectsKept test hook, when one is set, once a
+// read of the deployed stream's subjects has its answer and before keepSubjects keeps it. The
+// production build's twin does nothing.
+func (c *Client) beforeSubjectsKeptForTest() {
+	if c.seams.beforeSubjectsKept != nil {
+		c.seams.beforeSubjectsKept()
 	}
 }
