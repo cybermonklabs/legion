@@ -41,7 +41,7 @@ Each register entry names its `id`, `family`, `owner` and `release` (the release
 A generator step also names its `list`, the command that prints every output its generator can write.
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
-`bun run contracts:check` prints every entry and fails on a register that holds no entry at all, a missing field, an empty `release`, a writer or reader without `releases`, a release prefix no `release-push.sh` call in `.github/workflows` tags, a path that does not exist, a step input that is a directory, one output two steps write, and an output a generator lists or a step writes that no entry names.
+`bun run contracts:check` prints every entry and fails on a register that holds no entry at all, a missing field, an empty `release`, a writer or reader without `releases`, a release prefix no `release-push.sh` call in `.github/workflows` tags, an entry source, output, writer, repository-local reader or step input that does not exist, a step input that is a directory, one output two steps write, and an output a generator lists or a step writes that no entry names.
 Each of this repository's own script generators is asked for its outputs whatever the register holds, so deleting the entries of one names its outputs rather than leaving them checked by nothing; `bun run contracts` refuses an empty register too, and writes nothing.
 `scripts/contracts.test.ts` holds each of these.
 
