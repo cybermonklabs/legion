@@ -2176,6 +2176,11 @@ def only_harness(harnesses: set[str], path: str) -> str:
     return paths[0] if len(paths) == 1 else ""
 
 
+def direct_path(header: str) -> str:
+    match = DIRECT_GROUP.match(header)
+    return match[1].removeprefix("./") if match else ""
+
+
 def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
     result = KeptLog()
     direct = pool = case = proof = ""
@@ -2194,8 +2199,7 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
             if not header.startswith("Run "):
                 continue
             direct = pool = case = proof = ""
-            if match := DIRECT_GROUP.match(header):
-                path = match[1].removeprefix("./")
+            if path := direct_path(header):
                 direct = only_harness(harnesses, path)
                 if direct:
                     named_step = DIRECT_HARNESS_STEPS.get(direct)

@@ -945,9 +945,8 @@ done <<< "$step_specs"
 
 echo "case R0 direct steps: each named workflow step runs its mapped harness"
 direct_pairs=$(
-  shopt -s nullglob
   yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"*.yaml "$script_dir/../workflows/"*.yml |
+    "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go,ci-job-envoy-go-race}.yaml |
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import json
 import sys
@@ -958,8 +957,8 @@ paths = {}
 for line in sys.stdin:
     step = json.loads(line)
     run = step["run"]
-    if isinstance(run, str) and (match := r.DIRECT_GROUP.match("Run " + run.partition("\n")[0].strip())):
-        paths.setdefault(step["name"], set()).add(match[1].removeprefix("./"))
+    if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
+        paths.setdefault(step["name"], set()).add(path)
 
 for script, name in r.DIRECT_HARNESS_STEPS.items():
     found = any(r.harness_is(script, path) for path in paths.get(name, ()))
@@ -2319,22 +2318,20 @@ skip_step='Test the database skip counter'
 k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skip_step" \
   ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
-kept_expect "a direct harness with no step on the base jobs page passes" 0 '0 failure(s)'
+kept_expect "a missing base jobs-page step does not fail the direct harness" 0 '0 failure(s)'
 
 kept_variant="$work/kept-base-direct-step-renamed"
 cp -R "$kept_skip_ranks" "$kept_variant"
 k_change "$kept_variant/jobs-93001-all-p1.json" \
   '.jobs[0].steps += [{name:"Check the database skip counter", conclusion:"success"}]'
 kept_read "$kept_variant" "$kept_changed_skip_harness"
-kept_expect "a direct harness with a renamed step on the base jobs page passes" 0 '0 failure(s)'
+kept_expect "a renamed base jobs-page step does not fail the direct harness" 0 '0 failure(s)'
 
 kept_direct="$work/kept-direct-verdict"
 cp -R "$kept_skip_ranks" "$kept_direct"
-k_change "$kept_direct/jobs-93001-all-p1.json" --arg name "$skip_step" \
-  ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
 log="$kept_direct/logs/143658820420.txt"
 kept_read "$kept_direct" "$kept_changed_skip_harness"
-kept_expect "the unchanged direct harness log passes" 0 '0 failure(s)'
+kept_expect "a known direct step with a successful head conclusion passes" 0 '0 failure(s)'
 for failure in 'FAIL: a new check failed' '##[error]Process completed with exit code 7.'; do
   cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
   printf '2026-12-02T18:22:21.5000000Z %s\n' "$failure" >> "$log"
@@ -2352,11 +2349,11 @@ cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
 k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
   ".jobs[0] |= (.conclusion=\"failure\" | (.steps[] | select(.name==\$name)).conclusion=\"failure\")"
 kept_read "$kept_direct" "$kept_changed_skip_harness"
-kept_expect "the direct harness fails on its step conclusion even with no log error" 1 "harness $skip_harness did not pass"
+kept_expect "a known direct step with a failed head conclusion fails by harness name even with no log error" 1 "harness $skip_harness did not pass"
 k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
   ".jobs[0] |= (.conclusion=\"success\" | .steps |= map(select(.name!=\$name)))"
 kept_read "$kept_direct" "$kept_changed_skip_harness"
-check "a known direct harness with no named step conclusion fails by name" \
+check "a known direct step with no head conclusion fails by harness and step name" \
   "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $skip_harness: its step \"$skip_step\" has no conclusion")"
 
 description='control 4: the same run without --timeout passes'
@@ -2475,8 +2472,23 @@ awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
   keep && /##\[endgroup\]/ { exit }
   keep { print }' "$kept_shell/logs/$shell_job.txt" >> "$direct_log"
 kept_read "$kept_variant" "$kept_changed_shell"
-check "an unknown direct harness step fails by name" \
+check "an unknown direct step at head fails by harness and step name" \
   "$(is "$status:$err" '1:go_cpu_record.py kept: head run 93002: harness .github/scripts/go_cpu_record.test.sh: its direct step "Run .github/scripts/go_cpu_record.test.sh" is not one kept knows, so its conclusion is unread')"
+
+kept_variant="$work/kept-base-direct-step-unknown"
+cp -R "$kept_shell" "$kept_variant"
+log="$kept_variant/logs/$shell_job.txt"
+awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
+    print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
+    print $1 " ##[endgroup]"
+    direct=1
+    next
+  }
+  direct && /##\[endgroup\]/ { direct=0; next }
+  1' "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "an unknown direct step at base does not fail the harness" 0 '0 failure(s)'
 
 kept_variant="$work/kept-skipped-base-test-job"
 cp -R "$kept_shell" "$kept_variant"
