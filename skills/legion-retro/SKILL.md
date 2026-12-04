@@ -5,10 +5,10 @@ description: "Use when the Legion daemon gives you, the implementer, an issue's 
 
 # Legion retro
 
-The task's last step, the architect's acceptance only where the task names `acceptance:owner`, starts the merger and the retro together: you get the retro as a task with no phase, in your own session.
+The task's last step (the architect's acceptance only where the task names `acceptance:owner`) starts the merger and the retro together: the retro is your task with no phase, in your own session.
 The retro moves no work back and holds neither the merge nor the close.
 A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its task never says `This issue is not closed`.
-Every step below holds there too, and in the retro after a close.
+Every step below holds there too, and after a close.
 `<issue>` is your `LEGION_ISSUE`.
 Run every step, even on a mechanical change.
 
@@ -23,7 +23,7 @@ What the work taught is a `dispatch comment` for the skill librarian; no role wr
 ## What the retro finds
 
 The retro returns no task and waits for no answer: send each defect step 1 finds, with its evidence, to the architect's topic on your `Legion addressing` line, and go on.
-Where the task has no acceptance step, it reports a requirement it finds unmet as a defect, to the tree's root architect, as your task says.
+With no acceptance step, an unmet requirement is a defect for the tree's root architect, as your task says.
 Name each defect in step 5's message; never call `request_backward_move` from the retro.
 
 ## When retro stops
@@ -33,7 +33,7 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Steps
 
-1. **Read the evidence**: the issue, `dispatch results --issue <issue>`, the pull request, and the thread of each plan task in `plan.md`.
+1. **Read the evidence**: the issue, the results recorded against its checks (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
@@ -80,7 +80,7 @@ send the command and its output to the architect's topic on your `Legion address
 
    **Declined threads:** <with no reviewer step, each bot thread step 1 declined, by node id with its reason, or none>
 
-   **Runs still going:** <each run whose check had not concluded when you read `dispatch results`, by its name with the time you read it, and that it may open more bot threads; or none>
+   **Runs still going:** <each run whose check had not concluded when you read the results in step 1, by its name with the time you read it, and that it may open more bot threads; or none>
 
    **Defects reported:** <each defect you sent, and to whom; or none>
 
