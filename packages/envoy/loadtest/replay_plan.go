@@ -88,7 +88,7 @@ var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 
 const (
 	replayReadEventLimit = 10
-	replaySearchLimit   = 20
+	replaySearchLimit    = 20
 )
 
 var (

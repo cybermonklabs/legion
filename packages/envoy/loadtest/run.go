@@ -232,8 +232,8 @@ Schedule and recovery:
   Each generator draws on its own stream from -rng-seed. The sole or baseline
   population uses streams %d for writes and %d for reads. Unit session starts
   use %d. With both populations, the loop uses %d for writes and %d for reads.
-  Editor i uses (%d<<32) + i for update times and words, and (%d<<32) + i for
-  where the updates land. Live socket i uses (%d<<32) + i for reconnect jitter.
+  Editor i draws its update times and words on (%d<<32) + i, and where its
+  updates land on (%d<<32) + i. Live socket i uses (%d<<32) + i for reconnect jitter.
   A loop-only step draws writes with -loop-event-mix if set, or -event-mix otherwise.
 
 Set-aside rule:
