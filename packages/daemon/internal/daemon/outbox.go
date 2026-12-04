@@ -3454,10 +3454,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// what says it is wanted back.
 		if found {
 			held := machine.Claim()
-			// A wake start of a role the daemon took over — a park, a close, a linger or a moved phase
-			// suspended its claim — records no start, above StartedBy: the suspension stands and the
-			// path that suspended the claim brings it back (decision 10 of dispatch://INFRA-3759). A wake
-			// on a claim the step preparation suspended is finished below instead (resumeOrWake).
 			if payload.WakeKind != "" && !afterCloseStart(payload) &&
 				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
@@ -3546,41 +3542,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
-		// A start that names no agent runs no claim the step preparation suspended as the daemon for
-		// another step's or the retro's agent (supervise.Claim.StepSuspends): the claim holds that
-		// agent's session. A resume or a wake naming none (resumeOrWake) — the boot's rule resume, a
-		// cancelled idle release's resume, a wake — would run it into that session, so it finishes here,
-		// above StartedBy. A start that must act — a production check's look, an owner's step — decides
-		// on the step the issue stands at now (workflow.StandingStepAgent): while that step is this
-		// role's and names an agent other than the claim's session (Claim.SessionOfAnotherAgent), the
-		// start of that agent is still to come and resolves the suspension (prepareClaimForStep, revive),
-		// so this start waits; once the issue has moved to another role's step, or back to this role's
-		// own agent's, no start of the suspended step is coming and this start acts. It sits below the
-		// fences that finish a start, so a start either would finish never waits here.
-		if found && payload.Agent == "" && machine.Claim().StepSuspends() {
-			held := machine.Claim()
-			if resumeOrWake(payload) {
-				r.log.Info("outbox resume or wake names no agent and would run a claim the daemon suspended for a step of another agent; finished without acting",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
-				return nil
-			}
-			var stepRole claim.Role
-			var stepAgent stepplan.AgentID
-			var standsInStep bool
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				stepRole, stepAgent, standsInStep, err = workflow.StandingStepAgent(ctx, r.records, tx, issue)
-				return err
-			}); err != nil {
-				return err
-			}
-			if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
-				r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
-				return routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key)}
-			}
-			r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role)
+		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
+			return err
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {

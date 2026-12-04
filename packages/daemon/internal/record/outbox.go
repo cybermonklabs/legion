@@ -1525,11 +1525,11 @@ type SuperviseRequest struct {
 	RuleResume bool `json:"ruleResume,omitempty"`
 	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
 	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent,
-	// which a step-suspended claim must not run into the other agent's session (resumeOrWake). It is
-	// that producer's mark, as RuleResume is the boot's resume's, so the set a no-agent start finishes
-	// a step-suspended claim for is read from marks rather than a row's missing fields. A release
-	// before this field refuses a row that carries it (DisallowUnknownFields), so the way back of
-	// 20261203131223_step_suspension_and_delivery_agent takes the key off each queued supervise row.
+	// which a step-suspended claim must not run into the other agent's session (resumeOrWake). It is a
+	// start's mark, and the validation refuses it on any other request and on a start with a phase, an
+	// entry, a look or news. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of 20261203131223_step_suspension_and_delivery_agent
+	// takes the key off each queued supervise row.
 	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
@@ -3745,6 +3745,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.News && (value.Op != "start" || value.Task != "" || value.Entry != 0 || value.RuleResume || value.CheckLook != 0 ||
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
+		}
+		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
+			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
 		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {

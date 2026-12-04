@@ -111,11 +111,7 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 // run as store holds it in tx (readWalk, standingStep): the role that works the step the issue
 // stands at (record.StandsAt) and the identity of the agent that does it (stepAgent as started
 // names it), "" where the step names no agent of the issue — a walk with no plan rows, a step of
-// the key owner, the merge. ok is false where the issue stands in no step at all. It is read where a
-// start that names no agent must decide whether a step suspension still serves the step the issue
-// stands at (the daemon outbox's start): the suspension serves while that step is the claim's role's
-// and its agent is another than the one whose session the claim holds, and a move to another role's
-// step ends it, where the agent the claim's own step_starts and plan_steps name does not.
+// the key owner, the merge. ok is false where the issue stands in no step at all.
 func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
 	w, err := readWalk(ctx, store, tx, issue)
 	if err != nil {

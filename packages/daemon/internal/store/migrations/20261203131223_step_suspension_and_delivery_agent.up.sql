@@ -38,9 +38,11 @@
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
 -- ways back of the migrations it goes past newest first. The update, the drops and the delete of this
--- migration's row go together: the delete makes the version the store reports that release's own again, and both
--- are owed to the roll-forward, which adds the columns again at their defaults. What the drops cost
--- is the record of each claim's step suspension and each delivery's agent: after the roll-forward a
+-- migration's row go together: the delete makes the version the store reports that release's own
+-- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;
+-- the update, which strips `releaseResume` from each queued supervise start, is owed to the release
+-- before, which refuses a row that carries the key (DisallowUnknownFields), not to the roll-forward.
+-- What the drops cost is the record of each claim's step suspension and each delivery's agent: after
 -- claim records no step suspension, so a start that names no agent resumes one the step preparation
 -- had suspended, and a delivery records no agent, so a running claim that records none takes the next
 -- named start's agent, each as the release before had it.
