@@ -20,9 +20,7 @@
 #   3. verify with OMP_PROFILE=<name> omp plugin list
 # Steps 2 and 3 run the Oh My Pi the daemon pins (.omp-pin) under HOME=<home>, or the build --omp
 # names: a stage proof passes the one build its daemon and panes run, so the profile is never
-# opened by another (under LEGION_E2E_MODEL_ROUTE=box-login the profile's agent.db is the
-# operator's own login database, which only a build with the refresh-race fix may open;
-# lib/install-box-login-route.sh). --omp-path names a binary instead, an absolute path to an
+# opened by another. --omp-path names a binary instead, an absolute path to an
 # executable file, which runs directly, with no mise at all, as the daemon runs LEGION_OMP_PATH
 # (ResolveInvocation, packages/daemon/internal/omplaunch): a Legion issue pod's own Oh My Pi, where
 # mise has no build of the pin and installing one downloads it.
@@ -135,7 +133,7 @@ fi
 # tool store, run as the daemon runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for
 # the tool's environment, and the install's own bin/omp by its absolute path, never an `omp` looked
 # up on PATH, where an operator's wrapper could answer instead (and a wrapper's own setup could
-# rewrite the profile, whose agent.db is the operator's login database under the box-login route).
+# rewrite the profile).
 # omp_named is how a refusal below names the Oh My Pi that ran.
 if [ -n "$omp_path" ]; then
   omp=$(realpath -e -- "$omp_path")
