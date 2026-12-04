@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -255,17 +257,38 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 	}
 }
 
-// priorityWriteWaitBound is how long a priority write may wait on the priority_members migrations
-// in TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders. It is below the 500 ms
-// lock_timeout each trigger migration sets, so a write that a migration holds until the
-// migration's lock wait gives up fails it as well as the attempt's 55P03, and far above the few
-// milliseconds a migration needs, once the write it waited for has committed, to create its
-// trigger and commit.
-const priorityWriteWaitBound = 400 * time.Millisecond
+// theRunnersPause reads the pause the runner has armed on fake between two attempts at a
+// migration - a deadline at retryPause(attempt) from the fake's moment, for an attempt before the
+// last - and moves the fake to it when move is true, so the runner makes its next attempt. It
+// answers that pause, and zero where the runner has armed none. The reading and the move are one
+// hold of the fake's lock (clocktest.Fake.SetWhen), so no timer is armed between them.
+//
+// The runner arms such a pause only once an attempt has returned a lock timeout (SQLSTATE 55P03)
+// and rolled back, holding nothing, so the arming is the fact that the attempt gave up at the
+// server's lock_timeout, and reading it is how a test learns of that without reading a clock. It
+// moves the fake to no other deadline: while an attempt runs the lock watch has a tick armed a
+// 25th of the attempt's lock_timeout ahead, 200 ms under production's Timeout, and a move to it
+// would only have the watch read pg_locks while the attempt waits.
+func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
+	var pause time.Duration
+	fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+			if due := now.Add(retryPause(attempt)); slices.ContainsFunc(armed, due.Equal) {
+				pause = retryPause(attempt)
+				return due, move
+			}
+		}
+		return now, false
+	})
+	return pause
+}
 
-// TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders applies the three
-// priority_members migrations, each in one attempt as the runner applies it (applyMigrationOnce),
-// while two writes that lock issues and priority_tuples in opposite orders are open:
+// TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders proves that the three
+// priority_members migrations apply beside two writes that lock issues and priority_tuples in
+// opposite orders, that neither write ever waits on a session that waits on it, and that no
+// migration of the set can make such a cycle, each locking at most one of the two tables.
+//
+// The two writes:
 //
 //   - a priority write, which appends tuples to priority_tuples (a priority's attribute and state
 //     tuples; the test stands an `advances` tuple in for them, which takes the same ROW EXCLUSIVE
@@ -279,20 +302,79 @@ const priorityWriteWaitBound = 400 * time.Millisecond
 // migrations start. Once a migration waits behind the issue write, the priority write goes on to
 // its event's update, and once that update waits too, the issue write appends its tuple and
 // commits. A migration that held the lock of one of the two tables while it waited for the other
-// would then wait for the priority write while the priority write waits for it, until its
-// lock_timeout ended its attempt. The test fails where any migration's attempt gives up on its
-// lock wait (55P03) or deadlocks (40P01), where a write deadlocks, and where either write's step
-// after the migrations started waits past priorityWriteWaitBound.
+// would then wait for the priority write while the priority write waits for it.
 //
-// It stays serial: it holds a wall-clock bound, the span from a write's statement to its commit,
-// which other tests' load on the same server could stretch.
+// The static check comes first and reads no database: pgmigrate.TouchedTables names at most one
+// of issues and priority_tuples in each of the three migrations, and a migration that names both
+// fails the test by name, as it does for the block embedding migrations
+// (TestTheBlockEmbeddingMigrationsLockOneTableEach). TouchedTables is what each migration really
+// locks (TestTouchedTablesOfEveryMigrationAreTheTablesItLocks), so this catches the defect the
+// scenario below exercises whatever order the server grants the scenario's locks in.
 //
-// Negative control: a single migration that creates both triggers, the one on issues and the one on
-// priority_tuples, in place of 20261203101732 and 20261203101733: its attempt takes SHARE ROW
-// EXCLUSIVE on issues and then waits for priority_tuples behind the priority write, which waits
-// for issues behind it, and the attempt gives up after 500 ms with 55P03.
+// The runner's form: each migration is applied through Locking.RetryLockTimeouts around
+// applyMigrationOnce, as applyMigration applies it, so an attempt whose lock wait the migration's
+// own 500 ms lock_timeout ends is one the runner tries again and not a verdict of the test. The
+// store's lock discipline runs under production's Timeout on a clocktest.Fake (underLocking), so
+// the pause between two attempts passes only where the test moves the fake, and the test waits
+// out no pause on the wall clock.
+//
+// The fake moves only where the test holds no write, and only past a pause the runner has armed
+// (theRunnersPause). While the test holds the issue write open, a migration waiting behind it can
+// give up at the server's lock_timeout, so the step that waits for a migration to wait behind the
+// issue write ends on that wait or on the pause the runner arms after such an attempt, and moves
+// nothing; the step that waits for the priority write's event ends when that update waits or its
+// step has returned, and moves nothing either. The last wait moves the fake, and only once both
+// writes' steps have returned: a runner in a pause holds nothing, so no write waits on one, and
+// no attempt the move starts falls inside a window where a write of the test is open. Each
+// migration therefore makes one attempt while the test holds a write.
+//
+// The cycle read: every poll after the migrations start reads, in one query, each pair of a
+// write's backend and a backend that the write waits on and that waits on the write
+// (pg_blocking_pids both ways). Each such pair fails the test once, as a wait cycle between a
+// write and a migration, whether or not a lock_timeout then ends it.
+//
+// No verdict reads a span of real time. What fails the test: an attempt that deadlocked (40P01), a
+// migration whose RetryLockTimeouts returned an error, fewer than the three migrations applied, a
+// write that failed or deadlocked, a wait cycle, a version the version table does not record, and
+// a row either write committed that is not there.
+//
+// Negative controls: the trigger on priority_tuples moved into 20261203101732, so that one
+// migration creates both triggers, makes TouchedTables name issues and priority_tuples in it, and
+// the static check fails naming the migration and the two tables; the cycle read fails there too,
+// reading the priority write waiting on the migration's backend while that backend waits on the
+// priority write, and the runner's first attempt at that migration gives up with 55P03 and its
+// second applies. A 700 ms stall of the test before the issue write's step, past the 500 ms
+// lock_timeout the migration sets, changes no verdict: the first attempt times out, the runner
+// pauses, and the test moves the fake past the pause, after which the migration applies.
 func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
+
+	migrations := shippedMigrations(t)
+	var priorityMembers []pgmigrate.Migration
+	for _, migration := range migrations {
+		if migration.Version >= priorityMembersTableVersion && migration.Version <= priorityMembersFillVersion {
+			priorityMembers = append(priorityMembers, migration)
+		}
+	}
+	if len(priorityMembers) != len(priorityMembersMigrationFiles) {
+		t.Fatalf("the shipped set holds %d migrations from %d through %d, want the %d of priorityMembersMigrationFiles",
+			len(priorityMembers), priorityMembersTableVersion, priorityMembersFillVersion, len(priorityMembersMigrationFiles))
+	}
+	for _, migration := range priorityMembers {
+		tables := pgmigrate.TouchedTables(migration.SQL)
+		t.Logf("%s touches %v", migration.Name, tables)
+		var both []string
+		for _, table := range tables {
+			if table == "issues" || table == "priority_tuples" {
+				both = append(both, table)
+			}
+		}
+		if len(both) > 1 {
+			t.Errorf("%s locks %v: a migration that holds the lock of one of issues and priority_tuples while it waits for the other waits on a writer that waits on it", migration.Name, both)
+		}
+	}
+
 	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersTableVersion))
 	const project = "PMLO"
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, 'Lock order', 'alice@d.example')`, project); err != nil {
@@ -335,30 +417,78 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	}
 	priorityPID, issuePID := priorityConn.PgConn().PID(), issueConn.PgConn().PID()
 
-	migrations := shippedMigrations(t)
+	// readTheCycles reads each pair of one of the two writes and a session it waits on that waits
+	// on it, and fails the test once for each pair it has not seen. pg_blocking_pids reads the
+	// lock queue both ways, so the pair is the cycle itself and no clock says it is one.
+	writeNames := map[int32]string{int32(priorityPID): "the priority write", int32(issuePID): "the issue write"}
+	writePIDs := []int32{int32(priorityPID), int32(issuePID)}
+	cycles := map[[2]int32]bool{}
+	readTheCycles := func() {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, `
+			select w.pid, b.pid
+			from unnest($1::int[]) as w(pid)
+			cross join lateral unnest(pg_blocking_pids(w.pid)) as b(pid)
+			where w.pid = any(pg_blocking_pids(b.pid))
+		`, writePIDs)
+		if err != nil {
+			t.Fatalf("read the wait cycles of the two writes: %v", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var waiter, blocker int32
+			if err := rows.Scan(&waiter, &blocker); err != nil {
+				t.Fatalf("scan a wait cycle of the two writes: %v", err)
+			}
+			if pair := [2]int32{waiter, blocker}; !cycles[pair] {
+				cycles[pair] = true
+				t.Errorf("%s (backend %d) waits on backend %d, which waits on it: a wait cycle between a write and a migration", writeNames[waiter], waiter, blocker)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate the wait cycles of the two writes: %v", err)
+		}
+	}
+
+	fake := underLocking(db, 0)
 	type attempt struct {
+		name   string
+		number int
+		err    error
+	}
+	attempted := make(chan attempt, len(priorityMembers)*pgmigrate.LockTimeoutAttempts)
+	type applied struct {
 		name string
 		err  error
 	}
-	migrated := make(chan []attempt, 1)
+	migrated := make(chan []applied, 1)
 	go func() {
-		var attempts []attempt
-		for _, migration := range migrations {
-			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersFillVersion {
-				continue
-			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
-			attempts = append(attempts, attempt{migration.Name, err})
+		var results []applied
+		for _, migration := range priorityMembers {
+			number := 0
+			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+				number++
+				err := db.applyMigrationOnce(ctx, migrations, migration)
+				attempted <- attempt{migration.Name, number, err}
+				return err
+			})
+			results = append(results, applied{migration.Name, err})
 			if err != nil {
 				break
 			}
 		}
-		migrated <- attempts
+		migrated <- results
 	}()
 
-	behindIssueWrite := testwait.Until(t, "a migration to wait behind the issue write", func() (bool, bool) {
+	migrationsEnded := false
+	behind := testwait.Until(t, "a migration to wait behind the issue write, or the runner to arm its pause after an attempt that waited behind it until the server's lock_timeout", func() (string, bool) {
+		readTheCycles()
 		if len(migrated) == 1 {
-			return false, true
+			migrationsEnded = true
+			return "the migrations ended", true
+		}
+		if pause := theRunnersPause(fake, false); pause != 0 {
+			return fmt.Sprintf("an attempt waited behind the issue write until its lock_timeout, and the runner armed its %s pause", pause), true
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
@@ -366,26 +496,26 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		`, issuePID).Scan(&waits); err != nil {
 			t.Fatalf("read whether a migration waits behind the issue write: %v", err)
 		}
-		return true, waits
+		if waits {
+			return "a migration waits behind the issue write", true
+		}
+		return "no migration waits behind the issue write, and the runner has armed no pause", false
 	})
-	if !behindIssueWrite {
+	t.Logf("while the test holds the issue write: %s", behind)
+	if migrationsEnded {
 		t.Fatalf("the migrations ended before any waited behind the issue write, so the writes no longer overlap them: %+v", <-migrated)
 	}
 
-	type step struct {
-		took time.Duration
-		err  error
-	}
-	priorityEvent := make(chan step, 1)
+	priorityEvent := make(chan error, 1)
 	go func() {
-		start := time.Now()
 		_, err := priorityWrite.Exec(ctx, `update issues set last_seq = last_seq + 1 where issues.key = $1`, "lock-order-a")
 		if err == nil {
 			err = priorityWrite.Commit(ctx)
 		}
-		priorityEvent <- step{time.Since(start), err}
+		priorityEvent <- err
 	}()
 	testwait.Until(t, "the priority write's event to wait or end", func() (bool, bool) {
+		readTheCycles()
 		if len(priorityEvent) == 1 {
 			return true, true
 		}
@@ -396,40 +526,93 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		return waits, waits
 	})
 
-	start := time.Now()
-	_, err := issueWrite.Exec(ctx, appendAdvances, "PMLO-2", "lock-order-b")
-	if err == nil {
-		err = issueWrite.Commit(ctx)
-	}
-	issueTuple := step{time.Since(start), err}
+	issueTuple := make(chan error, 1)
+	go func() {
+		_, err := issueWrite.Exec(ctx, appendAdvances, "PMLO-2", "lock-order-b")
+		if err == nil {
+			err = issueWrite.Commit(ctx)
+		}
+		issueTuple <- err
+	}()
 
-	attempts := testwait.Receive(t, "the priority_members migrations to end", migrated)
-	priority := testwait.Receive(t, "the priority write to commit", priorityEvent)
+	var results []applied
+	var priorityErr, issueErr error
+	priorityEnded, issueEnded := false, false
+	testwait.Until(t, "the three migrations and both writes to end, the test moving the store's clock past each pause the runner arms between two attempts once neither write of its own is open", func() (string, bool) {
+		readTheCycles()
+		if !migrationsEnded {
+			select {
+			case results = <-migrated:
+				migrationsEnded = true
+			default:
+			}
+		}
+		if !priorityEnded {
+			select {
+			case priorityErr = <-priorityEvent:
+				priorityEnded = true
+			default:
+			}
+		}
+		if !issueEnded {
+			select {
+			case issueErr = <-issueTuple:
+				issueEnded = true
+			default:
+			}
+		}
+		var left []string
+		if !migrationsEnded {
+			left = append(left, "the migrations")
+		}
+		if !priorityEnded {
+			left = append(left, "the priority write's event and commit")
+		}
+		if !issueEnded {
+			left = append(left, "the issue write's tuple and commit")
+		}
+		if len(left) == 0 {
+			return "the migrations and both writes ended", true
+		}
+		if priorityEnded && issueEnded {
+			if pause := theRunnersPause(fake, true); pause != 0 {
+				return fmt.Sprintf("moved the store's clock past the runner's %s pause between two attempts; still running: %v", pause, left), false
+			}
+		}
+		return fmt.Sprintf("still running: %v; armed on the store's clock: %v", left, fake.Armed()), false
+	})
 
-	applied := 0
-	for _, a := range attempts {
+	close(attempted)
+	for a := range attempted {
 		var pgErr *pgconn.PgError
 		switch {
 		case a.err == nil:
-			applied++
-			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
+			t.Logf("%s applied on attempt %d beside both writes", a.name, a.number)
 		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
+			t.Errorf("%s deadlocked (40P01) with the two writes on attempt %d: %v", a.name, a.number, a.err)
+		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
+			t.Logf("%s gave up on its lock wait (55P03) on attempt %d, and the runner tried it again: %v", a.name, a.number, a.err)
 		default:
-			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
+			t.Logf("%s failed on attempt %d: %v", a.name, a.number, a.err)
 		}
 	}
-	if applied != len(priorityMembersMigrationFiles) {
-		t.Errorf("%d of the %d priority_members migrations applied", applied, len(priorityMembersMigrationFiles))
+	applies := 0
+	for _, r := range results {
+		if r.err != nil {
+			t.Errorf("apply %s beside the two writes: %v", r.name, r.err)
+			continue
+		}
+		applies++
+	}
+	if applies != len(priorityMembersMigrationFiles) {
+		t.Errorf("%d of the %d priority_members migrations applied", applies, len(priorityMembersMigrationFiles))
 	}
 	for _, w := range []struct {
 		name string
-		step
+		err  error
 	}{
-		{"the priority write's event and commit", priority},
-		{"the issue write's tuple and commit", issueTuple},
+		{"the priority write's event and commit", priorityErr},
+		{"the issue write's tuple and commit", issueErr},
 	} {
 		var pgErr *pgconn.PgError
 		switch {
@@ -438,9 +621,28 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		case w.err != nil:
 			t.Errorf("%s: %v", w.name, w.err)
 		}
-		t.Logf("%s took %s beside the migrations", w.name, w.took)
-		if w.took > priorityWriteWaitBound {
-			t.Errorf("%s took %s beside the migrations, want at most %s (priorityWriteWaitBound)", w.name, w.took, priorityWriteWaitBound)
+	}
+	for _, migration := range priorityMembers {
+		var recorded bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, migration.Version).Scan(&recorded); err != nil {
+			t.Fatalf("read schema_migrations: %v", err)
 		}
+		if !recorded {
+			t.Errorf("schema_migrations does not record %d, %s's version", migration.Version, migration.Name)
+		}
+	}
+	var childIssue, priorityAdvances, issueAdvances bool
+	if err := db.Pool.QueryRow(ctx, `
+		select exists (select from issues where key = 'PMLO-2'),
+		       exists (select from priority_tuples where from_id = 'PMLO-1' and to_id = 'lock-order-a'),
+		       exists (select from priority_tuples where from_id = 'PMLO-2' and to_id = 'lock-order-b')
+	`).Scan(&childIssue, &priorityAdvances, &issueAdvances); err != nil {
+		t.Fatalf("read what the two writes committed: %v", err)
+	}
+	if !priorityAdvances {
+		t.Error("priority_tuples holds no tuple of the priority write: its transaction did not commit")
+	}
+	if !childIssue || !issueAdvances {
+		t.Errorf("the issue write committed its issue = %t and its tuple = %t, want both: its transaction did not commit", childIssue, issueAdvances)
 	}
 }

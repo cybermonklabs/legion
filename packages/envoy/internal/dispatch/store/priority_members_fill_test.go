@@ -29,8 +29,9 @@ func setPriorityMembersFillProgressEvery(t *testing.T, every time.Duration) {
 // logs its start, intermediate progress lines, finish line with issue/batch counts and duration,
 // and logs its single nothing-to-do line when called again after done is true.
 func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the fill's lines, and sets the package variables priorityMembersBatchSize and priorityMembersProgressEvery.
 	ctx := context.Background()
-	database := migratedEmptyStore(t)
+	database := openMigratedTestStore(t, latestVersion)
 
 	const issueCount = 12
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`); err != nil {
@@ -132,6 +133,7 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 // holds off until every transaction whose xid is at or below priority_members_fill.migration_xid
 // has ended, keeping priority_members_fill.done false throughout that wait.
 func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the fill logs while it waits.
 	ctx := context.Background()
 	beforeVersion := migrationBefore(t, priorityMembersTableVersion)
 	database := openMigratedTestStore(t, beforeVersion)

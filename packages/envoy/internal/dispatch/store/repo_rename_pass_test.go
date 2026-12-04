@@ -227,7 +227,7 @@ var noneLeft = RepoRenamesLeft{Counted: true}
 func openRenamedRepositoriesStore(t *testing.T, seed string) (*Store, []RepoRename) {
 	t.Helper()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	if _, err := store.Pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -256,6 +256,7 @@ func readText(t *testing.T, store *Store, query string) string {
 // run writes nothing. It leaves the mapping, the event log and updated_at as they were, and
 // appends no event. A run it moves keeps every other column.
 func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	untouched := readText(t, store, untouchedByThePass)
@@ -333,6 +334,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 // one that meets no row, and is not refused: it reports its pair, no row, no failure and none
 // left.
 func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
@@ -445,6 +447,7 @@ const renameCollisionsSeed = `
 // is moved with its jobs. A source with a twin goes with its components. Of two rows under the
 // old name with one key, one stays and takes the new name.
 func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
 	logs := capturePassLogs(t)
@@ -552,6 +555,7 @@ const linkReadsSelected = `
 // the rows it wrote and logs no deletion; and sjawhar/legion-smoke#9 stays as it was, still ended
 // by a read that selected it.
 func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	const seeded = "cybermonklabs/legion#7 40 00:01:00 | cybermonklabs/legion#8 43 00:00:30 | sjawhar/legion#7 41 00:00:00 | " +
@@ -609,6 +613,7 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 // read the old name owed, which no read selected, is then owed under the new name with its own
 // generation and due time. #7 and #9 are written as with no read in flight.
 func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T) {
+	t.Parallel()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	// Every statement below runs on a context cancelled when the test ends, and the pass has
 	// returned before the cleanups end.
@@ -699,6 +704,7 @@ func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 // counts it a failure and the rows it left, and writes every other line. The pass after the
 // table takes writes again writes that line, and nothing is left.
 func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	if _, err := store.Pool.Exec(ctx, `
