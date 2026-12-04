@@ -42,12 +42,12 @@ func TestTheIdleReleaseReadsEachTasksStepsAgent(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name      string
-		aHeld     bool
-		aDue      bool
-		bDue      bool
-		wantHold  IdleHold
-		wantRel   bool
+		name     string
+		aHeld    bool
+		aDue     bool
+		bDue     bool
+		wantHold IdleHold
+		wantRel  bool
 	}{
 		{
 			name:     "task b's agent has a due reminder",

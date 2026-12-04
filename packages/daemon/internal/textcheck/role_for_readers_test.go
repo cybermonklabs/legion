@@ -94,7 +94,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:      {calls: 1, test: "TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}:                    {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
-	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
+	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 2, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                  {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
 	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, test: "TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:             {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
