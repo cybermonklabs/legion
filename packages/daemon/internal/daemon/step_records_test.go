@@ -213,7 +213,8 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest first: the waited starts' and the step wait's (rollBackStepWaits), then the held task's
+// newest first but for the claim start's, which the rig does not run (rollBackStepWaits): the
+// waited starts' and the step wait's (rollBackStepWaits), then the held task's
 // (rollBackHeldTask), then the key of a phases row by its step's (rollBackStepKey), then the roll
 // forward's as its header carries it (internal/textcheck holds it to docs/kubernetes.md), and
 // every outbox row and every count stands after the last two as it stood before them. The earlier
@@ -262,8 +263,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the step wait's
-	// two first of all, which drop columns of plan_tasks alone, which nothing below reads, then the
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md), but for the claim
+	// start's, which the guide runs before all of them and the rig leaves out (rollBackStepWaits): the
+	// step wait's two first, which drop columns of plan_tasks alone, which nothing below reads, then the
 	// held task's, which takes planTask off each queued start, so the outbox that the two ways back
 	// after it must leave as they find it is read after it. The witness the step records' way
 	// back keeps reads one phases row of each role (step_run_witness), so the step key's way back,
@@ -417,16 +419,20 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 }
 
 // rollBackStepWaits runs the ways back of the step wait's two migrations as an operator runs them
-// with the daemon stopped, newest first, before every other way back of the rollback, since they
-// stand above every other migration (docs/kubernetes.md, "Rolling back the release whose owner's
-// plan picks the steps"): the waited starts', in the header of the migration whose name ends
+// with the daemon stopped, newest first, before every other way back the rig runs, since they stand
+// above every other migration it rolls back (docs/kubernetes.md, "Rolling back the release whose
+// owner's plan picks the steps"): the waited starts', in the header of the migration whose name ends
 // _waited_starts.up.sql, which drops the columns a step that waits for its agent keeps for its
 // start after the wait (plan_tasks.step_wait_from, start_report, start_task and start_moved_back)
 // and deletes its version row, then the step wait's, in the header of the one whose name ends
 // _step_wait.up.sql, which drops plan_tasks.step_wait, step_wait_since and start_reason with their
 // checks and deletes its version row. So the roll forward adds the columns again to the plan_tasks
 // it creates: left standing, either version row would keep its migration from running again, and
-// every read of the plan rows would fail.
+// every read of the plan rows would fail. The claim start's migration,
+// 20261204140411_claim_start_plan_task, stands above both and the guide runs its way back before
+// theirs; the rig does not run it, since the store it drives names claims.start_plan_task in every
+// claim it writes, so that column and the migration's version row stand through the rollback and
+// the roll forward.
 func (r *stepRecordsRig) rollBackStepWaits() {
 	r.t.Helper()
 	for _, suffix := range []string{"_waited_starts.up.sql", "_step_wait.up.sql"} {
