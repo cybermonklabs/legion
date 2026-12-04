@@ -704,9 +704,10 @@ var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_
 	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2))"
 
 // handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
-// agent, at its implementer's step, at the commit of that step's row as StepRowOf finds it (the row
-// of the task's step, else the implementer's row of no step), where no pull request on the task's
-// branch is open or merged, every pull request of the issue for a task with no branch of its own.
+// agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
+// commit of that step's row as StepRowOf finds it (the row of the task's step, else the
+// implementer's row of no step), where no pull request on the task's branch is open or merged,
+// every pull request of the issue for a task with no branch of its own.
 var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
 	" and s.role = '" + string(claim.RoleImplementer) + "'" +
@@ -715,7 +716,21 @@ var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" order by f.step_task = '' limit 1) own on true" +
 	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
 	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
+	" and " + issueStandsAtStepSQL +
 	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2) and (t.branch = '' or p.branch = t.branch))"
+
+// issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
+// reads it (standsAtStep, on Issue.WorkingPhase: the phase its hold is from while it is held, else
+// its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
+// awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
+// missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
+var issueStandsAtStepSQL = func() string {
+	phases := make([]string, len(stepPhases))
+	for i, p := range stepPhases {
+		phases[i] = sqlText(string(p))
+	}
+	return "coalesce(issues.held_from, issues.phase) in (" + strings.Join(phases, ", ") + ")"
+}()
 
 // HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
 // (handedOffSQL). The implementer's row now is the first of its rows in phaseRowNowOrder.

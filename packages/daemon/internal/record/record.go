@@ -1147,14 +1147,20 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 }
 
 // standsAtStep says whether an issue that works p (WorkingPhase) stands at a step of its task, and
-// so has running steps: a step phase of today's line, its retro or its merge (phase.Order), and a
+// so has running steps: p is one of stepPhases.
+func standsAtStep(p phase.Phase) bool {
+	return slices.Contains(stepPhases, p)
+}
+
+// stepPhases is every phase in which an issue that works it (WorkingPhase) stands at a step of its
+// task (standsAtStep): a step phase of today's line, its retro or its merge (phase.Order), and a
 // step of a role the deployment defines (phase.Step). An issue at admitted has not started its
 // task, one at awaiting_person or awaiting_children waits with no step of its own under way, one
 // at verifying waits for its close after its merge, a phase no role works (phase.RoleFor), and one
-// at done has left its task.
-func standsAtStep(p phase.Phase) bool {
-	return p == phase.Step || slices.Contains(phase.Order, p)
-}
+// at done has left its task. The one statement that cannot call standsAtStep, the start's list of
+// the tasks handed off with no pull request (handedOffTasksSQL), reads this same list written into
+// its text (issueStandsAtStepSQL), so the two cannot drift.
+var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
@@ -3300,7 +3306,8 @@ type Store interface {
 	// plan of one task, the issue stands in implementing and is listed once, with no task, at the
 	// commit of the implementer's row now, as PhaseRowOf picks it (the highest entry, then the later
 	// step), with every pull request of the issue. For a plan of several tasks, each task that runs
-	// unheld at its implementer's step, which waits for no agent, is listed with its id, at the
+	// unheld at its implementer's step, which waits for no agent, while the issue stands at a step
+	// (standsAtStep: an issue in awaiting_children has no running step), is listed with its id, at the
 	// commit of that step's row (StepRowOf: the row of the task's step, else the role's row of no
 	// step), with the pull requests of its branch, or every pull request of the issue for a task that
 	// holds no branch of its own: another task's implementer's row can stand above that row, where
