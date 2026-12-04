@@ -1,16 +1,39 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+// Only TypeScript's types: the module itself is the file the command's --typescript names, which
+// the walker imports at run time.
+import type * as TS from "typescript";
+
+type TypeScript = typeof TS;
+
+/** A form of relative specifier, as the scanner names it. */
+type Form =
+  | "import"
+  | "export"
+  | "import-call"
+  | "require"
+  | "mock-module"
+  | "import-type"
+  | "import-equals"
+  | "new-url";
+
+/** TypeScript's typings leave out the syntax errors createSourceFile keeps on the file. */
+interface ParsedSourceFile extends TS.SourceFile {
+  readonly parseDiagnostics?: readonly TS.DiagnosticWithLocation[];
+}
 
 const [, , tsPath, outPath] = process.argv;
 if (!tsPath || !outPath) {
-  process.stderr.write("usage: walk.mjs <typescript.js> <out.jsonl>\n");
+  process.stderr.write("usage: walk.ts <typescript.js> <out.jsonl>\n");
   process.exit(2);
 }
 
-const tsMod = await import(pathToFileURL(tsPath).href);
-const ts = tsMod.default ?? tsMod;
+const tsMod: TypeScript & { readonly default?: TypeScript } = await import(
+  pathToFileURL(tsPath).href
+);
+const ts: TypeScript = tsMod.default ?? tsMod;
 
-function scriptKindFor(filePath) {
+function scriptKindFor(filePath: string): TS.ScriptKind {
   if (filePath.endsWith(".tsx")) {
     return ts.ScriptKind.TSX;
   }
@@ -23,12 +46,13 @@ function scriptKindFor(filePath) {
   return ts.ScriptKind.TS;
 }
 
-function isRelative(value) {
+function isRelative(value: string): boolean {
   return value === "." || value === ".." || value.startsWith("./") || value.startsWith("../");
 }
 
-function isImportMetaUrl(expr) {
+function isImportMetaUrl(expr: TS.Expression | undefined): boolean {
   return (
+    expr !== undefined &&
     ts.isPropertyAccessExpression(expr) &&
     !expr.questionDotToken &&
     ts.isMetaProperty(expr.expression) &&
@@ -39,7 +63,7 @@ function isImportMetaUrl(expr) {
   );
 }
 
-function buildByteOffsets(text) {
+function buildByteOffsets(text: string): Int32Array {
   const len = text.length;
   const offsets = new Int32Array(len + 1);
   let bytePos = 0;
@@ -67,9 +91,15 @@ function buildByteOffsets(text) {
   return offsets;
 }
 
-function walkFile(set, commit, filePath, contentBuf, lines) {
+function walkFile(
+  set: string,
+  commit: string,
+  filePath: string,
+  contentBuf: Buffer,
+  lines: string[]
+): void {
   const text = contentBuf.toString("utf8");
-  const sf = ts.createSourceFile(
+  const sf: ParsedSourceFile = ts.createSourceFile(
     filePath,
     text,
     ts.ScriptTarget.Latest,
@@ -84,20 +114,24 @@ function walkFile(set, commit, filePath, contentBuf, lines) {
     }
   }
 
-  let byteOffsets = null;
+  let byteOffsets: Int32Array | null = null;
   const isAscii = contentBuf.length === text.length;
 
-  function toByteOffset(pos16) {
+  function toByteOffset(pos16: number): number {
     if (isAscii) {
       return pos16;
     }
     if (byteOffsets === null) {
       byteOffsets = buildByteOffsets(text);
     }
-    return byteOffsets[pos16];
+    const pos8 = byteOffsets[pos16];
+    if (pos8 === undefined) {
+      throw new Error(`walk.ts: offset ${pos16} is past the end of ${filePath}`);
+    }
+    return pos8;
   }
 
-  function record(lit, form) {
+  function record(lit: TS.Node | undefined, form: Form): void {
     if (!lit) {
       return;
     }
@@ -122,7 +156,7 @@ function walkFile(set, commit, filePath, contentBuf, lines) {
     );
   }
 
-  function visit(node) {
+  function visit(node: TS.Node): void {
     if (ts.isImportDeclaration(node)) {
       record(node.moduleSpecifier, "import");
     } else if (ts.isExportDeclaration(node)) {
@@ -176,13 +210,18 @@ function walkFile(set, commit, filePath, contentBuf, lines) {
   visit(sf);
 }
 
+/** A frame header holds four fields: the set, the commit, the path and the content's length. */
+function isFrameHeader(parts: string[]): parts is [string, string, string, string] {
+  return parts.length === 4;
+}
+
 const input = fs.readFileSync(0);
-const outLines = [];
+const outLines: string[] = [];
 let offset = 0;
 while (offset < input.length) {
   const nl = input.indexOf(0x0a, offset);
   if (nl === -1) {
-    throw new Error("walk.mjs: truncated frame header on stdin");
+    throw new Error("walk.ts: truncated frame header on stdin");
   }
   const header = input.subarray(offset, nl).toString("utf8");
   offset = nl + 1;
@@ -190,13 +229,13 @@ while (offset < input.length) {
     continue;
   }
   const parts = header.split("\t");
-  if (parts.length !== 4) {
-    throw new Error(`walk.mjs: malformed frame header: ${header}`);
+  if (!isFrameHeader(parts)) {
+    throw new Error(`walk.ts: malformed frame header: ${header}`);
   }
   const [set, commit, filePath, sizeStr] = parts;
   const size = Number.parseInt(sizeStr, 10);
   if (!Number.isFinite(size) || size < 0 || offset + size > input.length) {
-    throw new Error(`walk.mjs: invalid frame length ${sizeStr} for ${filePath}`);
+    throw new Error(`walk.ts: invalid frame length ${sizeStr} for ${filePath}`);
   }
   const contentBuf = input.subarray(offset, offset + size);
   offset += size;

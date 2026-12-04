@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-//go:embed walk.mjs
+//go:embed walk.ts
 var walkScript []byte
 
 var setBTrees = []string{
@@ -265,7 +265,7 @@ func runDefault(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	// Run bun on embedded walk.mjs to write typescript.jsonl.
+	// Run bun on embedded walk.ts to write typescript.jsonl.
 	if err := runWalker(ctx, bunPath, absTS, tsJSONLPath, items, blobs); err != nil {
 		_, _ = fmt.Fprintf(stderr, "specifier-corpus: typescript walker: %v\n", err)
 		return 2
@@ -418,7 +418,7 @@ func runWalker(ctx context.Context, bunPath, absTS, tsJSONLPath string, items []
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	scriptPath := filepath.Join(tmpDir, "walk.mjs")
+	scriptPath := filepath.Join(tmpDir, "walk.ts")
 	if err := os.WriteFile(scriptPath, walkScript, 0o600); err != nil {
 		return err
 	}
