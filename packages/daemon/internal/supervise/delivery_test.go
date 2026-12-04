@@ -2104,18 +2104,54 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 
 // The daemon saw a turn start and went down before it saw the turn end. After the restart the
 // claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over
-// is ended — the claim does not wait in working for an agent_end it already missed.
+// is ended — the claim does not wait in working for an agent_end it already missed. The task that
+// turn confirmed is not retired at that end: its confirmation rests on no result this daemon read,
+// so it waits for its own result (R1 of dispatch://INFRA-7658). The shim's replay of that result
+// retires it, and with none the task goes out again after the bound. Before R1 this test held that
+// the end retired the task at once, which was that issue's defect: a turn of another input's
+// would retire a task the agent never ran.
 func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.restart()
+	ended := func(t *testing.T) (*harness, string) {
+		t.Helper()
+		h := newHarness(t)
+		h.reach(StateWorking)
+		task := h.pending().ID
+		wantStoredConfirmed(h, task)
+		h.restart()
 
-	h.connect()
+		h.connect()
 
-	h.wantState(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending %+v, want the finished turn's delivery retired", p)
+		h.wantState(StateIdle)
+		if p := h.claim().Pending; p == nil || p.ID != task {
+			t.Fatalf("pending %+v after the hello ended the turn, want %s held for its result (R1)", p, task)
+		}
+		return h, task
 	}
+
+	t.Run("the replayed result retires the task", func(t *testing.T) {
+		h, task := ended(t)
+		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: true})
+		if p := h.claim().Pending; p != nil {
+			t.Errorf("pending %+v, want the finished turn's delivery retired at its result", p)
+		}
+		h.advance(pastARestartsBound)
+		h.wantPrompts(1)
+	})
+
+	t.Run("with no result the task goes out after the bound", func(t *testing.T) {
+		h, task := ended(t)
+		h.advance(pastARestartsBound)
+		if deliveryRetired(h, task) {
+			t.Fatalf("delivery writes %v, want %s never retired: no result of it came", h.store.deliveryLog(), task)
+		}
+		sent := h.wantPrompts(2)[1]
+		if p := h.pending(); sent.DeliveryID == task || sent.DeliveryID != p.ID {
+			t.Errorf("sent %+v with %s pending, want the task sent again under a new id", sent, p.ID)
+		}
+		if stored, ok := h.store.delivery(testToken); !ok || stored.ID != sent.DeliveryID {
+			t.Errorf("stored delivery %+v (held %t), want the task stored under %s", stored, ok, sent.DeliveryID)
+		}
+	})
 }
 
 func TestAfterARestartATurnStillRunningStaysWorking(t *testing.T) {
