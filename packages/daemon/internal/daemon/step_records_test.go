@@ -245,7 +245,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	implementer.receive()
 	r.d.stop()
 
-	outbox, starts := r.storeRows(stepRecordsOutboxRows), r.storeRows(stepRecordsStartRows)
+	starts := r.storeRows(stepRecordsStartRows)
 	var stepRows, otherRows int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where kind = $1), count(*) filter (where kind <> $1) from outbox`,
 		string(record.OutboxKindStepRecord)).Scan(&stepRows, &otherRows); err != nil {
@@ -263,12 +263,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the held task's
 	// first of all, which takes planTask off each queued start, so the outbox that the two ways back
-	// after it must leave as they find it is read again after it. The witness the step records' way
+	// after it must leave as they find it is read after it. The witness the step records' way
 	// back keeps reads one phases row of each role (step_run_witness), so the step key's way back,
 	// which keeps one, runs next, before the step records': this issue has one row of each role, but
 	// the database is the whole run's, whose other issues can hold a role at two steps.
 	r.rollBackHeldTask()
-	outbox = r.storeRows(stepRecordsOutboxRows)
+	outbox := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
 	r.rollBackStepRecords()
 	// The way back keeps the moment of the rollback beside the issue's witness, and the roll forward
