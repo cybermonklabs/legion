@@ -23,7 +23,7 @@ Moving the pin leaves the copies' audit source where it is (`docs/copied-files.m
 
 ## Resolving the modules
 
-The upstream package declares no entry point, so each resolver is told the path: Bun through `paths` in `tsconfig.json`, Vite through `resolve.alias` in `packages/dispatch/web/vite.config.ts`, and tsc through `paths` in `tsconfig.check.json` and `packages/dispatch/tsconfig.json`.
+The upstream package declares no entry point, so each resolver is told the path: Bun through `paths` in `tsconfig.json`, Vite through `resolve.alias` in `packages/dispatch/web/vite.config.ts`, and tsc through `paths` in `tsconfig.check.json` and `packages/dispatch/tsconfig.base.json`.
 No TypeScript program may open the fork's sources, which do not type-check.
 tsc reads `upstream/` instead: declarations that `scripts/upstream-declarations.ts` generates from the pinned sources, committed, and never edited by hand.
 

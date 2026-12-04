@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**

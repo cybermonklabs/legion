@@ -51,6 +51,12 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+`bun run typecheck` builds the package's four TypeScript programs with `tsc -b` over
+`tsconfig.json`: the app (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`),
+the scripts and build checks (`web/tsconfig.scripts.json`) and the browser tests
+(`e2e/tsconfig.json`). Each writes declarations only, under the ignored `.tsbuild/`, and an
+import of another program's file that no reference allows fails.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright

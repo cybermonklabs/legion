@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 /** The script whose `case "$lane"` arms name what each lane runs. */
 const LANE_SCRIPT = new URL(
-  "../../../.github/scripts/dispatch-browser-shard-suite.sh",
+  "../../../../../.github/scripts/dispatch-browser-shard-suite.sh",
   import.meta.url
 );
 

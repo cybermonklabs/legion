@@ -21,6 +21,7 @@
  */
 import { expect, test } from "bun:test";
 
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
   type ListedRow,
   pullRequestLaneProjects,
@@ -28,7 +29,6 @@ import {
   stubProjectNames,
   tagged,
 } from "../configurations";
-import { laneArm, laneProjects, laneValue } from "../reference-lane";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 

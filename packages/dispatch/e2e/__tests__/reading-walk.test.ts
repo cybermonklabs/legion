@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { DISPATCH_READING_SURFACES, type DispatchReadingProof } from "@legion/contracts";
 import * as ts from "typescript";
 
+import { referencesLaneFiles } from "../../web/src/__tests__/reference-lane";
 import { type ListedRow, rowsOfListing } from "../configurations";
-import { referencesLaneFiles } from "../reference-lane";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
