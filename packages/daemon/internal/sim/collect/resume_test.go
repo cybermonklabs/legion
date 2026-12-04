@@ -145,7 +145,9 @@ func TestAResumeReadsAgainAGitFileOfAnotherRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := fmt.Appendf(nil, `,"rule":%q}`, raw.GitRuleReadHeads)
+	// A done line of that collector names neither this collection's rule nor the clone it read
+	// the repository from.
+	named := fmt.Appendf(nil, `,"rule":%q,"clone":true}`, raw.GitRuleReadHeads)
 	if !bytes.Contains(content, named) {
 		t.Fatalf("the git file names this collector's rule nowhere, so this test proves nothing:\n%s", content)
 	}
@@ -235,40 +237,18 @@ func TestAResumeOfAnOlderDirectoryReadsAgainWhatAStopCouldHaveCut(t *testing.T) 
 	sameRawDirectories(t, whole, older)
 }
 
-// A resume is refused where the directory is not the same collection's: one that finished, whose
-// manifest is there, and one whose marker names another window, by each field that differs.
-func TestAResumeRefusesAFinishedDirectoryAndAMarkerThatDiffers(t *testing.T) {
+// A resume is refused where the directory is not the same collection's: one whose marker names
+// another window, by each field that differs, and one collected with a clone of a repository
+// this collection was given none of, whose readings it cannot make again.
+func TestAResumeRefusesAMarkerThatDiffers(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
 	fixture := newFixture(t, out)
 	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
 		t.Fatalf("the collection: %v", err)
 	}
-	finished := fixture.cfg
-	finished.Resume = true
-	_, err := Collect(context.Background(), finished)
-	if err == nil || !strings.Contains(err.Error(), raw.RawManifestFile) {
-		t.Errorf("a resume of a collection that finished gave %v, want a refusal naming %s", err, raw.RawManifestFile)
-	}
-	// The same directory with no marker of its own: an older collector's, which the manifest
-	// says finished all the same.
-	held, err := os.ReadFile(filepath.Join(out, CollectMarkerFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(out, CollectMarkerFile)); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Collect(context.Background(), finished)
-	if err == nil || !strings.Contains(err.Error(), raw.RawManifestFile) {
-		t.Errorf("a resume of a directory with no marker that holds a manifest gave %v, want a refusal naming %s",
-			err, raw.RawManifestFile)
-	}
-	// The marker back and the manifest away: a collection of this window that did not finish,
-	// which a resume of another window is refused for.
-	if err := os.WriteFile(filepath.Join(out, CollectMarkerFile), held, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The manifest away: a collection of this window that did not finish, which a resume of
+	// another window is refused for.
 	if err := os.Remove(filepath.Join(out, raw.RawManifestFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +284,7 @@ func TestAResumeRefusesAFinishedDirectoryAndAMarkerThatDiffers(t *testing.T) {
 			says:   "logs",
 		},
 		{
-			name:   "a clone of another repository",
+			name:   "no clone of the repository the directory was collected with",
 			change: func(cfg *Config) { cfg.GitDirs = map[string]string{"acme/repo-2": fixture.clone} },
 			says:   "clones",
 		},
@@ -321,6 +301,57 @@ func TestAResumeRefusesAFinishedDirectoryAndAMarkerThatDiffers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A collection that finished leaves a directory a resume carries on all the same: the merges of
+// a window are hours of work, and a reading git failed to give is one the collection can make
+// again now that the clone holds what it needed. Such a resume reads again what holds such a
+// failure, writes the window's files again, and sends neither GitHub nor Dispatch a request for
+// an answer the directory already holds whole, the walk of each base branch among them.
+func TestAResumeOfAFinishedDirectoryReadsAgainWhatGitFailedToGive(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, finished := filepath.Join(dirs, "whole"), filepath.Join(dirs, "finished")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(whole, raw.RawManifestFile)); err != nil {
+		t.Fatalf("the collection wrote no %s, so this test resumes no finished directory: %v", raw.RawManifestFile, err)
+	}
+	copyRawDirectory(t, whole, finished)
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	content, failed := withGitErrors(t, readRaw(t, finished, gitFile), 10)
+	writeRaw(t, finished, gitFile, content)
+
+	cfg := fixture.cfg
+	cfg.Out = finished
+	cfg.Resume = true
+	mark, commands := fixture.mark(), len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resume of the finished directory: %v", err)
+	}
+
+	held := rawFiles(t, whole)
+	for _, sent := range fixture.since(mark) {
+		if name := answeredFile(sent); name != "" {
+			if _, there := held[name]; there {
+				t.Errorf("the resume read %s?%s again, whose answer the finished collection had written as %s",
+					sent.path, sent.query, name)
+			}
+		}
+		if strings.HasSuffix(sent.path, "/commits") || strings.Contains(sent.path, "/commits/") {
+			t.Errorf("the resume walked the base branch again (%s?%s), and the directory holds the merges that walk "+
+				"wrote whole", sent.path, sent.query)
+		}
+	}
+	made := mergedPairs(t, fixture.gitCommands()[commands:])
+	for _, pair := range failed {
+		if !slices.Contains(made, pair) {
+			t.Errorf("the resume merged %v and not %s with %s, which git failed to give", made, pair[0], pair[1])
+		}
+	}
+	sameRawDirectories(t, whole, finished)
 }
 
 // A collection of several days outlives the collector that started it: the fix that lets it
@@ -463,6 +494,23 @@ func rawFiles(t *testing.T, dir string) map[string][]byte {
 		t.Fatalf("read the raw directory %s: %v", dir, err)
 	}
 	return files
+}
+
+// copyRawDirectory copies every file of one raw directory into another, which must not exist: a
+// test that reads a directory as the collection that stopped left it, and the directory an
+// uninterrupted collection leaves, needs the two, and the two collections of one window write
+// one directory, byte for byte.
+func copyRawDirectory(t *testing.T, from, to string) {
+	t.Helper()
+	for name, content := range rawFiles(t, from) {
+		file := filepath.Join(to, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // sameRawDirectories fails for each file one directory holds that the other does not, and each

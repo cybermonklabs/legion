@@ -26,6 +26,12 @@ const (
 // state at and no others. A done line of a collector that merged every head names no rule at
 // all, so a resume can tell the two apart; no reading of a window reads the rule, which says
 // nothing of the heads the block holds that the block does not say itself.
+//
+// A done line says beside it whether the collection that wrote the block was given a clone of
+// the repository (GitDoneFields.Clone): a block written with none holds no reading at all, and
+// a resume given a clone reads that repository again rather than leaving every head of it an
+// input the window lacks. A done line of a collector that wrote no such member leaves it false,
+// and the resume reads the block itself for what git made of it.
 const GitRuleReadHeads = "read-heads"
 
 // Where a head of a pull request comes from (GitHead.From): a commit event of GitHub's timeline of
@@ -130,6 +136,7 @@ type GitLine struct {
 	Kind    string
 	PR      int
 	Rule    string
+	Clone   bool
 	Commit  GitCommit
 	Pull    GitPull
 	Heads   int
@@ -179,9 +186,10 @@ type (
 		Detail string `json:"detail"`
 	}
 	GitDoneFields struct {
-		Kind string `json:"kind"`
-		PR   int    `json:"pr"`
-		Rule string `json:"rule,omitempty"`
+		Kind  string `json:"kind"`
+		PR    int    `json:"pr"`
+		Rule  string `json:"rule,omitempty"`
+		Clone bool   `json:"clone"`
 	}
 )
 
@@ -195,9 +203,9 @@ var (
 		GitHeadLine:    {"kind", "pr", "sha", "at", "from"},
 		GitReadingLine: {"kind", "pr", "sha", "tip", "mergeBase", "paths", "verdicts"},
 		GitMissingLine: {"kind", "pr", "head", "base", "reason", "detail"},
-		GitDoneLine:    {"kind", "pr", "rule"},
+		GitDoneLine:    {"kind", "pr", "rule", "clone"},
 	}
-	gitLineLater      = map[string][]string{GitDoneLine: {"rule"}}
+	gitLineLater      = map[string][]string{GitDoneLine: {"rule", "clone"}}
 	gitVerdictMembers = []string{"base", "conflict", "pathCount"}
 )
 
@@ -259,7 +267,7 @@ func ParseGitLine(line []byte) (GitLine, error) {
 		if err = decodeStrict(line, &l); err == nil && l.PR < 0 {
 			err = fmt.Errorf("a done line numbers its pull request %d", l.PR)
 		}
-		parsed.PR, parsed.Rule = l.PR, l.Rule
+		parsed.PR, parsed.Rule, parsed.Clone = l.PR, l.Rule, l.Clone
 	}
 	if err != nil {
 		return GitLine{}, err

@@ -2,6 +2,10 @@ package collect
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -128,6 +132,65 @@ func TestAPairAskedTwiceIsMergedOnce(t *testing.T) {
 	if merges := ran.merges(); len(merges) != 1 {
 		t.Errorf("the collection ran %d merge-tree commands for the one pair it was asked for three times: %v",
 			len(merges), merges)
+	}
+}
+
+// The collections of several windows read one clone at a time, and each merge of each of them
+// writes its merged trees and blobs into a directory of its own under one parent in that clone.
+// A merge that ends removes its own directory and nothing else: the directory a merge of another
+// collection is writing into stands, and that merge gives its verdict. The parent goes with the
+// last merge of the clone, which leaves it as the collections found it.
+func TestAMergeRemovesItsOwnObjectsAndNoOthers(t *testing.T) {
+	t.Parallel()
+	dir, base1, base2, _, head10, head20, _ := buildRepository(t)
+	ctx := context.Background()
+	clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}}
+	if err := clone.where(ctx); err != nil {
+		t.Fatalf("the clone's directories: %v", err)
+	}
+	parent := filepath.Join(clone.gitDir, gitMergeObjects)
+
+	// The directory a merge of another collection of this clone is writing its objects into.
+	beside := filepath.Join(parent, "beside")
+	if err := os.MkdirAll(beside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	objects := filepath.Join(beside, "pack")
+	if err := os.WriteFile(objects, []byte("the objects of the merge beside this one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	run := clone.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base2, head10)
+	if _, gave := gitVerdict(run, base2); !gave {
+		t.Fatalf("the merge of %s with %s exited %d and gave no verdict: %s", base2, head10, run.code, run.stderr)
+	}
+	if _, err := os.Stat(objects); err != nil {
+		t.Fatalf("the merge removed the objects of the merge beside it: %v", err)
+	}
+
+	// That other merge gives its verdict with its objects where it left them: a second clone of
+	// the same directory, as the collection beside this one reads it.
+	other := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}}
+	run = other.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base1, head20)
+	if _, gave := gitVerdict(run, base1); !gave {
+		t.Fatalf("the merge of the collection beside this one exited %d and gave no verdict: %s", run.code, run.stderr)
+	}
+	if _, err := os.Stat(objects); err != nil {
+		t.Fatalf("the merge of the collection beside this one removed the objects standing under %s: %v", parent, err)
+	}
+
+	// Once that merge has ended and its own directory has gone with it, the merge that follows
+	// is the last of the clone, and the parent goes with it.
+	if err := os.RemoveAll(beside); err != nil {
+		t.Fatal(err)
+	}
+	run = clone.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base2, head20)
+	if _, gave := gitVerdict(run, base2); !gave {
+		t.Fatalf("the last merge exited %d and gave no verdict: %s", run.code, run.stderr)
+	}
+	if _, err := os.Stat(parent); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the clone holds %s after its last merge (%v), and the collection leaves the clone as it found it",
+			parent, err)
 	}
 }
 

@@ -115,10 +115,11 @@ type Config struct {
 	// Out is the raw directory the collection is written to, which must be missing or empty
 	// unless Resume is set.
 	Out string
-	// Resume carries on the collection the output directory holds, which did not finish: every
-	// file of it that is whole is reused, and no request is sent for what one of them holds
-	// (resume.go). A directory whose marker is another collection's, and one that finished, are
-	// refused.
+	// Resume carries on the collection the output directory holds: every file of it that is
+	// whole is reused, and no request is sent for what one of them holds (resume.go). A
+	// collection that finished is carried on too, and reads again what git failed to give and
+	// each repository a clone is given for now; a directory whose marker is another
+	// collection's is refused.
 	Resume bool
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
@@ -248,6 +249,12 @@ type collection struct {
 	repos     []*repoReads
 	skipped   []raw.RawSkipped
 	unread    []window.UnreadableInput
+	// unreadBefore is each input the collection that finished in the output directory could not
+	// read, as its manifest names them, which a resume of such a directory carries into the
+	// manifest it writes: the reads this collection does not make again are the ones whose
+	// answers it holds whole, and some of those inputs are a walk's, whose own answers went with
+	// the collection that finished (readFinished).
+	unreadBefore []window.UnreadableInput
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
 	renames map[string]string
@@ -519,6 +526,19 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 	c.unread = append(c.unread, window.UnreadableInput{Kind: kind, Subject: subject, Reason: reason, Detail: detail})
 }
 
+// unreadInputs is each input the window lacks: those this collection could not read, and those
+// the collection that finished before it named that this one did not meet again, since it read
+// no file it holds whole (readFinished).
+func (c *collection) unreadInputs() []window.UnreadableInput {
+	inputs := slices.Clone(c.unread)
+	for _, input := range c.unreadBefore {
+		if !slices.Contains(inputs, input) {
+			inputs = append(inputs, input)
+		}
+	}
+	return inputs
+}
+
 // manifest is the configuration the collection reads the window under, as the raw directory's
 // manifest holds it: the window's span and reach, the project, the parts, the settings the
 // caller gave and each repository whose rename it followed. The readings of the record a
@@ -559,7 +579,7 @@ func (c *collection) writeManifest() error {
 	manifest := c.manifest()
 	manifest.MissingAncestors = c.ancestors
 	manifest.Skipped = c.skipped
-	manifest.Unread = c.unread
+	manifest.Unread = c.unreadInputs()
 	manifest.Files = maps.Clone(c.files)
 	if len(c.collectors) > 1 {
 		manifest.Collectors = slices.Clone(c.collectors)
@@ -585,7 +605,7 @@ func (c *collection) collected() Collected {
 	counted.Missing = c.missing
 	counted.MissingAncestors = c.ancestors
 	counted.Skipped = c.skipped
-	counted.Unread = c.unread
+	counted.Unread = c.unreadInputs()
 	counted.Files = maps.Clone(c.files)
 	counted.PeakMemory = c.guard.mostMemory()
 	for _, repo := range c.repos {

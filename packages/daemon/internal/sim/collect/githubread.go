@@ -781,8 +781,9 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 // readMerges reads the first-parent commits of each base branch the repository's pull requests
 // and merge groups name, places each at the merge event GitHub records of it, and writes those
 // that landed before the inputs' end: the commits before the reach among them, which the
-// verdicts of the window's heads rest on. A resume takes every answer the walk of the
-// collection before this one kept and sends no request for one of them (replayWalk).
+// verdicts of the window's heads rest on. A resume whose directory holds the file of those
+// merges whole takes it and walks nothing (reuseMerges); one that holds the answers of the walk
+// of the collection before it takes every one of them and sends no request for one (replayWalk).
 func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	branches := map[string]bool{}
 	for _, number := range r.numbers {
@@ -797,6 +798,9 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	}
 	r.branches = sortedKeys(branches)
 	c.replayWalk(r)
+	if reused, err := c.reuseMerges(r); err != nil || reused {
+		return err
+	}
 	var merges []raw.RawMerge
 	for _, branch := range r.branches {
 		walked, err := c.readBranch(ctx, r, branch)
@@ -819,6 +823,30 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 		lines = append(lines, line)
 	}
 	return c.putLines(rawPath(raw.RawMergesDir, raw.RepoDir(r.name)+".jsonl"), lines, true)
+}
+
+// reuseMerges takes the repository's merges where the resume's directory holds them whole: the
+// walk that placed them is one request a commit over the thousands of commits of a busy base
+// branch, and the file holds what it placed. A directory whose collection finished holds that
+// file and no answer of the walk at all, which went with the collection as it finished
+// (dropRecords), so the file is the one record of the walk such a resume has. It says whether
+// it took the file.
+func (c *collection) reuseMerges(r *repoReads) (bool, error) {
+	lines, held, err := c.reuseLines(rawPath(raw.RawMergesDir, raw.RepoDir(r.name)+".jsonl"))
+	if err != nil || !held {
+		return false, err
+	}
+	merges := make([]raw.RawMerge, 0, len(lines))
+	for at, line := range lines {
+		var merge raw.RawMerge
+		if err := json.Unmarshal(line, &merge); err != nil {
+			return false, fmt.Errorf("collect: the merge %d of %s of the collection before this one: %w",
+				at+1, r.name, err)
+		}
+		merges = append(merges, merge)
+	}
+	r.merges = merges
+	return true, nil
 }
 
 // readBranch is the first-parent commits of one base branch that landed before the inputs' end,

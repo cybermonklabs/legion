@@ -19,8 +19,10 @@ import (
 const pairBound = 20000
 
 // gitMergeObjects is the directory, in the clone beside its objects, under which each merge
-// writes its merged trees and blobs, and which the collection removes as the merge ends: a
-// collection leaves the clone it was given as it found it.
+// makes the directory it writes its merged trees and blobs into. A merge removes its own
+// directory as it ends and this parent only where it is empty: the collections of several
+// windows read one clone, and a merge of another of them may be writing into a directory of its
+// own under it. So the clone is left as the collections found it once the last merge ends.
 const gitMergeObjects = "sim-merge-objects"
 
 // gitClone is one clone a collection reads: its directory, the guard every command runs under,
@@ -87,12 +89,14 @@ func (c *gitClone) where(ctx context.Context) error {
 }
 
 // merge runs git merge-tree args in the clone, with stdin where it is not nil, and leaves
-// nothing of it in the clone: GIT_OBJECT_DIRECTORY names a directory of the merge's own, which
-// git writes the merged trees and blobs into, and GIT_ALTERNATE_OBJECT_DIRECTORIES the clone's
-// own objects, which it reads the commits from. That directory sits under the clone's git
-// directory, never its working tree, and is removed once the command ends, however it ended.
-// The guard's time is that of one merge: a merge-tree reading its merges from stdin writes the
-// record of each as it makes it, so its time runs from the last record it wrote.
+// nothing of its own in the clone: GIT_OBJECT_DIRECTORY names a directory of the merge's own,
+// which git writes the merged trees and blobs into, and GIT_ALTERNATE_OBJECT_DIRECTORIES the
+// clone's own objects, which it reads the commits from. That directory sits under the clone's
+// git directory, never its working tree, and is removed once the command ends, however it
+// ended, with the directory holding it where this merge is the last of the clone
+// (gitMergeObjects). The guard's time is that of one merge: a merge-tree reading its merges
+// from stdin writes the record of each as it makes it, so its time runs from the last record it
+// wrote.
 func (c *gitClone) merge(ctx context.Context, stdin []byte, args ...string) gitRun {
 	if err := c.where(ctx); err != nil {
 		return gitRun{code: -1, err: err}
@@ -101,11 +105,16 @@ func (c *gitClone) merge(ctx context.Context, stdin []byte, args ...string) gitR
 	if err := os.MkdirAll(merges, 0o755); err != nil {
 		return gitRun{code: -1, err: err}
 	}
-	defer os.RemoveAll(merges)
 	objects, err := os.MkdirTemp(merges, "")
 	if err != nil {
 		return gitRun{code: -1, err: err}
 	}
+	defer func() {
+		_ = os.RemoveAll(objects)
+		// The parent goes where no merge beside this one holds a directory under it: os.Remove
+		// refuses a directory that holds anything, which is a merge still writing.
+		_ = os.Remove(merges)
+	}()
 	cmd := c.command(append([]string{"merge-tree"}, args...)...)
 	cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+gitAlternate(c.objects))
 	return c.guard.run(ctx, cmd, gitMergeTime, stdin, stdin != nil)

@@ -149,6 +149,9 @@ git -C "git/<owner>__<repo>.git" fetch origin "+refs/pull/<n>/head:refs/pull/<n>
 A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
 It is no failure of the collection.
 
+The collections of several windows may read one clone at the same time, and a collection writes nothing of its own into it that outlasts it: each merge makes a directory of its own under `sim-merge-objects` in the clone's git directory, writes its merged trees and blobs there, and removes that directory as it ends, with `sim-merge-objects` itself when no merge beside it holds one.
+A blobless clone (`git clone --bare --filter=blob:none`) spares the fetch most of its bytes, and a merge that needs a blob it lacks is an input the window lacks of the reason `git-error`, naming the object git could not read: the collection fetches nothing, so no merge brings the blob in.
+
 ### 4. Write the provider record
 
 The deployment's record of the model provider is one JSON object a minute, with these members and no others:
@@ -239,7 +242,7 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
 ```
 
 The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
-It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed.
+It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
 It reads the rest as it would have: the issues' own detail, the project's event log and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
@@ -252,11 +255,19 @@ The git phase reads the stretches of each issue's work, and the issue each pull 
 A window whose parts stand at no `legion daemon started` line of its reach is one no reading can place, and the collection stops there with that error rather than merging for hours under a rule it read wrong.
 A run decides each read of a merge state on the head of the read itself, so the verdicts of any other head are ones no run reads: such a head's reading in `git/<owner>__<repo>.jsonl` holds its tip, its merge base and the paths the pair verdicts are chosen by, with an empty list of verdicts, and no merge is made for it.
 The collection writes each block of that work into a record of its own as it finishes it, and a resume writes those blocks into the files and carries on after them, so a stop costs at most the block it cut.
-`collect-git/<owner>__<repo>.jsonl` holds the lines of each finished block of the repository's git file: the commits' block, which ends at its `done` line, and then each pull request's, which ends at the `done` line naming that pull request; each of those `done` lines names the rule the block was written under, `"rule":"read-heads"`.
+`collect-git/<owner>__<repo>.jsonl` holds the lines of each finished block of the repository's git file: the commits' block, which ends at its `done` line, and then each pull request's, which ends at the `done` line naming that pull request; each of those `done` lines names the rule the block was written under, `"rule":"read-heads"`, and whether the collection that wrote it was given a clone of the repository, `"clone":true`.
 `collect-git-pairs/<owner>__<repo>.jsonl` holds the lines of each batch of pair verdicts already merged.
 A resume writes the blocks each record holds into the git file and the pairs file first, with the paths, the counts and the verdicts they carry, and reads and merges only what follows them.
 A block that names another rule, or none, was written by a collector of another rule — one that merged every head, whose verdicts stand where this collection's own would wherever every head of the block is a head a read names — so the record is left out whole and the repository is read again, which the collection says on its standard error, and git's verdict of each merge it records stands, so those merges are made no more.
-A whole `git/<owner>__<repo>.jsonl` of such a collector is read again the same way, and so are the pair verdicts that rest on it.
+A record written with no clone of the repository, whose every head and base commit is an input the window lacks, is left out the same way where the resume is given a clone: the repository is read again, and the clones are the one part of `collect.json` a resume may add to.
+A whole `git/<owner>__<repo>.jsonl` of such a collector, or written with no clone, is read again the same way, and so are the pair verdicts that rest on it.
+
+An input of the reason `git-error` is a failure of the collection that met it and no fact of the window: git's merge of two commits a clone holds answers the same way every time it is made, and a reading the window lacks is one a run's model decides where git could have answered it.
+So a resume reads again every block of `collect-git/` that holds one, every pair of `collect-git-pairs/` from the first that holds one, and a whole `git/<owner>__<repo>.jsonl` or `git-pairs/<owner>__<repo>.jsonl` holding one, which it says on its standard error.
+It keeps in its memo git's verdict of every merge those records and files hold, so only the merges git failed to give are made again, and writes the blocks it kept at their own place in the file.
+Every other reason stands: a head or a base commit the clone does not hold, the memory cap, the time limit and the bound of twenty thousand pairs are facts of the clone or bounds the collection states, and no resume reads them again.
+A merge that fails for the same reason each time — a blobless clone that lacks a blob among them — is read again by each resume and recorded as `git-error` again.
+
 A file of a repository that a collector before this one left under a part name is taken the same way, up to the last `done` line that ends, and then removed: such a file was written through a buffer of a megabyte, so the stop cut it wherever that buffer stood.
 A resume takes `collect-verdicts/<owner>__<repo>.jsonl`, the record the section after this one describes, in the same way: git's verdict of every merge the run that stopped made stands, the batches it had made past the last block it finished among them, and none of those merges is made again.
 
@@ -264,7 +275,9 @@ A resume takes `collect-verdicts/<owner>__<repo>.jsonl`, the record the section 
 A resume whose own configuration differs is refused, naming each field that differs, so a window is never collected half under one configuration and half under another.
 The collector's commit is the one field a resume may differ in: a collection of several days outlives the collector that started it, and the fix that lets it carry on is a commit of the collector's own repository.
 Such a resume says on its standard error which commits wrote the directory, and `collect.json` and `raw.json` name them all, in order, in `collectors`, which `build` carries into the window beside `collector`.
-A directory whose collection finished, which holds `raw.json`, is refused too, with `--resume` as without it.
+A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
+A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give and each repository a clone is given for now, writing `raw.json` again as it ends.
+Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
 It, the git record, the pairs record and the verdict record of the section that follows are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all four as it finishes.

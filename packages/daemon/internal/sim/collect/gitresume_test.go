@@ -3,12 +3,13 @@ package collect
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,7 +109,7 @@ func TestAResumeTakesTheWholeBlocksOfAGitFileAStopCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := fmt.Appendf(nil, `{"kind":"done","pr":10,"rule":%q}`+"\n", raw.GitRuleReadHeads)
+	done := jsonLine(t, raw.GitDoneFields{Kind: raw.GitDoneLine, PR: 10, Rule: raw.GitRuleReadHeads, Clone: true})
 	at := bytes.Index(content, done)
 	if at < 0 {
 		t.Fatalf("the git file holds no finished block of #10:\n%s", content)
@@ -211,6 +212,358 @@ func TestAResumeTakesThePairVerdictsItsRecordHolds(t *testing.T) {
 		t.Errorf("the resumed collection counted %d pairs merged, want those its record holds", collected.Pairs)
 	}
 	sameRawDirectories(t, whole, stopped)
+}
+
+// A verdict git failed to give is a failure of the collection and no fact of the window: the
+// merge of two commits a clone holds answers the same way every time it is made, and a reading
+// the window lacks is one the model decides where git could have answered it. A resume reads
+// again every block of the git record, every pair of its pairs record and every whole file of
+// either that holds one, keeping in its memo the verdicts they hold, so that only the merges git
+// failed to give are made again and the directory it leaves is the one an uninterrupted
+// collection leaves.
+func TestAResumeReadsAgainWhatGitFailedToGive(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	pairsFile := rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl")
+	for _, row := range []struct {
+		name string
+		// holds leaves the directory as the collection that met the failures left it, and
+		// answers each merge git failed to give, which the resume must make again.
+		holds func(t *testing.T, dir string) [][2]string
+	}{
+		{
+			name: "the git record of a collection a stop ended in its git phase",
+			holds: func(t *testing.T, dir string) [][2]string {
+				t.Helper()
+				record, failed := withGitErrors(t, readRaw(t, dir, gitFile), 10)
+				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), record)
+				removeRaw(t, dir, raw.RawManifestFile, gitFile, pairsFile)
+				return failed
+			},
+		},
+		{
+			name: "the whole git file of a collection that reached its pair verdicts",
+			holds: func(t *testing.T, dir string) [][2]string {
+				t.Helper()
+				content, failed := withGitErrors(t, readRaw(t, dir, gitFile), 10)
+				writeRaw(t, dir, gitFile, content)
+				removeRaw(t, dir, raw.RawManifestFile)
+				return failed
+			},
+		},
+		{
+			name: "the pairs record of a collection a stop ended in its pairs",
+			holds: func(t *testing.T, dir string) [][2]string {
+				t.Helper()
+				record, failed := withPairErrors(t, readRaw(t, dir, pairsFile))
+				writeRecord(t, dir, rawPath(CollectGitPairsDir, "acme__repo-1.jsonl"), record)
+				removeRaw(t, dir, raw.RawManifestFile, pairsFile)
+				return failed
+			},
+		},
+		{
+			name: "the whole pair verdicts of a collection that wrote them",
+			holds: func(t *testing.T, dir string) [][2]string {
+				t.Helper()
+				content, failed := withPairErrors(t, readRaw(t, dir, pairsFile))
+				writeRaw(t, dir, pairsFile, content)
+				removeRaw(t, dir, raw.RawManifestFile)
+				return failed
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dirs := t.TempDir()
+			whole, failed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "failed")
+			fixture := newFixture(t, whole)
+			if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+				t.Fatalf("the uninterrupted collection: %v", err)
+			}
+			// The same directory as the collection whose merges git refused left it: the two
+			// collections of one window write one directory, byte for byte.
+			copyRawDirectory(t, whole, failed)
+			again := row.holds(t, failed)
+			if len(again) == 0 {
+				t.Fatal("the directory holds no merge git failed to give, so this test proves nothing")
+			}
+
+			cfg := fixture.cfg
+			cfg.Out = failed
+			cfg.Resume = true
+			var said strings.Builder
+			cfg.Stderr = &said
+			mark := len(fixture.gitCommands())
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the resumed collection: %v", err)
+			}
+
+			made := mergedPairs(t, fixture.gitCommands()[mark:])
+			for _, pair := range again {
+				if !slices.Contains(made, pair) {
+					t.Errorf("the resumed collection merged %v and not %s with %s, which git failed to give",
+						made, pair[0], pair[1])
+				}
+			}
+			held := mergesOf(gitLines(t, filepath.Join(whole, gitFile)))
+			for _, pair := range made {
+				if slices.Contains(held, pair) && !slices.Contains(again, pair) {
+					t.Errorf("the resumed collection merged %s with %s again, whose verdict its memo holds from the "+
+						"readings it took", pair[0], pair[1])
+				}
+			}
+			if !strings.Contains(said.String(), "acme/repo-1") {
+				t.Errorf("the resumed collection said %q, and said nowhere which repository it reads again", said.String())
+			}
+			sameRawDirectories(t, whole, failed)
+		})
+	}
+}
+
+// A head or a base commit the clone does not hold is a fact of the clone and no failure of the
+// collection: the resume takes the block of the git record that holds it as it stands, merges
+// nothing of it again, and writes what that block holds into the git file.
+func TestAResumeTakesABlockWhoseHeadTheCloneLacks(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	record, unreachable := withHeadsUnreachable(t, readRaw(t, out, gitFile), 20)
+	writeRecord(t, out, rawPath(CollectGitDir, "acme__repo-1.jsonl"), record)
+	removeRaw(t, out, raw.RawManifestFile, gitFile, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl"))
+
+	cfg := fixture.cfg
+	cfg.Resume = true
+	mark := len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+
+	written := readRaw(t, out, gitFile)
+	if !bytes.Contains(written, unreachable) {
+		t.Errorf("the git file the resume wrote holds\n%s\nwant the block of #20 the record holds, with %s",
+			written, unreachable)
+	}
+	for _, pair := range mergedPairs(t, fixture.gitCommands()[mark:]) {
+		if pair[1] == fixture.head20 || pair[0] == fixture.head20 {
+			t.Errorf("the resumed collection merged %s with %s, and the record it took holds the head of #20 as one "+
+				"the clone does not hold", pair[0], pair[1])
+		}
+	}
+}
+
+// Four repositories of the recorded windows were read with no clone given, so every head and
+// base commit of them is an input the window lacks. A resume given a clone of one of them reads
+// it again, whether its readings stand in the git record of a collection a stop ended or in the
+// whole git file of one that finished, and says on its standard error why.
+func TestAResumeGivenACloneReadsAgainWhatWasReadWithNone(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	for _, row := range []struct {
+		name  string
+		holds func(t *testing.T, dir string)
+	}{
+		{
+			name: "its git record",
+			holds: func(t *testing.T, dir string) {
+				t.Helper()
+				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
+				removeRaw(t, dir, raw.RawManifestFile, gitFile)
+			},
+		},
+		{
+			name: "its whole git file",
+			holds: func(t *testing.T, dir string) {
+				t.Helper()
+				removeRaw(t, dir, raw.RawManifestFile)
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dirs := t.TempDir()
+			whole, none := filepath.Join(dirs, "whole"), filepath.Join(dirs, "none")
+			fixture := newFixture(t, whole)
+			if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+				t.Fatalf("the collection with the clone given: %v", err)
+			}
+			// The same window collected with no clone of the repository at all: git read
+			// nothing of it, and every head and base commit of it is an input it lacks.
+			noClone := fixture.cfg
+			noClone.Out = none
+			noClone.GitDirs = nil
+			if _, err := Collect(context.Background(), noClone); err != nil {
+				t.Fatalf("the collection with no clone: %v", err)
+			}
+			if read := gitLines(t, filepath.Join(none, gitFile)); slices.ContainsFunc(read,
+				func(line raw.GitLine) bool { return line.Kind == raw.GitReadingLine }) {
+				t.Fatal("the collection with no clone read a head all the same, so this test proves nothing")
+			}
+			row.holds(t, none)
+
+			cfg := fixture.cfg
+			cfg.Out = none
+			cfg.Resume = true
+			var said strings.Builder
+			cfg.Stderr = &said
+			mark := len(fixture.gitCommands())
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the resume given the clone: %v", err)
+			}
+			if made := mergedPairs(t, fixture.gitCommands()[mark:]); len(made) == 0 {
+				t.Error("the resume given the clone merged nothing, and the record it read holds no verdict of git's")
+			}
+			if !strings.Contains(said.String(), "acme/repo-1") {
+				t.Errorf("the resume said %q, and said nowhere which repository it reads again", said.String())
+			}
+			sameRawDirectories(t, whole, none)
+		})
+	}
+}
+
+// withGitErrors is the git lines with the verdicts of each reading of the pull request taken
+// away and an input of the reason git-error in their place, as the collection whose merge lost
+// the directory it was writing its objects into recorded them, and each merge so taken away.
+func withGitErrors(t *testing.T, content []byte, pr int) ([]byte, [][2]string) {
+	t.Helper()
+	var written []byte
+	var failed [][2]string
+	for _, line := range parseGitLines(t, content) {
+		if line.Kind != raw.GitReadingLine || line.PR != pr || len(line.Head.Verdicts) == 0 {
+			written = append(written, gitLineBytes(t, line)...)
+			continue
+		}
+		head := line.Head
+		for _, verdict := range head.Verdicts {
+			failed = append(failed, [2]string{verdict.Base, head.SHA})
+		}
+		written = append(written, jsonLine(t, raw.GitReadingFields{Kind: raw.GitReadingLine, PR: pr, SHA: head.SHA,
+			Tip: head.Tip, MergeBase: head.MergeBase, Paths: orEmpty(head.Paths), Verdicts: []raw.GitVerdict{}})...)
+		written = append(written, jsonLine(t, raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pr, Head: head.SHA,
+			Base: head.Verdicts[0].Base, Reason: raw.GitError,
+			Detail: "git merge-tree of the head with the base commit exited 128: error: unable to create temporary " +
+				"file: No such file or directory"})...)
+	}
+	return written, failed
+}
+
+// withHeadsUnreachable is the git lines with each reading of the pull request taken away and the
+// head as one the clone does not hold in its place, and the line it wrote for the last of them.
+func withHeadsUnreachable(t *testing.T, content []byte, pr int) ([]byte, []byte) {
+	t.Helper()
+	var written, missing []byte
+	for _, line := range parseGitLines(t, content) {
+		if line.Kind != raw.GitReadingLine || line.PR != pr {
+			written = append(written, gitLineBytes(t, line)...)
+			continue
+		}
+		missing = jsonLine(t, raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pr, Head: line.Head.SHA,
+			Reason: raw.GitHeadUnreachable,
+			Detail: "the clone does not hold the head, and a collection asks the remote for nothing"})
+		written = append(written, missing...)
+	}
+	if len(missing) == 0 {
+		t.Fatalf("no reading of #%d stands in\n%s", pr, content)
+	}
+	return written, missing
+}
+
+// withPairErrors is the pair verdicts with git's verdict of the first pair taken away and the
+// reason git-error in its place, and the pair of heads so taken away.
+func withPairErrors(t *testing.T, content []byte) ([]byte, [][2]string) {
+	t.Helper()
+	var written []byte
+	var failed [][2]string
+	for _, line := range bytes.Split(bytes.TrimSuffix(content, []byte("\n")), []byte("\n")) {
+		verdict, err := raw.ParsePairLine(line)
+		if err != nil {
+			t.Fatalf("the pair verdict %s: %v", line, err)
+		}
+		if verdict.Kind != raw.GitPairKind || len(failed) > 0 {
+			written = append(append(written, line...), '\n')
+			continue
+		}
+		failed = append(failed, [2]string{verdict.Head1, verdict.Head2})
+		written = append(written, jsonLine(t, raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: verdict.PR1,
+			Head1: verdict.Head1, PR2: verdict.PR2, Head2: verdict.Head2, Reason: raw.GitError,
+			Detail: "git merge-tree of the two heads exited 128: fatal: not a git repository"})...)
+	}
+	return written, failed
+}
+
+// gitLineBytes is one git line as the collector writes it.
+func gitLineBytes(t *testing.T, line raw.GitLine) []byte {
+	t.Helper()
+	switch line.Kind {
+	case raw.GitCommitLine:
+		return jsonLine(t, raw.GitCommitFields{Kind: line.Kind, SHA: line.Commit.SHA, Paths: orEmpty(line.Commit.Paths)})
+	case raw.GitPullLine:
+		return jsonLine(t, raw.GitPullFields{Kind: line.Kind, PR: line.PR, Merge: line.Pull.Merge, Base: line.Pull.Base,
+			BaseChanges: orEmpty(line.Pull.BaseChanges), Heads: line.Heads})
+	case raw.GitHeadLine:
+		return jsonLine(t, raw.GitHeadFields{Kind: line.Kind, PR: line.PR, SHA: line.Head.SHA, At: line.Head.At,
+			From: line.Head.From})
+	case raw.GitReadingLine:
+		return jsonLine(t, raw.GitReadingFields{Kind: line.Kind, PR: line.PR, SHA: line.Head.SHA, Tip: line.Head.Tip,
+			MergeBase: line.Head.MergeBase, Paths: orEmpty(line.Head.Paths), Verdicts: orEmpty(line.Head.Verdicts)})
+	case raw.GitMissingLine:
+		return jsonLine(t, raw.GitMissingFields{Kind: line.Kind, PR: line.Missing.PR, Head: line.Missing.Head,
+			Base: line.Missing.Base, Reason: line.Missing.Reason, Detail: line.Missing.Detail})
+	}
+	return jsonLine(t, raw.GitDoneFields{Kind: line.Kind, PR: line.PR, Rule: line.Rule, Clone: line.Clone})
+}
+
+// jsonLine is one line of a file of the raw directory, as the collector writes it.
+func jsonLine(t *testing.T, value any) []byte {
+	t.Helper()
+	line, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode a line: %v", err)
+	}
+	return append(line, '\n')
+}
+
+// readRaw is the bytes of one file of the raw directory.
+func readRaw(t *testing.T, dir, name string) []byte {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return content
+}
+
+// writeRaw writes one file of the raw directory, as the collection before this one left it.
+func writeRaw(t *testing.T, dir, name string, content []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeRecord writes one of the collector's own records of a collection that did not finish.
+func writeRecord(t *testing.T, dir, name string, content []byte) {
+	t.Helper()
+	file := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// removeRaw takes each file away, as the stop that ended a collection left it unwritten.
+func removeRaw(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // gitLines is the collector's git lines of the file, read as the readers of a raw directory read
