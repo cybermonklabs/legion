@@ -12,22 +12,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// TestSharedGitHubAddressTable holds citedIssues, through githubIssuePath and citesGitHubIssue,
-// to the table Dispatch's web app reads a GitHub issue or pull-request address by. The web app
-// reads every such address by the parser `@legion/contracts` exports
+// TestSharedGitHubAddressTable holds citedIssues, through githubIssuePath, citesGitHubIssue and
+// githubBareReference, to the table Dispatch's web app reads a GitHub issue or pull-request
+// address by. The web app reads every such address by the parser `@legion/contracts` exports
 // (packages/contracts/src/github-addresses.ts), so a link, a card and the labels editor read an
 // address as this reader does. testdata/github-addresses.json is the JSON copy of that module's
 // GITHUB_ADDRESSES, generated from it as the module says, and each row is a whole address with
 // what the parser reads it as: an issue, which citedIssues must credit as exactly that issue's
 // canonical URL; a pull request, which it must credit nothing for, since it reads only issue
-// paths; or null, a value the parser refuses. This reader reads a refused value as written, and
-// credits some, such as `https://github.com/o/r/issues/7/../8`, as the issue path it finds in
-// them: such a row names that issue's canonical URL in `cited`, and citedIssues must credit
-// exactly it, while for a refused row with no `cited` it must credit nothing. A row the parser
-// reads as an address and that names a `cited` fails, since this reader credits such a row as
-// its own address or not at all. So a change to this reader that the parser does not follow
-// fails here, naming the row. A table read with no issue, no pull-request or no refused row
-// proves nothing about that kind, and fails as UNKNOWN.
+// paths and bare #N references and the parser refuses a bare #N reference; or null, a value the
+// parser refuses. This reader reads a refused value as written, and credits some, such as
+// `https://github.com/o/r/issues/7/../8`, for the issue paths and bare #N references (of
+// acme/widgets, repo) it finds in them: such a row lists in `cited` the canonical URL of each
+// issue citedIssues must credit, in its order, two for
+// `https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8` and
+// `https://github.com/o/r/issues/7?x=#12`, while for a refused row with no `cited` it must
+// credit nothing. A `cited` that lists nothing fails. A row the parser reads as an address and
+// that names a `cited` fails, since this reader credits such a row as its own address or not at
+// all; that holds because it credits only github.com issue paths (citesGitHubIssue) and bare #N
+// references (githubBareReference) wherever they stand, and the parser refuses a value whose
+// query or fragment holds another github.com or a bare #N reference, the only places another
+// citation could stand in an address the parser reads. So a change to this reader that the
+// parser does not follow fails here, naming the row. A table read with no issue, no
+// pull-request or no refused row proves nothing about that kind, and fails as UNKNOWN.
 //
 // This test needs no database: citedIssues is a pure function of the body.
 func TestSharedGitHubAddressTable(t *testing.T) {
@@ -44,7 +51,7 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 			Name   string `json:"name"`
 			Number int    `json:"number"`
 		} `json:"address"`
-		Cited string `json:"cited"`
+		Cited []string `json:"cited"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -54,15 +61,19 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 	const repo = "acme/widgets"
 	issues, pulls, refused := 0, 0, 0
 	for _, row := range rows {
+		if row.Cited != nil && len(row.Cited) == 0 {
+			t.Errorf("row %q names an empty `cited`, which a row lists an issue in or leaves out", row.Value)
+			continue
+		}
 		want := []string{}
 		switch {
 		case row.Address == nil:
 			refused++
-			if row.Cited != "" {
-				want = []string{row.Cited}
+			if len(row.Cited) > 0 {
+				want = row.Cited
 			}
-		case row.Cited != "":
-			t.Errorf("row %q is read as a %s and names the citation %q, which only a refused row may name", row.Value, row.Address.Kind, row.Cited)
+		case len(row.Cited) > 0:
+			t.Errorf("row %q is read as a %s and names the citations %q, which only a refused row may name", row.Value, row.Address.Kind, row.Cited)
 			continue
 		case row.Address.Kind == "issue":
 			issues++

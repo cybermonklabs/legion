@@ -36,6 +36,9 @@ test("the table holds each value the parser was written for, with its answer", (
       "https://github.com/o/r/issues/7/%2e%2e/8",
       "https://github.com/x/../o/r/issues/7",
       "https:\\\\github.com/o/r/issues/7",
+      "https://github.com/o/r/pull/7#github.com/o/r/issues/8",
+      "https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8",
+      "https://%67ithub.com/o/r/issues/7#github.com/o/r/issues/8",
     ].map((value) => [value, answers.get(value)])
   ).toEqual([
     ["https://github.com/o/r/pull/7/", { kind: "pull", owner: "o", name: "r", number: 7 }],
@@ -49,6 +52,9 @@ test("the table holds each value the parser was written for, with its answer", (
     ["https://github.com/o/r/issues/7/%2e%2e/8", null],
     ["https://github.com/x/../o/r/issues/7", null],
     ["https:\\\\github.com/o/r/issues/7", null],
+    ["https://github.com/o/r/pull/7#github.com/o/r/issues/8", null],
+    ["https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8", null],
+    ["https://%67ithub.com/o/r/issues/7#github.com/o/r/issues/8", null],
   ]);
   // One row a value: a second would leave a reader not knowing which answer holds.
   expect(answers.size).toBe(GITHUB_ADDRESSES.length);
@@ -63,12 +69,22 @@ test("parseGitHubAddress answers each row's address, and refuses each refused ro
 });
 
 // The server credits an address the parser reads as that address, or as nothing for a pull
-// request, so only a refused row may name another issue it credits.
+// request, since it credits only github.com issue paths and bare `#N` references and the parser
+// refuses a value whose query or fragment holds a `github.com` or a bare `#N` reference, the
+// only places another citation could stand in an address the parser reads. So only a refused row
+// may name issues it credits.
 test("only a refused row names an issue the server credits for it", () => {
   expect(
     GITHUB_ADDRESSES.filter(({ address, cited }) => address !== null && cited !== undefined).map(
       ({ value }) => value
     )
+  ).toEqual([]);
+});
+
+// A `cited` lists each issue the server credits, so an empty one would say what no `cited` says.
+test("no row's cited is an empty list", () => {
+  expect(
+    GITHUB_ADDRESSES.filter(({ cited }) => cited?.length === 0).map(({ value }) => value)
   ).toEqual([]);
 });
 
