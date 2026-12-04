@@ -264,6 +264,13 @@ func runRelayBeside(t *testing.T, served *server) *recordingOutboxPublisher {
 // none.
 func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publisher) {
 	t.Helper()
+	runRelayBesideUntil(served, publisher, t.Cleanup)
+}
+
+// runRelayBesideUntil is runRelayBesideThrough stopping the outbox at the step it hands atEnd: a
+// stoppable server's stop (newStoppableTestServer) stops the relay beside it, as a process's end
+// stops its own outbox.
+func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
 		// The server's own broker, as cmd/dispatch gives the outbox the broker its API writes
@@ -282,7 +289,7 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 		defer close(stopped)
 		outbox.New(deps).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	atEnd(func() {
 		cancel()
 		<-stopped
 	})

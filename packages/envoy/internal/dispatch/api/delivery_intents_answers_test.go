@@ -568,13 +568,20 @@ func (n *noticeHub) dial(ctx context.Context) (*pgx.Conn, error) {
 // first connection.
 func (n *noticeHub) run(t *testing.T) {
 	t.Helper()
+	n.runUntil(t, t.Cleanup)
+}
+
+// runUntil is run stopping the hub at the step it hands atEnd: a stoppable server's stop
+// (newStoppableTestServer) stops its hub with it, as a process's end stops its own.
+func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		n.hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	atEnd(func() {
 		cancel()
 		<-stopped
 	})
