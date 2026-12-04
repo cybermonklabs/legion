@@ -267,7 +267,10 @@ var scaleCorpora = struct {
 // answered for it. A Scale seed runs for minutes, and the four scale tests read 7,558 issues and
 // three of them 75,580 as well, so each n is seeded once per test binary, into a template this
 // tree's runner migrates (storetest.OpenFrom), and each test takes a clone of it: a file copy that
-// holds its rows, in which what the test writes stays.
+// holds its rows, in which what the test writes stays. Seed vacuums nothing, and a clone starts
+// with no activity counters that would lead autovacuum to analyze it, so the template is vacuumed
+// and analyzed once it is seeded: each clone copies its planner statistics and its visibility map
+// with its files, and every listing a scale test reads is planned with statistics.
 func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
 	t.Helper()
 	profile := issuelistseed.Scale(n)
@@ -284,6 +287,9 @@ func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
 		if err != nil {
 			return err
+		}
+		if _, err := template.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
+			return fmt.Errorf("vacuum and analyze the template of %s: %w", profile, err)
 		}
 		scaleCorpora.Lock()
 		defer scaleCorpora.Unlock()
@@ -498,9 +504,6 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB, corpus := openScaleCorpus(t, n)
-			if _, err := rawDB.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
-				t.Fatalf("vacuum analyze: %v", err)
-			}
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			trace := &speedTrace{}

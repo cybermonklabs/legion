@@ -1141,19 +1141,19 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 
 		// changed_after=0&key=A&ref=B with A and B unrelated: ref='s resolution reads B's row, the
-		// read starts from the empty set the two share, and no other issue row is read. The rows
-		// above changed B many times, so the table is vacuumed first: the lookup is an index-only
-		// scan, which would otherwise visit each version of B's row.
-		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) issues`); err != nil {
-			t.Fatalf("vacuum issues: %v", err)
-		}
+		// read starts from the empty set the two share, and no other issue row is read. The count is
+		// each issue scan's rows returned or removed by its filter or index recheck, and leaves heap
+		// fetches out: B's lookup is an index-only scan, and where B's page is not all-visible (the
+		// rows above changed B many times, and the test server's own work can touch the table) it
+		// visits B's own row again in the heap, which reads no other issue. A plan that also read
+		// A's row would still count 2.
 		page, rep = measure("/api/v2/issues?changed_after=0&key=" + fixture.flat[0] + "&ref=" + fixture.flat[1])
 		if len(page.Items) != 0 || !page.ChangedComplete {
 			t.Fatalf("changed_after=0&key=%s&ref=%s: %v changed_complete=%v, want no item and true", fixture.flat[0], fixture.flat[1], page.keys(), page.ChangedComplete)
 		}
 		assertNoUnclassified(t, "changed_after=0&key=A&ref=B", rep)
 		for _, kind := range []string{"custom", "generic"} {
-			if read := totalIssueRows(rep, kind); read > 1 {
+			if read := totalIssueRowsWithoutHeapFetches(rep, kind); read > 1 {
 				t.Errorf("changed_after=0&key=A&ref=B (%s): read %.0f issue rows, want B's ref lookup alone\n%s", kind, read, rep.summary())
 			}
 		}
@@ -1930,6 +1930,21 @@ func totalIssueRows(rep issueScanReport, planKind string) float64 {
 	total := 0.0
 	for _, rows := range rep.rowsByPart(planKind) {
 		total += rows
+	}
+	return total
+}
+
+// totalIssueRowsWithoutHeapFetches sums, over every scan of issues under planKind, the rows each
+// scan returned or removed by its filter or index recheck, times its loops: totalIssueRows less
+// the heap fetches of index-only scans, which visit again a row the scan already counts.
+func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) float64 {
+	scans := rep.Custom
+	if planKind == "generic" {
+		scans = rep.Generic
+	}
+	total := 0.0
+	for _, s := range scans {
+		total += math.Round(s.Node.Loops * (s.Node.Rows + s.Node.RowsRemovedByFilter + s.Node.RowsRemovedByIndexRecheck))
 	}
 	return total
 }
