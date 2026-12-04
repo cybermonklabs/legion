@@ -68,8 +68,8 @@ func artifactsShadow(cut string) string {
 // index scans, and reads 2. Without them, it reads the issue's arm through a bitmap scan of
 // events_issue_activity (issue_key, created_at), which leaves out issue.created, so it fetches
 // the 501 other events of the owner, filters 500 of them out and sorts the one left, and the test
-// fails at 501. With an order and a limit above the union and none in the arms (the form before),
-// it reads 501 and 502 rows and fails too.
+// fails at 501. With an order and a limit above the union and none in the arms, it reads 501 and
+// 502 rows and fails too.
 func documentRetiredOnOwner(where, order string) string {
 	arm := func(owner string) string {
 		return `(select * from public.events
