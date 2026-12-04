@@ -3021,18 +3021,19 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // this result confirms is confirmed with the news its own prompt carried (promptNews), or, for a
 // prompt this daemon did not see acknowledged, the copy the task holds.
 //
-// A result that confirms the task leaves the question a restart armed (askFirst) standing on a
-// working claim: it says which task the turn was, not that the turn is over. That turn's end may
-// have gone to a decision whose claim write the store refused, and the rebuild over the row, still
-// working, took the tentative confirmation back and armed the question (build); cleared here,
-// nothing would end the turn and the claim would hold the task working until the stall backstop,
-// where armed the next sweep asks the agent, and an agent in no prompt ends the turn, which retires
-// the task as served (askTurnOver, turnEnded, dispatch://INFRA-7662). A ready or idle claim is out
-// of the turn and the settle below retires the task, so there the result does answer the question
-// and it goes: left armed over the next task, it would take whatever turn runs then for that
-// task's (answerAskFirstAfterDrop). Where the claim leaves working by a compaction's end instead,
-// with no turn running under it (compactEnded), the retirement of the task as served answers the
-// question in the same step (settle, answerAskFirstAfterDrop).
+// A result that confirms the task leaves the question a restart armed (askFirst) standing only on
+// a claim working outside this daemon's compaction, where the question is the turn's: the result
+// says which task the turn was, not that the turn is over. That turn's end may have gone to a
+// decision whose claim write the store refused, and the rebuild over the row, still working, took
+// the tentative confirmation back and armed the question (build); cleared here, nothing would end
+// the turn and the claim would hold the task working until the stall backstop, where armed the
+// next sweep asks the agent and every way out of working answers it (askTurnOver, turnEnded,
+// forgetSend, dispatch://INFRA-7662). Under this daemon's compaction the claim was ready or idle
+// when it began (compactStart) and neither a turn's start nor its end under the compaction clears
+// the question on its own (turnStartedWhileBusy, turnEnded), so the question is the task's and
+// the result answers it. On a ready or idle claim the claim is out of the turn and the settle
+// below retires the task, so there the result answers it too: left armed over the next task, it
+// would take whatever turn runs then for that task's (answerAskFirstAfterDrop).
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
@@ -3099,7 +3100,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		if !acknowledged {
 			ran = p.Carried
 		}
-		if m.claim.State != StateWorking {
+		if m.claim.State != StateWorking || m.compacting != nil {
 			m.askFirst = false
 		}
 		if err := m.confirmCarrying(ctx, ran); err != nil {
