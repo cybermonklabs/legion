@@ -1039,11 +1039,12 @@ seed_step() {
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-issue-lists)
-      # The issue list's corpus (issuelistseed.Production) by SQL on the database Dispatch serves,
-      # which its boot migrated, before the stack's own seed; it keeps the corpus in
-      # $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
+      # The issue list's corpus (issuelistseed.Production, or the profile
+      # LOADTEST_ISSUE_LIST_PROFILE names: tenfold for the issue list's Job's v2-explain) by SQL on
+      # the database Dispatch serves, which its boot migrated, before the stack's own seed; it keeps
+      # the corpus in $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
       note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
-      loadgen seed-issue-lists 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
+      loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;
     seed-tokens)
       # The people's agent tokens through Dispatch's own route, so each token is a row of the

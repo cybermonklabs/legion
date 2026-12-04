@@ -1,19 +1,20 @@
 # issue-list-job.yaml: every heavy check of dispatch://INFRA-7548 as one Kubernetes Job template:
 # the container clones the public repository at ISSUE_LIST_COMMIT, checks it out and runs that
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
-# check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts), at the base
-# and at the head. The script's header says what each mode does. It is agent-infra's catalog
-# template build-warm with every EDIT line edited.
+# v2-explain for R7's measurement at ten times the data, check-stream for c-stream, v1-same for
+# c-v1-same, lint-counts for c-quality's counts), at the base and at the head. The script's header
+# says what each mode does. It is agent-infra's catalog template build-warm with every EDIT line
+# edited.
 #
 # Never create this file as it stands: `issue-list-run.sh render <mode>` fills each ${NAME} below
 # with yq's envsubst (only the string values that hold one, so the container's own $NAME words are
 # left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
 # ${NAME} is one of these, and the repository is public, so the deployment's image and bucket are
 # named at render, never here:
-#   ${ISSUE_LIST_MODE}         load, heap-only, check-stream, v1-same or lint-counts
+#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, check-stream, v1-same or lint-counts
 #   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
 #   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone
-#   ${ISSUE_LIST_SIDE}         load and heap-only alone: base or head, the commit Dispatch is built at; else empty
+#   ${ISSUE_LIST_SIDE}         load, heap-only and v2-explain alone: base or head, the commit Dispatch is built at; else empty
 #   ${ISSUE_LIST_RUN}          the run's name, the last part of the bucket prefix the results go to
 #   ${ISSUE_LIST_QUALITY_REPORT}  lint-counts alone: 1 also runs tools/quality's report; else empty
 #   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
@@ -37,11 +38,12 @@
 # figures it was estimated from, and a measured one is [measured], beside what it was read from
 # (for a mode row's number, the run). The mode rows hold both. The load mode is a timed
 # comparison of the base and the head, whose latency must not move with the pods beside it, and
-# the heap-only mode, c-heap-only, runs in the same shape, so their render sets the container's CPU
-# request equal to its limit, gives the pod template the label theorem.dev/cpu-qos "guaranteed",
-# so the CPU-burst policy keeps that request, and deletes runtimeClassName, so Postgres and
-# Dispatch are timed without gVisor's syscall cost (references/timing.md). The other modes run
-# under gVisor, as the issue pod runs Postgres and the same tests.
+# the heap-only mode, c-heap-only, and the v2-explain mode, R7's measurement, run in the same
+# shape, so their render sets the container's CPU request equal to its limit, gives the pod
+# template the label theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request,
+# and deletes runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
+# (references/timing.md). The other modes run under gVisor, as the issue pod runs Postgres and the
+# same tests.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -78,7 +80,8 @@ spec:
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
-      # load's and heap-only's renders add theorem.dev/cpu-qos: "guaranteed" here (Sizing, above).
+      # load's, heap-only's and v2-explain's renders add theorem.dev/cpu-qos: "guaranteed" here
+      # (Sizing, above).
       labels:
         theorem.dev/kind: infra-7548-issue-list-${ISSUE_LIST_MODE}
         theorem.dev/omp-session: *omp-session
@@ -92,8 +95,8 @@ spec:
       automountServiceAccountToken: false
       # gVisor for check-stream, v1-same and lint-counts, as the issue pod runs Postgres and the
       # same tests. The render deletes this line for load, the timed comparison of the base and the
-      # head, and for heap-only, which runs in its shape, so Postgres and Dispatch are timed without
-      # gVisor's syscall cost (Sizing, above).
+      # head, and for heap-only and v2-explain, which run in its shape, so Postgres and Dispatch are
+      # timed without gVisor's syscall cost (Sizing, above).
       runtimeClassName: gvisor
       # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
       # build-scratch volume, whose root is root:root 0755.
@@ -105,9 +108,9 @@ spec:
       activeDeadlineSeconds: ${ISSUE_LIST_DEADLINE}   # equal to the Job's
       terminationGracePeriodSeconds: 30
       nodeSelector:
-        # The mode's (the render's table): the on-demand class default for load and heap-only, which
-        # cannot resume and whose one rerun from scratch would cost the whole run; the Spot class
-        # spot for the shorter modes (references/sizing.md, "Which class").
+        # The mode's (the render's table): the on-demand class default for load, heap-only and
+        # v2-explain, which cannot resume and whose one rerun from scratch would cost the whole run;
+        # the Spot class spot for the shorter modes (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
       volumes:
         - name: scratch
@@ -189,10 +192,10 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           resources:
             # cpu and memory: the mode's (the render's table of modes, each number with its
-            # reason); memory request = limit, since memory cannot be taken back. load's and
-            # heap-only's CPU request = their limit, a timed run's, which the pod template's
-            # theorem.dev/cpu-qos label keeps; every other mode's CPU limit is at least its request
-            # + 1, so the CPU-burst policy leaves the request alone.
+            # reason); memory request = limit, since memory cannot be taken back. load's,
+            # heap-only's and v2-explain's CPU request = their limit, a timed run's, which the pod
+            # template's theorem.dev/cpu-qos label keeps; every other mode's CPU limit is at least
+            # its request + 1, so the CPU-burst policy leaves the request alone.
             # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
             requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}

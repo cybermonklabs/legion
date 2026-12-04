@@ -30,8 +30,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
-// issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list.
-const issueListMixName = "routes-INFRA-7548.txt"
+// issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list (c-limits),
+// and issueListV2TenfoldMixName its mix of every /api/v2 form at ten times the data
+// (c-v2-tenfold); issueListMixNames are both, the mixes that name the issue list's forms.
+const (
+	issueListMixName          = "routes-INFRA-7548.txt"
+	issueListV2TenfoldMixName = "routes-INFRA-7548-v2-tenfold.txt"
+)
+
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName}
 
 // issueListShares are production's shares, in percent, of GET /api/v1/issues's requests by the
 // size of their answers in the 24 hours from 2026-12-02T02:00Z (the spec's Problem, "The shares of
@@ -124,10 +131,12 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	c := issuelistseed.Corpus{
 		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}},
 		LargestProject: "P01", ProjectOf2243: "P04", ProjectOf108: "P07", ProjectOf12To49: "P08", OneIssueProject: "P23",
-		Subtree869: "P02-17", ParentOf20: "P03-5", Leaf: "P01-7000",
+		Subtree869: "P02-17", LargestSubtree: "P01-2", ParentOf20: "P03-5", Leaf: "P01-7000",
 		Priorities:       []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
 		OpenListPriority: "priority-04", ChangedAfter: 47000,
 		AfterEveryUpdate: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
+		UpdatedWindow:    issuelistseed.Window{From: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)},
+		ClosedWindow:     issuelistseed.Window{From: time.Date(2026, 10, 27, 6, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)},
 		PinnedBy:         "person-0", Pinned: 40,
 	}
 	for n := range 100 {
@@ -136,21 +145,77 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	return c
 }
 
+// checkIssueListMix loads the issue-list mix name and holds it to what every mix of the issue
+// list's keeps: each line a form, each form named once, with its name as its User-Agent tag; its
+// rates summed to the --requests its header names, which the Job runs its step and checks its
+// forms at (job/issue-list-run.sh, load_setup); and every line rendered over a corpus with no
+// placeholder left, each placeholder one the corpus fills, the keys as 100 key= pairs and the
+// cursor as the corpus's.
+func checkIssueListMix(t *testing.T, name string) routeMix {
+	t.Helper()
+	mix, err := loadRouteMix(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile(`--requests ([0-9.]+)`).FindSubmatch(text)
+	if named == nil {
+		t.Fatalf("%s's header names no --requests", name)
+	}
+	requests, err := strconv.ParseFloat(string(named[1]), 64)
+	if err != nil {
+		t.Fatalf("%s's header names --requests %s: %v", name, named[1], err)
+	}
+	seen := map[string]bool{}
+	total := 0.0
+	for _, rt := range mix.Routes {
+		if seen[rt.Caller] {
+			t.Errorf("%s names the form %s twice", name, rt.Caller)
+		}
+		seen[rt.Caller] = true
+		if rt.form == nil || rt.form.userAgent != issueListUserAgent+rt.Caller {
+			t.Errorf("%s: %s is no form with the User-Agent %s%s (%+v)", name, rt.Name, issueListUserAgent, rt.Caller, rt.form)
+		}
+		total += rt.Weight
+	}
+	if math.Abs(total-requests) > 1e-9 {
+		t.Errorf("%s adds up to %g a second, and its header names --requests %g", name, total, requests)
+	}
+
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range mix.Routes {
+		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "")
+		if strings.ContainsAny(path, "{}") {
+			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
+		}
+		_, filter := issueListRouteOf(rt.Template)
+		switch {
+		case filter == "key" && strings.Count(path, "key=") != 100:
+			t.Errorf("%s renders %d key= pairs, want the corpus's 100", rt.Name, strings.Count(path, "key="))
+		case filter == "changed_after" && !strings.Contains(path, "changed_after=47000"):
+			t.Errorf("%s renders %q, want the corpus's cursor 47000", rt.Name, path)
+		}
+	}
+	return mix
+}
+
 // TestTheIssueListMixNamesEveryFormAtItsRate holds routes-INFRA-7548.txt to the plan's table "The
 // forms of the load" and its rates: each form is a line, at its rate, with its identity (the
 // pinned listing read as the corpus's pinner, person:person-0), encoding, trees header and
 // User-Agent tag (its name), and the mix holds nothing the table does not name;
 // the /api/v1 forms of the size classes add up to 4.98 a second in production's shares, the
 // priority page's two forms to 1, each /api/v2 route's plain line to 1, and each new filter to 1,
-// half on each /api/v2 route, a quarter of changed_after with status=in_progress. Every line
-// renders over a corpus with no placeholder left, the keys as 100 key= pairs and the cursor as the
-// corpus's. Every other committed mix holds no form and no placeholder of the issue list's, as it
+// half on each /api/v2 route, a quarter of changed_after with status=in_progress, 10.98 in all;
+// and every issue-list mix's checks hold it (checkIssueListMix). Every other committed mix but
+// the issue list's (issueListMixNames) holds no form and no placeholder of the issue list's, as it
 // parsed before the forms existed.
 func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
-	mix, err := loadRouteMix(issueListMixName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mix := checkIssueListMix(t, issueListMixName)
 	perClass := make([]int, len(issueListShares))
 	for _, f := range issueListForms {
 		if f.class >= 0 {
@@ -229,26 +294,10 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 			t.Errorf("%s are driven at %g a second, want %g", what, got, rate)
 		}
 	}
+	// The size classes, the priority page and the sum of 10.98 are c-limits' mix's alone; the v2
+	// mix's forms are held to c-v2-tenfold's (TestTheV2TenfoldMixNamesEveryFormAtOneASecond).
 	if math.Abs(total-10.98) > 1e-9 {
 		t.Errorf("the mix adds up to %g a second, want 10.98, the --requests of its step", total)
-	}
-
-	corpus := testIssueListCorpus()
-	if err := bindIssueList(corpus, "test", mix); err != nil {
-		t.Fatal(err)
-	}
-	for _, rt := range mix.Routes {
-		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "")
-		if strings.ContainsAny(path, "{}") {
-			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
-		}
-		_, filter := issueListRouteOf(rt.Template)
-		switch {
-		case filter == "key" && strings.Count(path, "key=") != 100:
-			t.Errorf("%s renders %d key= pairs, want the corpus's 100", rt.Name, strings.Count(path, "key="))
-		case filter == "changed_after" && !strings.Contains(path, "changed_after=47000"):
-			t.Errorf("%s renders %q, want the corpus's cursor 47000", rt.Name, path)
-		}
 	}
 
 	others, err := filepath.Glob("routes-*.txt")
@@ -256,7 +305,7 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range others {
-		if name == issueListMixName {
+		if slices.Contains(issueListMixNames, name) {
 			continue
 		}
 		other, err := loadRouteMix(name)
@@ -271,6 +320,72 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 				t.Errorf("%s: %s is a form of the issue list's", name, rt.Name)
 			}
 		}
+	}
+}
+
+// issueListV2TenfoldFilters are the filters c-v2-tenfold reads each /api/v2 route with, by the
+// form's name after its route's prefix (v2- or v2-project-), each with the query it sends before
+// limit=250: none, then each filter the routes take, ref on GET /api/v2/issues alone, since the
+// project's route takes none.
+var issueListV2TenfoldFilters = []struct{ name, query string }{
+	{"plain", ""},
+	{"status", "status=in_progress"},
+	{"parent", "parent={il_parent_20}"},
+	{"label", "label=bug"},
+	{"priority", "priority=0"},
+	{"advances", "advances={il_largest_priority}"},
+	{"advances-own", "advances={il_largest_priority}&own=true"},
+	{"open", "open=true"},
+	{"moved", "moved=true"},
+	{"pinned", "pinned=true"},
+	{"route-status", "route_status=no_holder"},
+	{"updated", "updated_from={il_updated_from}&updated_to={il_updated_to}"},
+	{"closed", "closed_from={il_closed_from}&closed_to={il_closed_to}"},
+	{"ancestor", "ancestor={il_largest_subtree}"},
+	{"changed-after", "changed_after={il_changed_after}"},
+	{"keys", "{il_keys_100}"},
+	{"ref", "ref={il_leaf}"},
+}
+
+// TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
+// c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
+// with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
+// limit=250 and 1 a second, in identity encoding with no trees header, read with a person's token
+// but for the pinned forms, which read as the corpus's pinner (person:person-0); the mix holds
+// nothing else, and every issue-list mix's checks hold it (checkIssueListMix).
+func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
+	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
+	want := map[string]string{}
+	for _, f := range issueListV2TenfoldFilters {
+		query := "limit=250"
+		if f.query != "" {
+			query = f.query + "&" + query
+		}
+		want["v2-"+f.name] = "/api/v2/issues?" + query
+		if f.name != "ref" {
+			want["v2-project-"+f.name] = "/api/v2/projects/{il_big_project}/issues?" + query
+		}
+	}
+	for _, rt := range mix.Routes {
+		template, ok := want[rt.Caller]
+		if !ok {
+			t.Errorf("the mix holds %s, which c-v2-tenfold does not name", rt.Name)
+			continue
+		}
+		delete(want, rt.Caller)
+		ident, person := identityToken, ""
+		if strings.Contains(template, "pinned=true") {
+			ident, person = identityPerson, issuelistseed.Login(0)
+		}
+		if rt.Template != template || rt.Identity != ident || rt.person != person || rt.Weight != 1 {
+			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at 1", rt.Caller, rt.Template, rt.Identity, rt.person, rt.Weight, template, ident, person)
+		}
+		if rt.form != nil && (rt.form.gzip || rt.form.trees) {
+			t.Errorf("%s sends gzip %t and trees %t, want identity encoding and no trees header", rt.Caller, rt.form.gzip, rt.form.trees)
+		}
+	}
+	for name := range want {
+		t.Errorf("the mix holds no line of the form %s", name)
 	}
 }
 
@@ -841,7 +956,7 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
-	corpus, counts, err := seedIssueLists(ctx, db.Pool, out)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, issuelistseed.Production, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,8 +978,8 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	if corpus.LargestProject != counts.Projects[0].Key || counts.Projects[0].Issues != 7558 {
 		t.Errorf("the corpus names %s its largest project; %s holds %d issues", corpus.LargestProject, counts.Projects[0].Key, counts.Projects[0].Issues)
 	}
-	if counts.Subtree869 != 869 || counts.Deepest != 6 {
-		t.Errorf("%d issues stand below %s and the deepest issue %d levels below its root, want 869 and 6", counts.Subtree869, corpus.Subtree869, counts.Deepest)
+	if counts.LargestSubtree != 869 || counts.Deepest != 6 {
+		t.Errorf("%d issues stand below %s and the deepest issue %d levels below its root, want 869 and 6", counts.LargestSubtree, corpus.LargestSubtree, counts.Deepest)
 	}
 	largest := []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}, {ID: "priority-02", Issues: 2964, Open: 1284},
 		{ID: "priority-03", Issues: 1588, Open: 677}, {ID: "priority-04", Issues: 650, Open: 426}}
