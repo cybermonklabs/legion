@@ -72,18 +72,19 @@ async function observeSend(page: Page, text: string) {
       | undefined;
     let originalTextRemoved = false;
     let movedOffEnd = false;
-    let scrollFrame: number | undefined;
+    let scrollReadQueued = false;
+    const scrollChannel = new MessageChannel();
     const scrollTolerance = 2;
     const bottomGap = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    scrollChannel.port1.onmessage = () => {
+      scrollReadQueued = false;
+      movedOffEnd ||= bottomGap() > scrollTolerance;
+    };
     const onScroll = () => {
-      if (movedOffEnd || scrollFrame !== undefined || bottomGap() <= scrollTolerance) return;
-      // The first frame callback can run before the resize that follows a transcript change.
-      scrollFrame = requestAnimationFrame(() => {
-        scrollFrame = requestAnimationFrame(() => {
-          scrollFrame = undefined;
-          movedOffEnd ||= bottomGap() > scrollTolerance;
-        });
-      });
+      if (movedOffEnd || scrollReadQueued || bottomGap() <= scrollTolerance) return;
+      // Read after ResizeObserver has run in this rendering update, not in a later frame.
+      scrollReadQueued = true;
+      scrollChannel.port2.postMessage(null);
     };
     const remember = (records: MutationRecord[]) => {
       for (const record of records) {
@@ -166,7 +167,8 @@ async function observeSend(page: Page, text: string) {
       stop() {
         observer.disconnect();
         viewport.removeEventListener("scroll", onScroll);
-        if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
+        scrollChannel.port1.close();
+        scrollChannel.port2.close();
       },
     };
   }, text);
