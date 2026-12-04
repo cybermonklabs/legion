@@ -1213,8 +1213,11 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or before the deployment defined the role of its step (the outbox's
+// roleWaitsForItsPod), or one whose launcher of the slot of a claim the start gives another role
+// starts a child before its gh files hold the new role's credential (reroleWaitsForCredential),
+// where something holds back what
 // would end that wait: the idle rule keeps the pod because a suspension the operator or the
 // controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
 // that hold); or no claim records the pod, no update round is open over it and no pause's hold

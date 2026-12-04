@@ -31,8 +31,10 @@ import (
 // protects an unused post-pause disk even over breaking drift (read.allHeads).
 // The roles can keep working under the drift of a round the project's controller asked for, and
 // of a round the walk opened only for a start or a claim of a role the pod was built without
-// (runtime.DriftRoles, a kind that drains and that a start waits on): every role the pod was built
-// with keeps working in it, and only the waiting role cannot start until the pod is replaced.
+// (runtime.DriftRoles), or for a start that waits on a slot whose launcher was built before the
+// credential wait (runtime.DriftCredentialWait), each a kind that drains and that a start waits
+// on: every role the pod was built with keeps working in it, and only the waiting start cannot run
+// until the pod is replaced.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces
@@ -301,9 +303,13 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // the round's replacement found work that no branch or tag on origin holds (failed nil), or could
 // not be made (failed). It names the pod, what the read found or why it failed, the state of each
 // claim of the issue, what the round was opened for, that the daemon pushes and saves nothing, that
-// the daemon opens a round of its own over the pod only for a drift that breaks it, that the
-// project's controller can still ask for a round over the kept pod (requestPodUpdate), which keeps
-// the pod again where its read still finds work or fails, what the idle release reads before it
+// the daemon opens a round of its own over the pod for a drift that breaks it, and for a role that
+// must start and that the pod lacks, or whose slot's launcher was built before the credential wait,
+// again only after a role of the issue starts or runs a turn, an hour after a read that failed, or
+// once the pod moves, where that role waited before this read, while a role that begins to wait
+// after it opens the round at once (podKeepStands), that the project's controller can still ask for
+// a round over the kept pod (requestPodUpdate), which keeps the pod again where its read still
+// finds work or fails, what the idle release reads before it
 // releases the pod, and how the work is pushed. The architect reads it in its session and people
 // read it in its history, so it follows ASD-STE100. The read's error is the far side's text as the
 // daemon keeps it (readError).
@@ -312,7 +318,11 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 	return keptNotice(issue, claims, work, failed, opening, "The read failed",
 		keptEnded("The pod and its disk stay, and the roles keep working in the pod on its old image and settings.", reasons),
 		"The daemon does not push this work and does not save it. "+
-			"The daemon opens an update round of its own over the pod only for a change that stops each role from working in it. "+
+			"The daemon opens an update round of its own over the pod for a change that stops each role from working in it. "+
+			"It also opens one for a role that must start in the pod but that the pod does not have, and for a role that must start in a slot whose launcher cannot change to that role. "+
+			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
+			"one hour after the read if the read failed, or when the pod moves. "+
+			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
 			"The project's controller can still ask for a round. That round keeps the pod again if its read still finds work that origin does not hold, or if the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
 		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+

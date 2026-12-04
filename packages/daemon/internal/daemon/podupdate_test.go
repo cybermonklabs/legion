@@ -228,8 +228,12 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 //
 // podLacks is each role the issue's live pod was built without, with that pod's uid, as the
 // runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
-// the deployment defined since. It is set before the supervision is built, so no launch the boot
-// restores reads another runtime. nil is a pod built with every role.
+// the deployment defined since. oldLaunchers is each slot whose launcher in the pod of the uid
+// beside it said no credential wait, until a replacement takes that pod, as the same runtime
+// answers it (podRolesRuntime.SlotWaitsForCredential). Either is set before the supervision is
+// built, and the machines and the outbox over the rig's supervisor read the same runtime, so no
+// launch the boot restores reads another runtime. nil is a pod built with every role, and a pod
+// whose launchers all wait.
 //
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
@@ -246,19 +250,21 @@ type podUpdateRigOptions struct {
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	podLacks       map[claim.Role]string
+	oldLaunchers   map[claim.Agent]string
 	slotsDrift     func(issue, podUID string) (runtime.DriftReasons, error)
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
 	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
-// sweptRuntime wraps rt as a podRolesRuntime where the rig answers what a pod lacks or the plan's
-// slot drift (podLacks, slotsDrift), and returns rt plain otherwise. newPodUpdateRigWith and
-// restart both read it, so the two build the sweep's runtime the one way.
-func sweptRuntime(rt *fake.Runtime, podLacks map[claim.Role]string, slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)) runtime.Runtime {
-	if podLacks == nil && slotsDrift == nil {
+// sweptRuntime wraps rt as a podRolesRuntime where the rig answers what a pod lacks, which of its
+// slots' launchers make no credential wait, or the plan's slot drift (podLacks, oldLaunchers,
+// slotsDrift), and returns rt plain otherwise. newPodUpdateRigWith and restart both read it, so the
+// two build the sweep's runtime the one way.
+func sweptRuntime(rt *fake.Runtime, podLacks map[claim.Role]string, oldLaunchers map[claim.Agent]string, slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)) runtime.Runtime {
+	if podLacks == nil && oldLaunchers == nil && slotsDrift == nil {
 		return rt
 	}
-	return podRolesRuntime{Runtime: rt, lacks: podLacks, slotsDrift: slotsDrift}
+	return podRolesRuntime{Runtime: rt, lacks: podLacks, oldLaunchers: oldLaunchers, slotsDrift: slotsDrift}
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -332,7 +338,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
-	swept := sweptRuntime(rt, opts.podLacks, opts.slotsDrift)
+	swept := sweptRuntime(rt, opts.podLacks, opts.oldLaunchers, opts.slotsDrift)
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
 		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
@@ -2079,7 +2085,10 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	swept := sweptRuntime(rt, r.podLacks, r.slotsDrift)
+	// No launcher has connected to the second daemon yet, so it reads every slot's launcher as one
+	// that waits for a start's credential (oldLaunchers nil), as the Sandbox runtime does right after
+	// a restart.
+	swept := sweptRuntime(rt, r.podLacks, nil, r.slotsDrift)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision

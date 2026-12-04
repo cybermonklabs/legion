@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +25,17 @@ import (
 )
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles). It also
-// answers runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the
-// slots the issue's plan names; nil answers nothing, which every sweep test that sets no slots
-// reads.
+// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
+// oldLaunchers names each slot whose launcher in the pod of that uid said in its hello no
+// credential wait, as a launcher of an image before that wait says it, until a replacement takes
+// that pod (replaced); nil is a pod whose launchers all wait. It also answers
+// runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the slots the
+// issue's plan names; nil answers nothing, which every sweep test that sets no slots reads.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks      map[claim.Role]string
-	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
+	lacks        map[claim.Role]string
+	oldLaunchers map[claim.Agent]string
+	slotsDrift   func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
 func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
@@ -54,6 +58,29 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
+}
+
+// SlotWaitsForCredential answers the pod's uid and no wait for a slot of oldLaunchers while its
+// pod stands, and otherwise that the launcher waits for a start's credential, as the Sandbox
+// runtime answers a launcher of this release and a slot with no launcher connected: the pod that
+// replaces an old one is built by this release.
+func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
+	pod, old := r.oldLaunchers[slot]
+	if !old || r.replaced(pod) {
+		return "", true, nil
+	}
+	return pod, false, nil
+}
+
+// replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
+// issue (ReplaceIssuePod).
+func (r podRolesRuntime) replaced(pod string) bool {
+	for _, call := range r.CallsOf("ReplacePod") {
+		if call.Pod.Locator != nil && call.Pod.Locator.Sandbox != nil && call.Pod.Locator.Sandbox.PodUID == pod {
+			return true
+		}
+	}
+	return slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the

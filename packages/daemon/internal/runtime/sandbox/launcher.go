@@ -97,7 +97,11 @@ type launcherSession struct {
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
 	readsWorkspace bool
-	// credentialWait is whether the hello said this launcher can wait for projected gh files.
+	// credentialWait is whether this launcher's hello said it starts a child only once its slot's
+	// gh files hold the credential the start names (shimwire.LauncherHello.CredentialWait), so a
+	// launch into it carries that credential to wait for (writeLaunchCredential). A launcher of an
+	// image before that wait says nothing: a start that gives its slot's claim another role waits
+	// for the pod's update round (Runtime.SlotWaitsForCredential).
 	credentialWait bool
 
 	mu      sync.Mutex
@@ -269,6 +273,26 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return !session.closed && session.resumesBySession
+}
+
+// credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from, and
+// whether its hello said it starts a child only once the slot's gh files hold the start's
+// credential (launcherSession.credentialWait). It answers "" and true where no launcher of the
+// slot is connected, as for every slot right after a daemon restart, though a pod the release
+// before built may still stand: the launch itself then reaches the launcher and reads its hello.
+func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil {
+		return "", true
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return "", true
+	}
+	return session.podUID, session.credentialWait
 }
 
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it

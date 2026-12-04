@@ -91,6 +91,12 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 	return pod, lack
 }
 
+// SlotWaitsForCredential answers that every slot's launcher waits for a start's credential, as a
+// launcher of this release does: no release test builds a pod whose launchers predate that wait.
+func (r *releaseRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
+	return "", true, nil
+}
+
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 	r.mu.Lock()
 	defer r.mu.Unlock()

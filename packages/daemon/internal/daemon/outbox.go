@@ -5967,7 +5967,29 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // released, or replaced by its update round, which a pod without a slot of its plan opens by its
 // drift — the start creates the claim, whose launch builds the new pod with every slot. A runtime
 // with no pods answers nothing, and the start goes on as before. The pod's other roles keep
-// working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
+// working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains. The
+// wait is told as every wait of a start on its pod by the start's own fence is (podWaitPrefix).
+func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
+	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if !ok {
+		return nil
+	}
+	pod, lack := podRoles.PodLacks(issue.Key, slot, role)
+	if !lack.Any() {
+		return nil
+	}
+	made := podMade(lack, slot, role)
+	prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, role, pod, made)
+	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+}
+
+// podWaitPrefix is what the text of the wait of a start of role, whose claim runs in slot, on pod,
+// the issue's live pod made as made says, begins with: startWaitToldPrefix where the controller is
+// told of the wait, as the row records it was or as this try tells it now, and
+// pods.StartWaitsForPodPrefix otherwise. It is the one telling of every wait of a start on its pod
+// by the start's own fence: the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
+// runtime.DriftRoles), or the start gives its claim another role in a slot whose launcher was built
+// before the credential wait (reroleWaitsForCredential, runtime.DriftCredentialWait).
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -5990,33 +6012,21 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // its next try asks again. Where the release is on and no decline holds the pod, the idle release
 // of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
 // (releaseUnownedPod).
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
-	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
-	if !ok {
-		return nil
+func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue string, slot claim.Agent, role claim.Role, pod, made string) string {
+	if row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix) {
+		return startWaitToldPrefix
 	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, role)
-	if !lack.Any() {
-		return nil
-	}
-	made := podMade(lack, slot, role)
-	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	if !told {
-		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
-		if err == nil && notice != nil {
-			err = r.enqueueNotice(ctx, issue.Key, *notice)
-			told = err == nil
-		}
-		if err != nil {
-			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
-				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
+	notice, err := r.podlessWaitNotice(ctx, issue, role, pod, made)
+	if err == nil && notice != nil {
+		if err = r.enqueueNotice(ctx, issue, *notice); err == nil {
+			return startWaitToldPrefix
 		}
 	}
-	prefix := pods.StartWaitsForPodPrefix
-	if told {
-		prefix = startWaitToldPrefix
+	if err != nil {
+		r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
+			"row", row.ID, "issue", issue, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
 	}
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return pods.StartWaitsForPodPrefix
 }
 
 // podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
@@ -6032,7 +6042,9 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 }
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
-// pod, and nil where nothing is told. The issue's claims are read as the walk groups them
+// pod made as made says, by the start's own fence (podWaitPrefix), and nil where nothing is told.
+// The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, and a
+// launcher before the credential wait. The issue's claims are read as the walk groups them
 // (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
 // and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
 // podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
@@ -6110,15 +6122,16 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
-// has been told of that wait (roleWaitsForItsPod says when that record is read). It begins with
+// has been told of that wait (podWaitPrefix says when that record is read). It begins with
 // pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
-// pod of issue under a deployment with no idle release: the pod, the waiting role, what it was
-// built without (made, runtime.PodLacks' answer, naming the slot of the claim's agent where that
-// is what it lacks), what is true now, and that the pod's disk can hold work a role did not push.
-// It tells nobody to take the pod away.
+// pod of issue under a deployment with no idle release: the pod, the waiting role, how it was
+// made (made: what it was built without, runtime.PodLacks' answer in podMade's words, naming the
+// slot of the claim's agent where that is what it lacks, or that it was built before its launchers
+// waited for a new role's credential), what is true now, and that the pod's disk can hold work a
+// role did not push. It tells nobody to take the pod away.
 func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
 		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
@@ -6126,9 +6139,10 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 }
 
 // podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
-// issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
-// workflow.NoRoleDiskHold's answer): what the read of the workspace found, or that the last read
-// failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words are for a
+// issue's pod made as made says (podMade, or launchersWaitedForCredential's words), while the
+// decline on record holds the pod (hold, workflow.NoRoleDiskHold's answer): what the read of the
+// workspace found, or that the last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and what
+// ends the wait. The words are for a
 // wait of an issue whose claims record no process in the pod and none waits on it, so no update
 // round opens, and the idle release, which reads the same decline by the same rule, holds the pod.
 // The controller agent reads it in its session and people read it in its history, so it follows
