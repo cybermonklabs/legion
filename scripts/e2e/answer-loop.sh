@@ -502,8 +502,8 @@ PY
 # pg_sql DATABASE SQL prints the statement's rows as one JSON array, through Bun's Postgres client
 # (the host has no psql).
 # The reads of the session table through it (check_postgres_store, lib/answer-loop-reads.sh's
-# conversation_text) name each table public.<table> and set no pin, unlike lib/session-db.sh's
-# session_psql: they run on the run's own scratch Postgres, which the rig starts and whose only
+# conversation_text) name each table public.<table> and set no pin: they run on the run's own
+# scratch Postgres, which the rig starts and whose only
 # clients are the rig, its daemon and its panes. The daemon's own reads of it are pinned.
 pg_sql() {
   bun "$work/pg-sql.ts" "postgres://postgres@127.0.0.1:$port_pg/$1?sslmode=disable" "$2"
@@ -4398,7 +4398,7 @@ deliver_review() {
 
 # a19_pr_mergeable NUMBER LIMIT waits, up to LIMIT seconds, until GitHub reads the smoke pull request
 # NUMBER as one it would merge now: its REST mergeable_state clean, unstable or has_hooks, the three
-# states lib/workflow.sh's smoke_pr_mergeable merges at. The smoke main requires the `gate` check,
+# states this function waits for. The smoke main requires the `gate` check,
 # which has not run when the pull request opens, and until it passes GitHub reads the pull request
 # blocked. It reads as the implement App (smoke_gh, which mints a token per read, so it asks every
 # 10 s), and keeps the last state read in a19_merge_state, `unread` for a read that failed, for the
