@@ -1,9 +1,21 @@
 // Job: Read Playwright reports and refuse unmarked slow rows and excessive row timeouts.
-import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 import { runBounded } from "../__tests__/bounded-subprocess";
+import { downloadReport, type MainArtifact, mainArtifacts } from "./shard-weights";
 
 const tags = ["no tag", "job-visual", "job-embedder", "job-multiprocess"] as const;
 type JobTag = (typeof tags)[number];
@@ -128,6 +140,14 @@ function projectsOf(report: Report): Map<string, number> {
   );
 }
 
+function slowestPassing(test: ReportTest): number {
+  let ms = -1;
+  for (const result of test.results) {
+    if (result.status === "passed") ms = Math.max(ms, result.duration);
+  }
+  return ms;
+}
+
 /** Pool passing durations by source key, keeping one observation per job and project. */
 export function passingRows(
   report: Report,
@@ -138,10 +158,7 @@ export function passingRows(
     for (const [key, spec] of specsOf(suite, [suite.title])) {
       const tag = tags.find((tag) => tag !== "no tag" && spec.tags.includes(tag)) ?? "no tag";
       for (const test of spec.tests) {
-        let ms = -1;
-        for (const result of test.results) {
-          if (result.status === "passed") ms = Math.max(ms, result.duration);
-        }
+        const ms = slowestPassing(test);
         if (ms < 0) continue;
         let row = rows.get(key);
         if (!row) {
@@ -185,6 +202,102 @@ export function reportPaths(path: string): string[] {
     if (statSync(child, { throwIfNoEntry: false })?.isFile()) paths.push(child);
   }
   return paths.sort();
+}
+
+interface RecordRun {
+  run: number | string;
+  commit: string | null;
+  branch: string | null;
+  artifact: number | null;
+}
+
+interface RecordInputs {
+  runs: RecordRun[];
+  rows: Map<string, number>;
+}
+
+function recordTimes(report: Report, rows: Map<string, number>): void {
+  for (const suite of report.suites) {
+    for (const [key, spec] of specsOf(suite, [suite.title])) {
+      const previous = rows.get(key) ?? -1;
+      let ms = previous;
+      for (const test of spec.tests) ms = Math.max(ms, slowestPassing(test));
+      if (!Number.isSafeInteger(ms)) throw new Error(`${key}: invalid passing duration ${ms}`);
+      if (ms > previous) rows.set(key, ms);
+    }
+  }
+}
+
+/** Write only the selected green reports to keepReports, in <run>/report.json. */
+export async function recordMain(
+  count: number,
+  keepReports?: string,
+  artifacts: Iterable<MainArtifact> = mainArtifacts(),
+  download = downloadReport
+): Promise<RecordInputs> {
+  if (keepReports !== undefined) {
+    mkdirSync(keepReports, { recursive: true });
+    if (readdirSync(keepReports).length > 0) {
+      throw new Error(`--keep-reports needs an empty directory: ${keepReports}`);
+    }
+  }
+  const scratch = mkdtempSync(join(keepReports ?? tmpdir(), "report-gate-record-"));
+  const runs: RecordRun[] = [];
+  const rows = new Map<string, number>();
+  const seen = new Set<number>();
+  try {
+    for (const { run, id, commit, branch } of artifacts) {
+      if (seen.has(run)) continue;
+      seen.add(run);
+      const file = download({ id }, join(scratch, `${run}.json`));
+      const report = await readReport(file);
+      if (report.stats?.unexpected !== 0) {
+        rmSync(file);
+        continue;
+      }
+      recordTimes(report, rows);
+      if (keepReports !== undefined) {
+        const dir = join(keepReports, String(run));
+        mkdirSync(dir);
+        renameSync(file, join(dir, "report.json"));
+      } else {
+        rmSync(file);
+      }
+      runs.push({ run, commit, branch, artifact: id });
+      if (runs.length === count) return { runs, rows };
+    }
+    throw new Error(`UNKNOWN: found ${runs.length} green runs of main; needed ${count}`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function recordDirectory(dir: string, limit: number | undefined): Promise<RecordInputs> {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`UNKNOWN: no report directory at ${dir}`);
+  }
+  const paths = reportPaths(dir).map((file) => {
+    const run = basename(resolve(dirname(file)));
+    return { file, run, id: /^\d+$/.test(run) ? BigInt(run) : undefined };
+  });
+  // GitHub run ids increase numerically. Put other local directory names after them.
+  paths.sort((a, b) => {
+    if (a.id !== b.id) {
+      if (a.id === undefined) return 1;
+      if (b.id === undefined) return -1;
+      return a.id < b.id ? 1 : -1;
+    }
+    return a.run < b.run ? 1 : a.run > b.run ? -1 : 0;
+  });
+  if (!paths.length) throw new Error(`UNKNOWN: no report at ${dir}`);
+  const runs: RecordRun[] = [];
+  const rows = new Map<string, number>();
+  for (const { file, run } of paths) {
+    recordTimes(await readReport(file), rows);
+    runs.push({ run, commit: null, branch: null, artifact: null });
+    if (runs.length === limit) break;
+  }
+  return { runs, rows };
 }
 
 const stockEnvironment = [{}];
@@ -1342,7 +1455,68 @@ export async function judgeReport(path: string, options: GateOptions): Promise<G
 const usage =
   "Usage: bun e2e/tools/report-gate.ts <path> [--earlier-tree] [--base <rev>] [--record <file>] [--lists <dir>] [--source <dir>]";
 
+const recordCommand = "bun e2e/tools/report-gate.ts record";
+const recordUsage =
+  `Usage: ${recordCommand} [--runs 20] [--from <dir>] [--out <file>] [--keep-reports <dir>]\n` +
+  "  Online writes e2e/report-gate/slowest.json unless --out names another file.\n" +
+  "  --keep-reports saves the selected online reports in an empty directory.\n" +
+  "  --from reads local reports and writes to stdout unless --out is given.";
+
+async function recordMainCommand(args: string[]): Promise<number> {
+  let values: { from?: string; out?: string; "keep-reports"?: string };
+  let limit: number | undefined;
+  try {
+    const parsed = parseArgs({
+      args,
+      options: {
+        from: { type: "string" },
+        "keep-reports": { type: "string" },
+        out: { type: "string" },
+        runs: { type: "string" },
+      },
+    }).values;
+    values = parsed;
+    if (parsed.runs !== undefined) {
+      limit = Number(parsed.runs);
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("--runs must be positive.");
+    }
+    if (values.from !== undefined && values["keep-reports"] !== undefined) {
+      throw new Error("--keep-reports is only for online reads.");
+    }
+  } catch (error) {
+    console.error(`${error instanceof Error ? error.message : error}\n${recordUsage}`);
+    return 2;
+  }
+  try {
+    const { from, out = from === undefined ? "e2e/report-gate/slowest.json" : undefined } = values;
+    const { runs, rows } =
+      from === undefined
+        ? await recordMain(limit ?? 20, values["keep-reports"])
+        : await recordDirectory(from, limit);
+    if (!rows.size) throw new Error("UNKNOWN: no passing row in the report(s)");
+    const command =
+      recordCommand +
+      (limit === undefined ? "" : ` --runs ${limit}`) +
+      (from === undefined ? "" : ` --from '${from.replaceAll("'", "'\\''")}'`);
+    const record = {
+      source: { command, read: new Date().toISOString(), runs },
+      rows: Object.fromEntries([...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    };
+    const text = `${JSON.stringify(record, null, 2)}\n`;
+    if (out === undefined) process.stdout.write(text);
+    else {
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, text);
+    }
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    return 1;
+  }
+}
+
 async function main(args: string[]): Promise<number> {
+  if (args[0] === "record") return recordMainCommand(args.slice(1));
   let input: string;
   let options: GateOptions;
   try {

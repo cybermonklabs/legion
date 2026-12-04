@@ -2,6 +2,7 @@
  *  newest <count> merged reports of main's full-lane runs, and that of each run `--run` names,
  *  and writes `e2e/shard-weights.json`, the row times `e2e/shard-split.ts` places a sharded run's
  *  rows by.
+ *  Job: Refresh the measured row times that place browser tests on shards.
  *  The merge job checks slow rows with `e2e/tools/report-gate.ts`; the shard weights place rows and
  *  do not decide which rows need a slow marker.
  *
@@ -16,6 +17,9 @@
  * names it, since it times the pull request's code and not main's.
  * `--cache <dir>` keeps each extracted report as <dir>/<run id>.json and reads it from there next
  * time instead of downloading it again.
+ * `e2e/tools/report-gate.ts record` uses the same listing and downloader, but keeps only reports
+ * with no unexpected rows and records each row's slowest passing result instead of its median.
+ * The merge job reads that record without using the API budget.
  *
  * `--run <id>`, which may be given more than once, is for a pull request that adds or grows
  * files. Main's reports hold none of their new rows until the files land, so until then the split
@@ -46,7 +50,17 @@
  * e2e/shard-split.ts): read it again then.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -165,14 +179,15 @@ export function weightsOf(
   };
 }
 
-/** `gh` with these arguments, its stdout as bytes; a failed call ends the tool with its stderr. */
-function gh(args: readonly string[]): Buffer {
-  const result = spawnSync("gh", args, { maxBuffer: 1 << 30 });
+/** `gh` with these arguments, its stdout as bytes or sent straight to a file. */
+function gh(args: readonly string[]): Buffer;
+function gh(args: readonly string[], stdout: number): void;
+function gh(args: readonly string[], stdout: "pipe" | number = "pipe"): Buffer | undefined {
+  const result = spawnSync("gh", args, { maxBuffer: 1 << 30, stdio: ["ignore", stdout, "pipe"] });
   if (result.status !== 0) {
-    console.error(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`);
-    process.exit(1);
+    throw new Error(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`);
   }
-  return result.stdout;
+  if (stdout === "pipe") return result.stdout;
 }
 
 /** An artifact as GitHub's API lists it, in the fields the tool reads; the API documents its
@@ -195,38 +210,33 @@ const pagesAtMost = 10;
 /** A run's merged report artifact: its id, the run that uploaded it and the commit that run ran. */
 type RunArtifact = { readonly commit: string; readonly id: number; readonly run: number };
 
-/** The artifacts of the newest `count` merged reports of main's full-lane runs. */
-function mainArtifacts(count: number): RunArtifact[] {
-  const runs: Artifact[] = [];
-  for (let page = 1; page <= pagesAtMost && runs.length < count; page += 1) {
-    const listed = JSON.parse(
-      gh([
-        "api",
-        `repos/{owner}/{repo}/actions/artifacts?name=${artifactName}&per_page=100&page=${page}`,
-      ]).toString()
-    ) as { artifacts: readonly Artifact[] };
-    runs.push(
-      ...listed.artifacts.filter(
-        (artifact) =>
-          !artifact.expired &&
-          artifact.workflow_run != null &&
-          (artifact.workflow_run.head_branch === "main" ||
-            artifact.workflow_run.head_branch.startsWith("gh-readonly-queue/main/"))
-      )
-    );
-    if (listed.artifacts.length < 100) break;
+export type MainArtifact = RunArtifact & { readonly branch: string };
+
+function artifactPage(page: number): { readonly artifacts: readonly Artifact[] } {
+  return JSON.parse(
+    gh([
+      "api",
+      `repos/{owner}/{repo}/actions/artifacts?name=${artifactName}&per_page=100&page=${page}`,
+    ]).toString()
+  );
+}
+
+/** Main's merged report artifacts in GitHub's newest-first order; fetch pages only as needed. */
+export function* mainArtifacts(listPage = artifactPage): Generator<MainArtifact> {
+  for (let page = 1; page <= pagesAtMost; page += 1) {
+    const { artifacts } = listPage(page);
+    for (const artifact of artifacts) {
+      const run = artifact.workflow_run;
+      if (!artifact.expired && run && isMainBranch(run.head_branch)) {
+        yield { branch: run.head_branch, commit: run.head_sha, id: artifact.id, run: run.id };
+      }
+    }
+    if (artifacts.length < 100) return;
   }
-  if (runs.length < count) {
-    console.error(
-      `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${runs.length} of main's ` +
-        `full-lane runs, fewer than the ${count} asked for: ask for fewer`
-    );
-    process.exit(1);
-  }
-  return runs.slice(0, count).map((artifact) => {
-    const run = artifact.workflow_run as NonNullable<Artifact["workflow_run"]>;
-    return { commit: run.head_sha, id: artifact.id, run: run.id };
-  });
+}
+
+function isMainBranch(branch: string): boolean {
+  return branch === "main" || branch.startsWith("gh-readonly-queue/main/");
 }
 
 /** The choice `namedArtifact` makes over GitHub's answers for run `run`: its first listed artifact
@@ -277,29 +287,49 @@ function namedArtifact(run: number): RunArtifact {
   return chosen;
 }
 
-/** The rows of the merged report `id` holds, read from `<cache>/<run id>.json` when an earlier
- *  read left it there, else downloaded and extracted into it. */
-function readReport(
-  { commit, id, run }: RunArtifact,
+/** Reuse an extracted report or download just its report.json, without buffering the archive. */
+export function downloadReport({ id }: Pick<RunArtifact, "id">, file: string): string {
+  if (existsSync(file)) return file;
+  const scratch = mkdtempSync(`${file}.`);
+  const zip = join(scratch, "report.zip");
+  const extracted = join(scratch, "report.json");
+  try {
+    const archive = openSync(zip, "wx");
+    try {
+      gh(["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`], archive);
+    } finally {
+      closeSync(archive);
+    }
+    const output = openSync(extracted, "wx");
+    try {
+      const unzip = spawnSync("unzip", ["-p", zip, "report.json"], {
+        stdio: ["ignore", output, "pipe"],
+      });
+      if (unzip.status !== 0) {
+        throw new Error(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`);
+      }
+    } finally {
+      closeSync(output);
+    }
+    renameSync(extracted, file);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  return file;
+}
+
+function readWeightsReport(
+  artifact: RunArtifact,
   cache: string
 ): Parameters<typeof weightsOf>[0][number] {
-  const file = join(cache, `${run}.json`);
-  if (!existsSync(file)) {
-    const zip = join(cache, `${run}.zip`);
-    writeFileSync(zip, gh(["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
-    const unzip = spawnSync("unzip", ["-p", zip, "report.json"], { maxBuffer: 1 << 30 });
-    if (unzip.status !== 0) {
-      console.error(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`);
-      process.exit(1);
-    }
-    writeFileSync(file, unzip.stdout);
-  }
+  const { commit, run } = artifact;
+  const file = downloadReport(artifact, join(cache, `${run}.json`));
   const rows = rowTimes(JSON.parse(readFileSync(file, "utf8")));
   console.error(`run ${run} at ${commit.slice(0, 10)}: ${rows.size} rows`);
   return { commit, rows, run };
 }
 
-if (import.meta.main) {
+function main() {
   let count = 0;
   let runs: number[] = [];
   let cache = "";
@@ -327,12 +357,22 @@ if (import.meta.main) {
   mkdirSync(cache, { recursive: true });
   // Every artifact is found before any is downloaded, so a named run the tool refuses costs no
   // download; a named run that is also among main's newest is read once, as main's.
-  const artifacts = mainArtifacts(count);
+  const artifacts: RunArtifact[] = [];
+  for (const artifact of mainArtifacts()) {
+    artifacts.push(artifact);
+    if (artifacts.length === count) break;
+  }
+  if (artifacts.length < count) {
+    throw new Error(
+      `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${artifacts.length} of main's ` +
+        `full-lane runs, fewer than the ${count} asked for: ask for fewer`
+    );
+  }
   for (const run of runs) {
     if (!artifacts.some((artifact) => artifact.run === run)) artifacts.push(namedArtifact(run));
   }
   const weights = weightsOf(
-    artifacts.map((artifact) => readReport(artifact, cache)),
+    artifacts.map((artifact) => readWeightsReport(artifact, cache)),
     new Date().toISOString(),
     `bun e2e/tools/shard-weights.ts --main ${count}${runs.map((run) => ` --run ${run}`).join("")}`
   );
@@ -345,4 +385,13 @@ if (import.meta.main) {
   console.error(
     `wrote ${out.pathname}: ${Object.keys(weights.projects).length} projects, ${files} files`
   );
+}
+
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }

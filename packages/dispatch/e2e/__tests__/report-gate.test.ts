@@ -15,7 +15,9 @@ import {
   type Report,
   type GateResult as Result,
   readReport,
+  recordMain,
 } from "../tools/report-gate";
+import { mainArtifacts } from "../tools/shard-weights";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatch = fileURLToPath(new URL("../..", import.meta.url));
@@ -1285,3 +1287,83 @@ test(
   },
   rowLimit("short", "short")
 );
+
+test("record over a directory writes every row's slowest passing result, not failed attempts", async () => {
+  const root = makeScratch();
+  const earlier = reports(result(only, 1500), result(key(casesFile, "á"), 21));
+  const later = reports(
+    result(only, 1700, ["job-embedder"]),
+    result(only, 9000, [], "failed"),
+    result(key(casesFile, "Z"), 22),
+    result(key(casesFile, "failed only"), 7000, [], "timedOut")
+  );
+  save(root, "9", earlier);
+  save(root, "10", later);
+  const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", root]);
+  const record = JSON.parse(output);
+  expect(Object.entries(record.rows)).toEqual([
+    [key(casesFile, "Z"), 22],
+    [only, 1700],
+    [key(casesFile, "á"), 21],
+  ]);
+  expect(record.source.runs.map(({ run }: { run: string }) => run)).toEqual(["10", "9"]);
+});
+
+test("record keeps only green runs of main or its merge queue, the newest 20 distinct", async () => {
+  const candidate = (run: number, branch = "main", id = run + 100, expired = false) => ({
+    id,
+    expired,
+    workflow_run: { id: run, head_branch: branch, head_sha: `commit-${run}` },
+  });
+  const queue = "gh-readonly-queue/main/pr-1";
+  const kept = candidate(24, queue);
+  const newest = [
+    candidate(28, "feature"),
+    candidate(27, "gh-readonly-queue/other/pr-1"),
+    candidate(26, "main", 126, true),
+    candidate(25, queue), // unexpected
+    kept,
+    candidate(24, queue, 123), // duplicate of the newest artifact of run 24
+  ];
+  const firstPage = [...newest, ...Array.from({ length: 94 }, () => candidate(23, "feature"))];
+  const rest = Array.from({ length: 21 }, (_, index) => candidate(22 - index));
+  const pages: number[] = [];
+  const artifacts = mainArtifacts((page) => {
+    pages.push(page);
+    return { artifacts: page === 1 ? firstPage : rest };
+  });
+  const downloads: number[] = [];
+  const record = await recordMain(20, undefined, artifacts, ({ id }, file) => {
+    downloads.push(id);
+    const report = result(only, id);
+    writeJSON(file, { ...report, stats: { unexpected: id === 125 ? 1 : 0, flaky: 1 } });
+    return file;
+  });
+  const accepted = [kept, ...rest.slice(0, 19)];
+  expect(pages).toEqual([1, 2]);
+  expect(downloads).toEqual([125, ...accepted.map(({ id }) => id)]);
+  expect(record.runs).toEqual(
+    accepted.map(({ id, workflow_run }) => ({
+      run: workflow_run.id,
+      commit: workflow_run.head_sha,
+      branch: workflow_run.head_branch,
+      artifact: id,
+    }))
+  );
+  expect(record.rows.get(only)).toBe(124);
+});
+
+test("the record names each run it read", async () => {
+  const root = makeScratch();
+  save(root, "run-name", result(only));
+  const dir = join(root, "run-name");
+  const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", dir]);
+  expect(JSON.parse(output)).toEqual({
+    source: {
+      command: expect.stringContaining("bun e2e/tools/report-gate.ts record --from "),
+      read: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      runs: [{ run: "run-name", commit: null, branch: null, artifact: null }],
+    },
+    rows: { [only]: 1 },
+  });
+});
