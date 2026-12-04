@@ -32,8 +32,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { NoTooltips } from "../issue-page/NoTooltips";
-import { issueStatusWord } from "../issue-page/page-words";
+import { statusText } from "../project/board-model";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
@@ -373,7 +372,7 @@ function MapCard({
       </span>
       <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
       <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${facts}`}>
-        <span>{issueStatusWord(card.status)}</span>
+        <span>{statusText(card.status)}</span>
         <span>
           {card.subtree_done} of {card.subtree_total} done
         </span>
@@ -452,13 +451,12 @@ function Lane({
   );
 }
 
+/** Shared controls inherit the enclosing page's tooltips and words. */
 function MapRegion({ children }: { children: ReactNode }): ReactNode {
   return (
-    <NoTooltips>
-      <section aria-label="Map" className="mb-3" data-testid="issue-map">
-        {children}
-      </section>
-    </NoTooltips>
+    <section aria-label="Map" className="mb-3" data-testid="issue-map">
+      {children}
+    </section>
   );
 }
 

@@ -675,36 +675,6 @@ test.each([false, true])(
   }
 );
 
-test.each(["user", "session"] as const)(
-  "the map's dates and %s claim holder carry no tooltip",
-  async (kind) => {
-    const answer = seed();
-    const head = answer.lanes?.[1]?.head;
-    if (head == null) throw new Error("the seed has no B lane");
-    head.claim = { actor: { id: "alice", kind }, at: TODAY };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(["agents"], []);
-    getIssueMap.mockResolvedValue(answer);
-    try {
-      render(
-        <QueryClientProvider client={client}>
-          <MemoryRouter>
-            <IssueMap issueKey="R" />
-          </MemoryRouter>
-        </QueryClientProvider>
-      );
-      await screen.findByTestId("issue-map");
-      if (kind === "session")
-        expect(cardOf("B").querySelector('[data-agent-name="alice"]')).not.toBeNull();
-      else within(cardOf("B")).getByText("alice");
-      expect(screen.getByTestId("issue-map").querySelector("[title]")).toBeNull();
-    } finally {
-      cleanup();
-      client.clear();
-    }
-  }
-);
-
 test.each(["arrows", "measurement"] as const)(
   "repaired %s restore arrows after a routing fault with the same card keys",
   async (repair) => {

@@ -8,7 +8,7 @@
  */
 import type { IssueMapCard, IssueMapHead, IssueMapLane, IssueMapResponse } from "@legion/contracts";
 
-import { issueStatusWord } from "../issue-page/page-words";
+import { statusText } from "../project/board-model";
 
 /** What one card says about its links, and what it marks with itself. */
 export interface CardWords {
@@ -54,7 +54,7 @@ export function issueMapWords(
   }
   const outside = new Map<string, string[]>();
   for (const issue of answer?.outside ?? []) {
-    const line = `Waits on ${issue.key} ${issue.title} · ${issueStatusWord(issue.status)}`;
+    const line = `Waits on ${issue.key} ${issue.title} · ${statusText(issue.status)}`;
     for (const key of issue.waited_on_by ?? []) add(outside, key, line);
   }
   const words = new Map<string, CardWords>();

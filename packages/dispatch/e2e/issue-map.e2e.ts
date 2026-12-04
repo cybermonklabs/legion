@@ -23,6 +23,7 @@
 import { createIssue, patchIssue } from "./api";
 import { nextFrames } from "./frames";
 import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-seed";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -50,7 +51,8 @@ function arrow(from: SeededIssue, to: SeededIssue): string {
 async function boxOf(
   locator: Locator
 ): Promise<{ x: number; y: number; width: number; height: number }> {
-  const box = await locator.boundingBox();
+  await expect(locator).toBeVisible();
+  const box = await settledValue(`the drawn box of ${locator}`, () => locator.boundingBox());
   if (box === null) throw new Error(`${locator} has no box: it is not drawn`);
   return box;
 }
