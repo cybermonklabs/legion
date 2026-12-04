@@ -296,12 +296,18 @@ func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 		{
 			name:    "CreateWithin",
 			subject: "$KV." + bucket + ".held_create",
-			call:    func(ctx context.Context) error { _, err := kv.CreateWithin(ctx, "held_create", []byte("v")); return err },
+			call: func(ctx context.Context) error {
+				_, err := kv.CreateWithin(ctx, "held_create", []byte("v"))
+				return err
+			},
 		},
 		{
 			name:    "UpdateWithin",
 			subject: "$KV." + bucket + ".held_update",
-			call:    func(ctx context.Context) error { _, err := kv.UpdateWithin(ctx, "held_update", []byte("v"), seedRev); return err },
+			call: func(ctx context.Context) error {
+				_, err := kv.UpdateWithin(ctx, "held_update", []byte("v"), seedRev)
+				return err
+			},
 		},
 		{
 			name:    "PutWithin",
