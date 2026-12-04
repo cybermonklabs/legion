@@ -99,7 +99,7 @@ import {
 import { openIssueDetails } from "./issue-details";
 import { focusThePage } from "./issue-page-g";
 import { modKey } from "./keyboard-palette";
-import { landingWithout } from "./landing";
+import { landingWithout, rewriteLanding } from "./landing";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -5297,6 +5297,15 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
           });
         }
       });
+      // A cold Inbox's landing carries the reader's threads and seeds them under the thread
+      // read's key (`page.inbox.threads`, `web/src/api/queries.ts`'s `seedInboxPage`), so the page
+      // would draw them without asking. Null is what a landing that could not read them answers,
+      // and then the page reads them on their own route, which this run holds or refuses.
+      await rewriteLanding(page, (answer) =>
+        answer.page.inbox === null
+          ? answer
+          : { ...answer, page: { ...answer.page, inbox: { ...answer.page.inbox, threads: null } } }
+      );
       await page.goto("/");
       // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
       await expect(rows).toHaveCount(2);
