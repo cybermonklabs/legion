@@ -6284,7 +6284,8 @@ The lanes draw the issue's children and grandchildren, with their status, claim,
 Blocked-by links of the whole subtree give the arrows and the outside issues; loops of lifted arrows share a column and name their `group`.
 More than 200 drawn cards answer `too_many.cards` and three empty lists.
 The walk stops after 10,001 descendants: more than its 10,000-issue bound answers `422 MAP_TOO_LARGE` with `found` and `limit`.
-A missing root answers `404 ISSUE_NOT_FOUND`. The read serves no `as_of`.
+A missing root answers `404 ISSUE_NOT_FOUND`.
+The read serves no `as_of`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.

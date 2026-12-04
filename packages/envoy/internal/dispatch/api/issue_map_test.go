@@ -406,3 +406,30 @@ func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 		t.Errorf("map walk never reads issues_parent_key:\n%s", plan)
 	}
 }
+
+// A repeated walk key must keep the first, drawn node's priority and count only once.
+func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int{0, 3} {
+		t.Run(fmt.Sprintf("walk_limit=%d", limit), func(t *testing.T) {
+			f := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: limit})
+			root := f.create(t, "R", "", "")
+			child := f.create(t, "A", "R", "")
+			f.patch(t, "A", map[string]any{"priority": 1})
+			// Seed the corrupt state directly: API writes reject this parent cycle.
+			if _, err := f.database.Pool.Exec(context.Background(), `update issues set parent_key = key where key = $1`, root); err != nil {
+				t.Fatal(err)
+			}
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				cards := issueMapCards(readIssueMap(t, f.handler, version, root))
+				card := cards[child]
+				if len(cards) != 1 || card.SubtreeTotal != 1 {
+					t.Errorf("repeated walk keys counted twice: %+v", cards)
+				}
+				if card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom != nil {
+					t.Errorf("drawn priority overwritten by a repeated key: %+v", card)
+				}
+			}
+		})
+	}
+}

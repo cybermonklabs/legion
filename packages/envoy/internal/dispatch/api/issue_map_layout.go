@@ -9,9 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueMapCardBound is the most cards the map of an issue tree draws: over it, the
-// answer holds too_many in place of the lanes.
-const issueMapCardBound = 200
+const (
+	// issueMapCardBound is the most cards the map draws: over it, the answer holds too_many.
+	issueMapCardBound = 200
+	// issueMapWalkBound is the most descendant issues the map read walks.
+	issueMapWalkBound = 10000
+)
 
 // issueMapNode is one issue of the subtree below the map's root, as the route's walk reads it.
 // Parent is the key of the issue above it, the root's own key for a child. Priority,

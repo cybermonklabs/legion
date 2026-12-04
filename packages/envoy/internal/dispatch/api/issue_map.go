@@ -66,17 +66,20 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 				&node.Priority, &node.Rank, &claim.actor, &claim.at, &node.UpdatedAt, &depth); err != nil {
 				return err
 			}
-			var err error
-			node.Claim, err = claim.resolve(node.Key)
-			if err != nil {
-				return err
+			if _, seen := indexes[node.Key]; seen {
+				continue
+			}
+			if depth <= 2 {
+				var err error
+				node.Claim, err = claim.resolve(node.Key)
+				if err != nil {
+					return err
+				}
+				drawn = append(drawn, node.Key)
 			}
 			indexes[node.Key] = len(nodes)
 			nodes = append(nodes, node)
 			walked = append(walked, node.Key)
-			if depth <= 2 {
-				drawn = append(drawn, node.Key)
-			}
 		}
 		return rows.Err()
 	})
