@@ -698,11 +698,9 @@ export class Writes {
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
-      // The put stamps the new row with the time it was made, which is the age `keepOnly`
-      // measures, so the file's day and its key's run together. The old row goes once the new
-      // one is there, and goes too where the browser kept nothing: the write's key is the new
-      // one by then, so no reload would read the old row, and the upload is let go as one a
-      // page with no IndexedDB at all is.
+      // The put keeps the file under the new key before the Retry starts. The old row goes
+      // even when the browser kept nothing: the write uses the new key by then, so no reload
+      // would read the old row.
       this.#keepFile(entry, key, login, file, () => {
         this.#kept.forget(old);
         void this.#files.delete(old);
@@ -1572,8 +1570,8 @@ export class Writes {
   }
 
   /** Lets go of what is kept of `entry`: its entry, an upload's file, and the file of a keep
-   *  still in flight under another key, whose row `kept-files` drops rather than leaving it for
-   *  `keepOnly` to reap a day later. */
+   *  still in flight under another key. `kept-files` prevents that put from writing the row
+   *  back after deletion. */
   #forget(entry: Entry): void {
     this.#kept.forget(entry.write.key);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
