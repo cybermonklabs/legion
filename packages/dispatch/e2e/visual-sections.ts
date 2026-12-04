@@ -728,8 +728,16 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
     },
     {
       id: "strip",
-      // Outer flex row holding `measures-strip` and the Definitions & alternatives toggle (MeasuresPanel.tsx:369-388).
-      locate: (page) => parent(testId(page, "measures-strip")),
+      // Headline figures inside the `py-2` row (MeasuresPanel.tsx:370), 8 px clear of `kpis`'s bottom border.
+      locate: (page) => testId(page, "measures-strip"),
+      owner: "delivery",
+    },
+    {
+      id: "definitions",
+      // Wrapper (`ml-auto shrink-0`, MeasuresPanel.tsx:379) around the "Definitions & alternatives" toggle;
+      // the outer flex row (`MeasuresPanel.tsx:369`, no border or background) is frame.
+      locate: (page) =>
+        parent(page.getByRole("button", { exact: true, name: "Definitions & alternatives" })),
       owner: "delivery",
     },
     {
