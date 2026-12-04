@@ -1,11 +1,11 @@
 /** The reset keeps the one row of each table that a migration seeds and the server reads as one
  *  row.
  *
- *  A migration inserts one row into each of the tables below, with no data behind it, and the
- *  server reads each as exactly one row: a fill's place, a sweep's cursor or the embedder's token
- *  count. Nothing inserts that row again. The reset empties every ordinary table of `public` that
- *  `keptTables` (`e2e/seed.ts`) does not name, so a table of this shape that `keptTables` does not
- *  name has no row after the first reset, and the next server process that reads it finds none.
+ *  A migration inserts the one row of each of the tables below, once, when it runs, and nothing
+ *  inserts it again. The server reads each as exactly one row: a fill's place, a sweep's cursor or
+ *  the embedder's token count. The reset empties every ordinary table of `public` that `keptTables`
+ *  (`e2e/seed.ts`) does not name, so a table of this shape that `keptTables` does not name has no
+ *  row after the first reset, and the next server process that reads it finds none.
  *
  *  This row runs the reset that every row of this suite starts from, and reads how many rows each
  *  table holds. It drives no browser, and it stands on a named exemption in
@@ -29,8 +29,11 @@ test("the reset keeps the one row of each table a migration seeds and the server
   await resetDatabase();
 
   const counts = await sql(
-    `SELECT string_agg(name || '=' || held, ',' ORDER BY name) FROM (${oneRowTables
-      .map((table) => `SELECT '${table}' AS name, (SELECT count(*) FROM ${table}) AS held`)
+    `SELECT string_agg(name || '=' || held, ',' ORDER BY ordinal) FROM (${oneRowTables
+      .map(
+        (table, ordinal) =>
+          `SELECT ${ordinal} AS ordinal, '${table}' AS name, (SELECT count(*) FROM ${table}) AS held`
+      )
       .join(" UNION ALL ")}) counted`
   );
   expect(counts, "the rows each table holds after the reset").toBe(

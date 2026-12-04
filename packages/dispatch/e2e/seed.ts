@@ -20,7 +20,7 @@ import { harnessApplicationName, sql } from "./psql";
  *  be able to check: it says what happens in the world when the reset takes this table's rows,
  *  never that keeping them is safer.
  *
- *  Five of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
+ *  Six of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
  *  are entries here, each for what its own absence does to the code that reads it. The comment
  *  under this list says what the reset does to the others. */
 const keptTables: readonly { table: string; why: string }[] = [
@@ -52,11 +52,13 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "search_coverage_filled",
     why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
   },
-  // The five rows below are a migration's own, inserted with no data behind them, and each is
-  // read as exactly one row. The suite measured what emptying them costs: with
-  // document_search_backfill emptied, the next server to boot logged "read the document_search
-  // fill's progress: no rows in result set" and exited 1, and the harness refused to start at
-  // all. The other four are read the same way.
+  // The five rows below are each a migration's own: the migration inserts it once, when it runs,
+  // nothing inserts it again, and each is read as exactly one row. The suite measured what
+  // emptying them costs: with document_search_backfill emptied, the next server to boot logged
+  // "read the document_search fill's progress: no rows in result set" and exited 1, and the
+  // harness refused to start at all. The other four are read the same way.
+  // `e2e/reset-kept-rows.e2e.ts` checks that the reset keeps each of these rows, and a new row of
+  // this kind goes into its `oneRowTables` too.
   {
     table: "document_search_backfill",
     why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
