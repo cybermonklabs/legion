@@ -4,6 +4,8 @@ import "slices"
 
 // Form is a form a write stores its document in: the zero Form, this build's own, or BaseForm.
 // Tree gives a tree in its form, and Update, UpdateHolding and UpdateDocument write one in it.
+// A form also says how a write spells its tree (Spell): within a room of bytes (Within), or as
+// written (Unspelled).
 //
 // BaseForm is the form the release before linked images (84720ebc, INFRA-7437's base) stores the
 // same write in. That release knows no attribute of baseUnknownAttributes: its parse reads a link
@@ -12,9 +14,13 @@ import "slices"
 // the same write in the base's form fits: a linked image's link lengthens the rendering, and that
 // link, or the "" the live document holds for either key of an image with none (liveNulls), adds
 // items to the live history. So the documents service writes a write one of those bounds refuses
-// in this build's form again in BaseForm (docs' baseFormRetry), and no write that release takes is
-// refused here.
-type Form struct{ base bool }
+// in this build's form again in BaseForm (docs' formRetry), and no write that release takes is
+// refused here. What that release writes of such a write is weighed as BaseBytes renders it.
+type Form struct {
+	base      bool
+	room      int
+	unspelled bool
+}
 
 // BaseForm is the form the release before linked images stores a write in (Form).
 var BaseForm = Form{base: true}

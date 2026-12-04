@@ -184,7 +184,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",
 		"typed-block-list-ending-in-a-line-of-spaces", "typed-block-opening-a-list-item-then-blank-lines",
 		"typed-block-with-a-server-attribute", "typed-blocks-nested-32-deep", "typed-blocks-of-every-type",
-		"unclosed-fences-before-the-next-block", "unicode", "writer-spells-a-flanked-letter-after-a-backslash",
+		"unclosed-fences-before-the-next-block", "unicode", "writer-spellings", "writer-spells-a-flanked-letter-after-a-backslash",
 	}
 	if len(fixtures) != len(wantNames) {
 		t.Fatalf("fixture count = %d, want %d", len(fixtures), len(wantNames))

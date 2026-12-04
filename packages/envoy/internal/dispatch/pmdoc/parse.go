@@ -31,12 +31,21 @@ type markdownReader struct {
 // parseOptions configures one parse of a document's markdown beyond what Parse reads:
 // inlineReferenceLinks is the document write parse, which spells resolved reference-style links
 // inline and drops their definitions rather than refusing a definition block (ParseForWrite,
-// ParseWritten, ParseWrittenAsReplacement, ParseFragment, ParseFragmentHolding).
+// ParseWritten, ParseWrittenAsReplacement, ParseFragment, ParseFragmentHolding); decodeLanguages is
+// every read of a document's markdown, which reads a code block's language as the browser editor
+// does, its escapes and character references decoded, where Parse and the readers of a body refuse
+// it (blockRefusal): the write parses, ParseRendering and RenderingOutline, and the display read's
+// DisplayLatest and DisplayVersion (INFRA-7437 R4-2), so a language the renderer spells
+// (spelledLanguage) reads back.
 type parseOptions struct {
 	inlineReferenceLinks bool
+	decodeLanguages      bool
 }
 
-var writeParseOptions = parseOptions{inlineReferenceLinks: true}
+var (
+	writeParseOptions   = parseOptions{inlineReferenceLinks: true, decodeLanguages: true}
+	documentReadOptions = parseOptions{decodeLanguages: true}
+)
 
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
@@ -104,9 +113,15 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 }
 
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
-// tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
+// tree's: its padding spends a budget of its own (readBackBudget), not a caller write's. A code
+// block's language is read decoded (documentReadOptions).
 func ParseRendering(markdown string) (*Node, error) {
-	return parseStamped(markdown, readBackBudget())
+	doc, err := parseUnstampedWith(markdown, fromStart, true, readBackBudget(), documentReadOptions)
+	if err != nil {
+		return nil, err
+	}
+	ensureBlockIDs(doc, mintBlockID)
+	return doc, nil
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
@@ -175,7 +190,7 @@ type OutlineTypedBlock struct {
 // outline.
 func RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), parseOptions{}, func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), documentReadOptions, func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {
@@ -993,7 +1008,13 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *ast.ListItem:
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
+		// A document's read decodes the language's escapes and character references, as the
+		// browser editor's parser does (decodeMarkdownText); Parse and a body's readers refuse a
+		// language they would change (blockRefusal) before the conversion reaches here.
 		language := string(current.Language(source))
+		if languagesDecoded(current) {
+			language = decodeMarkdownText(current.Language(source))
+		}
 		var value any
 		if language != "" {
 			value = language

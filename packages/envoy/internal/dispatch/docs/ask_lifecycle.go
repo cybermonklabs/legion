@@ -211,9 +211,13 @@ func (s *Service) writeDocumentAskStates(
 		}
 		// The writes are made on the fork as it stands (rewriteLive), each on the block carrying its
 		// id, as settlement makes its repairs (repairLive), and each repeat on the block at its place
-		// (markRepeatedAskBlocks), all in one rewrite of the fork, whose tree is the one current read.
-		// A document none of them changes is left as it was, and applyLive writes nothing for it.
-		_, err = rewriteLive(doc, nil, form, writes.apply)
+		// (markRepeatedAskBlocks), all in one rewrite of the fork, whose tree is the one current read,
+		// spelled as every write of a live tree is (spellWrite). A document none of them changes is
+		// left as it was, and applyLive writes nothing for it.
+		_, err = rewriteLive(doc, nil, form, func(tree *pmdoc.Node) (*pmdoc.Node, error) {
+			spelling, err := spellWrite(ctx, artifactID, form, pathAskBlock, tree)
+			return spelling.Tree, err
+		}, writes.apply)
 		return err
 	})
 	switch {

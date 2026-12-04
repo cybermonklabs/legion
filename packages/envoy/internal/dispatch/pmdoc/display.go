@@ -214,6 +214,11 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 		return nil, err
 	}
 	drawDisplayBlocks(root, body, mode)
+	// A document's reading decodes a code block's language as the browser's engines do (R4-2); a
+	// body's keeps goldmark's reading, which refuses a language the decoding would change.
+	if mode != DisplayBody {
+		decodeLanguages(root)
+	}
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}

@@ -58,9 +58,11 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 		}
 	case *ast.FencedCodeBlock:
 		// The browser editor's parser decodes backslash escapes and character references in the
-		// info string's first word, the language, where goldmark keeps them as written.
+		// info string's first word, the language, where goldmark keeps them as written. A
+		// document's read decodes it too (languagesDecoded); Parse and the readers of a body, which
+		// keep goldmark's reading, refuse a language the decoding would change.
 		language := current.Language(source)
-		if decodeMarkdownText(language) != string(language) {
+		if !languagesDecoded(current) && decodeMarkdownText(language) != string(language) {
 			return refuse("a code block whose language holds a backslash escape or a character reference, which the browser editor's parser decodes and goldmark keeps as written")
 		}
 	case *ast.CodeBlock:

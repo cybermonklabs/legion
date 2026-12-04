@@ -1652,38 +1652,43 @@ func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testin
 	}
 }
 
-// Whether HTML opens a block depends on where the replacement lands, so the refusal is decided on
-// the document the replace produces: a replacement whose markdown the parser then refuses is
-// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start,
-// the line after a hard break.
-func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.T) {
+// Whether HTML opens a block depends on where the replacement lands: over the whole of a
+// paragraph, at a list item's start or on the line after a hard break it would open a block of
+// HTML, which the Proof schema does not carry. No markdown spells such an HTML node, so the replace
+// is taken and the node is written in its nearest spelling, its value as text, which reads back as
+// the text of the block it lands in (INFRA-7437 R4: the base refused it, and no refusal is added).
+func TestApplyOperationReplaceTakesHTMLThatOpensABlockWhereItLandsAsItsText(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ document, find, with string }{
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div>x</div>"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- note -->"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<br>"},
-		{document: "- Body.\n", find: "Body.", with: "<div>x</div>"},
-		{document: "Intro.\n\nfoo Body. bar\n", find: "Body.", with: "x  \n<div>y</div>"},
+	for _, test := range []struct{ document, find, with, html string }{
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div>x</div>", html: "<div>x</div>"},
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- note -->", html: "<!-- note -->"},
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<br>", html: "<br>"},
+		{document: "- Body.\n", find: "Body.", with: "<div>x</div>", html: "<div>x</div>"},
+		{document: "Intro.\n\nfoo Body. bar\n", find: "Body.", with: "x  \n<div>y</div>", html: "<div>y</div>"},
 	} {
 		t.Run(test.document+test.with, func(t *testing.T) {
 			tree, err := parseInput(test.document)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
-			var invalid *ErrInvalidOp
-			if !errors.As(err, &invalid) || invalid.Field != "with" {
-				t.Fatalf("replace = %v, want invalid with", err)
+			out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
+			if err != nil {
+				t.Fatalf("replace = %v, want it taken", err)
 			}
-			if !strings.Contains(invalid.Reason, "block HTML") {
-				t.Fatalf("refusal = %q, want it to name the parser's reason", invalid.Reason)
+			markdown, err := pmdoc.Render(out)
+			if err != nil || !strings.Contains(markdown, "\\"+test.html) {
+				t.Fatalf("the replace renders %q, %v, want the HTML written as its text, %q escaped", markdown, err, test.html)
+			}
+			back, err := pmdoc.ParseRendering(markdown)
+			if err != nil || len(back.Children) != len(out.Children) {
+				t.Fatalf("the rendering %q reads back as %v, %v, want the replace's %d blocks", markdown, back, err, len(out.Children))
 			}
 		})
 	}
 }
 
-// The positive control for that refusal: the same HTML where it opens no block - inside a line, in
-// a table cell, in a heading - is kept, and the document reads back as written.
+// The positive control for that nearest spelling: the same HTML where it opens no block - inside a
+// line, in a table cell, in a heading - is kept as HTML, and the document reads back as written.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
@@ -1834,9 +1839,12 @@ func TestApplyOperationReplaceKeepsItsEdgeWhitespaceOnceOutsideTheMarks(t *testi
 	}
 }
 
-// A heading and a table cell are each written on one line, so a hard break replaced into one, or a
-// line break inside a code span or inline HTML, ends the block there: the heading reads back as a
-// heading and a paragraph, the cell's row as two rows. In a paragraph or a list item they are kept.
+// A heading and a table cell are each written on one line, so a hard break replaced into one ends
+// the block there: the heading reads back as a heading and a paragraph, the cell's row as two rows,
+// and the replace is refused. In a paragraph or a list item it is kept. A line break inside a code
+// span or inline HTML is the text of one of the five writers that write their text as it stands, so
+// it is written in its spelling (INFRA-7437 R4): a level-one heading's code span setext, and in a
+// table cell its nearest spelling. The replace is taken, and the block reads back as one block.
 func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1851,16 +1859,28 @@ func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.
 		{document: "> Body.\n", refused: false},
 	} {
 		for _, with := range []string{"x  \ny", "x\\\ny", "`x\ny`", "<span\nclass=\"x\">y</span>"} {
+			hardBreak := !strings.HasPrefix(with, "`") && !strings.HasPrefix(with, "<")
 			t.Run(test.document+with, func(t *testing.T) {
 				tree, err := parseInput(test.document)
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with})
+				out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with})
 				var invalid *ErrInvalidOp
 				refused := errors.As(err, &invalid) && invalid.Field == "with"
-				if refused != test.refused || (!refused && err != nil) {
-					t.Fatalf("replace = %v, want refused %v", err, test.refused)
+				want := test.refused && hardBreak
+				if refused != want || (!refused && err != nil) {
+					t.Fatalf("replace = %v, want refused %v", err, want)
+				}
+				if refused {
+					return
+				}
+				markdown, err := pmdoc.Render(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if back, err := pmdoc.ParseRendering(markdown); err != nil || len(back.Children) != len(out.Children) {
+					t.Fatalf("the replace's rendering %q reads back as %v, %v, want its %d blocks", markdown, back, err, len(out.Children))
 				}
 			})
 		}

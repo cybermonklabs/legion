@@ -458,9 +458,11 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	return changed
 }
 
-// writeLive writes the reconciliation's repairs into doc as it stands (rewriteLive, repairLive).
+// writeLive writes the reconciliation's repairs into doc as it stands (rewriteLive, repairLive):
+// typed-block attributes alone, with no spelling, which settlement's own repair makes apart
+// (repairSpelling).
 func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, pmdoc.Form{}, r.repairLive)
+	_, err := rewriteLive(doc, origin, pmdoc.Form{}, nil, r.repairLive)
 	return err
 }
 

@@ -164,10 +164,14 @@ func (s *Service) SetAskBlockText(
 		if next.EqualWithBlockIDs(tree) {
 			return nil
 		}
+		spelling, err := spellWrite(ctx, artifactID, form, pathAskBlock, next)
+		if err != nil {
+			return err
+		}
 		fragment := doc.GetXmlFragment(fragmentName)
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			updateErr = form.Update(transaction, fragment, next)
+			updateErr = form.Update(transaction, fragment, spelling.Tree)
 		})
 		return updateErr
 	})

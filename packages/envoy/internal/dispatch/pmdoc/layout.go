@@ -362,7 +362,8 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 		if holds&blockHoldsFootnoteDefinition != 0 {
 			return nil, nil
 		}
-		written := asWritten(node)
+		// The block is written in its nearest spelling, as the whole render writes it (spelledTree).
+		written := asWritten(spelledBlock(node, index == 0))
 		old := l.flags[index]
 		if markerClass(written) != old&blockMarkerClass {
 			return nil, nil

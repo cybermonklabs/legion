@@ -200,21 +200,24 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 	}
 	// Supplied markdown is a caller's write, weighed as a new document's seed is, in the form its
-	// seed is written in (seedInForm); the latest version's own markdown is the server's text, which
-	// the rebuild restores whatever it weighs.
+	// seed is written in and spelled (seedInForm); the latest version's own markdown is the server's
+	// text, which the rebuild restores whatever it weighs, spelled with no bound (INFRA-7437 R4-4).
+	// What either spelling loses is logged once the transaction commits (Ledger.logLosses).
 	form := pmdoc.Form{}
 	var canonical string
 	var offsets []pmdoc.BlockOffset
+	var losses []pmdoc.Loss
+	var seeded renderedTree
 	if markdown == nil {
-		canonical, offsets, err = renderTreeWithOffsets(tree)
+		seeded, losses, err = spelledSeed(form, tree)
 	} else {
-		var seeded renderedTree
-		seeded, form, err = seedInForm(tree)
-		tree, canonical, offsets = seeded.tree, seeded.markdown, seeded.offsets
+		seeded, form, losses, err = seedInForm(tree)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	tree, canonical, offsets = seeded.tree, seeded.markdown, seeded.offsets
+	ledgerFrom(ctx).stageLosses(artifactID, pathRebuild, losses)
 	if markdown != nil {
 		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it
 		// introduces over the latest version is checked: the rules that read a check block alone

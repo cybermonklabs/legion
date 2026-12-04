@@ -405,6 +405,15 @@ type Service struct {
 	// its version is rendered from, and before it renders it. Nil outside tests; tests use it to
 	// edit the room while the version renders.
 	afterSettleVersionRead func(room string)
+	// afterSettleStateRead runs once a settlement's spelling repair has opened its update log on the
+	// room's document and read the room's state vector, and before it opens its transaction
+	// (settlement.repairSpelling); afterSettleRepairChecked runs inside that transaction, after the
+	// repair's bound is judged and before the room's own write. Nil outside tests; tests apply a
+	// peer's update in each window.
+	afterSettleStateRead, afterSettleRepairChecked func(room string)
+	// spellingRepairs counts the rounds of settlements' spelling repairs and the bounds those rounds
+	// computed (settlement.repairSpelling), which tests read.
+	spellingRepairs struct{ rounds, bounds atomic.Uint64 }
 	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
 	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
 	// version's own event; the write phase has not run. Nil outside tests; tests return an error from
@@ -1980,7 +1989,7 @@ func ArtifactVersionEventPayload(
 func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLive(doc, origin, pmdoc.Form{}, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLive(doc, origin, pmdoc.Form{}, nil, func(live *pmdoc.Node) bool {
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {

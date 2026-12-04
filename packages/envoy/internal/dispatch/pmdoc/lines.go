@@ -65,7 +65,29 @@ func (reader markdownReader) parseWith(source []byte, unclosedFrontmatter bool, 
 		}
 		removeLinkReferenceDefinitions(root)
 	}
+	if options.decodeLanguages {
+		decodeLanguages(root)
+	}
 	return root, nil
+}
+
+// decodedLanguagesAttr marks the root of a parse that reads a code block's language decoded
+// (parseOptions.decodeLanguages): the conversion reads it decoded and the refusals refuse none.
+var decodedLanguagesAttr = []byte("pmdoc-decoded-languages")
+
+// decodeLanguages marks root's parse as one that reads a code block's language decoded.
+func decodeLanguages(root ast.Node) {
+	root.SetAttribute(decodedLanguagesAttr, true)
+}
+
+// languagesDecoded reports whether the parse node stands in reads a code block's language decoded
+// (decodeLanguages), which its root records.
+func languagesDecoded(node ast.Node) bool {
+	for node.Parent() != nil {
+		node = node.Parent()
+	}
+	_, decoded := node.Attribute(decodedLanguagesAttr)
+	return decoded
 }
 
 // read is goldmark's tree of source, its tables padded and its elements counted on budget, the

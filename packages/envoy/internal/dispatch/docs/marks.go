@@ -372,11 +372,15 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// address either - is simply not tracked, so the check under-reports there rather than
 		// naming a block nobody can name.
 		write := func(next *pmdoc.Node) error {
-			written := editBatch{tree: next, operations: 1}
+			spelling, err := spellWrite(ctx, artifactID, form, pathSuggestion, next)
+			if err != nil {
+				return err
+			}
+			written := editBatch{tree: spelling.Tree, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
-					updateErr = form.Update(txn, fragment, next)
+					updateErr = form.Update(txn, fragment, spelling.Tree)
 				})
 				return updateErr
 			})

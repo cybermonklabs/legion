@@ -356,6 +356,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
+	r.inlinePrefix = prefix
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -378,7 +379,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
 				common = sharedMarks(active, next)
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], escapePipes)
+					r.closeInlineMark(active[i], context)
 				}
 				if common < len(active) && common < len(next) && markDelimiter(active[common]) != 0 && markDelimiter(active[common]) == markDelimiter(next[common]) {
 					fused = true
@@ -449,7 +450,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				tildeBackslash: spelling.tildeBackslash,
 			})
 		case "hardbreak":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, context)
 			active = nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
@@ -463,31 +464,34 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.writeSyntax("\n" + prefix)
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, context)
 			active = nil
 			src, _ := n.Attrs["src"].(string)
 			alt, _ := n.Attrs["alt"].(string)
 			title, _ := n.Attrs["title"].(string)
 			// A linked image is written inside its link, whose closer escapes its address and
-			// title as a text link's does (closeMark), but for a line ending in the title
-			// (linkTitleSuffix).
+			// title as a text link's does (closeInlineMark, writeTitle).
 			link, linkTitle, linked := imageLink(n)
 			if linked {
 				r.writeSyntax("[")
 			}
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes))
+			r.writeTitle(title, context)
+			r.writeSyntax(")")
 			if linked {
-				r.writeSyntax("](" + escapeLinkDestination(link, escapePipes) + linkTitleSuffix(linkTitle, escapePipes) + ")")
+				r.writeSyntax("](" + escapeLinkDestination(link, escapePipes))
+				r.writeTitle(linkTitle, context)
+				r.writeSyntax(")")
 			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, context)
 			active = nil
 			value, _ := n.Attrs["value"].(string)
 			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, context)
 			active = nil
 			label, _ := n.Attrs["label"].(string)
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
@@ -496,7 +500,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, escapePipes)
+	r.closeMarks(active, context)
 	r.endLine(false)
 	return fused
 }
@@ -550,9 +554,9 @@ func (r *renderer) endLine(continues bool) {
 	}
 }
 
-func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+func (r *renderer) closeMarks(marks []Mark, context inlineContext) {
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], escapePipes)
+		r.closeInlineMark(marks[i], context)
 	}
 }
 
@@ -571,9 +575,17 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int) {
 	}
 }
 
-func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
+func (r *renderer) closeInlineMark(mark Mark, context inlineContext) {
+	if mark.Type == "link" {
+		href, _ := mark.Attrs["href"].(string)
+		title, _ := mark.Attrs["title"].(string)
+		r.writeSyntax("](" + escapeLinkDestination(href, context.tableCell))
+		r.writeTitle(title, context)
+		r.writeSyntax(")")
+		return
+	}
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark, escapePipes))
+		r.writeSyntax(closeMark(mark))
 		return
 	}
 	if r.inlineCodePadded {

@@ -337,11 +337,14 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 
 // rewriteLive rewrites doc's tree in one transaction tagged with origin, in form (pmdoc.Form). edit
 // is handed the tree as it stands, read inside that transaction, which holds the document's lock,
-// and reports whether it changed the tree; only a changed tree is written. A repair computed on a
-// tree read before the transaction and written back would revert whatever another writer wrote
-// after that read (LEGION-479). It returns the tree as the transaction left it; whether the
-// transaction changed the document is the update ygo emits for it, or its absence.
-func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+// and reports whether it changed the tree; only a changed tree is written, spelled first where
+// spell is given (spellWrite: a live write's rewrite of its fork). A rewrite with no spell writes
+// back the tree it read changed only by edit - settlement's reconciled typed-block attributes
+// (repairLive) and the block-id stamp (stampBlockIDs) - and so moves no text of the tree's writers.
+// A repair computed on a tree read before the transaction and written back would revert whatever
+// another writer wrote after that read (LEGION-479). It returns the tree as the transaction left
+// it; whether the transaction changed the document is the update ygo emits for it, or its absence.
+func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -353,6 +356,11 @@ func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, edit func(live *pmd
 			return nil
 		}
 		live = form.Tree(live)
+		if spell != nil {
+			if live, readErr = spell(live); readErr != nil {
+				return readErr
+			}
+		}
 		return form.Update(transaction, fragment, live)
 	}, origin)
 	if err != nil {

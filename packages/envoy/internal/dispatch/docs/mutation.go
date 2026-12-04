@@ -101,11 +101,11 @@ type liveOperation struct {
 	// applyLiveOperation's upload): the one write whose live state, refused at the decode cap, is
 	// stored as a fresh history instead (rebuildUpload).
 	upload bool
-	// form is the form the operation writes the document in (pmdoc.Form): this build's own, or
-	// the base's, in which applyLiveOperation runs again a write a bound refused in this build's
-	// own (baseFormRetry). retries says such a refusal runs the operation's write again: it is an
-	// applyLive operation in this build's own form, never a margin write (applyMargin), which
-	// leaves the tree as it was.
+	// form is the form the operation writes the document in (pmdoc.Form): this build's own, the
+	// base's, within a room of bytes, or writing the tree as written, in which applyLiveOperation
+	// runs again a write a bound refused (formRetry). retries says a refusal of a linked image's
+	// link runs the operation's write again in the base's form: it is an applyLive operation not
+	// yet in that form, never a margin write (applyMargin), which leaves the tree as it was.
 	form    pmdoc.Form
 	retries bool
 	// loss is the write's record of what its latest batch of operations inserted
@@ -119,10 +119,19 @@ type liveOperation struct {
 }
 
 // retriesInBaseForm reports whether a refusal of op's write of tree by a bound the base's form may
-// pass runs the write again in that form (baseFormRetry): op retries, and tree holds what that form
+// pass runs the write again in that form (formRetry): op retries, and tree holds what that form
 // writes otherwise (pmdoc.BaseFormDiffers).
 func (op *liveOperation) retriesInBaseForm(tree *pmdoc.Node) bool {
 	return op.retries && pmdoc.BaseFormDiffers(tree)
+}
+
+// inBaseForm is form as the base's form (pmdoc.BaseForm), within the same room and spelling.
+func inBaseForm(form pmdoc.Form) pmdoc.Form {
+	based := pmdoc.BaseForm.Within(form.Room())
+	if form.IsUnspelled() {
+		based = based.Unspelled()
+	}
+	return based
 }
 
 // openLiveOperation opens an operation on artifactID's document inside the transaction the
@@ -147,6 +156,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
+	// What an earlier operation of the transaction spelled and did not record goes: this
+	// operation's own spelling is the only one its record takes.
+	write.spelled = nil
 	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, loss: write.loss, logger: s.logger}, nil
 }
 
@@ -172,9 +184,10 @@ func (op *liveOperation) abandon() {
 	// renamed ids and any carried-forward authors on these before refusal - a later operation of
 	// the same transaction must not inherit them as its own - and its batch recorded what it
 	// inserted in the fork that goes (liveOperation.loss), which a run of the same write again in
-	// the base's form (baseFormRetry) records afresh.
+	// another form (formRetry) records afresh. Its spelling's losses were never stored.
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
 	op.write.loss = op.loss
+	op.write.spelled = nil
 }
 
 // change runs mutate, which writes the operation's fork, and captures every update it makes, for
@@ -202,11 +215,13 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). A live state refuseUndecodable refuses of a write the base's form
-// writes otherwise is a baseFormRetry. An upload (liveOperation.upload) whose live state
-// refuseUndecodable refuses otherwise is stored as a fresh history in place of the append, unless
-// a room of the document is open (rebuildUpload). Only once all of that is done is op recorded, so
-// a refusal anywhere in it leaves abandon to drop the fork and the rendering. rendering and
+// transaction (writeVersionTx). A live state refuseUndecodable refuses of a write that spelled its
+// tree otherwise than written (spellWrite) runs again with the tree as written, and one the base's
+// form writes otherwise again in that form (formRetry). An upload (liveOperation.upload) whose live
+// state refuseUndecodable refuses otherwise is stored as a fresh history in place of the append,
+// unless a room of the document is open (rebuildUpload). Only once all of that is done is op
+// recorded, and its spelling's losses moved to the ledger for its commit to log (Ledger.logLosses),
+// so a refusal anywhere in it leaves abandon to drop the fork and the rendering. rendering and
 // marginRoom are recorded beside the update, index for index (liveWrite.renderings,
 // liveWrite.marginRooms), so none of the three can fall out of step with the others: rendering is
 // what the room's update observer may take in place of rendering the room after the update
@@ -215,8 +230,10 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // pointer for every other write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc]) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, but one the base's form may bring within
-	// the cap, which runs again in that form (baseFormRetry), and an upload, which then rebuilds
+	// that decodes a whole second copy of the document, but one whose spelling's update passes the
+	// cap, which runs again with the tree as written, so the history keeps the written tree and the
+	// store its rendering, the nearest spelling (INFRA-7437 R4); one the base's form may bring
+	// within the cap, which runs again in that form (formRetry); and an upload, which then rebuilds
 	// the document's history where nothing holds its room (rebuildUpload) and is refused
 	// otherwise. The caller has let go of whatever tree it held from before the change, so the
 	// decode runs beside the fork and the tree the change left, not a third tree (LEGION-504).
@@ -224,8 +241,10 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		switch {
+		case op.write.spelled.changed() && !op.form.IsUnspelled():
+			return &formRetry{refusal: refusal, next: op.form.Unspelled()}
 		case op.retriesInBaseForm(rendered.tree):
-			return &baseFormRetry{refusal: refusal}
+			return &formRetry{refusal: refusal, next: inBaseForm(op.form)}
 		case !op.upload:
 			return refusal
 		}
@@ -276,6 +295,10 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	op.write.versions = append(op.write.versions, version)
 	op.write.renderings = append(op.write.renderings, rendering)
 	op.write.marginRooms = append(op.write.marginRooms, marginRoom)
+	if spelled := op.write.spelled; spelled != nil {
+		ledgerFrom(ctx).stageLosses(op.write.artifactID, spelled.path, spelled.spelling.Losses)
+		op.write.spelled = nil
+	}
 	op.recorded = true
 	return nil
 }
@@ -354,16 +377,24 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload): only
 // a whole replacement of the document may.
 //
-// The write runs in this build's own form, and where a bound refuses it there and the base's form
-// may bring it within the bound (baseFormRetry), once more in the base's form, from a fork built
-// again (abandon, forkLive): its first run appended nothing and left the write nothing of its own.
+// The write runs in this build's own form, and where a bound refuses it there and another form may
+// bring it within the bound (formRetry), once more in that form, from a fork built again (abandon,
+// forkLive): its run before appended nothing and left the write nothing of its own. Each form a
+// retry names holds more than the form it was refused in - a room, the base's form, the tree as
+// written - so the runs end.
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
-	err := s.applyLiveOperationIn(ctx, artifactID, actor, pmdoc.Form{}, upload, mutate)
-	var retry *baseFormRetry
-	if errors.As(err, &retry) {
-		return s.applyLiveOperationIn(ctx, artifactID, actor, pmdoc.BaseForm, upload, mutate)
+	form := pmdoc.Form{}
+	for {
+		err := s.applyLiveOperationIn(ctx, artifactID, actor, form, upload, mutate)
+		var retry *formRetry
+		if !errors.As(err, &retry) {
+			return err
+		}
+		if retry.next == form {
+			return retry.refusal
+		}
+		form = retry.next
 	}
-	return err
 }
 
 // applyLiveOperationIn is one run of applyLiveOperation's write, in form.
@@ -374,7 +405,7 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	}
 	defer op.abandon()
 	op.upload = upload != nil
-	op.form, op.retries = form, form != pmdoc.BaseForm
+	op.form, op.retries = form, !form.Base()
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -437,9 +468,16 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
+	// The rendering the write made of the tree it wrote: an upload's, or the spelling its callback
+	// made (spellWrite), which writtenRendering takes where the fork reads back as that very tree.
+	written := upload
+	if written == nil {
+		written = write.spelled.rendering()
+	}
+	took := false
 	// Only a warm operation's layout is ever taken (publishedRendering below).
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(upload, op.read.warm, tree)
+		markdown, offsets, layout, took, err = writtenRendering(written, op.read.warm, tree)
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
@@ -471,10 +509,18 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
 	}
+	// The render after the callback: a write that spelled the tree it wrote stores no shape no
+	// markdown spells but those its spelling staged, so where the rendering is not its spelling's,
+	// each loss the rendering writes that no spelling staged names a writer that did not spell
+	// (TestEveryWriteOfALiveTreeSpellsIt). It is logged, and stored as rendered, in its nearest
+	// spelling; nothing is refused.
+	if contentChanged && !(took && write.spelled != nil) {
+		s.logUnspelledLosses(artifactID, tree.Node(), write.spelled)
+	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
-	}, retriesInBaseForm: func() bool {
-		return op.retriesInBaseForm(tree.Node())
+	}, boundRefused: func(refusal error) error {
+		return s.admitPastTheBound(refusal, op, weighedFrom, tree.Node())
 	}}); err != nil {
 		return err
 	}
@@ -526,27 +572,92 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 
 // writtenRendering is the rendering of tree, the fork as an operation left it, with the
 // pmdoc.Layout a warm operation hands the room's update observer with it: the rendering the write
-// made of the tree it wrote (applyLiveOperation's upload), where the fork reads back as that very
-// tree - its content, its structure, its block ids, its attributes and its marks
-// (pmdoc.Node.EqualWithBlockIDs) - and a render of the fork otherwise. Rendering is deterministic
-// over one tree, so the write's rendering of an equal tree is the very string, the very offsets
-// and the very layout this render would make.
+// made of the tree it wrote (applyLiveOperation's upload, or its callback's spelling, spellWrite),
+// where the fork reads back as that very tree - its content, its structure, its block ids, its
+// attributes and its marks (pmdoc.Node.EqualWithBlockIDs) - and a render of the fork otherwise;
+// took says which. Rendering is deterministic over one tree, so the write's rendering of an equal
+// tree is the very string, the very offsets and the very layout this render would make.
 //
 // Only a warm operation's rendering is ever taken from here (publishedRendering), and the replica
 // that takes it splices later updates into the layout beside its markdown (renderedReplica.keep),
 // so a warm fork takes the write's rendering only with the layout that render recorded
 // (renderTreeWithLayout) and renders the fork for one otherwise. A cold fork needs none: no
 // replica is offered its rendering.
-func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
+func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout, took bool, err error) {
 	if written != nil && written.tree != nil && (written.layout != nil || !warm) &&
 		written.tree.EqualWithBlockIDs(tree.Node()) {
-		return written.markdown, written.offsets, written.layout, nil
+		return written.markdown, written.offsets, written.layout, true, nil
 	}
 	if warm {
-		return documentRenderingValidWithLayout(tree)
+		markdown, offsets, layout, err = documentRenderingValidWithLayout(tree)
+		return markdown, offsets, layout, false, err
 	}
-	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, offsets, nil, err
+	markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
+	return markdown, offsets, nil, false, err
+}
+
+// logUnspelledLosses logs, at Error, each loss a rendering of tree, a write's fork, writes in its
+// nearest spelling (pmdoc.NearestLosses) that the write's spelling, spelled, did not stage: a write
+// that changed the document's text without spelling the tree it wrote (spellWrite).
+func (s *Service) logUnspelledLosses(artifactID string, tree *pmdoc.Node, spelled *stagedSpelling) {
+	losses := pmdoc.NearestLosses(tree)
+	if len(losses) == 0 {
+		return
+	}
+	staged := make(map[pmdoc.Loss]bool)
+	if spelled != nil {
+		for _, loss := range spelled.spelling.Losses {
+			loss.Cause = ""
+			staged[loss] = true
+		}
+	}
+	for _, loss := range losses {
+		key := loss
+		key.Cause = ""
+		if staged[key] {
+			continue
+		}
+		s.log().Error("dispatch: a write stored a tree its writer did not spell, in its nearest spelling",
+			"artifact", artifactID, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID)
+	}
+}
+
+// admitPastTheBound is what a refusal of op's rendering of after, the tree its write left, by the
+// byte bound or the element bound (weigh) answers, before being the tree the write started from
+// (nil for one outside the schema, weighed against nothing). The bound is weighed again on the
+// base's exact bytes of the two trees (pmdoc.BaseBytes; the tree as written, where the write
+// spelled it otherwise, spellWrite): where the base refuses, the refusal is the base's. Where the
+// base takes it, the write runs again within the bytes the base's weigh gave it - the bound, or the
+// base's rendering before the write where that is longer, as the shrink rule allows (formRetry) -
+// each node holding R4's shapes taking its fallback from the document's end until the rendering
+// fits (pmdoc.Spell); and a write already run so whose tree the base's form writes otherwise runs
+// again in that form, without the linked images' links. Any other refusal is refusal itself.
+func (s *Service) admitPastTheBound(refusal error, op liveOperation, before, after *pmdoc.Node) error {
+	if op.form.Room() > 0 {
+		if op.retriesInBaseForm(after) {
+			return &formRetry{refusal: refusal, next: inBaseForm(op.form)}
+		}
+		return refusal
+	}
+	written := after
+	if op.write.spelled != nil {
+		written = op.write.spelled.written
+	}
+	baseBefore := ""
+	if before != nil {
+		var err error
+		if baseBefore, err = pmdoc.BaseBytes(before); err != nil {
+			return refusal
+		}
+	}
+	baseAfter, err := pmdoc.BaseBytes(written)
+	if err != nil {
+		return refusal
+	}
+	if baseRefusal := weighRendering(baseBefore, baseAfter); baseRefusal != nil {
+		return baseRefusal
+	}
+	return &formRetry{refusal: refusal, next: op.form.Within(max(pmdoc.MaxDocumentBytes, len(baseBefore)))}
 }
 
 // applyMargin writes record as markID's margin record - a comment's or suggestion's, which a
@@ -737,7 +848,7 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // of a text alone is the round trip's too, in the same words, and the seed makes these before any
 // check that reads the database.
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, _, err := seedRendering(markdown)
+	seeded, _, _, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
 
@@ -745,59 +856,96 @@ func SeedRendering(markdown string) (string, error) {
 // document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
 // asks held to their content rule, its render with each block's offsets, that rendering weighed
 // against the limits one document holds, against no rendering before it, in the form the seed
-// stores it in (seedInForm), and its check blocks held to the three rules of a check CI proves
-// that read the block alone. SeedText and SeedRendering share it, so the two refuse a text alike
-// and store the same rendering of it, and the text is parsed once and rendered once in each form
-// it is weighed in. A seed in the base's form answers no read-back: the parse read back another
-// rendering.
-func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, error) {
+// stores it in and its spelling (seedInForm), with that spelling's losses, and its check blocks
+// held to the three rules of a check CI proves that read the block alone. SeedText and
+// SeedRendering share it, so the two refuse a text alike and store the same rendering of it, and
+// the text is parsed once and rendered once in each form it is weighed in. A seed in another tree
+// than the parse's answers no read-back: the parse read back another rendering.
+func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, []pmdoc.Loss, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, &ErrInvalidAskBlock{Reason: err}
 	}
-	seeded, form, err := seedInForm(tree)
+	seeded, form, losses, err := seedInForm(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if seeded.tree != tree {
 		read = pmdoc.WrittenReadBack{}
 	}
 	if err := refuseCICheckText(introducedCIChecks(seeded.tree, nil)); err != nil {
-		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	return seeded, form, read, nil
+	return seeded, form, read, losses, nil
 }
 
-// seedInForm is tree, the whole of a document a write seeds, rendered with each block's offsets
-// and weighed as a new document's rendering, against none before it (weighRendering), with the
-// form its seed is written in: this build's own where that rendering fits, and otherwise, for a
-// tree the base's form writes otherwise (pmdoc.BaseFormDiffers), the base's, whose tree and
-// rendering it then answers, as a write applyLive refuses runs again in that form
-// (baseFormRetry). Where the base's form does not fit either, its refusal is the seed's, as the
-// release before refuses it. SeedText and a rebuild from a caller's markdown (RebuildDocument)
-// weigh a seed so.
-func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, error) {
+// seedInForm is tree, the whole of a document a write seeds, spelled (spelledSeed) and rendered with
+// each block's offsets, weighed as a new document's rendering, against none before it
+// (weighRendering), with the form its seed is written in and its spelling's losses: this build's
+// own where that rendering fits. Otherwise the base's exact bytes of the seed are weighed
+// (pmdoc.BaseBytes), and where they do not fit either their refusal is the seed's, as the release
+// before refuses it; where they fit, the seed is spelled within the bound, each node holding R4's
+// shapes taking its fallback from the document's end until the rendering fits (pmdoc.Spell), and,
+// for a tree the base's form writes otherwise (pmdoc.BaseFormDiffers) whose rendering still does
+// not fit, in the base's form, whose tree and rendering it then answers, as a write applyLive
+// refuses runs again in those forms (formRetry). SeedText and a rebuild from a caller's markdown
+// (RebuildDocument) weigh a seed so.
+func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error) {
 	form := pmdoc.Form{}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	seeded, losses, err := spelledSeed(form, tree)
 	if err != nil {
-		return renderedTree{}, form, err
+		return renderedTree{}, form, nil, err
 	}
-	if refusal := weighRendering("", canonical); refusal != nil {
-		if !pmdoc.BaseFormDiffers(tree) {
-			return renderedTree{}, form, refusal
-		}
-		form, tree = pmdoc.BaseForm, pmdoc.BaseForm.Tree(tree)
-		if canonical, offsets, err = renderTreeWithOffsets(tree); err != nil {
-			return renderedTree{}, form, err
-		}
-		if err := weighRendering("", canonical); err != nil {
-			return renderedTree{}, form, err
-		}
+	refusal := weighRendering("", seeded.markdown)
+	if refusal == nil {
+		return seeded, form, losses, nil
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, form, nil
+	base, err := pmdoc.BaseBytes(tree)
+	if err != nil {
+		return renderedTree{}, form, nil, refusal
+	}
+	if err := weighRendering("", base); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	form = form.Within(pmdoc.MaxDocumentBytes)
+	if seeded, losses, err = spelledSeed(form, tree); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	if weighRendering("", seeded.markdown) == nil {
+		return seeded, form, losses, nil
+	}
+	if !pmdoc.BaseFormDiffers(tree) {
+		return renderedTree{}, form, nil, refusal
+	}
+	form = pmdoc.BaseForm.Within(pmdoc.MaxDocumentBytes)
+	if seeded, losses, err = spelledSeed(form, tree); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	if err := weighRendering("", seeded.markdown); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	return seeded, form, losses, nil
+}
+
+// spelledSeed is tree spelled in form (pmdoc.Form.Spell) and rendered with each block's offsets,
+// with its spelling's losses: a seed writes no live write's fork, so it takes its losses itself.
+func spelledSeed(form pmdoc.Form, tree *pmdoc.Node) (renderedTree, []pmdoc.Loss, error) {
+	spelling, err := form.Spell(tree)
+	if err != nil {
+		return renderedTree{}, nil, renderTreeError(err)
+	}
+	if spelling.Rendered {
+		countDocumentRender(spelling.Markdown)
+		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets}, spelling.Losses, nil
+	}
+	canonical, offsets, err := renderTreeWithOffsets(spelling.Tree)
+	if err != nil {
+		return renderedTree{}, nil, err
+	}
+	return renderedTree{tree: spelling.Tree, markdown: canonical, offsets: offsets}, spelling.Losses, nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -838,7 +986,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
 	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, form, read, err := seedRendering(markdown)
+	seeded, form, read, losses, err := seedRendering(markdown)
 	if err != nil {
 		return "", err
 	}
@@ -869,6 +1017,8 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	// What the seed's spelling lost is logged once the transaction commits (Ledger.logLosses).
+	ledgerFrom(ctx).stageLosses(artifactID, pathSeed, losses)
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
@@ -972,12 +1122,23 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err != nil {
 			return &textRefusalError{err}
 		}
-		// The replacement is written in the write's form: in the base's (baseFormRetry), the tree
+		// The replacement is written in the write's form: in the base's (formRetry), the tree
 		// the release before parses of the same markdown, every image without its link. The
 		// parse's read-back is then of another rendering, which the rest of the request may not
 		// take for this one's.
 		if based := form.Tree(target); based != target {
 			target, read = based, pmdoc.WrittenReadBack{}
+		}
+		// And it is written in its spelling (INFRA-7437 R4-4), whose tree and rendering the rest of
+		// the write takes. A markdown upload carries no shape no markdown spells, so the tree is
+		// the parse's own but where a bound took a fallback, whose read-back is then of another
+		// rendering too.
+		spelling, err := spellWrite(ctx, artifactID, form, pathReplace, target)
+		if err != nil {
+			return &textRefusalError{err}
+		}
+		if spelling.Tree != target {
+			target, read = spelling.Tree, pmdoc.WrittenReadBack{}
 		}
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
@@ -994,7 +1155,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout
-		if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
+		if spelling.Rendered {
+			canonical, offsets, layout = spelling.Markdown, spelling.Offsets, spelling.Layout
+		} else if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
@@ -2129,7 +2292,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 // and the outcome the route answers with, read back where the batch changed the document. tree is
 // the document the batch started from, the one this edit stamped the missing ask block ids on, and
 // the document returned is the one the route stores: the batch's tree in form, the form the write
-// stores it in (baseFormRetry), whose token and read-back the outcome then answers.
+// stores it in (formRetry), spelled (spellWrite), whose token and read-back the outcome then
+// answers, the read-back cut from the spelling's own rendering.
 func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int, form pmdoc.Form) (EditOutcome, pmdoc.ValidDocument, error) {
 	batch.tree = form.Tree(batch.tree)
 	next := batch.tree
@@ -2142,6 +2306,13 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 			return EditOutcome{}, pmdoc.ValidDocument{}, &ErrInvalidAskBlock{Reason: err}
 		}
 	}
+	// The tree the write puts in the document, the room holding every block an unsettled browser
+	// edit left there among it, in its spelling (INFRA-7437 R4-4).
+	spelling, err := spellWrite(ctx, artifactID, form, pathEdit, next)
+	if err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, err
+	}
+	batch.tree = spelling.Tree
 	outcome, written, err := batch.outcome(ops)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, err
@@ -2149,7 +2320,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	// A batch that left the document as it was wrote nothing to read back, so it pays for no
 	// render of the document.
 	if outcome.Changed {
-		if outcome.Written, err = batch.readBack(written); err != nil {
+		if outcome.Written, err = batch.readBack(written, spelling); err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, err
 		}
 	}
@@ -2319,12 +2490,16 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		if err != nil {
 			return err
 		}
+		spelling, err := spellWrite(ctx, *ask.BlockArtifactID, form, pathAskBlock, next)
+		if err != nil {
+			return err
+		}
 		// The fragment is taken before the transaction: the doc's lock the transaction holds is the
 		// one taking the fragment would wait for.
 		fragment := doc.GetXmlFragment(fragmentName)
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			updateErr = form.Update(transaction, fragment, next)
+			updateErr = form.Update(transaction, fragment, spelling.Tree)
 		})
 		return updateErr
 	})

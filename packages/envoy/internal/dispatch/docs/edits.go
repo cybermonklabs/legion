@@ -821,22 +821,28 @@ const editReadBackBound = 2000
 // reads back as nothing.
 //
 // written is the validated tree the batch's verdict was taken from (editBatch.outcome), which the
-// caller hands to pmdoc.UpdateDocument: it is rendered once here, for the markdown and for each
-// block's byte range in that markdown together (pmdoc.ValidDocument.RenderWithBlockOffsets). The
-// tree before the batch is read as a tree and never rendered, so a batch pays for one render.
+// caller hands to pmdoc.UpdateDocument: it is rendered once, for the markdown and for each block's
+// byte range in that markdown together - by the write's spelling of it (spellWrite), whose
+// rendering is taken where it made one, and here otherwise
+// (pmdoc.ValidDocument.RenderWithBlockOffsets). The tree before the batch is read as a tree and
+// never rendered, so a batch pays for one render.
 //
 // The blocks are the document's own, its root's children: a change inside a list or a table reads
 // back as the list or the table the edit left, which is the markdown a caller would read the
 // document for. Every block of both trees carries an id by then - the edit stamps the tree it
 // starts from (stampAskBlockIDs) and the caller stamps the tree it wrote (pmdoc.EnsureBlockIDs) -
 // so the two sides are matched by id.
-func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
-	// The render reads the document the batch wrote, so a tree only the renderer refuses is the
-	// document's own refusal (ErrDocOutsideSchema), which the route answers 409 DOC_SCHEMA, as
-	// every other render of a document names it (documentMarkdownValidWithOffsets).
-	markdown, offsets, err := written.RenderWithBlockOffsets()
-	if err != nil {
-		return "", documentSchemaError(err)
+func (b editBatch) readBack(written pmdoc.ValidDocument, spelling pmdoc.Spelling) (string, error) {
+	markdown, offsets := spelling.Markdown, spelling.Offsets
+	if !spelling.Rendered {
+		// The render reads the document the batch wrote, so a tree only the renderer refuses is
+		// the document's own refusal (ErrDocOutsideSchema), which the route answers 409
+		// DOC_SCHEMA, as every other render of a document names it
+		// (documentMarkdownValidWithOffsets).
+		var err error
+		if markdown, offsets, err = written.RenderWithBlockOffsets(); err != nil {
+			return "", documentSchemaError(err)
+		}
 	}
 	spans := make(map[string]pmdoc.BlockOffset, len(offsets))
 	for _, offset := range offsets {
