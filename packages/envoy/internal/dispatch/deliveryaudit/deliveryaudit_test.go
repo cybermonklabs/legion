@@ -493,6 +493,8 @@ type history struct {
 	roleMention string
 	// (j) The comment that mentions its issue's claimant.
 	claimantMention string
+	// (k) The role mention whose newest attempt is kept for the role's first holder.
+	keptMention string
 }
 
 // seedHistory writes the delivery history both scripts are read over, through the real API
@@ -586,7 +588,7 @@ func seedHistory(t *testing.T) (*rig, history) {
 	// (k) A mention of a role, which resolves to its holder s-heard and the listener accepts; after
 	// the publish, a second attempt is kept for the role's first holder and names no session.
 	keptIssue, _ := createIssue(t, r, "ACME", "Kept", "A note kept for the lead.\n")
-	keptMention := r.comment(t, "/api/v1/issues/"+keptIssue+"/comments", "alice", "", map[string]any{
+	h.keptMention = r.comment(t, "/api/v1/issues/"+keptIssue+"/comments", "alice", "", map[string]any{
 		"body": "Lead, when you are back.", "mentions": []map[string]any{{"target": "role:lead"}},
 	})
 
@@ -609,7 +611,7 @@ func seedHistory(t *testing.T) (*rig, history) {
 	if _, err := r.database.Pool.Exec(context.Background(), `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
 		values ($1, 'role:lead', 2, 'steer', null, 'envelope-kept-2', 'queued')
-	`, keptMention); err != nil {
+	`, h.keptMention); err != nil {
 		t.Fatalf("record the kept mention's second attempt: %v", err)
 	}
 
@@ -723,7 +725,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("a role mention whose newest attempt is kept for the role names no attempt session, though it resolved to one", func(t *testing.T) {
-		row := targetRow(t, rows, keptMention, "role:lead")
+		row := targetRow(t, rows, h.keptMention, "role:lead")
 		expect(t, row, map[string]string{
 			"mention_session_id": "s-heard", "mention_attempt_session_id": "", "mention_state": "queued",
 			"mention_modes": "steer,steer",
