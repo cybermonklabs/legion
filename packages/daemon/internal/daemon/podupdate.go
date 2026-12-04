@@ -4390,61 +4390,58 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 	})
 }
 
-// waitingStartDrift is a reason of runtime.DriftRoles, the kind a start waits on, for each start
-// of waiting, the starts that wait for issue's pod (startsWaitingForPod), where the runtime still
-// says the issue's live pod is pod and was built without that start's role (waitsOnPod) or without
-// task-branch adoption for that start's task branch (waitsOnPodTaskBranch). It is one of the two
-// reasons the daemon decides itself (repositoryDrift is the other): such a start makes no claim,
-// so no PodDrift of a claim reads the pod for its role or task branch (the runtime reads a pod
-// against the roles it is read for, rolesDrift). Its kind drains, since every role the pod was
-// built with keeps working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the
-// round asks each role to push first, and its read of the workspace keeps a pod that holds work
-// that origin does not hold (roundKeeps). A role and task-branch contract the pod holds, another
-// pod or none, and a runtime with no pods add none: the start goes on at its row's next try.
+// waitingStartDrift is every reason the starts of waiting, the starts that wait for issue's pod
+// (startsWaitingForPod), wait on pod (waitReasons), each of runtime.DriftRoles, the kind a start
+// waits on. It is one of the two reasons the daemon decides itself (repositoryDrift is the
+// other): such a start makes no claim, so no PodDrift of a claim reads the pod for its role or task
+// branch (the runtime reads a pod against the roles it is read for, rolesDrift). Its kind drains,
+// since every role the pod was built with keeps working in it, and opens a round at once
+// (runtime.DriftReasons.OpensRound): the round asks each role to push first, and its read of the
+// workspace keeps a pod that holds work that origin does not hold (roundKeeps). A role and
+// task-branch contract the pod holds, another pod or none, and a runtime with no pods add none:
+// the start goes on at its row's next try.
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
 	for _, start := range waiting {
-		if waitsOnPod(s.runtime, issue, pod, start.Role) {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod)})
-		}
-		if waitsOnPodTaskBranch(s.runtime, issue, pod, start.Branch) {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
-		}
+		reasons = append(reasons, waitReasons(s.runtime, issue, pod, start)...)
 	}
 	return reasons
 }
 
-// waitsOnPod is whether a start of role waits on pod, issue's pod: the runtime still says the
-// issue's live pod is pod and was built without role (runtime.IssuePodRoles). A runtime with no
-// pods, and no pod, answer no.
-func waitsOnPod(rt runtime.Runtime, issue, pod string, role claim.Role) bool {
-	podRoles, ok := rt.(runtime.IssuePodRoles)
-	if !ok || pod == "" {
-		return false
+// waitReasons is each reason start, a start of issue that waits (startsWaitingForPod), waits on
+// pod, issue's pod, each of runtime.DriftRoles: one where the runtime still says the issue's live
+// pod is pod and was built without the start's role (runtime.IssuePodRoles), and one where the
+// start names a task's branch and the runtime still says the issue's live pod is pod and lacks
+// task-branch adoption (runtime.IssuePodTaskBranches). A runtime with no pods, no pod, and a pod
+// that holds the start's role and its branch answer none. It is the one statement of why a start
+// waits on its pod: the round opens over its reasons (waitingStartDrift), and the wait a decline is
+// read against is dated from each start it gives a reason (waitBegan), so no round opens over a
+// start whose wait goes undated.
+func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart) runtime.DriftReasons {
+	if pod == "" {
+		return nil
 	}
-	live, lacks := podRoles.PodLacksRole(issue, role)
-	return lacks && live == pod
-}
-
-// waitsOnPodTaskBranch is whether a start naming branch waits on pod, issue's pod: branch is
-// non-empty and the runtime still says the issue's live pod is pod and lacks task-branch adoption
-// (runtime.IssuePodTaskBranches). A runtime with no pods, an empty branch, and no pod answer no.
-func waitsOnPodTaskBranch(rt runtime.Runtime, issue, pod, branch string) bool {
-	if branch == "" || pod == "" {
-		return false
+	var reasons runtime.DriftReasons
+	if podRoles, ok := rt.(runtime.IssuePodRoles); ok {
+		if live, lacks := podRoles.PodLacksRole(issue, start.Role); lacks && live == pod {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod)})
+		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)
-	if !ok {
-		return false
+	if !ok || start.Branch == "" {
+		return reasons
 	}
 	live, lacks := podBranches.PodLacksTaskBranch(issue)
-	return lacks && live == pod
+	if lacks && live == pod {
+		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
+	}
+	return reasons
 }
 
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
-// the starts of the issue that wait (startsWaitingForPod), that waits on pod (waitsOnPod or
-// waitsOnPodTaskBranch), the moment its row records (record.WaitingStart.Since), and of each claim
-// of group that records no process and whose launch waits on pod (supervise.Claim.AwaitsPod), the
+// the starts of the issue that wait (startsWaitingForPod), that waits on pod (one waitReasons
+// gives a reason), the moment its row records (record.WaitingStart.Since), and of each claim of
+// group that records no process and whose launch waits on pod (supervise.Claim.AwaitsPod), the
 // moment that wait began (AwaitsPodSince). Both are the daemon's clock, as the decline the walk
 // reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a
 // claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
@@ -4459,7 +4456,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, start := range waiting {
-		if waitsOnPod(rt, issue, pod, start.Role) || waitsOnPodTaskBranch(rt, issue, pod, start.Branch) {
+		if len(waitReasons(rt, issue, pod, start)) > 0 {
 			older(start.Since)
 		}
 	}
