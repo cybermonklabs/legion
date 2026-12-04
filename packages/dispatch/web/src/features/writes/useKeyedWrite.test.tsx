@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { received, serveReplay } from "../../__tests__/fake-server";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -569,19 +570,10 @@ test("a write answered KEY_COMMITTED succeeds with null: no error and no rollbac
 // succeeds with `null`: nothing is rolled back, nothing shows as failed, and it is not sent again.
 test("a write whose replayed answer Dispatch kept no copy of succeeds with null: no error and no rollback", async () => {
   const tab = keptTab();
-  const answerPath = "/api/v2/asks/ask-1/state";
-  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
-    input: RequestInfo | URL
-  ) =>
-    String(input) === answerPath
-      ? Response.json(
-          { code: "ANSWER_NOT_KEPT", error: "Dispatch kept no copy of this answer" },
-          { headers: { "Idempotency-Replayed": "?1" }, status: 200 }
-        )
-      : Response.json(
-          { code: "NOT_FOUND", error: "no such route" },
-          { status: 404 }
-        )) as typeof fetch);
+  serveReplay("put", "/api/v2/asks/{id}/state", 200, {
+    code: "ANSWER_NOT_KEPT",
+    error: "Dispatch kept no copy of this answer",
+  });
   let rolledBack = 0;
   const succeeded: unknown[] = [];
   const { client, hook } = renderAnswerWrite({
@@ -597,7 +589,9 @@ test("a write whose replayed answer Dispatch kept no copy of succeeds with null:
       resolved = await hook.result.current.mutateAsync({ selected: ["Ship"] });
     });
     expect(resolved).toBeNull();
-    expect(fetched.mock.calls.map(([input]) => String(input))).toEqual([answerPath]);
+    expect(
+      received({ method: "put", route: "/api/v2/asks/{id}/state" }).map((request) => request.path)
+    ).toEqual(["/api/v2/asks/ask-1/state"]);
     expect(hook.result.current.isSuccess).toBe(true);
     expect(hook.result.current.data).toBeNull();
     expect(rolledBack).toBe(0);
@@ -605,7 +599,6 @@ test("a write whose replayed answer Dispatch kept no copy of succeeds with null:
     expect(writesOf(client).rows()).toEqual([]);
   } finally {
     hook.unmount();
-    fetched.mockRestore();
     tab.close();
   }
 });

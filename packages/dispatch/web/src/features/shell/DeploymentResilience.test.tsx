@@ -1,18 +1,28 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, settle, tick } from "../../__tests__/fake-clock";
+import {
+  failTransport,
+  received,
+  serve,
+  serveError,
+  serveHeld,
+  serveRouterRefusal,
+  serveStream,
+} from "../../__tests__/fake-server";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { pageOf } from "../refs/reference-fixture";
 import { writeStorage } from "../writes/write-storage";
 import {
@@ -22,12 +32,6 @@ import {
   spendChunkReload,
 } from "./DeploymentResilience";
 import { KeymapProvider } from "./KeymapProvider";
-
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
-beforeAll(async () => {
-  await warmMarkdownRenderer();
-});
 
 function withOnLine<T>(onLine: boolean, run: () => Promise<T>): Promise<T> {
   const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
@@ -74,11 +78,23 @@ function storedChunkReloads(): unknown {
 const minute = 60_000;
 
 test("warms the headless Markdown renderer once after the first paint", async () => {
-  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
-  const view = render(<DeploymentResilience />);
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer");
+  const view = renderWithQueries(<DeploymentResilience />);
 
   try {
+    expect(warm).not.toHaveBeenCalled();
     await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
+    await warm.mock.results[0]?.value;
+    view.rerender(
+      <>
+        <DeploymentResilience />
+        <MarkdownBody markdown="Ready **now**" />
+      </>
+    );
+    const bold = screen.getByText("now");
+    expect(bold.tagName).toBe("STRONG");
+    expect(bold.closest("[data-markdown-pending]")).toBeNull();
+    expect(warm).toHaveBeenCalledTimes(1);
   } finally {
     warm.mockRestore();
     view.unmount();
@@ -340,29 +356,35 @@ test("the second navigate Firefox fires for one Download click does not mark the
   const file = "http://localhost/api/v2/artifacts/spec/versions/1";
   const navigate = (downloadRequest: string | null, url: string) =>
     navigation.dispatchEvent(navigateEvent(false, downloadRequest, url));
-  const reloadsAfter = (...steps: (() => void)[]) => {
+  const runFailureAfter = (...steps: (() => void)[]) => {
     window.dispatchEvent(new Event("pageshow"));
     window.sessionStorage.clear();
     reload.mockClear();
     for (const step of steps) step();
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
-    return reload.mock.calls.length;
+    window.dispatchEvent(new Event("pagehide"));
   };
 
   try {
     installChunkFailureRecoveryForTest();
-    expect({
-      repeated: reloadsAfter(
-        () => navigate("", file),
-        () => navigate(null, file)
-      ),
-      // Only the one navigation after the download is skipped: the next to that URL leaves.
-      thenAgain: reloadsAfter(() => navigate(null, file)),
-      elsewhere: reloadsAfter(
-        () => navigate("", file),
-        () => navigate(null, "http://localhost/elsewhere")
-      ),
-    }).toEqual({ repeated: 1, thenAgain: 0, elsewhere: 0 });
+    runFailureAfter(
+      () => navigate("", file),
+      () => navigate(null, file)
+    );
+    expect(storedChunkReloads()).toHaveLength(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Only the one navigation after the download is skipped: the next to that URL leaves.
+    runFailureAfter(() => navigate(null, file));
+    expect(storedChunkReloads()).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(0);
+
+    runFailureAfter(
+      () => navigate("", file),
+      () => navigate(null, "http://localhost/elsewhere")
+    );
+    expect(storedChunkReloads()).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(0);
   } finally {
     window.dispatchEvent(new Event("pageshow"));
     Reflect.deleteProperty(window, "navigation");
@@ -375,8 +397,10 @@ test("a page still in use after a navigation began reloads for its next chunk fa
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const failChunk = () =>
+  const failChunk = () => {
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    window.dispatchEvent(new Event("pagehide"));
+  };
   // The navigation never happens - cancelled at a leave prompt, stopped, or answered with a
   // download - so no pageshow and no unload follow it, and the reader goes on using the page.
   const press = (type: string) => () =>
@@ -397,6 +421,7 @@ test("a page still in use after a navigation began reloads for its next chunk fa
       Reflect.deleteProperty(document, "visibilityState");
     }
     failChunk();
+    expect(storedChunkReloads()).toBeNull();
     expect(reload).not.toHaveBeenCalled();
 
     for (const [signal, use] of stillInUse) {
@@ -404,14 +429,12 @@ test("a page still in use after a navigation began reloads for its next chunk fa
       reload.mockClear();
       window.dispatchEvent(new Event("beforeunload"));
       failChunk();
-      const whileLeaving = reload.mock.calls.length;
+      expect(storedChunkReloads(), `${signal}: while leaving`).toBeNull();
+      expect(reload).toHaveBeenCalledTimes(0);
       use();
       failChunk();
-      expect({ signal, whileLeaving, afterUse: reload.mock.calls.length }).toEqual({
-        signal,
-        whileLeaving: 0,
-        afterUse: 1,
-      });
+      expect(storedChunkReloads(), `${signal}: after use`).toHaveLength(1);
+      expect(reload).toHaveBeenCalledTimes(1);
     }
   } finally {
     window.dispatchEvent(new Event("pageshow"));
@@ -471,31 +494,6 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
-/** Answers GET /api/v2/dashboard-builds with `builds` (a status and a body, or a network failure),
- *  `/healthz` with 200, and `/` with a page naming `pageEntry`, so a check that still read `/`
- *  would see another build there. */
-function serverAnswering(
-  builds: { status: number; body: unknown } | "network failure",
-  pageEntry = "/assets/index-new.js"
-) {
-  function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v2/dashboard-builds") {
-      if (builds === "network failure") {
-        return Promise.reject(new TypeError("Failed to fetch"));
-      }
-      return Promise.resolve(Response.json(builds.body, { status: builds.status }));
-    }
-    if (input === "/healthz") {
-      return Promise.resolve(new Response("{}", { status: 200 }));
-    }
-    return Promise.resolve(
-      new Response(`<script type="module" src="${pageEntry}"></script>`, { status: 200 })
-    );
-  }
-  respond.preconnect = () => {};
-  return respond;
-}
-
 /** Lets the check a focus started run to its end: its request, its body and its state update.
  *  Each round is a task of the fake clock the test installed. */
 async function settleCheck(): Promise<void> {
@@ -505,11 +503,10 @@ async function settleCheck(): Promise<void> {
 test("shows a reloadable update notice when one build other than the tab's is live", async () => {
   const user = userEvent.setup();
   const currentScript = runningPage("/assets/index-current.js");
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(
-    serverAnswering({
-      status: 200,
-      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
-    })
+  serve(
+    "get",
+    "/api/v2/dashboard-builds",
+    pageOf([{ entry: "/assets/index-new.js", serving: true }])
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   const view = render(<DeploymentResilience />);
@@ -520,18 +517,18 @@ test("shows a reloadable update notice when one build other than the tab's is li
 
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
-      cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
-      signal: expect.any(AbortSignal),
-    });
+    expect(received()).toEqual([
+      expect.objectContaining({
+        headers: expect.objectContaining({ "dispatch-web-build": "/assets/index-current.js" }),
+        method: "GET",
+        path: "/api/v2/dashboard-builds",
+      }),
+    ]);
 
     await user.click(screen.getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledTimes(1);
   } finally {
     reload.mockRestore();
-    fetch.mockRestore();
     currentScript.remove();
     view.unmount();
   }
@@ -539,13 +536,12 @@ test("shows a reloadable update notice when one build other than the tab's is li
 
 test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
-  const fetch = spyOn(globalThis, "fetch");
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   const view = render(<DeploymentResilience />);
   try {
     act(() => requireEventReload());
     expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(received()).toEqual([]);
     expect(reload).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
     act(() => {
@@ -557,7 +553,6 @@ test("an unknown event offers Reload without a build check or automatic reload",
   } finally {
     view.unmount();
     reload.mockRestore();
-    fetch.mockRestore();
   }
 });
 
@@ -586,7 +581,7 @@ test("a retired build reloads a hidden page that holds nothing the reader would 
   ];
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   try {
-    const seen = pages.map(([name, arrange]) => {
+    for (const [name, arrange] of pages) {
       window.sessionStorage.clear();
       reload.mockClear();
       const undo = arrange();
@@ -594,19 +589,15 @@ test("a retired build reloads a hidden page that holds nothing the reader would 
       try {
         setPageHidden(true);
         act(() => requireBuildReload());
-        const spent = storedChunkReloads();
-        return {
-          name,
-          reloads: reload.mock.calls.length,
-          spent: Array.isArray(spent) ? spent.length : 0,
-        };
+        expect(screen.queryByRole("button", { name: "Reload" }), name).not.toBeInTheDocument();
+        expect(storedChunkReloads(), name).toHaveLength(1);
+        expect(reload, name).toHaveBeenCalledTimes(1);
       } finally {
         restorePageVisibility();
         view.unmount();
         undo();
       }
-    });
-    expect(seen).toEqual(pages.map(([name]) => ({ name, reloads: 1, spent: 1 })));
+    }
   } finally {
     reload.mockRestore();
     window.sessionStorage.clear();
@@ -811,58 +802,82 @@ test("an unknown event on a hidden page offers Reload and reloads nothing", () =
   }
 });
 
-const noNotice: [string, { status: number; body: unknown } | "network failure"][] = [
+const noNotice: [string, () => void][] = [
   [
     "two builds are live, one newer, while / names the newer one",
-    {
-      status: 200,
-      body: pageOf([
-        { entry: "/assets/index-current.js", serving: false },
-        { entry: "/assets/index-new.js", serving: true },
-      ]),
-    },
+    () =>
+      serve(
+        "get",
+        "/api/v2/dashboard-builds",
+        pageOf([
+          { entry: "/assets/index-current.js", serving: false },
+          { entry: "/assets/index-new.js", serving: true },
+        ])
+      ),
   ],
   [
     "the one live build is the tab's own",
-    {
-      status: 200,
-      body: pageOf([{ entry: "/assets/index-current.js", serving: true }]),
-    },
+    () =>
+      serve(
+        "get",
+        "/api/v2/dashboard-builds",
+        pageOf([{ entry: "/assets/index-current.js", serving: true }])
+      ),
   ],
   [
     "a process older than the route answers 404",
-    { status: 404, body: { code: "NOT_FOUND", error: "no route" } },
+    () => serveRouterRefusal("get", "/api/v2/dashboard-builds", "NOT_FOUND", { error: "no route" }),
   ],
-  ["the caller is signed out (401)", { status: 401, body: { error: "unauthorized" } }],
-  ["the server fails (500)", { status: 500, body: { error: "internal" } }],
-  ["the request fails on the network", "network failure"],
+  [
+    "the caller is signed out (401)",
+    () =>
+      serveError("get", "/api/v2/dashboard-builds", 401, {
+        code: "NO_IDENTITY",
+        error: "unauthorized",
+      }),
+  ],
+  [
+    "the server fails (500)",
+    () =>
+      serveError("get", "/api/v2/dashboard-builds", 500, {
+        code: "INTERNAL",
+        error: "internal",
+      }),
+  ],
+  [
+    "the request fails on the network",
+    () => failTransport("get", "/api/v2/dashboard-builds", "failed fetch"),
+  ],
 ];
 
-for (const [when, builds] of noNotice) {
+for (const [when, answer] of noNotice) {
   test(`shows no update notice when ${when}, from one request`, async () => {
     jest.useFakeTimers();
     const currentScript = runningPage("/assets/index-current.js");
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(serverAnswering(builds));
+    answer();
     const view = render(<DeploymentResilience />);
 
     try {
       // The tab regaining focus is a window event: user-event has no form for it.
       fireEvent.focus(window);
-      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      await onRealTurns(
+        () => received({ method: "get", route: "/api/v2/dashboard-builds" }).length === 1,
+        "the deployment check reaches the server"
+      );
       await settleCheck();
 
       expect(
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
-        cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
-        signal: expect.any(AbortSignal),
-      });
+      expect(received()).toEqual([
+        expect.objectContaining({
+          headers: expect.objectContaining({ "dispatch-web-build": "/assets/index-current.js" }),
+          method: "GET",
+          path: "/api/v2/dashboard-builds",
+        }),
+      ]);
     } finally {
       realClock();
-      fetch.mockRestore();
       currentScript.remove();
       view.unmount();
     }
@@ -875,31 +890,34 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const globals = globalThis as { __DISPATCH_BUILD__?: string };
   globals.__DISPATCH_BUILD__ = "dev-build";
   const devScript = runningPage("/src/main.tsx");
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(
-    serverAnswering({
-      status: 200,
-      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
-    })
+  serve(
+    "get",
+    "/api/v2/dashboard-builds",
+    pageOf([{ entry: "/assets/index-new.js", serving: true }])
   );
   const view = render(<DeploymentResilience />);
 
   try {
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await onRealTurns(
+      () => received({ method: "get", route: "/api/v2/dashboard-builds" }).length === 1,
+      "the dev-page deployment check reaches the server"
+    );
     await settleCheck();
 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
-      cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
-      signal: expect.any(AbortSignal),
-    });
+    expect(received()).toEqual([
+      expect.objectContaining({
+        headers: expect.objectContaining({ "dispatch-web-build": "dev-build" }),
+        method: "GET",
+        path: "/api/v2/dashboard-builds",
+      }),
+    ]);
   } finally {
     realClock();
-    fetch.mockRestore();
     devScript.remove();
     view.unmount();
     Reflect.deleteProperty(globals, "__DISPATCH_BUILD__");
@@ -907,36 +925,53 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
 });
 
 test("waits one minute before checking for another deployment on focus", async () => {
+  jest.useFakeTimers();
   const currentScript = runningPage("/assets/index-current.js");
-  let now = 100_000;
-  const dateNow = spyOn(Date, "now").mockImplementation(() => now);
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(
-    serverAnswering(
-      {
-        status: 200,
-        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
-      },
-      "/assets/index-current.js"
-    )
+  serve(
+    "get",
+    "/api/v2/dashboard-builds",
+    pageOf([{ entry: "/assets/index-current.js", serving: true }]),
+    { once: true }
+  );
+  serve(
+    "get",
+    "/api/v2/dashboard-builds",
+    pageOf([{ entry: "/assets/index-new.js", serving: true }])
   );
   const view = render(<DeploymentResilience />);
 
   try {
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await onRealTurns(
+      () => received({ method: "get", route: "/api/v2/dashboard-builds" }).length === 1,
+      "first deployment check"
+    );
+    await settle();
 
+    // A focus before the minute elapses sends no second check and raises no notice.
+    fireEvent.focus(window);
+    await settle();
+    act(() => jest.advanceTimersByTime(59_999));
+    fireEvent.focus(window);
+    await settle();
+    expect(received({ method: "get", route: "/api/v2/dashboard-builds" })).toHaveLength(1);
+    expect(
+      screen.queryByRole("status", { name: "A new version is available" })
+    ).not.toBeInTheDocument();
+
+    act(() => jest.advanceTimersByTime(1));
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    expect(fetch).toHaveBeenCalledTimes(1);
-
-    now += 60_000;
-    // The tab regaining focus is a window event: user-event has no form for it.
-    fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await onRealTurns(
+      () => screen.queryByRole("status", { name: "A new version is available" }) !== null,
+      "update notice after the minute"
+    );
+    const reads = received({ method: "get", route: "/api/v2/dashboard-builds" });
+    expect(reads).toHaveLength(2);
+    expect((reads[1]?.at ?? 0) - (reads[0]?.at ?? 0)).toBe(60_000);
   } finally {
-    fetch.mockRestore();
-    dateNow.mockRestore();
+    realClock();
     currentScript.remove();
     view.unmount();
   }
@@ -948,72 +983,52 @@ test("waits one minute before checking for another deployment on focus", async (
 test("a deployment check Dispatch does not answer is given up at the read deadline", async () => {
   jest.useFakeTimers();
   const currentScript = runningPage("/assets/index-current.js");
-  let now = 100_000;
-  const dateNow = spyOn(Date, "now").mockImplementation(() => now);
   const deadlines: { controller: AbortController; ms: number }[] = [];
   const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const controller = new AbortController();
     deadlines.push({ controller, ms });
     return controller.signal;
   });
-  const signals: (AbortSignal | null | undefined)[] = [];
-  // The second check's body, for the test to finish once the check has been given up: a check
-  // still waiting on it would then read another live build and show the notice (below).
-  let buildsBody: ReadableStreamDefaultController<Uint8Array> | undefined;
-  function stalled(_input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    signals.push(init?.signal);
-    const signal = init?.signal;
-    // The second check's answer has its headers at once, with a body that never ends.
-    if (signals.length > 1) {
-      return Promise.resolve(
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(body) {
-              buildsBody = body;
-              body.enqueue(
-                new TextEncoder().encode('{"serving":"/assets/index-new.js","live":["/')
-              );
-              signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-            },
-          }),
-          { status: 200 }
-        )
-      );
-    }
-    const { promise, reject } = Promise.withResolvers<Response>();
-    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-    return promise;
-  }
-  stalled.preconnect = () => {};
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(stalled);
+  const first = serveHeld("get", "/api/v2/dashboard-builds");
+  const second = serveStream("get", "/api/v2/dashboard-builds");
   const view = render(<DeploymentResilience />);
 
   try {
-    // The first check gets no answer: given up at the deadline, it ends there.
+    // The first check gets no answer: given up at the deadline, it ends there, and a late answer
+    // naming another build raises no notice.
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await first.arrived();
     expect(deadlines.map(({ ms }) => ms)).toEqual([REQUEST_DEADLINE_MS]);
-    expect(signals[0]).toBe(deadlines[0]?.controller.signal);
     deadlines[0]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    first.release(pageOf([{ entry: "/assets/index-new.js", serving: true }]));
+    await settleCheck();
+    expect(received({ method: "get", route: "/api/v2/dashboard-builds" })).toHaveLength(1);
+    expect(
+      screen.queryByRole("status", { name: "A new version is available" })
+    ).not.toBeInTheDocument();
 
     // The next check's answer has its headers and stalls in its body: given up at its deadline.
-    now += 60_000;
+    act(() => jest.advanceTimersByTime(60_000));
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await onRealTurns(
+      () => received({ method: "get", route: "/api/v2/dashboard-builds" }).length === 2,
+      "second deployment check"
+    );
+    second.head();
+    second.write('{"items":[{"entry":"/assets/index-new.js","serving":true}],');
+    await settleCheck();
     expect(deadlines.map(({ ms }) => ms)).toEqual([REQUEST_DEADLINE_MS, REQUEST_DEADLINE_MS]);
-    expect(signals[1]).toBe(deadlines[1]?.controller.signal);
     deadlines[1]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
     // The body finishes, naming another live build, after the check was given up: a check still
     // waiting on it would read it and show the notice, so this assertion fails if the deadline
     // did not cut the read.
     try {
-      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"]}'));
-      buildsBody?.close();
+      second.write('"limit":50,"offset":0,"total":1}');
+      second.end();
     } catch {
       // The abort errored the stream, which is the behaviour under test.
     }
@@ -1023,9 +1038,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     ).not.toBeInTheDocument();
   } finally {
     realClock();
-    fetch.mockRestore();
     timeout.mockRestore();
-    dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
   }

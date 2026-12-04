@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { useQuery } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
@@ -653,4 +653,19 @@ test("the server answers relative requests when the page moves to another origin
   } finally {
     testWindow.happyDOM.setURL(before);
   }
+});
+
+test("a test cannot replace fetch or XMLHttpRequest", () => {
+  const fetchBefore = globalThis.fetch;
+  const xhrBefore = globalThis.XMLHttpRequest;
+  expect(() => {
+    globalThis.fetch = (() => Promise.reject(new Error("replaced"))) as unknown as typeof fetch;
+  }).toThrow();
+  expect(() => spyOn(globalThis, "fetch")).toThrow();
+  expect(() => {
+    globalThis.XMLHttpRequest = class {} as unknown as typeof XMLHttpRequest;
+  }).toThrow();
+  expect(() => spyOn(globalThis, "XMLHttpRequest")).toThrow();
+  expect(globalThis.fetch).toBe(fetchBefore);
+  expect(globalThis.XMLHttpRequest).toBe(xhrBefore);
 });

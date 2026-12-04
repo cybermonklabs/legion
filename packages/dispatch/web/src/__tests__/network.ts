@@ -73,6 +73,25 @@ const network = defineNetwork({
 // `enable()` may answer a promise (msw's `MaybePromise`): the preload's tests start once it settles.
 await network.enable();
 
+// No test replaces a transport: a test answers Dispatch through the fake server (`fake-server.ts`)
+// and reads what was sent with `received()`, so a test that assigns `globalThis.fetch` or
+// `globalThis.XMLHttpRequest`, or spies on either, fails at that line. Each is held as the
+// interceptors left it, on a getter with no setter that cannot be redefined: an assignment throws
+// ("Attempted to assign to readonly property"), and Bun's `spyOn` refuses an accessor
+// ("spyOn(target, prop) does not support accessor properties yet"). A data property that is
+// neither writable nor configurable would stop the assignment alone: Bun 1.4.4's `spyOn` writes
+// its mock over such a property's value all the same (measured, and restores it on
+// `mockRestore`). The interceptors are installed above, before the getters, so every request a
+// page makes still goes through them.
+for (const transport of ["fetch", "XMLHttpRequest"] as const) {
+  const intercepted = globalThis[transport];
+  Object.defineProperty(globalThis, transport, {
+    configurable: false,
+    enumerable: true,
+    get: () => intercepted,
+  });
+}
+
 /** Puts the fake server (`fake-server.ts`) in place as the network's one handler, which every
  *  test keeps: what a test serves, the fake server itself forgets after it. */
 export function installFakeServer(server: RequestHandler): void {
