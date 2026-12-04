@@ -1614,6 +1614,36 @@ describe("The names a body's links read, with the engine's chunk held", () => {
     }
   });
 
+  // A link whose words are nothing but an HTML comment has no words once the paint has drawn the
+  // comment as nothing, so no link is drawn and its address is drawn nowhere: it reads nothing.
+  test("a link whose words are only an HTML comment reads nothing, before the body draws or after", async () => {
+    const markdown = "[<!-- note -->](dispatch://CORE-1/spec)";
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <div data-testid="comment">
+          <MarkdownBody markdown={markdown} />
+        </div>
+        <MarkdownBody markdown="Read dispatch://CORE-2/spec." />
+      </>
+    );
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-2"]));
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      expect(within(view.getByTestId("comment")).queryByRole("link")).toBeNull();
+      expect(asked()).toEqual(["CORE-2"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
   // Formatting over some of a link's words makes them its author's words, whatever they spell
   // (`@legion/contracts`'s `referenceReading`), so a mention written so is its words: a person
   // opens no page, so the link is drawn as those words, and nothing reads Dispatch's people for
@@ -1676,6 +1706,49 @@ describe("The names a body's links read, with the engine's chunk held", () => {
     } finally {
       view.unmount();
       engine.restore();
+      getIssueSummary.mockRestore();
+      testWindow.happyDOM.setURL(before);
+    }
+  });
+
+  // A body with no tree reads a link before it draws only where the link pass would link the
+  // link's address standing as text, should the parser draw no link of it: a path it would not.
+  // So a link to a dashboard path inside a block of raw HTML, which the body draws as its
+  // characters, reads nothing, before the body draws or after.
+  test("a link to a dashboard path inside raw HTML reads nothing, before the body draws or after", async () => {
+    const before = window.location.href;
+    testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-9/conversation");
+    const markdown = ["<div>", "See [the runbook](/projects/CORE/documents/runbook-md)."].join(
+      "\n"
+    );
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue(
+      runbook
+    );
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <div data-testid="html">
+          <MarkdownBody markdown={markdown} />
+        </div>
+        <MarkdownBody markdown="Read dispatch://CORE-1/spec." />
+      </>
+    );
+    try {
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      const html = view.getByTestId("html");
+      expect(html.textContent).toContain("[the runbook](/projects/CORE/documents/runbook-md)");
+      expect(within(html).queryByRole("link")).toBeNull();
+      expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
       getIssueSummary.mockRestore();
       testWindow.happyDOM.setURL(before);
     }

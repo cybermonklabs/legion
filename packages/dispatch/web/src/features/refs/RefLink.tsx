@@ -491,12 +491,13 @@ export function linkReading(
   return { reads, route };
 }
 
-/** Whether the link pass keeps a link to `route` whose words read as `reads` a link, rather than
- *  drawing it as its words: one that opens a page of this dashboard, and a person, whom nothing
- *  shows, where the words are not the author's own (`namedWithoutPage`). The one gate
- *  `collectReferenceAnchors` writes an href behind, `linksReference` links a reference standing
- *  on its own behind, and the names a body reads before the engine draws its links are read
- *  behind (`useRenderedMarkdown`). */
+/** Whether the link pass keeps the anchor of a link to `route` whose words read as `reads`,
+ *  rather than drawing the link as its words: a reference that opens a page of this dashboard,
+ *  and a person, whom nothing shows, where the words are not the author's own
+ *  (`namedWithoutPage`). The one gate `collectReferenceAnchors` keeps an anchor behind - as a
+ *  link where `referenceHref` names a page, and otherwise as a `<span>` - `linksReference` links
+ *  a reference standing on its own behind, and the names a body reads before the engine draws its
+ *  links are read behind (`useRenderedMarkdown`). */
 export function keepsLink(route: DispatchReferenceRoute, reads: ReferenceReading): boolean {
   return referenceHref(route) !== undefined || (reads !== "words" && namedWithoutPage(route));
 }

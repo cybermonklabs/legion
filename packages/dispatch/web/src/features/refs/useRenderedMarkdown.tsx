@@ -41,6 +41,7 @@ import {
   useLinkReads,
 } from "./RefLink";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { needsSpecSlug } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -381,16 +382,16 @@ function portalAnchors(
 /** What the link to one target reads (`useLinkReads`): the target's route, as the link pass reads
  *  its address, and whether the link names it by its label, which a link whose words its author
  *  wrote does not. */
-interface LinkRead {
+interface EarlyRead {
   readonly labelled: boolean;
   readonly route: DispatchReferenceRoute;
 }
 
 /** What every link of a body reads, once for each target, keyed by the target's reference: two
  *  links to one target read it once, named by its label where either link is. */
-type EarlyReads = Map<string, LinkRead>;
+type EarlyReads = Map<string, EarlyRead>;
 
-function addRead(found: EarlyReads, read: LinkRead | undefined): void {
+function addRead(found: EarlyReads, read: EarlyRead | undefined): void {
   if (read === undefined) {
     return;
   }
@@ -402,7 +403,7 @@ function addRead(found: EarlyReads, read: LinkRead | undefined): void {
 
 /** What a link the link pass reads as `read` reads, where it keeps the link (`keepsLink`); none
  *  where it draws its words instead. */
-function keptRead(read: LinkReading | undefined): LinkRead | undefined {
+function keptRead(read: LinkReading | undefined): EarlyRead | undefined {
   return read === undefined || !keepsLink(read.route, read.reads)
     ? undefined
     : { labelled: read.reads !== "words", route: read.route };
@@ -413,7 +414,7 @@ function keptRead(read: LinkReading | undefined): LinkRead | undefined {
  *  link. Three are left to the links the engine draws: a bare key and a `#id`, which link only
  *  once the reads the reading waits on have answered, and an address with a short id still
  *  unresolved, whose item is read under the whole id once the reading names it. */
-function standingRead(reference: TextReference, cited: ReadonlySet<string>): LinkRead | undefined {
+function standingRead(reference: TextReference, cited: ReadonlySet<string>): EarlyRead | undefined {
   if (
     reference.form !== "address" ||
     reference.unresolved ||
@@ -518,19 +519,17 @@ function readTreeBlock(
 
 /** The nodes of Proof's schema that are text blocks, whose children are inline content: each is
  *  one of a body's blocks to `paintInline` (`flattenInline`). */
-const TEXT_BLOCKS: ReadonlySet<string> = new Set([
-  "paragraph",
-  "heading",
-  "code_block",
-  "frontmatter",
-]);
+const TEXT_BLOCKS: ReadonlySet<string> = new Set(["paragraph", "heading", ...CODE_BLOCKS]);
 
 /**
  * What the links of a body drawn from `tree` read, as the paint draws them (`readTreeBlock`): in
  * every text block where `drawn` is `every`, and where it is `first`, in the first one, as
- * `paintInline` draws it, and in the plain words it draws every later one as - each block's text
- * outside code, joined (`plainTextExcludingCode`) - read whole by the link pass's own rule, as
- * the one text node they are. A code block reads nothing.
+ * `paintInline` draws it, and in the plain words it draws every later one as - a block's text
+ * outside its code spans, joined (`plainTextExcludingCode`) - read whole by the link pass's own
+ * rule, as the one text node they are. A code block is left to the links the engine draws: the
+ * block paint links nothing in one, but the inline paint draws a first one's text with no
+ * `<code>` around it, and a later one's text among the plain words, where the link pass links
+ * each address the body cites.
  */
 function treeReads(
   tree: DisplayTree,
@@ -583,7 +582,7 @@ interface Stretch {
 }
 
 /** Whether one of `stretches` holds the character at an offset: they are merged once, in order,
- *  and each offset is found by a binary search. */
+ *  and each offset is found by `isInCode`'s binary search. */
 function holding(stretches: readonly Stretch[]): (at: number) => boolean {
   const merged: Stretch[] = [];
   for (const stretch of [...stretches].sort((one, other) => one.start - other.start)) {
@@ -594,22 +593,7 @@ function holding(stretches: readonly Stretch[]): (at: number) => boolean {
       merged.push(stretch);
     }
   }
-  return (at) => {
-    let low = 0;
-    let high = merged.length - 1;
-    while (low <= high) {
-      const middle = (low + high) >> 1;
-      const stretch = merged[middle];
-      if (stretch.end <= at) {
-        low = middle + 1;
-      } else if (stretch.start > at) {
-        high = middle - 1;
-      } else {
-        return true;
-      }
-    }
-    return false;
-  };
+  return (at) => isInCode(merged, at);
 }
 
 /** A blank line, from the line break that ends the line before it. */
@@ -779,6 +763,11 @@ function agreedRoute(href: string): DispatchReferenceRoute | undefined {
     : named;
 }
 
+/** An address the link pass links where it stands as text (`linkifyDispatchRefs`), which the
+ *  text reader reads only where it starts so (`@legion/contracts`'s `referenceSpans`): a
+ *  `dispatch://` address or an `http(s)://` URL. A path is no such address. */
+const STANDING_ADDRESS = /^(?:dispatch|https?):\/\//;
+
 /** Characters of a link's address the parser reads as other characters - an escape, an entity -
  *  or that may end the table cell the link stands in. */
 const RETYPED_ADDRESS = /[\\&|]/;
@@ -787,22 +776,34 @@ const RETYPED_ADDRESS = /[\\&|]/;
  *  bracket or raw HTML inside them, end the table cell they stand in, or break their line. */
 const TYPED_WORDS = /[*_~`\\&<[|\r\n]/;
 
+/** An HTML comment, from its `<!--` to its `-->`, or to the text's end where none closes it. */
+const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+
 /**
  * What the link the engine draws for the inline link `link` of `markdown` reads, as
- * `collectReferenceAnchors` reads it (`linkReading`), or undefined where it makes no read: an
- * address the parser reads otherwise than it is typed (`RETYPED_ADDRESS`) reads nothing here, nor
- * do blank words, which draw no link or one of a space. Words that hold a character the parser
- * may read as formatting, an escape or markup (`TYPED_WORDS`) read as their author's words, which
- * read no label, so never more than the link reads whatever the parser makes of them; any other
- * words read as they are typed, which is how the parser draws them. Either way the route is the
- * one both readings of the href agree on (`agreedRoute`): a link the parser draws as no link -
- * inside raw HTML, or in a table cell a `|` ends - leaves its address standing as text, which the
- * link pass links as text cites it.
+ * `collectReferenceAnchors` reads it (`linkReading`), or undefined where it makes no read. The
+ * parser draws some links as no link - inside raw HTML, or in a table cell a `|` ends - and
+ * leaves their characters standing as text, where the link pass links only an address the text
+ * reader reads (`STANDING_ADDRESS`), as text cites it: so a link to any other address, a path
+ * among them, reads nothing here, and is left to the link the engine draws. Nor does an address
+ * the parser reads otherwise than it is typed (`RETYPED_ADDRESS`), nor words that are blank once
+ * their HTML comments are gone, which draw no link - the paint draws a comment as nothing - or
+ * one of a space. Words that hold a character the parser may read as formatting, an escape or
+ * markup (`TYPED_WORDS`) read as their author's words, which read no label, so never more than
+ * the link reads whatever the parser makes of them; any other words read as they are typed,
+ * which is how the parser draws them. Either way the route is the one both readings of the href
+ * agree on (`agreedRoute`), so a link drawn as no link reads what the link pass reads of the
+ * address it leaves standing.
  */
-function inlineLinkRead(markdown: string, link: InlineLink): LinkRead | undefined {
+function inlineLinkRead(markdown: string, link: InlineLink): EarlyRead | undefined {
   const href = markdown.slice(link.addressStart, link.addressEnd);
   const words = markdown.slice(link.open + 1, link.wordsEnd);
-  const route = RETYPED_ADDRESS.test(href) || words.trim() === "" ? undefined : agreedRoute(href);
+  const route =
+    RETYPED_ADDRESS.test(href) ||
+    !STANDING_ADDRESS.test(href) ||
+    words.replace(HTML_COMMENT, "").trim() === ""
+      ? undefined
+      : agreedRoute(href);
   if (route === undefined) {
     return undefined;
   }
@@ -888,13 +889,15 @@ function markdownReads(
  *
  * Left to the links the engine draws, and so to the reads they make then: a bare key and a `#id`,
  * and an address with a short id still unresolved (`standingRead`); what a typed block's header
- * draws from the block's attributes; and a picture's own link. In a body with a tree, also an
+ * draws from the block's attributes; a code block, whose text the inline paint draws with no
+ * `<code>` around it (`treeReads`); and a picture's own link. In a body with a tree, also an
  * address in raw HTML, which a body draws as its characters, a link a picture stands in, and a
  * reference standing in a block a search hit highlights (`readTreeBlock`). In one with none, also
- * the label of a link whose words hold formatting or markup, a link whose href the two readings
- * of a reference name differently, past the bounds the index keys (`inlineLinkRead`), every block
- * of an inline body after its first, and whatever else stands where the markdown alone cannot say
- * what the paint draws (`markdownReads`).
+ * a link to a path, or to any other address that is no standing one, the label of a link whose
+ * words hold formatting or markup, a link whose href the two readings of a reference name
+ * differently, past the bounds the index keys (`inlineLinkRead`), every block of an inline body
+ * after its first, and whatever else stands where the markdown alone cannot say what the paint
+ * draws (`markdownReads`).
  */
 function earlyNameReads(
   markdown: string,
@@ -902,7 +905,7 @@ function earlyNameReads(
   references: TextReferences,
   drawn: Exclude<EarlyNames, "none">,
   rawHtml: RawHtml
-): ReadonlyMap<string, LinkRead> {
+): ReadonlyMap<string, EarlyRead> {
   const found: EarlyReads = new Map();
   if (tree === undefined) {
     markdownReads(markdown, references, drawn, rawHtml, found);
@@ -915,13 +918,14 @@ function earlyNameReads(
 /** The reads the link to one target makes once the engine draws it, made through the link's own
  *  hook (`useLinkReads`) in the commit that mounts the body, so the link finds each answered or
  *  still out and sends none of its own: under a host that names the link (`held`), its href
- *  alone. Every link it stands in for writes an address of its target - one standing on its own,
- *  or a link the paint drew (`ReferenceAnchor.address`). It draws nothing. */
+ *  alone, which it is mounted for only where that href reads anything (`needsSpecSlug`). Every
+ *  link it stands in for writes an address of its target - one standing on its own, or a link
+ *  the paint drew (`ReferenceAnchor.address`). It draws nothing. */
 function EarlyNameRead({
   held,
   labelled,
   route,
-}: LinkRead & { readonly held: boolean }): ReactNode {
+}: EarlyRead & { readonly held: boolean }): ReactNode {
   useLinkReads(route, { address: true, held, labelled });
   return null;
 }
@@ -963,8 +967,9 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * the text the page already holds - the body's tree where it has one, else `markdown` - and
  * through the link's own hook (`earlyNameReads`, `EarlyNameRead`): a late engine delays the names
  * and adds no wave of reads. Under a host that names every reference that is each link's href
- * alone, `earlyNames` says which links the paint draws, and the reads are dropped once the paint
- * whose links they stand in for has landed.
+ * alone, read only for a link whose href reads anything (`needsSpecSlug`), `earlyNames` says
+ * which links the paint draws, and the reads are dropped once the paint whose links they stand
+ * in for has landed.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -1063,23 +1068,28 @@ export function useRenderedMarkdown(
    *  for those links before they were drawn are done with once they are, since each link makes
    *  its own under the same keys. */
   const [landed, setLanded] = useState<string>();
-  const earlyReads = useMemo(
-    () =>
-      earlyNames === "none" || landed === markdown
-        ? NO_EARLY_READS
-        : Array.from(
-            earlyNameReads(markdown, tree, references, earlyNames, rawHtml),
-            ([reference, { labelled, route }]) => (
-              <EarlyNameRead
-                held={namesHeld}
-                key={`name:${reference}`}
-                labelled={labelled}
-                route={route}
-              />
-            )
-          ),
-    [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]
-  );
+  const earlyReads = useMemo(() => {
+    if (earlyNames === "none" || landed === markdown) {
+      return NO_EARLY_READS;
+    }
+    const reads: ReactNode[] = [];
+    const found = earlyNameReads(markdown, tree, references, earlyNames, rawHtml);
+    for (const [reference, { labelled, route }] of found) {
+      // Under a host that names every reference, a link reads its href alone (`useLinkReads`),
+      // and only a pinned block of a spec's href reads anything (`needsSpecSlug`).
+      if (!namesHeld || needsSpecSlug(route)) {
+        reads.push(
+          <EarlyNameRead
+            held={namesHeld}
+            key={`name:${reference}`}
+            labelled={labelled}
+            route={route}
+          />
+        );
+      }
+    }
+    return reads.length === 0 ? NO_EARLY_READS : reads;
+  }, [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]);
   // Whether this render mounts any early read, read by `finish`: a body that mounts none has none to
   // take down, and a state update there would draw it once more for nothing.
   const earlyReadsMounted = useRef(false);

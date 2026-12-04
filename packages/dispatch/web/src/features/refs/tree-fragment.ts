@@ -21,7 +21,7 @@ import type { DisplayTree } from "../../api/types";
  *  Proof's schema marks `code` - a fenced or indented code block and the document's front
  *  matter. */
 export const CODE_BLOCKS: ReadonlySet<string> = new Set(["code_block", "frontmatter"]);
-/** The mark Proof's schema marks `code`, whose characters no reader reads a reference in. */
+/** The mark Proof's schema marks `code`, in whose characters no renderer links a reference. */
 export const CODE_MARK = "inlineCode";
 
 /** The names of the marks over a node of the server's reading, and the link among them. */
