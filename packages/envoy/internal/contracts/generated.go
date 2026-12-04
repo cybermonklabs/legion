@@ -600,6 +600,36 @@ const ProjectNameMax = 80
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
 
+// DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
+// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
+// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
+// sends either code yet.
+// Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
+// DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
+// DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+// DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
+// reading of them cannot drift apart.
+const DocumentTooLargeCloseCode = 4413
+const DocumentTooLargeCloseReason = "DOC_TOO_LARGE"
+const DocumentTooTangledCloseReason = "DOC_TOO_TANGLED"
+const DocumentNeedsRebuildCloseReason = "DOC_NEEDS_REBUILD"
+const DocumentUpdateRefusedCloseReason = "DOC_UPDATE_REFUSED"
+const DocumentClientIdRefusedCloseReason = "DOC_CLIENT_ID_REFUSED"
+const DocumentBusyCloseCode = 4503
+const DocumentBusyCloseReason = "DOC_BUSY"
+
+// DocumentClientIdParameter is the query parameter a document websocket's page is to present the
+// Yjs client id it holds for that document under, and DocumentClientIdMessagePrefix starts the
+// stateless message that socket is to be sent first, naming the client id Dispatch gives the page.
+// No server reads the parameter or sends the message yet.
+// Generated from DOCUMENT_CLIENT_ID_PARAMETER and DOCUMENT_CLIENT_ID_MESSAGE_PREFIX in
+// packages/contracts so the server's admission and the dashboard's reading of it cannot drift
+// apart.
+const DocumentClientIdParameter = "client_id"
+const DocumentClientIdMessagePrefix = "dispatch.client_id:"
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
 // reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
