@@ -64,7 +64,8 @@ type seedShape struct {
 	Comments         seedItemLinks  `json:"comments,omitzero"`
 	Messages         seedItemLinks  `json:"messages,omitzero"`
 	Asks             seedItemLinks  `json:"asks,omitzero"`
-	// Facts is the census's issue facts (the facts contract, §4), where its line gives them.
+	// Facts is the census's issue facts (the facts contract,
+	// dispatch://INFRA-7290/artifact/facts-contract-md, §4), where its line gives them.
 	Facts *seedIssueFacts `json:"facts,omitempty"`
 }
 

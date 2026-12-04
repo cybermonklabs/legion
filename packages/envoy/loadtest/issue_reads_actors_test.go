@@ -7,7 +7,8 @@ import (
 )
 
 // signatureRows are actors as production stores them and the signature census.sql's actor_sig
-// computes of each (the facts contract, §1): the contract's two examples, an actor holding every
+// computes of each (the facts contract, dispatch://INFRA-7290/artifact/facts-contract-md, §1): the
+// contract's two examples, an actor holding every
 // other kind of value, an empty object, and JSON null.
 var signatureRows = []struct {
 	name, actor, signature string

@@ -188,7 +188,8 @@ var censusIdentityMembers = map[string]bool{
 	"ref": true, "slug": true, "filename": true, "id": true, "segment": true,
 }
 
-// jsonTypeNames are the values an actor's signature gives a member (the facts contract, §1): a
+// jsonTypeNames are the values an actor's signature gives a member (the facts contract,
+// dispatch://INFRA-7290/artifact/facts-contract-md, §1): a
 // JSON type name names nothing, so an identity member that holds one (a signature's id, owner or
 // act.session) names no identity.
 var jsonTypeNames = map[string]bool{"string": true, "number": true, "boolean": true, "null": true}

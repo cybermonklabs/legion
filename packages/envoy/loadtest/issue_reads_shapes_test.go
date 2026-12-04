@@ -229,7 +229,8 @@ func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 }
 
 // TestTheShapesCarryTheCensusFacts converts census-sample.jsonl, whose lines carry the census's
-// facts (the facts contract, §2 and §3) on two issue lines, a project's page, two sessions' pages
+// facts (the facts contract, dispatch://INFRA-7290/artifact/facts-contract-md, §2 and §3) on two
+// issue lines, a project's page, two sessions' pages
 // and four artifact lines beside lines that carry none, and holds the shapes to them. Each issue
 // line's facts reach its shape, each actor of the census's signature (actorSignature of it) and the
 // claim's actor named by the shape's claim holder; a line without facts gives a shape without.

@@ -8,7 +8,8 @@ import (
 // Every actor production's reads answer (issues.created_by and claimed_by, artifacts.created_by,
 // each author of a version's authors, artifact_reviews.actor, asks.author, a reply's author) is
 // its stored jsonb, answered verbatim, and the read-back's skeleton keeps of it its keys, its JSON
-// types and its kind's value (the facts contract, §1). So the census reduces each actor to its
+// types and its kind's value (the facts contract, dispatch://INFRA-7290/artifact/facts-contract-md,
+// §1). So the census reduces each actor to its
 // signature, which holds exactly those (census.sql's actor_sig, actorSignature here), and the
 // shapes carry an actor made of the signature (materialiseActor), concrete JSON that
 // seed-issue-shape writes as it is given: its skeleton is production's, and it names nothing of

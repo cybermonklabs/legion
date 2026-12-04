@@ -287,7 +287,8 @@ func (c *issueCensus) artifactOf(r ownerRef) (id string, byFilename, ok bool) {
 	return "", false, false
 }
 
-// The census's facts (the facts contract, §2 an issue line's facts, §3 an artifact's): what
+// The census's facts (the facts contract, dispatch://INFRA-7290/artifact/facts-contract-md: §2 an
+// issue line's facts, §3 an artifact's): what
 // production's reads answer of a row beyond the counts, each actor reduced to its signature
 // (issue_reads_actors.go). The shapes carry them (seedIssueFacts, seedArtifactFacts), each
 // signature materialised into an actor. A part that names no actor is one type, which a census
