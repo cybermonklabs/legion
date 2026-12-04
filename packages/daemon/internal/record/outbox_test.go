@@ -166,6 +166,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		}},
 		StateAdmission{Project: "LEGION", Run: stateRun, Admission: json.RawMessage(`{}`)},
 		StateBoot{Project: "LEGION", Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
+		GatewayClass{Issue: "LEGION-208"},
+		GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-sandbox-1"},
+		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
+		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
@@ -342,8 +346,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound,
+		OutboxKindGatewayClass}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -369,6 +374,14 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
+	// of the lifecycle lane.
+	if got := LaneOf(OutboxKindGatewayClass); got != LaneGatewayClass {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGatewayClass, got, LaneGatewayClass)
+	}
+	if got := LaneKinds(LaneGatewayClass); !reflect.DeepEqual(got, []OutboxKind{OutboxKindGatewayClass}) {
+		t.Errorf("LaneKinds(%s) = %v, want [%s]", LaneGatewayClass, got, OutboxKindGatewayClass)
 	}
 	if lane := LaneOf("unsupported"); lane != "" {
 		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
@@ -455,6 +468,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
+		// no turn (dispatch://INFRA-7650), so a project's pause never holds it.
+		OutboxKindGatewayClass: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -729,6 +745,15 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
 		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
+		{name: "a gateway-class row with no target", payload: GatewayClass{}, reason: "requires one target"},
+		{name: "a gateway-class row with only a uid and no target", payload: GatewayClass{SandboxUID: "uid-1"}, reason: "requires one target"},
+		{name: "a gateway-class row naming both an issue and the controller", payload: GatewayClass{Issue: "LEGION-208", Controller: true}, reason: "more than one target"},
+		{name: "a gateway-class row naming both an issue and a Sandbox", payload: GatewayClass{Issue: "LEGION-208", Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming both the controller and a Sandbox", payload: GatewayClass{Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming all three targets", payload: GatewayClass{Issue: "LEGION-208", Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row with whitespace around its issue", payload: GatewayClass{Issue: " LEGION-208 "}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its Sandbox", payload: GatewayClass{Sandbox: " legion-legion-x"}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its uid", payload: GatewayClass{Issue: "LEGION-208", SandboxUID: " uid-1 "}, reason: "whitespace"},
 		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -943,6 +968,10 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored phase-ended row whose dropped merge forward names no role", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main"}}`)}, reason: droppedMergeForwardRoleRefusal},
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
+		{name: "a stored gateway-class row with no target", row: OutboxRow{ID: 74, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{}`)}, reason: "requires one target"},
+		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
+		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
+		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)

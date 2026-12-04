@@ -87,7 +87,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindTaskBranch {
+			if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindGatewayClass {
 				lanes = append(lanes, string(kind))
 			}
 		}

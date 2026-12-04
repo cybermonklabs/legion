@@ -108,7 +108,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		}
 	}
 	for _, kind := range kinds {
-		if kind != record.OutboxKindTaskBranch && !slices.Contains(before, string(kind)) {
+		if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindGatewayClass && !slices.Contains(before, string(kind)) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
@@ -258,7 +258,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
 	for _, kind := range kinds {
-		if kind == record.OutboxKindTaskBranch {
+		if kind == record.OutboxKindTaskBranch || kind == record.OutboxKindGatewayClass {
 			continue
 		}
 		if err := queue(string(kind)); err != nil {

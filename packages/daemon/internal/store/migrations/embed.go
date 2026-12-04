@@ -66,6 +66,11 @@ const TaskCopies = 20261202072600
 // it would leave each to write the check again beside the foreign key.
 const OutboxKinds = 20261203030347
 
+// GatewayClass is the version of 20261204093820_gateway_class.up.sql, which adds the fencing
+// counter issues.gateway_class_seq (default 1) and inserts gateway_class into outbox_kinds, and
+// whose header carries that release's way back (WayBack).
+const GatewayClass = 20261204093820
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,

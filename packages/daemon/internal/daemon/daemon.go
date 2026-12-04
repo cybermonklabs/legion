@@ -3943,6 +3943,10 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
+// A gateway_class row that record.Postgres.PutIssue queues when a write moves an issue's gateway
+// class wakes that key's LaneGatewayClass on commit here too (PutIssue, through
+// PutIssueNotingGatewayClass), only when PutIssue actually queued a row, so no other issue write
+// wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
@@ -3965,8 +3969,19 @@ type projectRecords struct {
 }
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
+	var gatewayKey string
+	if reporter, ok := s.Store.(interface {
+		PutIssueNotingGatewayClass(context.Context, pgx.Tx, record.Issue) (string, error)
+	}); ok {
+		var err error
+		if gatewayKey, err = reporter.PutIssueNotingGatewayClass(ctx, tx, issue); err != nil {
+			return err
+		}
+	} else if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
 		return err
+	}
+	if gatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	s.liveOnCommit(ctx)
 	return nil
