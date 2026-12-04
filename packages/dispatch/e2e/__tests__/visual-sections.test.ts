@@ -18,6 +18,7 @@ import {
   expectedShotsOf,
   fullPageLayouts,
   type ShotSection,
+  sectionShotPath,
   shotSections,
   unshotParts,
   type VisualProject,
@@ -211,6 +212,19 @@ describe("the visual review's section inventory", () => {
     }
 
     failIfAny(problems, "duplicate section ids or colliding baseline paths");
+  });
+
+  // V4
+  test("commits a baseline for each section and layout in each scheme of each project that shoots it", () => {
+    const expected = expectedShotsOf(shotSections, fullPageLayouts);
+    requireNonEmpty(expected.length, "expected shots");
+
+    const missing = expected
+      .map((shot) => shot.path.join("/"))
+      .filter((path) => !existsSync(join(featuresRoot, path)))
+      .map((path) => `web/src/features/${path}: no committed baseline`);
+
+    failIfAny(missing, `${missing.length} of ${expected.length} expected baselines are missing`);
   });
 
   // V5
@@ -415,6 +429,37 @@ describe("the visual review's section inventory", () => {
     }
 
     failIfAny(problems, "scan-only routes in e2e/review-routes.ts failed notShot invariants");
+  });
+
+  // V11
+  test("lists the Delivery and Pipeline headers as sections with their baselines", () => {
+    const routes = ["delivery", "pipeline"] as const;
+    requireNonEmpty(routes.length, "header routes");
+
+    const problems: string[] = [];
+    for (const route of routes) {
+      const sections = shotSections[route] ?? [];
+      if (sections.length === 0) {
+        problems.push(`${route}: UNKNOWN, shotSections lists 0 sections`);
+      }
+      const headerSection = sections.find((section) => section.id === "header");
+      if (headerSection === undefined) {
+        problems.push(`${route}/header: missing section (owner "delivery")`);
+      } else if (headerSection.owner !== "delivery") {
+        problems.push(`${route}/header: owner is "${headerSection.owner}", expected "delivery"`);
+      }
+      if ((unshotParts[route] ?? []).some((part) => part.id === "header")) {
+        problems.push(`${route}/header: listed as an unshot part`);
+      }
+      for (const scheme of ["light", "dark"] as const) {
+        const path = sectionShotPath("delivery", "visual", route, "header", scheme).join("/");
+        if (!existsSync(join(featuresRoot, path))) {
+          problems.push(`web/src/features/${path}: no committed baseline`);
+        }
+      }
+    }
+
+    failIfAny(problems, "the Delivery and Pipeline headers are not sections with baselines");
   });
 
   // V12
