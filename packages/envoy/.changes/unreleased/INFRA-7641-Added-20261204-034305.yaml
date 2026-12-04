@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` now support issue-list continuations:
+  a first page sent with `continuation=true` where rows stay after the page keeps the keys of its
+  whole filtered list in order for 15 minutes in `issue_continuations` and `issue_continuation_keys`
+  (migration `20261204160000_issue_continuations`) in one repeatable-read transaction with the page
+  and answers `Link: <...>; rel="next"` carrying an opaque `page_token`. Each later page read by
+  that `page_token` reads the next part of the kept list from at most two chunk rows of 250 keys,
+  answers each issue as it stands now under the caller's present access rule, accepts another
+  `limit`, and carries `Link: <...>; rel="next"` while rows stay after it. A first page without
+  `continuation=true` or whose list fits the page keeps nothing and sends no `rel="next"`. Added
+  refusal codes `400 PAGE_TOKEN_OFFSET`, `400 PAGE_TOKEN_INVALID`, `400 PAGE_TOKEN_CALLER`, `400
+  PAGE_TOKEN_FILTERS` and `410 PAGE_TOKEN_EXPIRED`. A `changed_after` page whose `changed_complete`
+  is `false` now adds `Link: <...>; rel="next"` setting `changed_after` to `changed_through`, and
+  `continuation=true` or `page_token` beside `changed_after` is `400 INVALID_QUERY`. Both routes
+  stay reads (`readWritesNothing`, with `issueContinuationWriteNote`) so read-only tokens can walk a
+  continued list. The maintenance sweep (`RunMaintenanceSweep`) deletes up to 1,000 expired
+  continuations oldest `expires_at` first per pass (`sweepIssueContinuations`), and the access-log
+  line logs `continuation=first` or `continuation=later` without any token value.
+time: 2026-12-04T03:43:05Z
+custom:
+    Issue: INFRA-7641

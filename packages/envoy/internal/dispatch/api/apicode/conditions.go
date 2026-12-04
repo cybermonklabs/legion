@@ -694,6 +694,30 @@ var (
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
 )
 
+// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
+// /api/v2/projects/{key}/issues; dispatch://INFRA-7641/spec R1), in the order a request is
+// checked for them: an offset beside a continuation, then the later page's token and the
+// continuation's row it names.
+var (
+	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
+	// page_token or beside continuation=true.
+	OffsetBesideContinuation = Condition{"offset beside a continuation"}
+	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
+	// server's, that names no continuation, or whose continuation is of another expiry, another
+	// route or another project path, or a place that is not above 0 and below the list's total.
+	PageTokenUnreadable = Condition{"page token unreadable"}
+	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
+	// or before the database's now(), or whose continuation keeps an issue of a project the caller
+	// may no longer see.
+	ContinuationExpired = Condition{"continuation expired"}
+	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
+	// (requestKeyLogin).
+	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
+	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
+	// request's: another filter value, another option moved, or one key's values in another order.
+	ContinuationOfOtherFilters = Condition{"continuation of other filters"}
+)
+
 // The conditions of what the caller's credential covers.
 var (
 	// DeploymentMemberScoped is a body member that belongs to the deployment rather than to a

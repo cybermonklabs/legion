@@ -80,14 +80,25 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), with more, the
-// route's own, after them.
+// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), those of their
+// continuations among them (continuationRefusals), with more, the route's own, after them.
 func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return listRefusals(append(envoyListenerRefusals(
+	return listRefusals(slices.Concat(envoyListenerRefusals(
 		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
-	), more...)...)
+	), continuationRefusals, more)...)
+}
+
+// continuationRefusals are the refusals of the lists of issues' continuations
+// (dispatch://INFRA-7641/spec R1), in the order a request is checked for them: an offset beside
+// page_token or beside continuation=true, then a later page's token and the continuation it names.
+var continuationRefusals = []apicode.Refusal{
+	{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+	{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+	{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
+	{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
+	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
 
 // The refusals of an issue's claim (claimCycle).
@@ -191,7 +202,21 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every readable issue the filters match (null under changed_after).",
+	"offset; total counting every readable issue the filters match (null under changed_after). "+
+	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and "+
+	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds `+
+	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads `+
+	"the next part of that kept list, each issue as it stands now, and answers "+
+	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. `+
+	`Follow the rel="next" link as it is and read no part of page_token. `+
+	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token "+
+	"that does not decode, names no continuation, names another route or project path, or names a place outside "+
+	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set or moved option made is 400 PAGE_TOKEN_FILTERS; "+
+	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its "+
+	"first page or holds an issue the caller may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader "+
+	"starts again from the first page. While a changed_after read has changed_complete false, its answer carries "+
+	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside `+
+	"changed_after is 400 INVALID_QUERY.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
@@ -209,11 +234,27 @@ var (
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )
 
-// issueFiltersV2 are the filters the lists of issues take:
-// GET /api/v1/issues's, with each time window `<field>_from` and
-// `<field>_to` (R1.5; the route map's D6).
+// issueContinuationV2 is the keys by which the lists of issues read one list across pages as its
+// first page read it (dispatch://INFRA-7641/spec R1): continuation asks a first page to keep its
+// whole filtered list, and page_token reads a later page of a kept list. They page the list rather
+// than filter it, so the list's filter digest leaves both out (continuation.FilterDigest).
+type issueContinuationV2 struct {
+	// Continuation asks the first page to keep the keys of its whole filtered list for
+	// continuation.Life and to link its next page (Link rel="next") where rows stay after it;
+	// false reads as a request without it.
+	Continuation bool `query:"continuation"`
+	// PageToken reads a later page of a kept list: the opaque token of the rel="next" link the page
+	// before it answered, which names the list and the place of the page's first row
+	// (continuation.Token). Nil where the query names none.
+	PageToken *string `query:"page_token"`
+}
+
+// issueFiltersV2 are the filters the lists of issues take, beside their page (pageQuery) and their
+// continuation (issueContinuationV2): GET /api/v1/issues's, with each time window `<field>_from`
+// and `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
+	issueContinuationV2
 	Status []string `query:"status"`
 	Parent string   `query:"parent"`
 	Label  []string `query:"label"`
@@ -607,20 +648,27 @@ type retractResultStateInput struct {
 }
 
 // listIssuesV2 answers GET /api/v2/issues: one page of readable issues across the projects named
-// (or every readable project), intersected with ref=, key= and ancestor= where given.
+// (or every readable project), intersected with ref=, key= and ancestor= where given. The refusals
+// of its continuation keys come before ref= is resolved (issueListContinuationRefused), and a later
+// page (page_token) resolves no ref=: it reads the keys its first page kept, whose filters, ref=
+// among them, the continuation's digest binds, and a resolution's refusal would come before the
+// token's own refusals, which dispatch://INFRA-7641/spec orders first.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[issueListV2Query](r)
+	if issueListContinuationRefused(w, r, query.issueFiltersV2) {
+		return
+	}
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
 	var refKeys []string
-	if query.Ref != nil {
+	if query.Ref != nil && query.PageToken == nil {
 		named, err := s.issueRefKeys(r.Context(), *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -633,14 +681,15 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2, requestKeyLogin(caller, human))
 }
 
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, answering 404 PROJECT_NOT_FOUND when
-// the project does not exist or the reader may not see it.
+// the project does not exist or the reader may not see it, before the refusals of its continuation
+// keys (issueListContinuationRefused).
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -655,15 +704,22 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	filters := v2Query[projectIssuesV2Query](r).issueFiltersV2
+	if issueListContinuationRefused(w, r, filters) {
+		return
+	}
+	s.answerIssueListV2(w, r, viewer, []string{key}, nil, filters, requestKeyLogin(caller, human))
 }
 
 // answerIssueListV2 answers one page of the readable issues of projects — every project viewer sees
 // where projects names none — that filters keep, intersected with refKeys (ref=), filters.Key
 // (key=) and filters.Ancestor (ancestor=), and under filters.ChangedAfter the cursor page of the
-// issues changed after it (answerChangedAfterIssueListV2). The caller has already been
-// authenticated and resolved to viewer once per request.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
+// issues changed after it (answerChangedAfterIssueListV2). A first page with continuation=true
+// keeps the whole list for owner, the caller's key owner (answerContinuedIssueListV2), and a
+// request with page_token reads a later page of a kept list (answerLaterIssueListV2), never an
+// offset page, once the filters' own values passed the checks every list makes of them. The caller
+// has already been authenticated and resolved to viewer once per request.
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
 	login := ""
 	if filters.Pinned {
 		actor, ok := s.actingPerson(w, r)
@@ -710,6 +766,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+	if filters.PageToken != nil {
+		// A later page reads the keys its first page kept, not the list: no filter runs again,
+		// and the continuation's digest binds each of them.
+		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		return
+	}
 	// A route matters only while there is work to reach, so route_status reads open issues
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
@@ -753,26 +815,34 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
 	}
-	if filterSet.hasFilter() {
-		read := v2IssueListRead{
-			filters: filterSet, common: common,
-			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
-			moved: filters.Moved, pinned: filters.Pinned, login: login,
-			routeStatus: routeStatus, page: filters.pageQuery,
-		}
-		if filterSet.ChangedAfter {
-			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
-			return
-		}
-		s.answerFilteredIssueListV2(w, r, read)
-		return
-	}
-
-	// A request whose only filters are project= and status=, pinning nothing, reads its keys and
-	// its count through the columns the list's order indexes hold alone (issuePlainIndexListingV2Query).
+	// A request whose only filters are project= and status=, pinning nothing, reads its keys (and,
+	// without continuation, its count) through the columns the list's order indexes hold alone
+	// (issuePlainIndexListingV2Query, issuePlainIndexContinuedV2Query).
 	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 &&
 		len(priorities) == 0 && !unsetPriority && len(advances) == 0 && !noAdvances && !anyAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	read := v2IssueListRead{
+		filters: filterSet, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), priorities, unsetPriority, advances, noAdvances, anyAdvances, filters.Own),
+		common: common,
+		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
+		moved: filters.Moved, pinned: filters.Pinned, login: login,
+		routeStatus: routeStatus, page: filters.pageQuery,
+	}
+	switch {
+	case filterSet.ChangedAfter:
+		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+		return
+	case filters.Continuation:
+		if !filterSet.hasFilter() {
+			read.filters.ProjectScan = len(projects) == 1
+			read.index = index && routeStatus == ""
+		}
+		s.answerContinuedIssueListV2(w, r, read, owner)
+		return
+	case filterSet.hasFilter():
+		s.answerFilteredIssueListV2(w, r, read)
+		return
+	}
 	s.answerPlainIssueListV2(w, r, v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, pinned: filters.Pinned, index: index,

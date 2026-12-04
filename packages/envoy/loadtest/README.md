@@ -20,14 +20,15 @@ same step before and after its change, and compares the two rows.
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
-| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`) by SQL, `issue-list-corpus.json`, and the counts it reads back (The issue list's corpus, below) |
-| `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` runs |
+| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, `Tenfold` with `-profile tenfold`, or with `--issues <n>` `ProductionAt(n)`) by SQL, `issue-list-corpus.json`, and the counts it reads back (The issue list's corpus, below) |
+| `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` and `--corpus issue-list-scale` run |
 | `tokens.go` | The people's own agent tokens: their mint through `POST /api/v1/me/agent-tokens`, `tokens.json` (mode 600), and who a route's request is sent as (`requestIdentity`), a line's one person of `person:<login>` among them |
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
 | `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list (The roster front, below) |
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below) |
+| `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641): `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables), `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict) and `loadgen continuation-check` (the walk of one list to its end against a deployment, behind its fleet gate) (The continuation cost run in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
@@ -110,10 +111,12 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
+| `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages, refusals, access lines and `/healthz` bodies that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`, beside a base server; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-count-cap.patch` | c-v2-tenfold's second negative control: Dispatch's `/api/v2` issue list with its `total` capped at 1,000, applied to a scratch commit of the head and never merged (The issue list's checks in a Job, below) |
+| `job/continuation-run.sh`, `job/continuation-job.yaml`, `job/continuation-negative-control.patch` | The heavy checks of INFRA-7641's continued lists in a Kubernetes Job, one mode a run (`cost`, `negative-control`, `tests`, `copy`), the render of that Job, its manifest, and the patch the negative control applies (The continuation cost run in a Job, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
@@ -975,7 +978,7 @@ for the issue keys.
 `dispatch_binary_sha256` and `dispatch_build` (the whole of
 `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch that made the seed, another commit than
 `build_commit` when `setup` ran with `LOADTEST_DISPATCH_COMMIT`), `created_at`, `seed_seconds`,
-`postgres_version`, `corpus` (`dispatch-seed` or `issue-lists`, or `null` for a seed of no corpus), `counts` and `event_extension`. `counts` holds projects, issues, comments,
+`postgres_version`, `corpus` (`dispatch-seed`, `issue-lists` or `issue-list-scale`, or `null` for a seed of no corpus), `counts` and `event_extension`. `counts` holds projects, issues, comments,
 artifacts, artifact versions, `ref_targets` (the artifacts named like `ref-target-%`),
 `ref_target_versions` (their versions), `ref_sources` (the artifacts named `references.md`),
 `artifact_refs` (the rows of `refs` that point at an artifact) and events. `event_extension` is
@@ -1077,6 +1080,32 @@ the head alike, so the template holds exactly that build's migrations.
 so a template of one profile is taken as it stands by a seed that asks for the other:
 reseed with `stack.sh seed --force --corpus issue-lists` when `LOADTEST_ISSUE_LIST_PROFILE` changes.
 `issue-list-corpus.json` names the profile it holds (`profile`).
+
+### The issue list's corpus at a count of issues (`--corpus issue-list-scale`)
+
+[INFRA-7641](dispatch://INFRA-7641)'s cost run times the continued `/api/v2` lists over a seed at
+ten times production's 17,844 issues of 2026-12-03, whose largest list must hold exactly the
+corpus's issues, so its last page lies in a known chunk. `stack.sh seed --corpus issue-list-scale`
+writes, on the database the seed builds, in this order (`common.sh` `seed_writes`;
+`common.test.sh` holds it):
+
+1. Dispatch starts on the new database, and its own boot migrates it.
+2. `loadgen seed-issue-lists --issues "$LOADTEST_ISSUE_LIST_ISSUES"`: the issue list's corpus at
+   `issuelistseed.ProductionAt(n)`, production's 25 projects `P01` to `P25` with each project's
+   issues, open issues, trees and priority lists scaled from 17,502 to n, the projects' sizes
+   summing to n (at n = 178,440, `P01` holds 77,057), as `--corpus issue-lists` writes
+   `Production`.
+3. `loadgen seed-tokens`, the people's tokens.
+4. `loadgen seed-finish`.
+5. Dispatch stops, `seed.meta.json` records `corpus: "issue-list-scale"`, and the database becomes
+   the template.
+
+No `loadgen seed` and no `seed-refs` run, so the template holds the profile's issues alone: the
+caller `person-0` reads exactly n issues in `GET /api/v2/issues`. `LOADTEST_ISSUE_LIST_ISSUES` is
+required, a positive whole number, and `stack.sh seed` refuses it unset or otherwise before it drops
+anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`. `ProductionAt`
+refuses an n whose `P01` would hold more than 147,763 issues, the most whose ranks keep their
+numbers' order (n up to about 342,000).
 
 ### Read the references back
 
@@ -3944,6 +3973,279 @@ Once the four `heap-only` runs have passed, c-heap-only's verdict is, with `ISSU
 ```bash
 bash issue-list-run.sh heap-only-judge heap-only-base-1 heap-only-base-2 heap-only-head-1 heap-only-head-2
 ```
+
+## The continuation cost run in a Job
+
+[INFRA-7641](dispatch://INFRA-7641)'s c-continuation-cost runs in a Kubernetes Job, never in an
+issue pod: `job/continuation-job.yaml` clones the public repository at `CONTINUATION_COMMIT`, the
+branch's pushed head, and runs that tree's `job/continuation-run.sh` in one mode, which the
+script's header describes in full:
+
+- `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head and the
+  image's PostgreSQL 18, `start`, and `seed --corpus issue-list-scale` at
+  `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
+  `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` against the
+  Job's own PostgreSQL 18, beside a base server built from a `git archive` of the pinned base
+  `f7f505871338dfc9b4a39771776c6cbdf2920f12`, its captured fixtures in
+  `continuation-fixtures.tgz` (the place section 10's test runs where the issue pod cannot compile
+  it); then `stack.sh reset` and `loadgen continuation-cost`, below.
+- `negative-control`: the same without the built-server test, after `git apply` of
+  `job/continuation-negative-control.patch` onto the cloned head before anything is built, so
+  `loadgen` and `envoy-dispatch` (built from the patched checkout) both carry it. The patch changes
+  `continuation.KeyRowsStatement` alone: a later page reads its key rows from chunk 0 to the chunk
+  of its own last place and answers its own chunks from them. A patch that `git apply --check`
+  refuses ends the mode with 4 before any build; the run writes the head it cloned and the clone's
+  `git diff` after the apply (`negative-control.txt`, `negative-control.diff`) to the bucket. Its
+  expected end is `fail` (3): the growth verdict names the last page of the largest list (place
+  178,250, chunk 713) reading 714 key rows where the second page (place 250, chunk 1) reads 2. The
+  patch stands for the plan's scratch branch `legion/INFRA-7641-negative-control`, since a Legion
+  implementer pushes only its issue branch (dispatch://INFRA-7641/comment/ebf7330c-2905-497c-846e-4cd6a8b1b93f).
+- `tests`: the `internal/dispatch/api` and `cmd/dispatch` test binaries built at the head, run
+  against the Job's own PostgreSQL 18 with the tests `CONTINUATION_API_TESTS` and
+  `CONTINUATION_CMD_TESTS` name (space-separated), as `issue-list-run.sh`'s `check-stream` runs a
+  test binary, so a test too heavy for the issue pod runs here. Each named test must pass.
+- `copy`, on [INFRA-7159](dispatch://INFRA-7159)'s copy of production's data, in namespace
+  `dispatch-scratch` of cluster `dispatch`: the same builds, then `envoy-dispatch` started on
+  `CONTINUATION_DATABASE_URL`, the copy's database as its `postgres` user, which the manifest takes
+  from the Secret the copy's instructions name, so its boot runs the head's migrations there; no
+  seed; the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
+  token through `POST /api/v1/me/agent-tokens` sent as that person, and the same
+  `loadgen continuation-cost` runs on the same database. Only the data's source and the
+  preflight's expectations differ from `cost`.
+- `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
+  prints the script's header.
+
+`loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
+<login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]
+[-quiet-wait <duration>]` refuses a Dispatch that is not on this machine's loopback, since each
+first page it sends writes a continuation. As the caller, one request at a time, at `limit=250`:
+
+1. The preflight, before any timing: the projects the caller sees and their issues, by SQL under the
+   caller's access (`access.VisibleProjectsSQL`), and the caller's first page of
+   `GET /api/v2/issues?limit=250` and of `GET /api/v2/projects/{key}/issues?limit=250`, the
+   project's list being `-project` or the largest project the caller sees. It stops unless each
+   first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
+   equals it (the seed's 178,440 with `-project P01`).
+2. The quiet gate, before the first timed request: the run waits until the database Dispatch serves
+   is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
+   run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
+   reset Dispatch's own loops can still be catching up on the seed, and a phase timed beside them
+   measures them too: in `negative-control-1`, from 07:08:38Z to 07:23:38Z, through every timed
+   phase, a legion-facts feed read ran 413 times at p50 1.7 s,
+   the task-progress drift reconcile 2,295 times at p50 177 ms and a session-title read 414 times
+   at p50 354 ms. `seed-finish` waits for the outbox and the block-index backfill alone, and
+   `loadgen box-busy` reads the whole node's `/proc/stat`, which the Job's node shares with other
+   pods, so the gate reads the database itself, on the counters' connection and with their role,
+   the database's owner, which sees the state and the statement of each backend of its own role
+   (Dispatch's, which connects as the same role on the stack and on the copy). 30 reads over 29 s
+   see a loop that issues a statement of a few hundred milliseconds every few seconds
+   (`quietFirstReads` in `continuation.go` says why). Each statement is read as its first 80
+   characters, cut before its first quote or dollar quote, so no literal is read, and Dispatch
+   sends its values as parameters, which the text names `$1` and the like
+   (`continuationActiveStatement`). The run says it waits at its first read and at most once a
+   minute after. All the run's waits together are bounded by `-quiet-wait`, default 45 minutes,
+   which with the seed's measured 4,372 s keeps the run inside the Job's 4-hour deadline
+   (`defaultQuietWait`); a database still busy when they reach it ends the run with no verdict, a
+   harness failure (`continuation-run.sh` ends with 4), naming the statements still active, so no
+   phase is timed on a busy database. `summary.json` (`quiet_waits`, `quiet_wait_bound_s`) and
+   `report.md` name each wait: the phase it came before, when it started, how long it took, its
+   reads, and the last active statements it saw with when.
+3. For the largest list and then the project's list: 200 first pages with `continuation=true`
+   (User-Agent `loadgen-continuation/first-<list>`), the 200 second pages their links name
+   (`second-<list>`), a walk of a new continuation to its last page (`walk-<list>`), and that last
+   page's link 200 times (`last-<list>`), each later page inside its continuation's 15 minutes,
+   which the client refuses to cross. Each timed phase after the first starts only once the gate
+   passes again with 5 quiet reads in a row, so a loop that wakes mid-run is waited for. A phase
+   must start at least 5 minutes before the continuation it reads expires (200 requests within the
+   read limits take about 200 s at most); where the database goes quiet later than that, the run
+   makes the continuations again outside the eight groups, 200 first pages (`fresh-first-<list>`)
+   for the second pages or a new walk for the last pages, and waits for a quiet database again, so
+   no phase times an expired list; `summary.json` names each such phase under its list's
+   `renewed`. Each later page is sent to its link's target as it is; no token is read, printed or
+   logged (the User-Agent names the form). `pg_stat_wal`'s `wal_bytes` is read before the first
+   pages, once the database is quiet, and after them, the second read once the server's backends
+   have flushed (11 s), and `pg_total_relation_size` of both tables after each 50 requests
+   (`sizes.tsv`). Right after the wait before each list's first pages and before their first
+   request, the run reads `relpages` and `relallvisible` of `public.issues` in `pg_class` as they
+   stand and keeps them under the phase's name (`first-issues`, `first-project`) in
+   `summary.json`'s `issues_visibility`, with one line of `report.md` a phase. The timed phases run
+   at the head's migrations with autovacuum on and no manual vacuum: the migration of
+   [INFRA-7641](dispatch://INFRA-7641) sets `autovacuum_vacuum_scale_factor = 0` and
+   `autovacuum_vacuum_threshold = 100` on `issues` alone, which the run never changes, and an
+   autovacuum of `issues` that runs is another backend, which the gate waits for. Dispatch's boot
+   on the reset's copy of the seed updates every row of `issues` (its reconcile of task progress,
+   logged as `dispatch: reconciled issue task progress issues=178440` about 23 minutes after the
+   boot), and production's autovacuum keeps the visibility map set between writes, so these
+   readings say how much of the heap an index-only scan of `issues` finds all-visible when each
+   list's first pages start (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290,
+   point 4).
+4. After each list's timed phases, one more first-page group for that list, `first-issues-dirty10`
+   and `first-project-dirty10`: 200 first pages at `limit=250`, one request at a time, judged like
+   the other first-page groups, on a heap a tenth of whose pages are dirtied and with no vacuum,
+   the state production's writes leave between two autovacuums. Before it the run turns autovacuum
+   off on `issues` alone (`alter table public.issues set (autovacuum_enabled = false)`); dirties a
+   tenth of the heap's pages with committed updates that set the event append's columns
+   (`last_seq`, `last_event_at`, `last_event_at_seq`, `updated_at`) to themselves on one row of
+   each page whose block number, the first part of the row's `ctid`, is a multiple of 10
+   (`continuationDirtyStatement`); runs `analyze public.issues`; reads `relpages` and
+   `relallvisible` and keeps them in `issues_visibility` under the group's name with the rows
+   updated; and ends the run with no verdict, a harness failure naming the shares, unless 9% to
+   12% of the pages are not all-visible. Then it waits through the gate (5 quiet reads in a row),
+   sends the group, and puts autovacuum back as the migration set it (`alter table public.issues
+   reset (autovacuum_enabled)`), also when the group or a statement of it failed. After the last
+   group, the project's, the run measures one autovacuum of `issues` from that state: before the
+   reset it sets `log_autovacuum_min_duration = 0` on `issues`; once autovacuum is back it reads
+   `autovacuum_count` of `issues` in `pg_stat_user_tables` every 5 s, for at most 10 minutes,
+   until it rises; `summary.json` (`issues_autovacuum`) and `report.md` hold the time the
+   autovacuum started (`last_autovacuum`), how long the wait took from the reset, both counts and
+   `relpages` and `relallvisible` after it; the PostgreSQL log line of that autovacuum, which holds
+   its elapsed time, is in the Job's logs. Then it resets `log_autovacuum_min_duration`. A wait that
+   reaches 10 minutes is recorded (`timed_out`), not a failure. The judge's verdict covers both
+   groups.
+5. Outside every timed sample, the reads of the server's own executions: for one second page and one
+   last page of a new continuation of that list (`measure-walk-<list>`, then
+   `measure-second-<list>` and `measure-last-<list>`), each try first runs
+   `vacuum (analyze) issue_continuations, issue_continuation_keys` on the run's own database
+   connection (outside any transaction block, as the tables' owner) so autovacuum and autoanalyze
+   have nothing pending on the two tables during the window, and then opens the window when the
+   `boundary` of the maintenance lease's `duty_passes` row (`suggestion-outcomes/60000000000`)
+   moves: a settled reading (two reads of `pg_stat_user_tables` and `pg_statio_user_tables` 11 s
+   apart that agree, each after `pg_stat_clear_snapshot()`, read after that vacuum ended so its
+   counts sit outside the window), the one request, and a settled reading after it. A failure of
+   the vacuum ends the run as a harness failure naming it. Each read also reads that `boundary` and
+   whether the lease's advisory lock is held in `pg_locks`. A window in which the `boundary` moved
+   again, the lease was held at a read, `n_tup_del` of either table moved, or a vacuum or an
+   analyze of either table ended (each counts the blocks it read) is measured again, at most three
+   times, and the run fails after the third. A page's reads of a table are its rows (`seq_tup_read`
+   plus `idx_tup_fetch`) and its bytes (the blocks hit and read of the heap, its indexes, its TOAST
+   table and the TOAST index, 8,192 bytes each); every reading is in `table-counters.tsv`. After
+   the largest list's timed phases it reads the largest continuation's size with its header and
+   every column of its key rows, its keys alone, its key rows and its largest key row.
+6. The judge, `loadgen continuation-judge` in the same process, over the access log.
+
+It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
+after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
+judge's verdict, and exits non-zero on a failed one. The judge alone:
+
+```bash
+packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]
+go run ./loadtest continuation-judge --lines "$d/lines.txt" --by continuation   # production's lines, from packages/envoy
+```
+
+`--by form` groups the cost run's lines by their form: each of the eight groups (`first-`, `second-`
+and `last-` of `issues` and `project`, and `first-issues-dirty10` and `first-project-dirty10`)
+passes only with exactly 200 answers, each of status 200,
+p95 at most 300 ms and p99 at most 1 s of `elapsed_ms`; with `-counters`, the growth verdict of each
+list passes when its last page reads at most two key rows and at most one chunk row's bytes (the
+largest key row's, as the whole 8,192-byte blocks it fills) more of `issue_continuation_keys` than
+its second page, and the verdict names each page's rows and bytes of both tables. `--by
+continuation` groups production's lines by their `continuation` field, first pages and later
+pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are; a line
+with no such field, an offset page among them, is in neither. Every percentile is by nearest rank,
+as `loadgen accesslog`'s.
+
+`loadgen continuation-check --base-url "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" --project
+INFRA [--expect-unknown | --merge <commit>] [--repo <checkout>]` is the production check's walk:
+it reads `GET /healthz` and prints its `commit` and `fleet_commit`. With `--expect-unknown`, the
+negative control of a build before the merge, it passes only when
+`GET /api/v2/issues?project=INFRA&limit=1&continuation=true` answers `400 QUERY_KEY_UNKNOWN`
+naming `continuation`. Otherwise it refuses to walk while `fleet_commit` is `null` or does not carry
+the merge (`git merge-base --is-ancestor`), or while any of 30 reads of `/healthz` over new
+connections answers a `commit` that does not carry it; then it follows
+`GET /api/v2/issues?project=INFRA&limit=250&continuation=true` by `rel="next"` to its end, checks
+that each key comes once and that their count equals the first page's `total`, checks that
+`?project=INFRA&limit=50` without `continuation` carries no `rel="next"`, and reads `/healthz` 30
+times again. It prints counts, commits and statuses, never a token or a `page_token` value, and
+exits non-zero on a failed verdict.
+
+`testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and
+of the judge read, are PostgreSQL's own output for the server's statements, captured in a database of
+their own on the pod's server, from `packages/envoy`:
+
+```bash
+db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
+  psql -h 127.0.0.1 -p 5433 -U legion_test -d "$db" -v ON_ERROR_STOP=1 -v out=loadtest/testdata/continuation \
+    -f loadtest/testdata/continuation/capture-counters.sql &&
+  dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
+```
+
+Every mode prints its last line as `continuation-run: <mode> pass` and exits 0, or as
+`continuation-run: <mode> fail: <why>` and exits 3 when the check ran and failed, or 4 when the
+harness could not run it; the manifest's `podFailurePolicy` ends the Job on 3 and 4, and a
+reclaimed pod runs again from the start. Each result goes to
+`$CONTINUATION_BUCKET/$CONTINUATION_RUN/` as it is made, `cost/` within a minute of each write, and
+every log as `logs.tgz` at the end. The manifest is agent-infra's `build-warm` template, as
+INFRA-7548's; `cost`, `negative-control` and `copy` are timed (the on-demand class, a CPU request
+equal to its limit of 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, a
+4-hour deadline), and `tests` runs on Spot under gVisor; each number's source is in
+`render_mode`. Fill the placeholders (the image and the bucket are the deployment's, named at render
+and never in the repository, which is public), dry-run each Job on the MultiKueue manager, create
+it there, then read its outputs:
+
+```bash
+cd packages/envoy/loadtest/job
+export CONTINUATION_IMAGE=<the worker image the issue pod runs, by digest>
+export CONTINUATION_BUCKET=gs://<build bucket>/out/infra-7641
+export CONTINUATION_COMMIT=<the pushed head, 40 hex>
+CONTINUATION_RUN=cost-1 bash continuation-run.sh render cost >"$TMPDIR/infra-7641-cost-1.yaml"
+CONTINUATION_RUN=negative-control-1 bash continuation-run.sh render negative-control >"$TMPDIR/infra-7641-negative-control-1.yaml"
+CONTINUATION_RUN=tests-1 CONTINUATION_API_TESTS='<TestA TestB>' CONTINUATION_CMD_TESTS='<TestC>' \
+  bash continuation-run.sh render tests >"$TMPDIR/infra-7641-tests-1.yaml"
+KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
+gcloud storage cat "$CONTINUATION_BUCKET/<run>/cost/report.md"
+```
+
+`cost` and `negative-control` take two optional SQL hooks, so one run can measure a candidate (an
+index, say) and record `EXPLAIN (ANALYZE, BUFFERS)` of its statements at 178,440 issues. Each is
+the `gs://<bucket>/<object>` URI of one SQL file, given at render like the other `CONTINUATION_*`
+values and passed into the container's env (empty where unset); `render` refuses a value that is
+not such a URI, and either hook for `tests` and `copy`. The run copies each file with the pod's own
+Google identity (`gcloud storage cp`, as its uploads) before anything is built, so a URI that names
+no object the pod can read ends the run with 4 before the seed, and writes each file's URI and
+sha256 to `sql-hooks.txt`. Each runs as `psql -X -v ON_ERROR_STOP=1 -f <file>` on the stack's
+Postgres as its `postgres` user: `-f` runs each statement in its own transaction unless the file
+opens one, so `create index concurrently` works in it.
+
+- `CONTINUATION_SQL_BEFORE` runs on the template `dispatch_seed` once the seed is done and checked,
+  before the built-server test and `stack.sh reset`, whose clone of it, `dispatch`, is the database
+  every timed phase reads: what the file makes is there in every timed phase. Its output is
+  `sql-before.log`.
+- `CONTINUATION_SQL_AFTER` runs on `dispatch` once `loadgen continuation-cost` has returned and the
+  cost run's outputs are in the bucket, before the verdict: a quiet database that holds the run's
+  continuations. Its output is `sql-after.log`.
+
+A statement that fails ends the run with 4, a harness failure, naming the file and its log; the
+after hook's failure takes the verdict's place, after the cost run's outputs reached the bucket. A
+run with either hook is a measurement of a candidate, not c-continuation-cost's run at the head. A
+run with neither is the same as before: no `sql-*` file and no line of them.
+
+```bash
+gcloud storage cp <index>.sql <explain>.sql gs://<build bucket>/in/infra-7641/
+CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
+  CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
+  bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
+gcloud storage cat "$CONTINUATION_BUCKET/explain-1/sql-after.log"
+```
+
+The copy's variant renders the same Job for namespace `dispatch-scratch` of cluster `dispatch`,
+with the Secret, its key and the caller that the copy's instructions on INFRA-7159 name; the role
+that needs the run posts the rendered manifest on INFRA-7159, and INFRA's controller dry-runs and
+creates it there:
+
+```bash
+CONTINUATION_RUN=copy-1 CONTINUATION_COPY_SECRET=<its Secret> CONTINUATION_COPY_SECRET_KEY=<its key> \
+  CONTINUATION_COPY_CALLER=<its caller's login> bash continuation-run.sh render copy >"$TMPDIR/infra-7641-copy-1.yaml"
+kubectl -n dispatch-scratch create --dry-run=server -f "$TMPDIR/infra-7641-copy-1.yaml"
+kubectl -n dispatch-scratch create -f "$TMPDIR/infra-7641-copy-1.yaml"
+```
+
+The render names the session `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` or `PI_SESSION_ID` holds, a
+36-character id, and `OMP_SESSION_TITLE` its title (default `INFRA-7641 continuation <mode> <run>`).
+Create a `builds` Job only after the dry run prints `kueue.x-k8s.io/multikueue`, and follow it as
+the deployment's heavy-work page says: the worker deletes the pod and its log seconds after the Job
+ends, so the bucket and Cloud Logging keep what it said.
 
 ## The guard
 

@@ -2093,6 +2093,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  On `/api/v2`, a decoded route refuses an undeclared query key with `400 QUERY_KEY_UNKNOWN`:
+  a previous build answers both `continuation` and `page_token` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` with `400 QUERY_KEY_UNKNOWN` and writes no row, so during a rolling release a reader whose next page reaches a process of the previous build starts again from its first page.
 
 - **Socket frames.**
   A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
@@ -2463,11 +2465,11 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, deletes the spent DPoP proofs past their acceptance window, deletes the oldest issue continuations past their 15-minute expiry with their key rows, at most 1,000 a pass (`sweepIssueContinuations`, Database migrations, below), ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
-  a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
+  a key passes its window by the clock alone, a continuation passes its expiry, an answer run its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period, and the per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -3465,6 +3467,10 @@ The boot logs each batch and the total.
 A failure stops the boot (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled table would leave out every earlier issue that has no row.
 Production runs two replicas under `strategy: RollingUpdate`, so the release before serves while this release's migrations and fill run, beside this release for the length of the rollout, and alone after a rollback (Two builds at once, above).
 That release neither reads nor writes `issue_last_event`, which changes no column of `issues`, and `20261203094525`'s insert trigger keeps the table for every event it appends, so `changed_after=` reads its changes too.
+
+Migration `20261204160000_issue_continuations` creates two tables for continued `/api/v2` issue lists (Routes, below): `issue_continuations` (`id`, `owner`, `route`, `path`, `filters`, `projects`, `total`, `created_at` and `expires_at`, indexed by `issue_continuations_expires_at` on `expires_at`) and `issue_continuation_keys` (`continuation_id` referencing `issue_continuations` `on delete cascade`, `chunk` and `keys` of 1 to 250 keys, primary key `(continuation_id, chunk)`), with no foreign key to `issues`.
+A first page of `GET /api/v2/issues` or `GET /api/v2/projects/{key}/issues` sent with `continuation=true` where rows stay after the page writes both tables in one statement inside the page's repeatable-read transaction, keeping the list for 15 minutes on the database's clock; each later page reads at most two chunk rows by primary key, and `sweepIssueContinuations` deletes up to 1,000 expired continuations oldest `expires_at` first in each maintenance pass (Background loops, above).
+Two new tables and their indexes: the migration locks only the relations it creates, touches no existing table or row, the release before neither reads nor writes them, and its census answers `0`.
 
 Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
 `priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
@@ -6013,6 +6019,11 @@ Each item below names a field of the line, then what it holds.
   Only on an issue list's line (`GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`) whose `advances` filter names something, once the listing has read the filter: `one` for one priority id alone, the list of one priority; `keyword` for `none`, `any` or both, with no id; and `several` for any other set, two ids or more, or an id beside a keyword.
   It never names the priority.
 
+- `continuation`
+
+  Only on the line of `GET /api/v2/issues` or `GET /api/v2/projects/{key}/issues` whose query asks for a continued list: `later` where the query holds `page_token` (whatever its value, and whether or not the decoder refused the request before the handler ran), and `first` where it holds no `page_token` and `continuation=true`.
+  A plain page or one with `continuation=false` carries no `continuation`, and the line never carries the value of `page_token`.
+
 - `stream_hold_start_ms`, `stream_hold_ms`
 
   Only on a streamed answer's line (the unpaged `GET /api/v1/issues`, Routes, below) whose stream took its pooled connection: when it took the connection, in milliseconds from the request's start, and how long it held it, to the end of its transaction or, where the line was written first, to the line.
@@ -7125,14 +7136,14 @@ Each item below names a path with its method and identity, then its purpose.
     Dispatch also logs `dispatch: a streamed issue listing ended before its last byte` at WARN, with the cause and the error.
     A client that closes the request ends the stream the same way, and its line reads `499`.
 
-- `/api/v2/issues?ancestor=&key=&changed_after=` and `/api/v2/projects/{key}/issues?ancestor=&key=&changed_after=` (GET; cookie, trusted header, or bearer)
+- `/api/v2/issues?ancestor=&key=&changed_after=&continuation=&page_token=` and `/api/v2/projects/{key}/issues?ancestor=&key=&changed_after=&continuation=&page_token=` (GET; cookie, trusted header, or bearer)
 
-  The `/api/v2` issue list, one page `{items, total, limit, offset}`; `GET /api/v2` lists every query key of each route, and this entry gives the three filters, the access rule and the item member of this release.
+  The `/api/v2` issue list, one page `{items, total, limit, offset}`; `GET /api/v2` lists every query key of each route, and this entry gives the filters, the continuation, the access rule and the item member.
   Only the issues of projects the reader may see are listed or counted:
   each request resolves the reader's projects once, and every statement of the list holds them, so an issue of a project the reader may not see is in no page and no `total`, whatever filter names it.
   `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may not see, as for one that does not exist.
   Each item carries `last_event_id`, the id of the issue's newest event, or `null` for an issue with none, which the list reads from `issue_last_event` (Database migrations, above); the items of `GET /api/v1/issues` do not carry it.
-  A Dispatch from before the three filters answers each with `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route answers a query key it does not declare.
+  A Dispatch from before these keys answers each with `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route answers a query key it does not declare (Two builds at once, above).
   It serves no read at a cut, as no `/api/v2` read does.
   A page with none of the three filters reads in one `repeatable read, read only` transaction, so its `total` counts the issues its page is cut from:
   first the keys of its page in the list's order, which the planner reads through the index `issues_list_order`, or `issues_project_list_order` for one project (Database migrations, above), stopping at the page's `offset` and `limit`;
@@ -7162,6 +7173,17 @@ Each item below names a path with its method and identity, then its purpose.
     `total` is `null`, since a count would read every issue changed after the cursor, and an `offset` other than 0 beside `changed_after` is `400 INVALID_QUERY`.
     The page and the count of the issues the read examined come from one snapshot (one `repeatable read, read only` transaction).
     Without `ancestor=` and `key=`, the read walks `issue_last_event` through its index `issue_last_event_last_event_id`, or `issue_last_event_project_last_event_id` for one project, one entry at a time in its order, reads the issue of each entry by its key, and stops once its page could fill; with either, it reads only the changes of the issues that filter keeps.
+    While `changed_complete` is `false`, the answer carries `Link: <...>; rel="next"` with `changed_after` set to `changed_through`; `continuation=true` or `page_token` beside `changed_after` is `400 INVALID_QUERY`.
+
+  - `continuation=true` and `page_token=<token>` page one filtered list as its first page read it, so writers changing issues between pages skip and repeat no issue.
+    A first page with `continuation=true` where rows stay after the page keeps the keys of its whole filtered list in order for 15 minutes (`issue_continuations` and `issue_continuation_keys`, Database migrations, above) in one `repeatable read` transaction with the page, and adds `Link: <...>; rel="next"` beside any other `Link` value.
+    That first page reads the list once: one key statement, holding the priority and advances terms its filters need and no other (and, for a plain list whose only filters are `project=` and `status=` with neither `pinned=true` nor `route_status`, an index form sharing `issuePlainIndexListingV2Query`'s `where` clause over `issues_list_order` or `issues_project_list_order`), filters and orders the list's keys into one array, reads no issue's summary and writes the continuation row (with `projects` from `projects` by `exists` over the filtered issues) and its 250-key chunk rows (cut in three slice levels: 20,000, 2,500 and 250 keys) where more stand than the page takes, or under `route_status` reads the keys and routes the roster then keeps, and the page's items are then read by key; it runs no page statement of the same list without `continuation=true`.
+    For a plain list (neither `ancestor=` nor `key=`), one transaction-local `set_config` statement reads and disables `enable_seqscan`, `enable_bitmapscan` and `enable_sort` around the key statement (or its routes form) alone and a second `set_config` statement restores each to its earlier value before the `route_status` keep statement or the read by key; `ancestor=` and `key=` key statements sort their small starting set and run without those pins.
+    A first page without `continuation=true`, one with `continuation=false`, or one whose list fits the page keeps nothing and sends no `rel="next"`.
+    Each later page sent with the link's opaque `page_token` reads the next part of that kept list from at most two chunk rows, reads those issues as they stand now under the caller's present access rule, and adds `Link: <...>; rel="next"` while rows stay after it; a later page may send another `limit`, and the reader follows the link as it is and reads no part of `page_token`.
+    Both routes stay reads (`readWritesNothing`, with `issueContinuationWriteNote`), so read-only tokens may walk a continued list.
+    Refusals: `400 PAGE_TOKEN_OFFSET` for `offset` beside `continuation=true` or `page_token` (whatever its value); `400 PAGE_TOKEN_INVALID` for a token that does not decode, names no continuation, names another route or project path, or names a place outside its list; `400 PAGE_TOKEN_CALLER` for another key owner's continuation; `400 PAGE_TOKEN_FILTERS` for changed filters or `moved`; and `410 PAGE_TOKEN_EXPIRED` once 15 minutes have passed since the first page (whether or not the sweep has deleted its row) or if the list holds an issue the caller may no longer read, after which the reader starts again from the first page.
+    The access-log line records `continuation=first` for a first page with `continuation=true` and `continuation=later` for a request with `page_token`, and never the token's value (Access log, above).
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

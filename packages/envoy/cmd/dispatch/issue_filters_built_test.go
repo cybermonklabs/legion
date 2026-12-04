@@ -130,17 +130,26 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	return rows
 }
 
-// builtIssuePage is one page of the built server's /api/v2 issue list, with the cursor members a
-// changed_after page carries.
+// builtIssueItem is one item of the built server's /api/v2 issue list, as the filter and
+// continuation tests read it: its key, status, parent, route and route_status, and last_event_id.
+type builtIssueItem struct {
+	Key         string  `json:"key"`
+	Status      string  `json:"status"`
+	Parent      *string `json:"parent"`
+	Route       *string `json:"route"`
+	RouteStatus *string `json:"route_status"`
+	LastEventID *int64  `json:"last_event_id"`
+}
+
+// builtIssuePage is one page of the built server's /api/v2 issue list: its items, total, limit and
+// offset, with the cursor members a changed_after page carries.
 type builtIssuePage struct {
-	Items []struct {
-		Key         string  `json:"key"`
-		Parent      *string `json:"parent"`
-		LastEventID *int64  `json:"last_event_id"`
-	} `json:"items"`
-	Total           *int   `json:"total"`
-	ChangedThrough  *int64 `json:"changed_through"`
-	ChangedComplete *bool  `json:"changed_complete"`
+	Items           []builtIssueItem `json:"items"`
+	Total           *int             `json:"total"`
+	Limit           int              `json:"limit"`
+	Offset          int              `json:"offset"`
+	ChangedThrough  *int64           `json:"changed_through"`
+	ChangedComplete *bool            `json:"changed_complete"`
 }
 
 // keys are the page's item keys in its order.

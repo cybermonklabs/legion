@@ -1163,10 +1163,14 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member.
+// a negative control showing it leaks PB's issues to the non-member. A key statement of a first page
+// with continuation=true (dispatch://INFRA-7641), in each form of the priority and advances terms
+// and its routes form, is read through such a first page, the keys its continuation kept are held
+// to the oracle, and its text holds the terms its form names and no other.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
-// are 400 QUERY_KEY_UNKNOWN, and /api/v2/projects/PB/issues answers 200 to non-member).
+// are 400 QUERY_KEY_UNKNOWN, /api/v2/projects/PB/issues answers 200 to non-member, and the builder
+// writes no text that keeps a first page's whole list).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1340,7 +1344,11 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		// changedAfter reads target's changed_after pages from changedCursor, each from the page
 		// before's changed_through, and expected is in the order of last_event_id, then key.
 		changedAfter bool
-		expected     func(c accessCred) []storedIssueMeta
+		// continued reads target, a first page with continuation=true and limit=1, and the keys
+		// its continuation kept (readContinuedList), which are its whole list where rows stay after
+		// that page and its page where none do.
+		continued bool
+		expected  func(c accessCred) []storedIssueMeta
 	}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
 		var out []storedIssueMeta
@@ -1525,6 +1533,89 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
+	// The key statements of a first page with continuation=true (dispatch://INFRA-7641 plan section
+	// 4): one for each set of filters other than changed_after, pinned or not, in each form of the
+	// filter terms its priority=, advances= and own= filters need, each also in its routes form under
+	// route_status=live, and the statement that keeps the keys a route_status read's roster chose.
+	// Each row reads a first page of one issue, so every list of two or more keeps the rest, and its
+	// kept keys are held to the oracle: priority= of the level the most issues resolve to
+	// (oracleResolvedPriority), advances=any of the relations the issues state
+	// (loadStatedAdvances), and own=true beside it, which a set with ancestor= or key= reads in its
+	// advances form. Each key statement's text holds the terms its form names and no other
+	// (requireKeyStatementTerms).
+	stated := loadStatedAdvances(t, database)
+	levels := map[int16]int{}
+	var level int16
+	for key := range issues {
+		if resolved := oracleResolvedPriority(issues, key); resolved != nil {
+			levels[*resolved]++
+			if levels[*resolved] > levels[level] || levels[*resolved] == levels[level] && *resolved < level {
+				level = *resolved
+			}
+		}
+	}
+	anyPriority := func(string) bool { return true }
+	for _, indexRow := range []struct {
+		name, target string
+		keep         func(storedIssueMeta) bool
+	}{
+		{"plain_index_continued", "/api/v2/issues?continuation=true&limit=1", func(storedIssueMeta) bool { return true }},
+		{"plain_project_index_continued", "/api/v2/issues?project=" + corpus.PrivateProject + "&continuation=true&limit=1", func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+	} {
+		inventory = append(inventory, textRow{
+			name: indexRow.name, target: indexRow.target, continued: true,
+			expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, indexRow.keep) },
+		})
+	}
+	for _, set := range []struct {
+		prefix, query string
+		keep          func(storedIssueMeta) bool
+	}{
+		{"plain", "", func(storedIssueMeta) bool { return true }},
+		{"plain_project", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+		{"key", keyPair, isKeyPair},
+		{"ancestor", "ancestor=" + corpus.Root, func(m storedIssueMeta) bool { return rootSub[m.Key] }},
+		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
+	} {
+		for _, pinned := range []bool{false, true} {
+			for _, form := range []struct{ priority, advances, own bool }{
+				{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
+			} {
+				for _, routes := range []bool{false, true} {
+					openOnly := strings.HasPrefix(set.prefix, "plain") && !pinned && !form.priority && !form.advances && !routes
+					target := withQuery("/api/v2/issues", "continuation=true&limit=1")
+					for _, query := range []struct {
+						set   bool
+						query string
+					}{
+						{set.query != "", set.query}, {openOnly, "open=true"}, {pinned, "pinned=true"},
+						{form.priority, "priority=" + strconv.Itoa(int(level))}, {form.advances, "advances=any"}, {form.own, "own=true"},
+						{routes, "route_status=live"},
+					} {
+						if query.set {
+							target = withQuery(target, query.query)
+						}
+					}
+					inventory = append(inventory, textRow{
+						name: keyStatementName(set.prefix, pinned, form.priority, form.advances, form.own, routes), target: target,
+						pinned: pinned, continued: true,
+						expected: func(c accessCred) []storedIssueMeta {
+							return filterOracle(c, func(m storedIssueMeta) bool {
+								return set.keep(m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
+									(!form.priority || oracleResolvesTo(issues, m.Key, level)) &&
+									(!form.advances || oracleAdvances(issues, stated, m.Key, anyPriority, form.own))
+							})
+						},
+					})
+				}
+			}
+		}
+	}
+	inventory = append(inventory, textRow{
+		name: "route_status_continued", target: "/api/v2/issues?continuation=true&limit=1&route_status=live", continued: true,
+		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
+	})
+
 	builtTexts := builtV2IssueListTexts(rig.served)
 	if len(builtTexts) > 0 {
 		listed := map[string]bool{}
@@ -1545,6 +1636,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
+			if row.continued && isKeyStatementName(row.name) {
+				requireKeyStatementTerms(t, row.name, wantSQL)
+			}
 			for _, cred := range creds {
 				t.Run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
@@ -1561,6 +1655,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						got, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
 							return decodeChangedAfterPage(t, cred.send(target))
 						}, row.target, changedCursor)
+					} else if row.continued {
+						got, total = readContinuedList(t, database, cred.send(row.target))
 					} else {
 						got, total = fetchAllV2IssuePages(t, cred.send, row.target, 250)
 					}
@@ -1644,13 +1740,16 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	})
 }
 
-// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
-// with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
-// read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
+// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain, with
+// each new filter, with continuation=true and with a live page_token (the one each route's first
+// page with continuation=true links, its continuation kept), refuse as_of= with 400
+// QUERY_KEY_UNKNOWN naming as_of, and refuse a read-only broker token carrying a cut with 403
+// AS_OF_TOKEN_NOT_SERVED, and that neither refusal writes a row in either continuation table.
 //
 // Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
 // query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of, and a cut
-// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut).
+// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut;
+// and a first page with continuation=true links no page_token).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1673,10 +1772,19 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 		{"GET /api/v2/issues", "/api/v2/issues"},
 		{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"},
 	}
-	filters := []struct {
-		name  string
-		query string
-	}{
+	// A live page_token of each route: the one its first page with continuation=true links, as the
+	// owner reads it, which keeps the continuation it names.
+	tokens := map[string]string{}
+	for _, route := range routes {
+		first := dispatchRequest(t, rig.handler, http.MethodGet, route.path+"?continuation=true&limit=1", nil, corpus.Owner)
+		if first.Code != http.StatusOK {
+			t.Fatalf("the first page of %s with continuation=true: status=%d body=%s", route.path, first.Code, first.Body.String())
+		}
+		_, token := nextLinkOf(t, first)
+		tokens[route.path] = token.Encode()
+	}
+	type cutRow struct{ name, query string }
+	filters := []cutRow{
 		{"plain", ""},
 		{"ancestor", "ancestor=" + corpus.Root},
 		{"key", "key=" + corpus.Root},
@@ -1687,8 +1795,12 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	}
 
 	for _, route := range routes {
-		for _, f := range filters {
+		rows := append(slices.Clone(filters),
+			cutRow{"continuation", "continuation=true&limit=1"},
+			cutRow{"page_token", "page_token=" + tokens[route.path]})
+		for _, f := range rows {
 			t.Run(route.pattern+"/"+f.name, func(t *testing.T) {
+				before := continuationTablesDigest(t, rig.database)
 				// 1. as_of= is 400 QUERY_KEY_UNKNOWN naming as_of (and never naming ancestor or key).
 				q := "as_of=" + url.QueryEscape(asOfValue)
 				if f.query != "" {
@@ -1712,6 +1824,11 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 				cutResp := rig.serve(caller.presenting(t, http.MethodGet, target, cutToken, nil))
 				if diff := cutTokenRefusalDifference(cutResp, cut, route.pattern); diff != "" {
 					t.Fatalf("cut token GET %s: %s", target, diff)
+				}
+
+				// 3. Neither refusal keeps a continuation or touches the one the live token names.
+				if after := continuationTablesDigest(t, rig.database); after != before {
+					t.Fatalf("the refusals on %s changed the continuation tables from %s to %s", target, before, after)
 				}
 			})
 		}

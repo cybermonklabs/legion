@@ -348,6 +348,95 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	checkCorpusReads(t, database, corpus, projects)
 }
 
+// ProductionAt(35004) holds Production's shape at twice its issues: each of the 25 projects holds
+// its production size scaled from 17,502 to 35,004, within one, the sizes summing to 35,004 as the
+// corpus says; the open issues and the four largest priorities' lists are production's scaled the
+// same way, within one, as are the issues that advance a priority; the 869-issue subtree and the
+// tree 6 levels deep stand as they do at production's size; and every issue's kept event columns
+// are as the broker's append leaves them. Seed refuses ProductionAt(0) and an n whose largest
+// project would hold more issues than rank keeps in their numbers' order.
+//
+// Base verdict: fails at the base commit, which has no ProductionAt profile, so the test does not
+// compile there.
+//
+// Not parallel: it logs how long the seed took, as Production's test does.
+func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
+	const n = 35004
+	database, corpus := seeded(t, ProductionAt(n))
+	ctx := context.Background()
+	projects := corpus.ProjectKeys()
+	scaled := func(size int) int { return size * n / productionIssues }
+	near := func(got, size int) bool { return got >= scaled(size) && got <= scaled(size)+1 }
+
+	if corpus.Profile != "production-at(35004)" || corpus.LargestProject != "P01" {
+		t.Errorf("the corpus names its profile %q and its largest project %s, want production-at(35004) and P01", corpus.Profile, corpus.LargestProject)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
+		from projects p left join issues i on i.project_key = p.key
+		where p.key = any($1::text[]) group by p.key`, projects)
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	counted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectSize])
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	byKey := map[string]ProjectSize{}
+	for _, p := range counted {
+		byKey[p.Key] = p
+	}
+	if len(corpus.Projects) != len(productionSizes) {
+		t.Fatalf("the corpus names %d projects, want production's %d", len(corpus.Projects), len(productionSizes))
+	}
+	total, open := 0, 0
+	for index, size := range productionSizes {
+		want := corpus.Projects[index]
+		got := byKey[want.Key]
+		if want.Key != fmt.Sprintf("P%02d", index+1) || got != want || !near(got.Issues, size) {
+			t.Errorf("project %s holds %d issues (%d open; the corpus says %+v), want production's %d scaled to %d issues, within one", want.Key, got.Issues, got.Open, want, size, scaled(size))
+		}
+		total += got.Issues
+		open += got.Open
+	}
+	if total != n || corpus.Issues != n {
+		t.Errorf("the projects hold %d issues (the corpus says %d), want %d", total, corpus.Issues, n)
+	}
+	if open != corpus.Open || !near(open, productionOpen) {
+		t.Errorf("the projects hold %d open issues (the corpus says %d), want production's 5,012 scaled to %d, within one", open, corpus.Open, scaled(productionOpen))
+	}
+
+	read := lists(t, database)
+	for k, production := range []PriorityList{{"priority-01", 3865, 1086}, {"priority-02", 2964, 1284}, {"priority-03", 1588, 677}, {"priority-04", 650, 426}} {
+		got := read[production.ID]
+		if got != corpus.Priorities[k] || !near(got.Issues, production.Issues) || !near(got.Open, production.Open) {
+			t.Errorf("priority %s holds %d issues (%d open; the corpus says %+v), want production's %d (%d open) scaled to %d (%d), within one",
+				production.ID, got.Issues, got.Open, corpus.Priorities[k], production.Issues, production.Open, scaled(production.Issues), scaled(production.Open))
+		}
+	}
+	if advancing := read[""].Issues; !near(advancing, 11106) {
+		t.Errorf("%d issues advance a priority, want production's 11,106 scaled to %d, within one", advancing, scaled(11106))
+	}
+	if got, _ := below(t, database, corpus.Subtree869); got != 869 {
+		t.Errorf("the 869-issue subtree below %s holds %d issues", corpus.Subtree869, got)
+	}
+	if _, depth := below(t, database, corpus.DeepTree); depth != 6 {
+		t.Errorf("the deep tree's deepest issue is %d levels below %s, want 6", depth, corpus.DeepTree)
+	}
+	if eventless := checkEvents(t, database, projects); eventless != 0 {
+		t.Errorf("%d issues have no event, want every issue to have one", eventless)
+	}
+	checkCorpusReads(t, database, corpus, projects)
+
+	if _, err := Seed(ctx, database.Pool, ProductionAt(0)); err == nil {
+		t.Error("Seed wrote ProductionAt(0), a corpus of no issue")
+	}
+	tooLarge := (maxRankedNumber+1)*productionIssues/productionSizes[0] + 2
+	if _, err := Seed(ctx, database.Pool, ProductionAt(tooLarge)); err == nil {
+		t.Errorf("Seed wrote ProductionAt(%d), whose largest project's ranks would not keep their numbers' order", tooLarge)
+	}
+}
+
 // AccessTree holds its tree of 900 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, a chain of refs.IssueDepthCap links and no deeper,
 // a leaf and an issue with no event, and its private project's access as the access package

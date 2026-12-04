@@ -185,7 +185,8 @@ var productionGroups = []group{
 	{size: 6396, open: 1167, specials: []special{{roleDeep, 100, 2}}},
 }
 
-// productionIssues and productionOpen are production's issue counts, which Scale scales by.
+// productionIssues and productionOpen are production's issue counts, which Scale and ProductionAt
+// scale by.
 const (
 	productionIssues = 17502
 	productionOpen   = 5012
@@ -941,6 +942,23 @@ func scaleGroups(n int, trees map[string]special) []group {
 		}
 	}
 	return groups
+}
+
+// productionAtSizes are Production's 25 project sizes scaled from 17,502 to n issues by their
+// shares, the largest remainders taking what the floors leave (apportion), so they sum to n and
+// each is its production size scaled, within one.
+func productionAtSizes(n int) []int { return apportion(n, productionSizes) }
+
+// productionAtLayout is ProductionAt(n)'s layout: Production's projects at productionAtSizes(n),
+// their issues falling into production's groups scaled to n (scaleGroups, with production's
+// special trees), as Scale(n)'s fall into its one project's, a group's issues swapped across
+// projects as Production's are (productionSwapEvery). Production's named projects of 2,243, 108,
+// 12 to 49 and one issue hold other sizes here, so the corpus names none of them.
+func productionAtLayout(n int) *layout {
+	l, roles, largest := groupedLayout("production", groupedProjects(productionAtSizes(n)), scaleGroups(n, nil), "priority-", productionSwapEvery)
+	l.corpus.Profile = ProductionAt(n).String()
+	l.nameTrees(roles, largest)
+	return l
 }
 
 // nameTrees names in the corpus the roots of the special trees, the largest tree's root and the

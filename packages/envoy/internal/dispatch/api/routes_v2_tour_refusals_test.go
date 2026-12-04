@@ -168,6 +168,20 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
+	"GET /api/v2/issues": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
+		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/issues"), Code: apicode.PageTokenFilters},
+		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/issues"), Code: apicode.PageTokenCaller},
+		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/issues"), Code: apicode.PageTokenExpired},
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
+		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/projects/{key}/issues"), Code: apicode.PageTokenFilters},
+		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/projects/{key}/issues"), Code: apicode.PageTokenCaller},
+		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/projects/{key}/issues"), Code: apicode.PageTokenExpired},
+	},
 	"POST /api/v2/issues": {
 		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "a spec whose ask breaks its content rule", Change: refusalBody("spec", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
@@ -460,5 +474,64 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = withQueryValue(request.Query, "include", "blocks")
 		return request
+	}
+}
+
+// refusalContinuationOffset is a tourRefusal's change that sends offset=0 beside continuation=true.
+func refusalContinuationOffset(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Query = withQueryValue(request.Query, "continuation", "true")
+	request.Query = withQueryValue(request.Query, "offset", "0")
+	return request
+}
+
+// refusalContinuationToken adds a second issue to request's project so a first page with
+// continuation=true and limit=1 keeps a continuation through pattern, and returns request
+// rewritten for a later page with that continuation's page_token and its continuation id.
+func refusalContinuationToken(t *testing.T, tour *routeTour, pattern string, request tourRequest) (tourRequest, uuid.UUID) {
+	t.Helper()
+	project := request.Path["key"]
+	if project == "" {
+		project = request.Query.Get("project")
+	}
+	tour.issueIn(t, project)
+	first := request
+	first.Query = withQueryValue(first.Query, "limit", "1")
+	first.Query = withQueryValue(first.Query, "continuation", "true")
+	token, id := tour.continuedPageToken(t, pattern, first)
+	request.Query = withQueryValue(request.Query, "limit", "1")
+	request.Query = withQueryValue(request.Query, "page_token", token)
+	return request, id
+}
+
+// refusalContinuationFilters is a tourRefusal's change that makes a continuation on pattern and
+// sends its page_token with moved=true added, which breaks the continuation's filter digest.
+func refusalContinuationFilters(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, _ := refusalContinuationToken(t, tour, pattern, request)
+		later.Query = withQueryValue(later.Query, "moved", "true")
+		return later
+	}
+}
+
+// refusalContinuationCaller is a tourRefusal's change that makes a continuation on pattern as alice
+// and sends its page_token as bob, another person of the tour.
+func refusalContinuationCaller(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, _ := refusalContinuationToken(t, tour, pattern, request)
+		later.As = tourPerson("bob")
+		return later
+	}
+}
+
+// refusalContinuationExpired is a tourRefusal's change that makes a continuation on pattern, moves
+// its stored expires_at into the past by SQL (expireContinuation), and sends its page_token.
+func refusalContinuationExpired(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		later, id := refusalContinuationToken(t, tour, pattern, request)
+		expireContinuation(t, tour.database, id)
+		return later
 	}
 }

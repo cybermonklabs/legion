@@ -87,6 +87,24 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+				token, _ := tour.continuedPageToken(t, "/issues", first)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "page_token": {token}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"project": tour.project(t), "title": "An issue the tour creates"}, As: alice}
@@ -114,6 +132,38 @@ func issuesTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+				token, _ := tour.continuedPageToken(t, "/projects/{key}/issues", first)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "page_token": {token}},
+					As:    alice,
+				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
@@ -301,6 +351,33 @@ func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 		t.Fatalf("read the project of %s: %v", issue.Key, err)
 	}
 	return project
+}
+
+// issueIn makes an issue with a spec in project, answering it once its spec owes no settlement.
+func (tour *routeTour) issueIn(t *testing.T, project string) tourIssue {
+	t.Helper()
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "A second toured issue", "spec": "# Spec\n\nAnother passage the tour reads.", "force": true,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue in %s: %d %s", project, created.Code, created.Body.String())
+	}
+	issue := decodeBody[tourIssue](t, created)
+	awaitSettled(t, tour.database, issue.Document)
+	return issue
+}
+
+// continuedPageToken sends first to the /api/v2 GET route pattern names, asserts 200 and a
+// Link rel="next", and answers that link's encoded page_token and continuation id.
+func (tour *routeTour) continuedPageToken(t *testing.T, pattern string, first tourRequest) (string, uuid.UUID) {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodGet, pattern)
+	resp := tour.send(t, route, first, "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("first page of %s: answered %d %s, want 200", pattern, resp.Code, resp.Body.String())
+	}
+	_, token := nextLinkOf(t, resp)
+	return token.Encode(), token.ID
 }
 
 // legionState names a Legion daemon for issue's project and records, as the Legion intake

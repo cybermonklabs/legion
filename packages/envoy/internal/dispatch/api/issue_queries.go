@@ -284,15 +284,34 @@ const issueListFilterTerms = `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
-		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
+		  and ` + issueListPriorityFilter + `
+		  and ` + issueListClosedFilter + `
+		  and (` + issueListAdvancesUnfiltered + `
+		       or ` + issueListAdvancingFilter + `
+		       or ` + issueListAdvancesOriginatingFilter + `)`
+
+// issueListPriorityFilter is the priority filter's arm ($7, $8) over `issues i`, which reads
+// `priority_inherited` (issuePriorityFilterTermsOver): every issue where the request names no
+// level and not none. issueListFilterTerms reads it, and so does a first page's key statement that
+// holds the priority terms (issueContinuedListingV2Query).
+const issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
-		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))
-		  and ` + issueListClosedFilter + `
-		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
-		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
-		           or ($12::boolean and i.key not in (select key from advancing))))
-		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
+		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))`
+
+// The three disjuncts of the advances filter's arm over `issues i`, which issueListFilterTerms
+// joins in this order: issueListAdvancesUnfiltered, every issue where the request names no
+// `advances` key; issueListAdvancingFilter, the arm without `?own=true`, over `advancing`
+// (issueAdvancingTerms); and issueListAdvancesOriginatingFilter, the arm under `?own=true`, over
+// `advances_originating` (issueAdvancesOriginatingTerms). Each of the last two is false where the
+// other's own=true value is sent, so a first page's key statement holds the one the request's own
+// value needs (issueContinuedListingV2Query).
+const (
+	issueListAdvancesUnfiltered = `(cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)`
+	issueListAdvancingFilter    = `(not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
+		           or ($12::boolean and i.key not in (select key from advancing))))`
+	issueListAdvancesOriginatingFilter = `($15::boolean and i.key in (select key from advances_originating where named or $13::boolean))`
+)
 
 // issueListFiltersV2Parameters is the last parameter the filters of GET /api/v2/issues bind
 // (issuePlainFiltersV2).
@@ -505,8 +524,18 @@ const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 //
 // `advances_originating` is advancesOriginTerms over the issues that state a matched priority,
 // read only under `?own=true`: a request without the key climbs from no issue.
-var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
-			and n.state = '` + prioritystore.StateLive + `'`)
+//
+// The terms come in three parts, which a first page's key statement takes apart, each where the
+// request needs it (issueContinuedListingV2Query): issueAdvancesStatedTerms, the relations and
+// their issues, which both arms read; issueAdvancingTerms, the descent that the arm without
+// `?own=true` reads (issueListAdvancingFilter); and issueAdvancesOriginatingTerms, the climb that
+// the arm under it reads (issueListAdvancesOriginatingFilter).
+var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(issueLiveAdvancesJoin)
+
+// issueLiveAdvancesJoin is the join of the priority that a relation names (newest.to_id) to a
+// live priority of priority_nodes, aliased n: issueAdvancesFilterTerms' live.
+const issueLiveAdvancesJoin = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+			and n.state = '` + prioritystore.StateLive + `'`
 
 // issueAdvancesFilterTermsAtCut are issueAdvancesFilterTerms for a read at a cut (asof): the
 // priority of a relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the
@@ -516,6 +545,13 @@ var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_
 // issueAdvancesFilterTermsJoining writes issueAdvancesFilterTerms with live, the join of the
 // priority that a relation names (newest.to_id) to a live priority, aliased n.
 func issueAdvancesFilterTermsJoining(live string) string {
+	return issueAdvancesStatedTerms(live) + `, ` + issueAdvancingTerms + `, ` + issueAdvancesOriginatingTerms
+}
+
+// issueAdvancesStatedTerms are `advances_relations`, the live relations the issues' own rows
+// state now with live the join to a live priority, and `advances_stated`, those relations by
+// issue: the first part of issueAdvancesFilterTerms, which both of its arms read.
+func issueAdvancesStatedTerms(live string) string {
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
@@ -527,7 +563,13 @@ func issueAdvancesFilterTermsJoining(live string) string {
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_relations
 		group by key
-	), advances_spread as (
+	)`
+}
+
+// issueAdvancingTerms are `advances_spread`, the descent from each stating issue, and
+// `advancing`, the issues it reaches: the part of issueAdvancesFilterTerms that the arm without
+// `?own=true` reads (issueListAdvancingFilter), over issueAdvancesStatedTerms.
+var issueAdvancingTerms = `advances_spread as (
 		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean and (s.named or $12::boolean or $13::boolean)
 		union all
 		select c.key, a.named, a.depth + 1
@@ -535,14 +577,19 @@ func issueAdvancesFilterTermsJoining(live string) string {
 		where a.depth < ` + parentDepthCapSQL + `
 	), advancing as (
 		select key, bool_or(named) as named from advances_spread group by key
-	), advances_origin_keys as (
+	)`
+
+// issueAdvancesOriginatingTerms are `advances_origin_keys`, advancesOriginTerms over them, and
+// `advances_originating`, the issues that originate a matched priority: the part of
+// issueAdvancesFilterTerms that the arm under `?own=true` reads
+// (issueListAdvancesOriginatingFilter), over issueAdvancesStatedTerms.
+var issueAdvancesOriginatingTerms = `advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
 	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys") + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
 	)`
-}
 
 // advancesOriginTerms are the terms that read which priorities an issue originates: the ones
 // its own row names that no issue above it carries. relations names a term of (key, priority)

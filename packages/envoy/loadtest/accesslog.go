@@ -55,8 +55,11 @@ type accessLine struct {
 	// QueryKeys and AdvancesForm are the issue list's fields of the line (dispatch://INFRA-7548,
 	// "The request line"): the names of the query's keys, comma-joined, and the form of an issue
 	// list's advances filter (one, keyword or several), which never names the priority.
+	// Continuation is the page of a continued /api/v2 issue list (dispatch://INFRA-7641):
+	// accesslog.ContinuationFirst or accesslog.ContinuationLater, empty on every other line.
 	QueryKeys    string
 	AdvancesForm string
+	Continuation string
 	// A streamed answer's fields (accesslog.Stream): Streamed where the line carries
 	// stream_fetches, which every streamed answer's line does; Held where it carries
 	// stream_hold_start_ms and stream_hold_ms, the hold of its pooled connection measured from the
@@ -149,7 +152,7 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
 		CallerKind: fields["caller_kind"], Caller: fields["caller"], UserAgent: fields["user_agent"], Credential: fields["credential"],
 		SearchKey: fields["search_key"], SearchShape: fields["search_shape"], QueryKeys: fields["query_keys"],
-		AdvancesForm: fields["advances_form"], StreamEnd: fields["stream_end"], Aborted: fields["aborted"] == "true"}
+		AdvancesForm: fields["advances_form"], Continuation: fields["continuation"], StreamEnd: fields["stream_end"], Aborted: fields["aborted"] == "true"}
 	for _, need := range []string{"time", "method", "route", "status", "elapsed_ms"} {
 		if _, ok := fields[need]; !ok {
 			return accessLine{}, false, fmt.Errorf("a request line with no %s", need)
