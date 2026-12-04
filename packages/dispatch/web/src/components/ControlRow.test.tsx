@@ -235,6 +235,24 @@ test("the row draws no Clear filters without onClear, chips or no chips", () => 
   }
 });
 
+test("clearLabel sets the clear button's label and defaults to Clear filters when omitted", async () => {
+  const user = userEvent.setup();
+  const onClear = mock(() => {});
+  const view = render(<Row clearLabel="Clear" onClear={onClear} />);
+  try {
+    const clear = screen.getByRole("button", { name: "Clear" });
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    await user.click(clear);
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    view.rerender(<Row onClear={onClear} />);
+    expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Clear filters keeps the 44 px target, and gives it up from md only at the compact size", () => {
   const view = render(<Row onClear={() => {}} />);
   // Its height under `css`: a window below `md` (`SIZE_CSS` alone), or from it (with `md:`).

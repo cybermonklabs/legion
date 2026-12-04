@@ -67,6 +67,7 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
@@ -1152,7 +1153,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   scrolls_code: "Code, scrolls sideways",
   scrolls_content: "Content, scrolls sideways",
   scrolls_diagram: "Diagram, scrolls sideways",
-  scrolls_table: "Table, scrolls sideways",
+  scrolls_table: TABLE_SCROLL_LABEL,
   /** Sends the change a reader wrote against a decision, named apart from the conversation's
    *  own Send so a page drawing both offers two controls a reader can tell apart (R7). */
   send_change: "Send change",

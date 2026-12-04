@@ -296,6 +296,8 @@ export interface ControlRowProps {
   /** The caller's outer layout alone - where the row sits on the page, and what space it keeps
    *  from what is above and below it. The order inside it is the row's. */
   readonly className?: string;
+  /** Label for the clear button drawn when `onClear` is given. Defaults to `"Clear filters"`. */
+  readonly clearLabel?: string;
   /** The display menu, drawn at the right end of the row's first line. */
   readonly display?: ReactNode;
   /** What **Clear filters** does: takes every narrowing the page counts off at once. The row
@@ -434,6 +436,7 @@ export function ControlRow({
   chips,
   children,
   className,
+  clearLabel = "Clear filters",
   display,
   onClear,
   phone,
@@ -548,7 +551,7 @@ export function ControlRow({
         }}
         type="button"
       >
-        Clear filters
+        {clearLabel}
       </button>
     );
   // The first line's slots: on a phone the search box is the bar's to draw (`phone`), and the

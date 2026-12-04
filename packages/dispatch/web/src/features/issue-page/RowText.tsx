@@ -11,6 +11,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { TABLE_SCROLL_ATTR, TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -392,7 +393,7 @@ const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
  *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
  *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
  *  these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const SCROLLABLE = `pre, table, [${TABLE_SCROLL_ATTR}], .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
@@ -413,8 +414,12 @@ const KEPT_SCROLLER = "data-kept-scroller";
  *  word for content. */
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return CONTROL_LABELS.scrolls_code;
-  if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
-    return CONTROL_LABELS.scrolls_table;
+  if (
+    scroller.hasAttribute(TABLE_SCROLL_ATTR) ||
+    scroller.localName === "table" ||
+    scroller.querySelector(":scope > table") !== null
+  ) {
+    return TABLE_SCROLL_LABEL;
   }
   if (scroller.classList.contains(DIAGRAM_PREVIEW)) return CONTROL_LABELS.scrolls_diagram;
   return CONTROL_LABELS.scrolls_content;

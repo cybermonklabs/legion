@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { TABLE_SCROLL_ATTR, TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -485,6 +486,50 @@ test("useOutOfTabOrder with keepScrollers keeps a code block and a table's wrapp
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+function FramedTableScroller({ keepScrollers }: { readonly keepScrollers: boolean }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true, { keepScrollers });
+  return (
+    <div ref={box}>
+      <div data-markdown-table-frame="">
+        <div {...{ [TABLE_SCROLL_ATTR]: "" }}>
+          <table>
+            <tbody>
+              <tr>
+                <td>value1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+test("useOutOfTabOrder with keepScrollers keeps a table frame's scroll box in the tab order, named as a table", () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = `[${TABLE_SCROLL_ATTR}] { overflow-x: auto; }`;
+  document.head.append(sheet);
+  const selector = `[${TABLE_SCROLL_ATTR}]`;
+  const restore = overflowing(selector);
+  const view = draw(<FramedTableScroller keepScrollers />);
+  try {
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: TABLE_SCROLL_LABEL, role: "region", tabIndex: "0" },
+    ]);
+    expect(view.container.querySelector(selector)).toHaveAttribute("data-kept-scroller", "");
+    view.redraw(<FramedTableScroller keepScrollers={false} />);
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: null, role: null, tabIndex: "-1" },
+    ]);
+    expect(view.container.querySelector(selector)).not.toHaveAttribute("data-kept-scroller");
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
   }
 });
 
