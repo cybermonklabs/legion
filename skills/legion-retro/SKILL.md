@@ -67,7 +67,7 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
    dispatch message --issue '<KEY>' --body-file - <<'EOF'
    ## Retro Complete
 
-   **Learnings:** the comment of step 3 (`dispatch://<KEY>/comment/<id>`), or none: <why no point qualified>.
+   **Learnings:** The retro comment records <what agents should do differently, in plain words> (dispatch://<KEY>/comment/<id>), or none: <why no point qualified>.
 
    **Key takeaways:**
    - <one to three reusable lessons>

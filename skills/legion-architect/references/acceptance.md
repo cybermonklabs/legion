@@ -34,7 +34,7 @@ Read, against the goal, every check and every requirement:
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
-  Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
+  Accept only once it is resolved, or carries the controller's reply that starts `Filed` and holds a `dispatch://` link, or starts `Not filed:`:
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the close.

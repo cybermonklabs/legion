@@ -11,7 +11,7 @@ When an agent of your tree needs an action, ask the controller with a `dispatch 
 ```bash
 dispatch comment --issue '<KEY>' --mention 'role:legion-<project>-controller' --body-file - <<'EOF'
 Action on an agent
-<KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
+The <role> for the issue that <what it delivers> (dispatch://<KEY>) needs this action: <stop, retry, suspend, resume the agent, compact, or start it in a fresh session>. <What you observed, with the numbers and when.>
 EOF
 ```
 
@@ -23,7 +23,7 @@ EOF
 
 ## A clear defect another role writes to you
 
-A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's reply under one, `Not filed: dispatch://<KEY>; role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
+A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's `Not filed:` reply under one that ends `role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
 Carry it in this tree: in its own pull request from `main`, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
