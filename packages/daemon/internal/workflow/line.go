@@ -367,7 +367,7 @@ func returnStep(issue record.Issue, w Walk, ended phase.Phase, n int) (phase.Pha
 
 // returnRefusal is why returnStep finds no step to return to: cause, what is wrong with the step
 // the completion named, and remedy, what the tester sends instead. The route's refusal
-// (RETURN_REFUSED, refusedReturn) tells the agent both and that the completion moved nothing. A
+// (RETURN_REFUSED, returnToOf) tells the agent both and that the completion moved nothing. A
 // state event that meets the same cause later (namedReturn) moves the issue by the walk's default,
 // so it logs the cause alone: no completion is refused there and none is to be sent again.
 type returnRefusal struct {

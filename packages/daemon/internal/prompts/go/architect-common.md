@@ -41,7 +41,8 @@ Every notice about an issue you own arrives on your own role topic, the one the 
 
 A `phase-finished` notice carries the worker's `summary` and can report a tester's completion while the issue still waits for check states in `testing`.
 Read the issue's phase before you act.
-Where the task has an `acceptance:owner` step, the issue's own architect receives the `owner-step` notice below when the issue is in `accepting`.
+Where the task has an `acceptance:owner` step, the `phase-finished` notice that moves the issue out of the step before it — in the default steps, the reviewer's over an `APPROVED` review — is the daemon telling you the issue is in `accepting`, where no worker holds the phase.
+In `accepting`, the issue's own architect also receives the `owner-step` notice below.
 If that architect is you, read the evidence at the head the preceding step passed: `dispatch results --issue <issue>`, the tester's handoff if a tester step came before yours, and the reviewer's approval by commit SHA if a reviewer step came before yours.
 Call `sign_off` to accept the evidence, or `request_backward_move` with the `issue`, an earlier phase in `to`, and the `reason`.
 Sign-off runs only in `accepting` (`SIGNOFF_OUTSIDE_ACCEPTING` elsewhere), and it starts the next step or starts `retro` if acceptance is the last step.

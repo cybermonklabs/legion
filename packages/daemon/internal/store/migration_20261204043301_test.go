@@ -51,8 +51,9 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,0,tested)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, at serial 0", got, want)
 	}
-	// A row this release inserts names no verdict and takes the default, which the release before
-	// reads as no verdict.
+	// An insert that names no verdict takes the new default, '', which the release before reads as
+	// no verdict. PutPhase, the one insert of either release, names the column, so the default holds
+	// for any other statement that writes a phases row.
 	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', 0, '')`)
 	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases where role = 'reviewer'`), []string{"(reviewer,\"\")"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the reviewer's row this release inserted = %v, want %v", got, want)

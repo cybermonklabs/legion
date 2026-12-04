@@ -1,4 +1,4 @@
-20261204043300_check_state_serials adds `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, sets `issues.check_states_seq` back to 0 on every issue, and touches none of the six tables in the phase entry block; [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) drops the table and deletes its version row for the roll-forward.
+20261204043300_check_state_serials adds `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, sets `issues.check_states_seq` back to 0 on every issue, and touches none of the six columns the phase entry's block drops, so that block holds over it; [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) drops the table and deletes its version row for the roll-forward.
 
 ## Rolling back the release whose testing move follows Dispatch's check states
 

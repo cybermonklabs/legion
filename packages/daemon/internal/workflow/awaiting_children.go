@@ -74,8 +74,8 @@ type childrenHold struct {
 	// names at least one.
 	Open []record.OpenChild
 	// Summary is the worker's summary the replaced phase-finished notice carried, and empty where
-	// it carried none. A notice carries no verdict: what the testing move found is in Cause, the
-	// replaced notice's reason (heldCause).
+	// it carried none. A notice carries no verdict: what the testing move found, and the pass or
+	// fail of a deployment role's step, are in Cause, from the replaced notice (heldCause).
 	Summary string
 	// Ended is the role whose phase the move ends and that is told so on its own topic
 	// (record.PhaseEnded): the worker the admission pass stops in the middle of its phase, and ""
@@ -348,11 +348,15 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes.
+// start, with the review's own words where it asked for changes, and a deployment role's pass or
+// fail, which its phase-finished notice names as step_verdict and the awaiting_children notice
+// carries in no field of its own.
 func heldCause(trigger TriggerKind, from phase.Phase, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
 		return replaced.Reason
+	case replaced.StepVerdict != "":
+		return fmt.Sprintf("the %s reported %s for its step", replaced.Role, replaced.StepVerdict)
 	case trigger == TriggerReviewApproved:
 		return "a review approved the head"
 	case trigger == TriggerReviewRejected && reason != "":
@@ -385,8 +389,9 @@ func openChildNames(open []record.OpenChild) string {
 // issue above it on its parent chain (ChildCycleReason), since that wait never ends by itself,
 // what ends the wait, and the step the return goes to where that is not the held start
 // (childrenHold.Back). It carries the summary the phase-finished notice it replaces carried, and
-// the phase the parent left; it carries no verdict, as no phase-finished notice does. The
-// architect's levers are the children: the notice names no move of a child under another started
+// the phase the parent left; it carries no verdict: the tester's notice holds none, and a
+// deployment role's pass or fail is in the held start's cause (heldCause). The architect's levers
+// are the children: the notice names no move of a child under another started
 // issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) record.Notice {
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
