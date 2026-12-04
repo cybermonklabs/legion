@@ -811,10 +811,11 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	}
 }
 
-// A child its merge closed has its production check open. The owner's backlog on it, which the
-// architect's texts tell it not to write, gets what a person's backlog on the same record gets: the
-// checking role's claim is suspended with the rest and the check's pod goes.
-func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.T) {
+// A person's done on a merged child that waits in verifying closes it before its checks close it,
+// with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
+// on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
+// record gets: the checking role's claim is suspended with the rest and the check's pod goes.
+func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	type outcome struct {
 		child record.Issue
 		check *record.ProductionCheck
@@ -828,15 +829,15 @@ func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.merge(ownerChild, 42)
-		rig.echo(ownerChild, record.DoneStatus)
+		rig.write(ownerChild, record.DoneStatus, "")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
+			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
 		rig.write(ownerChild, "backlog", session)
 		rows := effects(t, rig.pool)
 		check := rig.check(ownerChild)
-		// The look's id is random (workflow's startLook), so each run of the merge makes its own:
+		// The look's id is random (workflow's startLook), so each run of the close makes its own:
 		// it is written as one name here, and every other field of both runs is compared as it is.
 		lookID := check.LookID
 		check.LookID = "<look id>"
@@ -853,6 +854,6 @@ func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.
 		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-		t.Fatalf("the owning architect's backlog on %s, closed by its merge, left %+v, want what a person's left, %+v", ownerChild, owner, person)
+		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }
