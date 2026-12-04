@@ -341,21 +341,27 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	return read, nil
 }
 
-// replyChainQuery is every comment transitively replying to the row(s) matching
-// "<seedColumn> = $1", oldest first; %s is that seed column. comments.reply_to has no
-// acyclicity constraint, so the walk unions on the visited row: a cycle repeats a row already
-// in the set and adds nothing, rather than spinning the request. query_plan_test.go plans
-// this exact text, so the plan it checks is the one the server runs.
+// replyChainQuery returns the comments matching "<seedColumn> = $1" and all their
+// descendants, oldest first. UNION keeps each UUID once, even when a cycle or multiple
+// paths reach it. OFFSET 0 keeps PostgreSQL from flattening the per-parent child lookup
+// without limiting the children. LIMIT 1 keeps the final fetch a lookup by primary key.
+// Leave comments unqualified so reads at a cut use the comments shadow.
 const replyChainQuery = `
 		with recursive replies as (
-			select ` + commentThreadColumns + `
+			select c.id as comment_id
 			from comments c where c.%s = $1
 			union
-			select ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			select child.id
+			from replies r
+			cross join lateral (
+				select c.id from comments c where c.reply_to = r.comment_id offset 0
+			) child
 		)
 		select ` + commentColumns + `
-		from replies
+		from replies r
+		cross join lateral (
+			select * from comments where id = r.comment_id limit 1
+		) c
 		order by created_at, id`
 
 // focusedReplyChainQuery follows direct answers below a comment within a thread. A
