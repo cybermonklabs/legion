@@ -26,9 +26,11 @@
 -- The drops and the delete of this migration's row go together, and are owed to the roll-forward
 -- rather than to the release before, which needs none of them. With the tables gone and the row
 -- deleted, store.apply finds no row of this version and runs this file again, which creates the
--- tables empty. Without the way back, the rows this release held stand after the roll-forward
--- while the state events the release before took as no fact are held nowhere; with it, the
--- roll-forward holds no state, and each state is held again when its next event arrives.
+-- tables empty. Without the way back, the rows this release held stand, and the roll-forward's
+-- catch-up of check states holds the state events the release before took as no fact, which come
+-- after its cursor. With it, and with the way back of 20261204043257_check_states_seq, which runs
+-- with it, the roll-forward's first boot reads each issue's event log from the start and holds
+-- every state again.
 create table check_states (
   issue text not null,
   repo text not null,
