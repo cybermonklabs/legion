@@ -35,7 +35,7 @@ type Store struct {
 	// no deployment sets it, and a serving process's fill (textversions.Run) does not read it.
 	// Only a test sets it: one that runs the fill to hold what it writes, not how long its
 	// statements take, sets a bound past any run, so a loaded machine that takes longer over a
-	// batch fails no correct run.
+	// batch fails no correct run on a statement's time.
 	TextVersionsStatementBound time.Duration
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails

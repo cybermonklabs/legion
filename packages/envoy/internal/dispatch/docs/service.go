@@ -154,10 +154,12 @@ type Deps struct {
 	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
 	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
 	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
-	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
-	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
-	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
-	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// Shutdown's drain budget (ShutdownDrainBudget), each room's settlement timer
+	// (scheduleSettleAfterLocked), and the reference excerpt reconciliation loop's timer, its gaps
+	// and the due times its passes answer (runReferenceExcerptReconciliation,
+	// duty.WokenLoop.Clock); nil means the real clock. A test hands a clocktest fake and moves it
+	// past the wait; with a fake, every settlement waits until the test moves the fake past its
+	// delay. It is also, when set, the clock the reference excerpt reconciliation reads
 	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
 	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
 	// that is set, clock.Real() included, puts them on that clock.

@@ -117,7 +117,7 @@ type filler struct {
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
-	// statementBound, when above zero, is the statement_timeout of every statement of a batch in
+	// statementBound, when non-zero, is the statement_timeout of every statement of a batch in
 	// place of statementTimeout's: FillToHorizon sets the store's TextVersionsStatementBound,
 	// which only a test sets. Zero, as newFiller and Run leave it, is statementTimeout's.
 	statementBound time.Duration

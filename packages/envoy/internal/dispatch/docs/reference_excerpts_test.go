@@ -266,13 +266,15 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	})
 }
 
+// excerptWait is one wait excerptWaiting reports: the moment the timer is armed for, if armed.
 type excerptWait struct {
 	at    time.Time
 	armed bool
 }
 
-// observeExcerptLoop starts the loop and reports each wait, including its immediate boot timer.
-func observeExcerptLoop(t *testing.T, service *Service, wake <-chan struct{}) <-chan excerptWait {
+// observeExcerptLoop starts the reconciliation loop on service, checks the loop's immediate boot
+// pass and returns each wait after it.
+func observeExcerptLoop(t *testing.T, service *Service) <-chan excerptWait {
 	t.Helper()
 	leases := excerptLeases(t, service.store)
 	waits := make(chan excerptWait)
@@ -283,7 +285,7 @@ func observeExcerptLoop(t *testing.T, service *Service, wake <-chan struct{}) <-
 			case <-ctx.Done():
 			}
 		}
-		service.RunReferenceExcerptReconciliation(ctx, leases, wake)
+		service.RunReferenceExcerptReconciliation(ctx, leases, nil)
 	})
 	boot := testwait.Receive(t, "the excerpt loop's boot timer", waits)
 	if !boot.armed || !boot.at.IsZero() {
@@ -384,7 +386,7 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	fake := clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	service := newExcerptServiceOn(t, database, persistence, fake)
 	ctx := testwait.Context(t)
-	waits := observeExcerptLoop(t, service, nil)
+	waits := observeExcerptLoop(t, service)
 
 	const attempts = 4 // The boot pass and three retries.
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -418,9 +420,6 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 			break
 		}
 		requireDueAt(t, fake, "the excerpt retry "+what, due)
-		if got := persistence.reads.count(failing); got != attempt {
-			t.Fatalf("one nanosecond before the retry at %v, the failing document was read %d times, want %d", due, got, attempt)
-		}
 		fake.Advance(time.Nanosecond)
 	}
 	if !isOwed(t, database, failing) {

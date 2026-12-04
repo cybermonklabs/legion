@@ -806,8 +806,8 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 }
 
 // fillStatementBound is the statement_timeout of the keyword fill's statements in
-// assertKeywordFillReadsTheLog: a day, past any run, so the test binary's deadline is the fill's
-// one bound.
+// assertKeywordFillReadsTheLog: a day, past any run, so no statement's time ends the fill (the
+// batch's lock and idle bounds stay).
 const fillStatementBound = 24 * time.Hour
 
 // assertEventCountersMatch holds every event owner's last_seq to the highest seq it carries, and

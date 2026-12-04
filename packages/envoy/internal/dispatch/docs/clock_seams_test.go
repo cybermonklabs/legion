@@ -62,7 +62,8 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // statements no moment, so the database's now() stamps and judges every retry; a settle delay left
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
 // reconciliation's moment and timer use that clock. Shutdown's drain deadline stays on the wall
-// clock (the last row of this file).
+// clock (the last row of this file), and so do the timers of the duty loops given no clock (edit
+// notices, the block index and refs-forms ticks, the compaction sweep, settlement resumption).
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -424,6 +424,25 @@ const docsGateFunction = `
 // takes.
 var docsGateKeys atomic.Int64
 
+// makeDocsGate makes a gate of table and has holder take its key: a trigger before operation on
+// table at level - for each statement, or for each row when a condition holds - that waits in
+// docsGateFunction on an advisory key no other gate takes. The trigger is made through the rig's
+// pool, outside the holder, so it is committed before the run starts.
+func makeDocsGate(t *testing.T, ctx context.Context, r *docsWriterRig, holder pgx.Tx, operation, table, level string) {
+	t.Helper()
+	key := 1_150_000_000 + docsGateKeys.Add(1)
+	trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before %s on %s %s execute function lock_steps_gate('%d')`,
+		key, operation, table, level, key)
+	for _, statement := range []string{docsGateFunction, trigger} {
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the gate before %s on %s: %v", operation, table, err)
+		}
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
+		t.Fatalf("hold the gate before %s on %s: %v", operation, table, err)
+	}
+}
+
 // gatedDocsWrites holds a step whose table the path wrote at an earlier step, so no hold of the
 // table stops it there: a trigger before operation on table, on the rows when picks out, waits on
 // an advisory key the holder takes. The trigger is made outside the holder, committed before the
@@ -435,17 +454,7 @@ var docsGateKeys atomic.Int64
 func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
-		key := 1_150_000_000 + docsGateKeys.Add(1)
-		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before %s on %s for each row when (%s) execute function lock_steps_gate('%d')`,
-			key, operation, table, when(), key)
-		for _, statement := range []string{docsGateFunction, trigger} {
-			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
-				t.Fatalf("make the gate of %s: %v", table, err)
-			}
-		}
-		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
-			t.Fatalf("hold the gate of %s: %v", table, err)
-		}
+		makeDocsGate(t, ctx, r, holder, operation, table, "for each row when ("+when()+")")
 	}
 }
 

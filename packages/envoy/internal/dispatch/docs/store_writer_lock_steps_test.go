@@ -701,7 +701,7 @@ func holdFenceRow(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)
 	holdDocsRow(t, ctx, holder, `select 1 from document_block_versions where artifact_id = $1::uuid for no key update`, run.document)
 }
 
-// holdDocsTableWrites holds the writes of table: a gate (gatedDocsWrites) before each insert,
+// holdDocsTableWrites holds the writes of table: a gate (makeDocsGate) before each insert,
 // update and delete statement on table, which waits on an advisory key the holder takes, so the
 // write stops as its first statement that writes table runs, once every statement before it in its
 // write phase has run, and nowhere before it. A lock of the table itself would stop it sooner
@@ -716,17 +716,7 @@ func holdFenceRow(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)
 func holdDocsTableWrites(r *docsWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
-		key := 1_150_000_000 + docsGateKeys.Add(1)
-		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before insert or update or delete on %s for each statement execute function lock_steps_gate('%d')`,
-			key, table, key)
-		for _, statement := range []string{docsGateFunction, trigger} {
-			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
-				t.Fatalf("make the gate of the writes of %s: %v", table, err)
-			}
-		}
-		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
-			t.Fatalf("hold the writes of %s: %v", table, err)
-		}
+		makeDocsGate(t, ctx, r, holder, "insert or update or delete", table, "for each statement")
 	}
 }
 
@@ -904,9 +894,10 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 // parses it and keeps them to the end of the transaction. So a write stopped at one step may
 // already hold those two modes on the tables of its later statements without having run them. No
 // writer's lock conflicts with either mode - only a `lock table` or a schema change does, and no
-// hold here takes one (holdDocsTableWrites) - so neither can make a writer wait, and the order that
-// can is the rows' (rowsLocked). A stronger mode is taken only by a statement that asks for it,
-// and held before its step it still fails.
+// hold takes one while the write runs: each gate's trigger is made and committed before the run
+// starts (holdDocsTableWrites, gatedDocsWrites) - so neither can make a writer wait, and the
+// order that can is the rows' (rowsLocked). A stronger mode is taken only by a statement that asks
+// for it, and held before its step it still fails.
 func docsParseTimeMode(mode string) bool {
 	return mode == docsRowShareMode || mode == docsRowExclusiveMode
 }
