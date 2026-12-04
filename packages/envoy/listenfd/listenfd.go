@@ -11,6 +11,7 @@ package listenfd
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -28,12 +29,23 @@ type Socket struct {
 }
 
 // Setting is one of a process's own settings for the address it serves on, which CheckAgainst
-// compares with an inherited socket's address.
+// and CheckAgainstNumber compare with an inherited socket's address.
 type Setting struct {
 	// Name is what a refusal calls the setting, such as DISPATCH_PORT or legion.yaml's port.
 	Name string
 	// Value is the setting's value, compared only when Set.
 	Value string
+	// Set is whether the setting was given at all, as opposed to defaulted.
+	Set bool
+}
+
+// PortNumber is a process's port setting that its caller has read as a number already, which
+// CheckAgainstNumber compares with an inherited socket's port.
+type PortNumber struct {
+	// Name is what a refusal calls the setting, such as DISPATCH_PORT.
+	Name string
+	// Number is the port the setting names, compared only when Set.
+	Number int
 	// Set is whether the setting was given at all, as opposed to defaulted.
 	Set bool
 }
@@ -49,10 +61,19 @@ func Inspect(name, value string) (Socket, error) {
 	if err != nil {
 		return Socket{}, fmt.Errorf("%s=%q is not a descriptor number: it must be a decimal number of 3 or more", name, value)
 	}
-	if n < 3 {
-		return Socket{}, fmt.Errorf("%s=%d names standard input, output or error, not an inherited socket: it must be 3 or more", name, n)
+	return InspectFD(name, int(n))
+}
+
+// InspectFD is Inspect for a descriptor its caller has read as a number already, as Dispatch's
+// settings parser reads DISPATCH_LISTEN_FD: from the number on, it checks and refuses as Inspect
+// does, so the two answer alike for the same descriptor.
+func InspectFD(name string, fd int) (Socket, error) {
+	if fd < 0 || fd > math.MaxInt32 {
+		return Socket{}, fmt.Errorf("%s=%d is not a descriptor number: it must be a decimal number of 3 or more", name, fd)
 	}
-	fd := int(n)
+	if fd < 3 {
+		return Socket{}, fmt.Errorf("%s=%d names standard input, output or error, not an inherited socket: it must be 3 or more", name, fd)
+	}
 	addr, inet6, err := inspect(fd)
 	if err != nil {
 		return Socket{}, fmt.Errorf("%s=%d %w", name, fd, err)
@@ -91,6 +112,20 @@ func (s Socket) CheckAgainst(host, port Setting) error {
 	return errors.Join(refusals...)
 }
 
+// CheckAgainstNumber is CheckAgainst for a port its caller has read as a number already, as
+// Dispatch's settings parser reads DISPATCH_PORT: it compares the host as CheckAgainst does, and
+// the port from the number on as CheckAgainst does, so the two answer alike for the same socket.
+func (s Socket) CheckAgainstNumber(host Setting, port PortNumber) error {
+	var refusals []error
+	if host.Set {
+		refusals = append(refusals, s.checkHost(host))
+	}
+	if port.Set {
+		refusals = append(refusals, s.checkPortNumber(port.Name, port.Number))
+	}
+	return errors.Join(refusals...)
+}
+
 func (s Socket) checkHost(host Setting) error {
 	if host.Value == "" {
 		if s.addr.IP.IsUnspecified() {
@@ -117,11 +152,18 @@ func (s Socket) checkPort(port Setting) error {
 	if err != nil {
 		return fmt.Errorf("%s=%q is not a port number: with %s it must be %d", port.Name, port.Value, s, s.addr.Port)
 	}
-	if n == 0 {
-		return fmt.Errorf("%s=0 asks for a port the kernel chooses, which never names %s: set it to %d or leave it unset", port.Name, s, s.addr.Port)
+	return s.checkPortNumber(port.Name, int(n))
+}
+
+func (s Socket) checkPortNumber(name string, port int) error {
+	if port < 0 || port > math.MaxUint16 {
+		return fmt.Errorf("%s=%d is not a port number: with %s it must be %d", name, port, s, s.addr.Port)
 	}
-	if int(n) != s.addr.Port {
-		return fmt.Errorf("%s=%d does not match %s", port.Name, n, s)
+	if port == 0 {
+		return fmt.Errorf("%s=0 asks for a port the kernel chooses, which never names %s: set it to %d or leave it unset", name, s, s.addr.Port)
+	}
+	if port != s.addr.Port {
+		return fmt.Errorf("%s=%d does not match %s", name, port, s)
 	}
 	return nil
 }

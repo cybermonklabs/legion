@@ -832,7 +832,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			}
 			// A setting that names another address than the socket's is refused, naming the
-			// setting and the socket; so is port 0, which never names a socket's port.
+			// setting and the socket.
 			otherPort := strconv.Itoa(address.Port%65535 + 1)
 			for name, value := range map[string]string{
 				"DISPATCH_PORT":        otherPort,
@@ -843,7 +843,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("%s=%s with the socket on %s: err = %v, want a refusal naming both", name, value, address, err)
 				}
 			}
-			refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
+			// Port 0, which never names a socket's port, is refused by the port's own bounds,
+			// the one integer rule, before any comparison.
+			refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, `DISPATCH_PORT="0" (expected a port number 1-65535)`)
 			// A descriptor that is not a listening socket is refused, and nothing is bound in its
 			// place.
 			notASocket, err := os.Open(os.DevNull)
@@ -957,7 +959,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("NATSReplicas = %d, want 3", boot.NATSReplicas)
 			}
 			for _, value := range []string{"0", "-1", "6", "x"} {
-				refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
+				refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("ENVOY_NATS_REPLICAS=%q (expected a whole number of copies from 1 to 5)", value))
 			}
 			// Its three readers, on a single server, which refuses a create at more than one copy
 			// and names the setting: the stream main's publisher reconciles
@@ -996,7 +998,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
 			}
 			github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-			for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
+			for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`} {
 				var stdout, stderr bytes.Buffer
 				code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 					"NATS_URLS":                url,
@@ -1020,7 +1022,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("StreamMaxBytes = %d, want %d", boot.StreamMaxBytes, 1<<20)
 			}
 			for _, value := range []string{"0", "-5", "x"} {
-				refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": value}, fmt.Sprintf("invalid ENVOY_STREAM_MAX_BYTES %q", value))
+				refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": value}, fmt.Sprintf("ENVOY_STREAM_MAX_BYTES=%q (expected a positive whole number of bytes, or unset for no limit)", value))
 			}
 			// Its reader: the stream main's publisher creates (dispatchStreamOptions) holds the
 			// limit and refuses new messages once full.
@@ -1318,8 +1320,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if err != nil || app.ID != 4242 {
 				t.Errorf("app %+v, %v", app, err)
 			}
-			if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
-				t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
+			if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), `DISPATCH_APP_ID="app" (expected the GitHub App's numeric ID)`) {
+				t.Errorf("not an integer: err = %v, want the integer rule's refusal naming DISPATCH_APP_ID", err)
 			}
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
@@ -1329,7 +1331,10 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			var logged cmdtest.LockedBuffer
 			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
+			// Each value the one integer parser refuses, a leading plus among them, warns and is
+			// kept as set, which matches no App (TestEachIntegerSettingRefusesALeadingPlus runs a
+			// pass over +5).
+			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243", "+5"} {
 				start := len(logged.String())
 				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)

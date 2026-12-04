@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/githubappjwt"
@@ -78,8 +77,10 @@ func ReadApp(path string) (*AppConfig, error) {
 }
 
 // LoadAppFromEnv assembles an AppConfig from the environment getenv reads (cmd/dispatch hands it
-// its settings table's). Used by production deployments where credentials come from a secrets
-// manager via the container task definition; the filesystem app.json is the dev path.
+// its settings table's) and appID, the App's numeric ID, which the caller has read already:
+// cmd/dispatch reads DISPATCH_APP_ID by its settings table's integer rule, and hands 0 when it is
+// unset. Used by production deployments where credentials come from a secrets manager via the
+// container task definition; the filesystem app.json is the dev path.
 //
 // Required:
 //
@@ -96,13 +97,12 @@ func ReadApp(path string) (*AppConfig, error) {
 //	                                 is refused naming the form it came in,
 //	                                 never quoting it. Without it the App signs
 //	                                 no App call)
-//	DISPATCH_APP_ID                (integer)
 //	DISPATCH_APP_SLUG
 //	DISPATCH_APP_NAME
 //
 // Returns (nil, nil) when DISPATCH_APP_CLIENT_ID is unset so callers can
 // fall through to the file-based path.
-func LoadAppFromEnv(getenv func(string) string) (*AppConfig, error) {
+func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error) {
 	clientID := getenv("DISPATCH_APP_CLIENT_ID")
 	if clientID == "" {
 		return nil, nil
@@ -122,14 +122,6 @@ func LoadAppFromEnv(getenv func(string) string) (*AppConfig, error) {
 		if _, err := githubappjwt.ParseKey(pem); err != nil {
 			return nil, fmt.Errorf("DISPATCH_APP_PEM_B64: %s: %w", form, err)
 		}
-	}
-	var appID int64
-	if raw := getenv("DISPATCH_APP_ID"); raw != "" {
-		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("DISPATCH_APP_ID: %w", err)
-		}
-		appID = n
 	}
 	return &AppConfig{
 		ID:       appID,

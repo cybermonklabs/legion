@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
@@ -123,14 +122,14 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	}
 	cfg.APIVersion = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_API_VERSION"))
 	cfg.Scope = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_SCOPE")), embed.DefaultEntraScope)
-	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"))
-	if quota == "" {
+	quota, set, err := integerSetting(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE")
+	if err != nil {
+		return answererConfig{}, err
+	}
+	if !set {
 		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota")
 	}
-	cfg.TokensPerMinute, err = strconv.Atoi(quota)
-	if err != nil || cfg.TokensPerMinute <= 0 {
-		return answererConfig{}, fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
-	}
+	cfg.TokensPerMinute = int(quota)
 	signIn, err := readAzureSignIn(env)
 	if err != nil {
 		return answererConfig{}, err

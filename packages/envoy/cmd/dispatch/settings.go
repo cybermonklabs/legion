@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -39,7 +41,28 @@ type setting struct {
 	Required string
 	// Description is one line saying what the setting does.
 	Description string
+	// Integer makes the row an integer setting, which integerSetting alone reads; nil for every
+	// other row.
+	Integer *integerRule
 }
+
+// integerRule is what an integer row of the table holds its value to: decimal digits within Min
+// and Max, both inclusive, and the words its refusal ends with, `NAME="<value>" (expected
+// <Expected>)`.
+type integerRule struct {
+	Min, Max int64
+	Expected string
+}
+
+// positiveInteger is the rule of a row whose value is a whole number of 1 or more with no other
+// bound.
+var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+// tokensPerMinute is the rule of the two Azure quota rows.
+var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
+
+// verdictAppNumber is the rule of the verdict App's two rows, the current name and the former.
+var verdictAppNumber = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the verdict App's numeric ID"}
 
 // settings is every Dispatch setting, in the order an operator meets them: storage, identity,
 // where the server listens and how many document rooms and connections it holds, NATS, the Envoy
@@ -60,6 +83,12 @@ type setting struct {
 // rows still read their file on each use so rotated tokens need no restart; the two File: true
 // rows read their file once when their mode is active, ahead of the bare variable, refusing an
 // unreadable or empty file naming both variables and fileerr.Class, never the path or content.
+//
+// One integer rule holds for every Integer row: integerSetting alone reads it, trimmed, as
+// decimal digits within the row's bounds, empty as unset, so a sign, a point or any other
+// character refuses startup in one form, `NAME="<value>" (expected <the row's words>)`. The one
+// row that does not refuse at start is DISPATCH_REVIEWER_APP_ID, the former name of the verdict
+// App, which warns and matches no App instead (verdictAppID).
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `stored-order`, `delivery-audit` and `project-owner` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
@@ -86,14 +115,17 @@ var settings = []setting{
 	{Name: "DISPATCH_LISTEN_HOST", Default: "every interface", Required: "no",
 		Description: "Host the server binds; an IPv6 host may be written with or without brackets. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set host must be the IP address of the socket that names; an empty one is unset."},
 	{Name: "DISPATCH_PORT", Default: "`" + defaultListenPort + "`", Required: "no",
+		Integer:     &integerRule{Min: 1, Max: 65535, Expected: "a port number 1-65535"},
 		Description: "Port the server binds. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set port must be the port of the socket that names; an empty one is unset."},
 	{Name: "DISPATCH_LISTEN_FD", Required: "no",
-		Description: "An inherited listening TCP socket (descriptor number) the server serves on instead of binding; for test harnesses that hold the port. `DISPATCH_PORT` and `DISPATCH_LISTEN_HOST`, when set and not empty, must name the socket's address; `DISPATCH_SERVER_URL` is not derived from it. A descriptor that is not a listening TCP socket refuses startup, and the server binds nothing in its place."},
+		Integer:     &integerRule{Min: 3, Max: math.MaxInt32, Expected: "the number of an inherited descriptor, 3 or more"},
+		Description: "An inherited listening TCP socket (descriptor number) the server serves on instead of binding; for test harnesses that hold the port. `DISPATCH_PORT` and `DISPATCH_LISTEN_HOST`, when set and not empty, must name the socket's address; `DISPATCH_SERVER_URL` is not derived from it. A descriptor that is not a listening TCP socket refuses startup, and the server binds nothing in its place; an empty one is unset."},
 	{Name: "DISPATCH_PPROF_PORT", Required: "no",
+		Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 		Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
-	{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
+	{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no", Integer: positiveInteger,
 		Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer."},
-	{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
+	{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no", Integer: positiveInteger,
 		Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer."},
 	{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 		Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
@@ -118,8 +150,10 @@ var settings = []setting{
 	{Name: "ENVOY_NATS_SOCKS5_PROXY", Required: "no",
 		Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it."},
 	{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
+		Integer:     &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)},
 		Description: "The deployment's NATS replica count, a whole number from 1 to 5: the `ENVOY_NOTIFICATIONS` stream and the webhook redelivery bucket are created with this many copies, and one found with fewer is raised to it at start and again every 30 seconds while Dispatch runs. More than 1 needs a clustered NATS. Every Envoy program of a deployment carries the same value, so a clustered deployment sets it in every envoy-listener and in Dispatch: a start with a lower or unset value can lower the stream's copies until a program with the higher one raises them back. Lowering copies needs every program's value lowered first. `redeliver-webhooks` reads it too. Any other value refuses startup; a server's refusal of the copies does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_NATS_REPLICAS=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due; a refused redelivery bucket logs `webhook redelivery sweep failed`."},
 	{Name: "ENVOY_STREAM_MAX_BYTES", Required: "no",
+		Integer:     &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, or unset for no limit"},
 		Description: "Byte limit of the `ENVOY_NOTIFICATIONS` stream, a positive whole number of bytes: once the stream holds that much it refuses every new publish, and the sender gets an error it can retry (`stream ENVOY_NOTIFICATIONS is full`: the outbox retries the event with its backoff, and the listener answers a GitHub webhook 503), while a stored message leaves only by age, after 72 hours. Size it above what the stream takes in 72 hours at its busiest. Set, Dispatch raises a smaller limit, or none, to it at start and again every 30 seconds, and never lowers a deployed limit, so an operator's raise of a full stream stands. Unset, Dispatch creates the stream with no byte limit and keeps the one a deployed stream has. Programs with different values do not fight: the largest stands, so a clustered deployment sets the same value in every envoy-listener and in Dispatch. A concurrent start can put back a smaller limit it read until a program with the larger one raises it back. Lowering or removing the limit needs every program's value lowered or removed first. Any other value refuses startup; a limit the NATS server cannot reserve does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_STREAM_MAX_BYTES=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due."},
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
@@ -156,10 +190,11 @@ var settings = []setting{
 	{Name: "DISPATCH_APP_PEM_B64", Required: "no",
 		Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import, webhook redelivery and the CI reconcile pass are off without one."},
 	{Name: "DISPATCH_APP_ID", Required: "no",
+		Integer:     &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the GitHub App's numeric ID"},
 		Description: "The GitHub App's numeric ID."},
-	{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
+	{Name: "DISPATCH_VERDICT_APP_ID", Required: "no", Integer: verdictAppNumber,
 		Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the pass reads `DISPATCH_REVIEWER_APP_ID` in its place; with neither set, it records no verdict check run and leaves out no App's suites by this setting. Set or unset, the pass records only the check suites whose App can hold a head, GitHub Actions' or one naming no App."},
-	{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",
+	{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no", Integer: verdictAppNumber,
 		Description: "The verdict App's numeric ID under its former name, read only while `DISPATCH_VERDICT_APP_ID` is unset or blank. A value that is not a positive decimal number is logged at WARN and kept as it was set, which matches no App."},
 	{Name: "DISPATCH_APP_SLUG", Required: "no",
 		Description: "The GitHub App's slug."},
@@ -193,7 +228,7 @@ var settings = []setting{
 		Description: "The base URL the embeddings route is appended to, such as `https://<resource>.services.ai.azure.com/models`: an absolute https URL with a host and no query or fragment. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "DISPATCH_AZURE_EMBED_DEPLOYMENT", Default: "`embed-v-4-0`", Required: "no",
 		Description: "Name of the Cohere Embed v4 deployment the endpoint serves, sent as each request's model."},
-	{Name: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", Required: "when `DISPATCH_EMBEDDER` is `azure`",
+	{Name: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", Required: "when `DISPATCH_EMBEDDER` is `azure`", Integer: tokensPerMinute,
 		Description: "The deployment's tokens-per-minute quota, a positive integer; background embedding takes two thirds of it, leaving the rest to search queries."},
 	{Name: "DISPATCH_AZURE_EMBED_KEY", File: true, Required: "when `DISPATCH_EMBEDDER` is `azure` and the keyless sign-in is unset",
 		Description: "The deployment's API key, the key form of credential; refused alongside the keyless sign-in (`DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`)."},
@@ -213,7 +248,7 @@ var settings = []setting{
 		Description: "The `api-version` query value each request carries, such as `2024-05-01-preview`; unset, a request sends no `api-version`, which is what the Azure OpenAI endpoint takes."},
 	{Name: "DISPATCH_AZURE_CHAT_SCOPE", Default: "`" + embed.DefaultEntraScope + "`, the scope the embedder asks for", Required: "no",
 		Description: "The token scope the federated sign-in asks for. It is configuration because one Azure AI Foundry resource serves two inference families: the models inference endpoint (`https://<resource>.services.ai.azure.com/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`https://<resource>.services.ai.azure.com/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment rather than here."},
-	{Name: "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", Required: "when `DISPATCH_ANSWERER` is `azure`",
+	{Name: "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", Required: "when `DISPATCH_ANSWERER` is `azure`", Integer: tokensPerMinute,
 		Description: "The deployment's tokens-per-minute quota, a positive integer, which paces the answerer's calls."},
 	{Name: "DISPATCH_CHAT_ENDPOINT", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
 		Description: "The base URL `/chat/completions` is appended to: an absolute https URL with a host and no query or fragment. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
@@ -280,7 +315,7 @@ var settings = []setting{
 		Description: "The first bound of a test process's wait after a failed fill or recount of the search coverage counts, in place of the ten seconds a deployment draws its first retry within; each later bound still doubles, up to ten minutes, and each wait is still a random moment inside its bound. A positive Go duration of at most `10s`, so a test shortens the wait and never lengthens it, for an end-to-end test that waits out a failed fill. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_COVERAGE_FILL_FAILURES", Required: "no",
+	{Name: "DISPATCH_TEST_COVERAGE_FILL_FAILURES", Required: "no", Integer: positiveInteger,
 		Description: "How many of a test process's fills of the search coverage counts fail before their first statement, each logged and tried again as a failed fill is; a whole number of 1 or more, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
 		Description: "The lock timeout of each read a test process booted with `DISPATCH_SEARCH_FILL=off` makes of the tables the keyword fill writes, in place of the five seconds a deployment waits; the statement timeout stays one second past it and the client's deadline four seconds past that, unless `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` sets the deadline, so a lock wait still ends with Postgres's lock timeout and a read that runs on with its statement timeout. A Go duration of at least `1ms`, since the reads send it to Postgres in whole milliseconds and Postgres reads `0ms` as no lock timeout, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -451,6 +486,59 @@ func filePathSetting(env settingValues, name string) (string, bool, error) {
 		return "", false, fmt.Errorf("%s is set but empty", name)
 	}
 	return path, true, nil
+}
+
+// integerSetting reads name, an integer row of the table, by the one rule every integer setting of
+// the server and its subcommands is read by. Whitespace at either end is trimmed, and an empty
+// value is unset: it answers (0, false, nil), which leaves the caller the row's default. Any other
+// value is decimal ASCII digits alone, so a sign, a point, an exponent, a base prefix, a space
+// inside or another script's digits is refused, and leading zeros are read; and the number lies
+// within the row's bounds, which an int64 holds. Each refusal is one form,
+// `NAME="<value>" (expected <the row's words>)`. A name whose row has no integer kind panics, as
+// settingValues.lookup panics for one the table does not list: a reader of the wrong row is a bug
+// the settings tests catch, never a value.
+func integerSetting(env settingValues, name string) (int64, bool, error) {
+	rule := integerRuleOf(name)
+	raw, _ := env.lookup(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, false, nil
+	}
+	if strings.TrimLeft(value, "0123456789") == "" {
+		// Digits alone, so ParseInt fails only for a number no int64 holds.
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= rule.Min && n <= rule.Max {
+			return n, true, nil
+		}
+	}
+	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
+}
+
+// integerRuleOf is the rule of name's row, and panics when the table holds no integer row of that
+// name.
+func integerRuleOf(name string) *integerRule {
+	for i := range settings {
+		if settings[i].Name != name {
+			continue
+		}
+		if rule := settings[i].Integer; rule != nil {
+			return rule
+		}
+		break
+	}
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings.go) does not list as an integer row", name))
+}
+
+// natsReplicas is ENVOY_NATS_REPLICAS as the server and redeliver-webhooks read it: unset, the one
+// copy a single NATS server keeps.
+func natsReplicas(env settingValues) (int, error) {
+	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
+	switch {
+	case err != nil:
+		return 0, err
+	case !set:
+		return 1, nil
+	}
+	return int(replicas), nil
 }
 
 // resolveNATSCredential reads Dispatch's NATS credential settings once through the settings table

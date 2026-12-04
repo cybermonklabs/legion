@@ -198,7 +198,7 @@ type bootConfig struct {
 	NATSCredential bus.Credential
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
 	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// limit or 0 for none set (natsReplicas, integerSetting).
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
@@ -1957,8 +1957,13 @@ func (s appCredentialSource) String() string {
 
 // loadAppCredentials returns the App and where it came from. The environment (the DISPATCH_APP_*
 // rows of the settings table) wins over the file; either may be absent, which returns a nil App.
+// DISPATCH_APP_ID is read by the table's integer rule and handed to the App as that number.
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
-	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
+	appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
+	if err != nil {
+		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+	}
+	if cfg, err := auth.LoadAppFromEnv(env.get, appID); err != nil {
 		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
 	} else if cfg != nil {
 		return cfg, appCredentialSource{}, nil
@@ -2158,21 +2163,25 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	boot.PprofAddr = pprofAddr
-	if boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS"); err != nil {
+	maxLiveRooms, _, err := integerSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	if err != nil {
 		return bootConfig{}, err
 	}
-	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
+	boot.MaxLiveRooms = int(maxLiveRooms)
+	maxDocConnections, _, err := integerSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.MaxDocConnections = int(maxDocConnections)
 	if !boot.NATSDisabled {
 		if boot.NATSCredential, err = resolveNATSCredential(env); err != nil {
 			return bootConfig{}, err
 		}
 	}
-	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
+	if boot.NATSReplicas, err = natsReplicas(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
+	if boot.StreamMaxBytes, _, err = integerSetting(env, bus.StreamMaxBytesEnvVar); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
@@ -2812,31 +2821,6 @@ func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.Env
 		slog.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
 	}
 	return cfg, nil
-}
-
-// parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
-// setting, so a refusal says which variable to fix.
-func parsePort(name, raw string) (int, error) {
-	port, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("invalid %s %q: want a port number 1-65535", name, raw)
-	}
-	return port, nil
-}
-
-// positiveSetting reads the positive whole number the setting name holds: decimal digits alone,
-// at least 1, with whitespace at either end ignored; unset or empty, it is 0. The error names the
-// setting and the value, so a refusal says which variable to fix.
-func positiveSetting(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || value < 1 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer)", name, raw)
-	}
-	return value, nil
 }
 
 // apiV1End reads DISPATCH_API_V1_END, the instant /api/v1 ends, as time.RFC3339 parses it once
@@ -3495,7 +3479,7 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 
 // testHookCount reads the test-only count setting name into target, leaving target as it is when
 // the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
+// value integerSetting refuses.
 func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
 	if strings.TrimSpace(env.get(name)) == "" {
 		return nil
@@ -3503,11 +3487,11 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	if !testHooksEnabled {
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	value, err := positiveSetting(env, name)
+	value, _, err := integerSetting(env, name)
 	if err != nil {
 		return err
 	}
-	*target = value
+	*target = int(value)
 	return nil
 }
 
@@ -3536,23 +3520,32 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 // when set, must name that address: no default stands in for one that is unset. An empty value
 // reads as unset: without the socket an empty one is its default, and the listener reads an empty
 // ENVOY_LISTEN_HOST or PORT as unset too. Without DISPATCH_LISTEN_FD, it is the address
-// listenAddress builds, for main to bind. It only inspects the socket; main adopts it, so nothing a
-// caller of resolveBootConfig gets owns a descriptor.
+// listenAddress builds, for main to bind. The descriptor and the port are read by the table's
+// integer rule and handed to listenfd as the numbers it read, so nothing parses either again. It
+// only inspects the socket; main adopts it, so nothing a caller of resolveBootConfig gets owns a
+// descriptor.
 func resolveListen(env settingValues) (string, *listenfd.Socket, error) {
-	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
+	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
+	if err != nil {
+		return "", nil, err
+	}
 	if !set {
 		address, err := listenAddress(env)
 		return address, nil, err
 	}
-	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+	socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
 	if err != nil {
 		return "", nil, err
 	}
-	setting := func(name string) listenfd.Setting {
-		value := strings.TrimSpace(env.get(name))
-		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
+	port, portSet, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
+		return "", nil, err
 	}
-	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if err := socket.CheckAgainstNumber(
+		listenfd.Setting{Name: "DISPATCH_LISTEN_HOST", Value: host, Set: host != ""},
+		listenfd.PortNumber{Name: "DISPATCH_PORT", Number: int(port), Set: portSet},
+	); err != nil {
 		return "", nil, err
 	}
 	return socket.Addr().String(), &socket, nil
@@ -3567,11 +3560,12 @@ func listenAddress(env settingValues) (string, error) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
-	if port == "" {
-		port = defaultListenPort
-	} else if _, err := parsePort("DISPATCH_PORT", port); err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort(host, port), nil
+	if !set {
+		return net.JoinHostPort(host, defaultListenPort), nil
+	}
+	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }

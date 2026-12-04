@@ -115,6 +115,7 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure"}},
 		{"a zero quota", quota("0"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="0" ` + quotaShape}},
 		{"a negative quota", quota("-200000"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="-200000" ` + quotaShape}},
+		{"a quota with a leading plus", quota("+200000"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="+200000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("200k"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="200k" ` + quotaShape}},
 		{"azure without the sign-in", mapWithout(azureChatEnvironment(nil), "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),

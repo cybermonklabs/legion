@@ -205,6 +205,13 @@ func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 // answers a path the App cannot see.
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
+	return startCIReconcileGitHubWithTester(t, ciReconcileReviewerApp)
+}
+
+// startCIReconcileGitHubWithTester is startCIReconcileGitHub whose `tester` check run, run 12,
+// is one testerApp created.
+func startCIReconcileGitHubWithTester(t *testing.T, testerApp string) *httptest.Server {
+	t.Helper()
 	installation := map[string]any{
 		"id":          1,
 		"app_slug":    "cireconcile",
@@ -246,7 +253,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 				"id": 12, "name": "tester", "head_sha": ciReconcileHeadSHA,
 				"status": "completed", "conclusion": "success",
 				"completed_at": "2026-01-02T03:04:06Z",
-				"app":          map[string]any{"id": ciReconcileReviewerApp},
+				"app":          map[string]any{"id": testerApp},
 			},
 		}})
 	})

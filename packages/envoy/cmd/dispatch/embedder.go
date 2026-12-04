@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -182,14 +181,14 @@ func resolveAzureEmbedder(env settingValues) (embedderConfig, error) {
 	}
 	cfg.AzureEndpoint = endpoint
 	cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
-	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"))
-	if quota == "" {
+	quota, set, err := integerSetting(env, "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE")
+	if err != nil {
+		return embedderConfig{}, err
+	}
+	if !set {
 		return embedderConfig{}, errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota")
 	}
-	cfg.AzureTokensPerMinute, err = strconv.Atoi(quota)
-	if err != nil || cfg.AzureTokensPerMinute <= 0 {
-		return embedderConfig{}, fmt.Errorf("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
-	}
+	cfg.AzureTokensPerMinute = int(quota)
 
 	cfg.AzureKey, _, _, err = fileSetting(env, "DISPATCH_AZURE_EMBED_KEY")
 	if err != nil {

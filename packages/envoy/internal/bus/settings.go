@@ -44,9 +44,10 @@ const MaxSenderMessagesPerMinute = 60000
 // and otherwise a whole number from 1 to MaxReplicas. Anything else (0, a negative number, more
 // than NATS keeps, a word) is refused naming the variable and the value, at load rather than as a
 // server's refusal at the stream. envoy-listener (config.Load in
-// github.com/sjawhar/envoy/internal/config) and envoy-dispatch read the setting through it. Every
-// program of a deployment carries the same value: one with a lower value can lower the stream
-// until the others' keepers raise it back (ConnectOwningStream).
+// github.com/sjawhar/envoy/internal/config) reads the setting through it; envoy-dispatch reads it
+// by its own settings table's integer rule (integerSetting in cmd/dispatch/settings.go), to the
+// same bounds. Every program of a deployment carries the same value: one with a lower value can
+// lower the stream until the others' keepers raise it back (ConnectOwningStream).
 func ParseNATSReplicas(raw string) (int, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -62,8 +63,10 @@ func ParseNATSReplicas(raw string) (int, error) {
 // ParseStreamMaxBytes reads StreamMaxBytesEnvVar, the stream's byte limit: unset or blank is 0,
 // which sets no limit (a deployed stream keeps the one it has), and otherwise a positive whole
 // number of bytes. 0, a negative number or a word is refused naming the variable and the value.
-// envoy-listener (config.Load) and envoy-dispatch read the setting through it. A deployed limit is
-// never lowered (WithStreamMaxBytes), so programs with different limits leave the largest.
+// envoy-listener (config.Load) reads the setting through it; envoy-dispatch reads it by its own
+// settings table's integer rule (integerSetting in cmd/dispatch/settings.go), to the same bounds.
+// A deployed limit is never lowered (WithStreamMaxBytes), so programs with different limits leave
+// the largest.
 func ParseStreamMaxBytes(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {

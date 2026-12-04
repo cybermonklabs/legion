@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -26,26 +25,27 @@ import (
 )
 
 // verdictAppID reads DISPATCH_VERDICT_APP_ID or, when it is blank, the former
-// DISPATCH_REVIEWER_APP_ID. Dispatch normalizes positive decimal IDs, including
-// leading zeros, which the listener rejects. A malformed current value refuses
-// startup. A malformed former value warns and matches no App, so deployments
-// with that value can still start during an upgrade. Set or empty, the pass records
-// only the completed suites whose App can hold a head, GitHub Actions' or one naming
-// no App (contracts.GithubSuiteCanHold).
+// DISPATCH_REVIEWER_APP_ID, each by the table's integer rule (integerSetting), and answers the
+// number in decimal digits, so leading zeros, which the listener rejects, are read and dropped.
+// A current value the rule refuses refuses startup. A former value it refuses, a leading plus
+// among them, warns and is kept as it was set, which matches no App, so deployments with that
+// value can still start during an upgrade. Set or empty, the pass records only the completed
+// suites whose App can hold a head, GitHub Actions' or one naming no App
+// (contracts.GithubSuiteCanHold).
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
+	id, set, err := integerSetting(env, name)
+	switch {
+	case err == nil && !set:
 		return "", nil
-	}
-	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
-		return strconv.FormatUint(id, 10), nil
-	}
-	if name == "DISPATCH_REVIEWER_APP_ID" {
+	case err == nil:
+		return strconv.FormatInt(id, 10), nil
+	case name == "DISPATCH_REVIEWER_APP_ID":
+		raw := strings.TrimSpace(env.get(name))
 		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
 		return raw, nil
 	}
-	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
+	return "", err
 }
 
 // registeredInstance carries this process's row in the registry of live server processes from
