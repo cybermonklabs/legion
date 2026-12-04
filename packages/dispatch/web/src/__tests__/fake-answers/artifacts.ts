@@ -41,3 +41,15 @@ export const uploadedArtifact = answerBuilder("post", "/api/v2/issues/{key}/arti
     summary: null,
   },
 });
+/** `POST /api/v2/projects/{key}/artifacts` at 201: a project document an upload made, and its
+ *  first version. */
+export const uploadedProjectArtifact = answerBuilder("post", "/api/v2/projects/{key}/artifacts", {
+  artifact: { ...spec, issue_key: null },
+  version: {
+    authors: null,
+    created_at: "2026-10-01T00:00:00Z",
+    named: false,
+    number: 1,
+    summary: null,
+  },
+});

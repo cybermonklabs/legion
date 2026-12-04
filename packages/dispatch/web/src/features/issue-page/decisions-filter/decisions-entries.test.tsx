@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
+import { received } from "../../../__tests__/fake-server";
 import { api } from "../../../api/client";
 import type { Actor, ArtifactBlock, Comment, Decision } from "../../../api/types";
 import type { WholeList } from "../../../api/whole-list";
@@ -202,8 +203,6 @@ test("the seam gives four parts from today's reads and makes no request", async 
   const getIssueDecisions = spyOn(api, "getIssueDecisions");
   const listIssueAsks = spyOn(api, "listIssueAsks");
   const listComments = spyOn(api, "listComments");
-  // Any request at all, past the reads the page's tree makes.
-  const request = spyOn(globalThis, "fetch");
   try {
     const { parts } = await entriesOf(
       children,
@@ -238,12 +237,11 @@ test("the seam gives four parts from today's reads and makes no request", async 
     expect(getIssueDecisions).not.toHaveBeenCalled();
     expect(listIssueAsks).not.toHaveBeenCalled();
     expect(listComments).not.toHaveBeenCalled();
-    expect(request).not.toHaveBeenCalled();
+    expect(received()).toEqual([]);
   } finally {
     getIssueDecisions.mockRestore();
     listIssueAsks.mockRestore();
     listComments.mockRestore();
-    request.mockRestore();
   }
 });
 
@@ -263,8 +261,6 @@ test("answers older than the app's staleTime are not read again as the seam moun
   const reads = names.map((read) =>
     spyOn(api, read).mockReturnValue(Promise.withResolvers<never>().promise)
   );
-  // Any request at all, past those four.
-  const request = spyOn(globalThis, "fetch");
   try {
     const { hook } = await mountEntries(
       [statement("s1"), openAsk("q-open"), decisionNode("minor")],
@@ -283,11 +279,10 @@ test("answers older than the app's staleTime are not read again as the seam moun
       listComments: [],
       listIssueAsks: [],
     });
-    expect(request).not.toHaveBeenCalled();
+    expect(received()).toEqual([]);
     hook.unmount();
   } finally {
     for (const read of reads) read.mockRestore();
-    request.mockRestore();
   }
 });
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { received, serve } from "../../__tests__/fake-server";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
 import {
   type MarkdownRendering,
@@ -43,26 +44,13 @@ async function parseThroughSharedEngine(
 // with, so a typed block that manifest declares reads as that block whatever the route would say,
 // and the engine asks no server for a schema.
 test("the engine parses with the manifest the page was built with and reads none from the server", async () => {
-  const realFetch = globalThis.fetch;
-  const schemaReads: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = input.toString();
-    if (path.startsWith("/api/v2/block-schema")) {
-      schemaReads.push(path);
-      return Response.json({ ...manifest, types: [], version: manifest.version + 1 });
-    }
-    return realFetch(input, init);
-  }) as unknown as typeof fetch;
+  serve("get", "/api/v2/block-schema", { ...manifest, types: [], version: manifest.version + 1 });
 
-  try {
-    const doc = await parsedThroughSharedEngine(':::callout{kind="warning"}\nRead this.\n:::\n');
-    expect(doc?.firstChild?.type.name).toBe("callout");
-    expect(doc?.firstChild?.attrs.kind).toBe("warning");
-    expect(doc?.textContent).toBe("Read this.");
-    expect(schemaReads).toEqual([]);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const doc = await parsedThroughSharedEngine(':::callout{kind="warning"}\nRead this.\n:::\n');
+  expect(doc?.firstChild?.type.name).toBe("callout");
+  expect(doc?.firstChild?.attrs.kind).toBe("warning");
+  expect(doc?.textContent).toBe("Read this.");
+  expect(received({ route: "/api/v2/block-schema" })).toEqual([]);
 });
 
 /**

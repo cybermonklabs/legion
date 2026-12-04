@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { received } from "../../__tests__/fake-server";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskV2 } from "../../api/types";
@@ -476,10 +477,6 @@ test("inside NoTooltips no time carries a title", async () => {
 });
 
 test("the ask body sends no request", async () => {
-  // A client that fails any call: every request the page makes goes through `fetch`.
-  const request = spyOn(globalThis, "fetch").mockRejectedValue(
-    new Error("the ask body sent a request")
-  );
   const view = draw(
     <Body agentNames="cache" ask={approvalAsk()} renderText={plainText} urgencyWord />
   );
@@ -493,10 +490,9 @@ test("the ask body sends no request", async () => {
     const tick = Promise.withResolvers<void>();
     setTimeout(tick.resolve, 0);
     await tick.promise;
-    expect(request).not.toHaveBeenCalled();
+    expect(received()).toEqual([]);
   } finally {
     view.unmount();
-    request.mockRestore();
   }
 });
 

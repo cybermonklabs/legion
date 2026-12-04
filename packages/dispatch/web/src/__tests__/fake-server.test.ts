@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { useQuery } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import { createElement, type ReactElement } from "react";
 
 import {
@@ -15,6 +16,7 @@ import {
 } from "../api/client";
 import { checkAnswer, documentHolds, GITHUB_PROXY_ROUTE, problemLine } from "./contract";
 import { artifact, uploadedArtifact } from "./fake-answers/artifacts";
+import { whoami } from "./fake-answers/auth";
 import { pullRequest } from "./fake-answers/github";
 import { createdIssue, issue, patchedIssue } from "./fake-answers/issues";
 import { apiV1Ended } from "./fake-answers/v1-issues";
@@ -625,4 +627,30 @@ test("failTransport can drop a response body and fault a GitHub proxy read", asy
   failTransport("get", GITHUB_PROXY_ROUTE, "failed fetch", { once: true });
   expect(await outcome(api.githubRest("owner/repo"))).toBeInstanceOf(NetworkError);
   expect(takeRecordedProblems()).toEqual([]);
+});
+test("serveRouterRefusal carries a given error message and checks it as ErrorBody", async () => {
+  serveRouterRefusal("get", "/auth/whoami", "NOT_FOUND", {
+    error: "no route for GET /auth/whoami",
+    once: true,
+  });
+  serve("get", "/auth/whoami", whoami());
+  const wait = recordedSleep();
+  const client = createApiClient(undefined, undefined, wait.sleep);
+  expect(await client.whoAmI()).toEqual(whoami());
+  expect(wait.waits).toHaveLength(1);
+  expect(received({ route: "/auth/whoami" })).toHaveLength(2);
+  expect(takeRecordedProblems()).toEqual([]);
+});
+
+test("the server answers relative requests when the page moves to another origin", async () => {
+  const testWindow = window as unknown as HappyDOMWindow;
+  const before = window.location.href;
+  testWindow.happyDOM.setURL("https://served.example.test/issues/CORE-1");
+  try {
+    serve("get", "/auth/whoami", whoami({ login: "bob" }));
+    expect(await api.whoAmI()).toMatchObject({ login: "bob" });
+    expect(received({ route: "/auth/whoami" })).toHaveLength(1);
+  } finally {
+    testWindow.happyDOM.setURL(before);
+  }
 });

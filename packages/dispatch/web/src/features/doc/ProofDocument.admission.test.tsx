@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
   answerTextReadsWithTheSeededText,
@@ -19,7 +20,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { deletePendingEdits, openPendingEdits } from "./pending-edits";
 import { compiledSchemaCreatable } from "./schema";
 
@@ -436,9 +436,7 @@ test("a rebuild the reader stopped says it may have been made, not a message's w
     await stopTheLateWrite(queryClient);
     expect(
       screen.getByText(
-        stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-          anew: "Rebuilding again sends a new rebuild.",
-        })
+        "Dispatch has not confirmed the rebuild of spec.md: it may have been made. Rebuilding again sends a new rebuild."
       )
     ).not.toBeNull();
   } finally {
@@ -713,26 +711,16 @@ test("ProofDocument names a reload again for a schema's admission when a close a
 // the manifest it was built with: its version, and the highest version that reads every element
 // it creates (`compiledSchemaCreatable`), and it asks no server for a schema.
 test("ProofDocument connects with the schema it was built with and reads none from the server", async () => {
-  const realFetch = globalThis.fetch;
-  const schemaReads: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = input.toString();
-    if (path.startsWith("/api/v2/block-schema")) {
-      schemaReads.push(path);
-      return Response.json({ ...manifest, version: manifest.version + 1 });
-    }
-    return realFetch(input, init);
-  }) as unknown as typeof fetch;
+  serve("get", "/api/v2/block-schema", { ...manifest, version: manifest.version + 1 });
   const { callbacks, connections, view } = renderProofDocument();
 
   try {
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(callbacks[0]?.schemaVersion).toBe(manifest.version);
     expect(callbacks[0]?.schemaCreatable).toBe(compiledSchemaCreatable);
-    expect(schemaReads).toEqual([]);
+    expect(received({ route: "/api/v2/block-schema" })).toEqual([]);
   } finally {
     view.unmount();
-    globalThis.fetch = realFetch;
   }
 });
 

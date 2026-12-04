@@ -74,3 +74,34 @@ export const issueChecks = answerBuilder("get", "/api/v2/issues/{key}/checks", {
   issue: "CORE-1",
   verification_artifact_id: "",
 });
+/** `GET /api/v2/issues/{key}/comments`: one comment on CORE-1, paged at the route's default of
+ *  50. */
+export const commentsPage = answerBuilder("get", "/api/v2/issues/{key}/comments", {
+  ...emptyPage,
+  items: [
+    {
+      anchor: null,
+      answers: null,
+      artifact_id: null,
+      ask_id: null,
+      author: { id: "alice", kind: "user" },
+      body: "Looks good.",
+      created_at: "2026-10-01T00:00:00Z",
+      deleted_at: null,
+      deleted_by: null,
+      deliveries: null,
+      edited_at: null,
+      id: "comment-0",
+      issue_key: "CORE-1",
+      mentions: null,
+      reply_block: null,
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    },
+  ],
+  total: 1,
+});

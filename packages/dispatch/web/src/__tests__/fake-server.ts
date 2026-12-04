@@ -649,10 +649,11 @@ export function serveRouterRefusal(
   path: string,
   code: string,
   {
+    error,
     headers,
     once = false,
     status = routerRefusalStatus(code) ?? 500,
-  }: Omit<AnswerOptions, "when"> = {}
+  }: Omit<AnswerOptions, "when"> & { error?: string } = {}
 ): void {
   const pathname = new URL(path, TEST_ORIGIN).pathname;
   served.push({
@@ -660,7 +661,10 @@ export function serveRouterRefusal(
     method,
     once,
     respond: () => {
-      const body = { code, error: `${method.toUpperCase()} ${pathname}: refused with ${code}` };
+      const body = {
+        code,
+        error: error ?? `${method.toUpperCase()} ${pathname}: refused with ${code}`,
+      };
       const problems = checkRouterRefusal({ body, method, route: pathname, status });
       return problems.length > 0 ? refused(problems) : Response.json(body, { headers, status });
     },
@@ -1003,7 +1007,10 @@ const taken = new WeakMap<
 const fakeServer = http.all(
   ({ request }) => {
     const url = new URL(request.url);
-    if (url.origin !== TEST_ORIGIN) return false;
+    const pageOrigin = window.location.origin;
+    if (url.origin !== TEST_ORIGIN && (pageOrigin === "null" || url.origin !== pageOrigin)) {
+      return false;
+    }
     const found = routed(url.pathname);
     const query: Record<string, string | string[]> = {};
     for (const name of new Set(url.searchParams.keys())) {
