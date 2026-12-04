@@ -3,6 +3,7 @@ import { act, render } from "@testing-library/react";
 import { type ReactNode, useCallback, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
@@ -18,6 +19,8 @@ const TURN_SELECTOR = "[data-message-id]";
 const VIEWPORT_HEIGHT = 300;
 const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
+const VIEWPORT_WIDTH = 100;
+const SCROLLBAR_WIDTH = 15;
 
 interface Geometry {
   /** Content beyond the rendered turns: the text a turn is streaming, or a fold collapsing when
@@ -52,10 +55,10 @@ function box(top: number, height: number): DOMRect {
     bottom: top + height,
     height,
     left: 0,
-    right: 100,
+    right: VIEWPORT_WIDTH,
     toJSON: () => ({}),
     top,
-    width: 100,
+    width: VIEWPORT_WIDTH,
     x: 0,
     y: top,
   };
@@ -68,6 +71,12 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   const contentHeight = () =>
     node.querySelectorAll(TURN_SELECTOR).length * TURN_HEIGHT + geometry.extraHeight;
   Object.defineProperty(node, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
+  Object.defineProperty(node, "clientWidth", {
+    configurable: true,
+    get: () => VIEWPORT_WIDTH - SCROLLBAR_WIDTH,
+  });
+  Object.defineProperty(node, "offsetWidth", { configurable: true, get: () => VIEWPORT_WIDTH });
+  Object.defineProperty(node, "clientLeft", { configurable: true, get: () => 0 });
   Object.defineProperty(node, "scrollHeight", { configurable: true, get: contentHeight });
   Object.defineProperty(node, "scrollTop", {
     configurable: true,
@@ -174,8 +183,12 @@ interface LiveFollowHarness {
   readonly atEnd: () => boolean;
   readonly count: () => number;
   readonly jumpToEnd: () => void;
+  /** A layout change, with the browser's clamp applied but no scroll event dispatched yet. */
+  readonly layout: (change: Partial<Geometry>) => void;
   /** The reader's position, as the element reports it. */
   readonly position: () => number;
+  /** Reader input followed by the scroll it caused. */
+  readonly readerScroll: (change: Partial<Geometry>, input?: Event) => void;
   /** Every place the hook has reported to the store, newest last. */
   readonly reported: () => readonly (LivePlace | null)[];
   /** A content or viewport resize the browser reports to the hook's observer. */
@@ -225,6 +238,19 @@ function startHarness(
     }
     return current;
   };
+  const layout = (change: Partial<Geometry>) => {
+    Object.assign(geometry, change);
+    // Once layout clamps the browser's position, a later growth does not undo the clamp.
+    geometry.scrollTop = element().scrollTop;
+  };
+  const scroll = (change: Partial<Geometry>, input?: Event) => {
+    act(() => {
+      const viewport = element();
+      if (input !== undefined) viewport.dispatchEvent(input);
+      layout(change);
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+  };
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
@@ -233,15 +259,18 @@ function startHarness(
         read().jumpToEnd();
       });
     },
+    layout,
     position: () => element().scrollTop,
+    readerScroll: (change, input) => {
+      const top = element().scrollTop;
+      scroll(
+        change,
+        input ?? new WheelEvent("wheel", { bubbles: true, deltaY: (change.scrollTop ?? top) - top })
+      );
+    },
     reported: () => places,
     resize: () => sizes.resize(),
-    scroll: (change) => {
-      act(() => {
-        Object.assign(geometry, change);
-        element().dispatchEvent(new Event("scroll"));
-      });
-    },
+    scroll,
     stop: () => {
       view.unmount();
       sizes.restore();
@@ -295,25 +324,31 @@ test("content arriving while following keeps the viewport at the live end", () =
   }
 });
 
-test("a scroll back stops following even though the content grew in the same event", () => {
-  const live = startHarness([...SIX]);
+test.each([
+  ["wheel", () => new WheelEvent("wheel", { bubbles: true, deltaY: -100 })],
+  ["touch", () => new Event("touchmove", { bubbles: true })],
+  ["keyboard", () => new KeyboardEvent("keydown", { bubbles: true, key: "PageUp" })],
+] as const)(
+  "a scroll back stops following even though the content grew in the same event (%s)",
+  (_, input) => {
+    const live = startHarness([...SIX]);
 
-  try {
-    // The reader scrolls back while the newest turn is streaming: `scrollHeight` grows in the
-    // same event that `scrollTop` falls. assistant-ui's rule, which demands an unchanged
-    // `scrollHeight`, would keep following here and yank the reader down with the next turn.
-    live.scroll({ extraHeight: 200, scrollTop: 200 });
+    try {
+      // The reader scrolls back while the newest turn is streaming: `scrollHeight` grows in
+      // the same event that `scrollTop` falls.
+      live.readerScroll({ extraHeight: 200, scrollTop: 200 }, input());
 
-    expect(live.atEnd()).toBe(false);
-    expect(live.position()).toBe(200);
+      expect(live.atEnd()).toBe(false);
+      expect(live.position()).toBe(200);
 
-    live.update({ contentIds: [...SIX, "g"] });
+      live.update({ contentIds: [...SIX, "g"] });
 
-    expect(live.position()).toBe(200);
-  } finally {
-    live.stop();
+      expect(live.position()).toBe(200);
+    } finally {
+      live.stop();
+    }
   }
-});
+);
 
 test("the clamp that follows a shrink does not stop following", () => {
   const live = startHarness([...SIX]);
@@ -336,11 +371,86 @@ test("the clamp that follows a shrink does not stop following", () => {
   }
 });
 
+test("a clamp followed by growth before its scroll event keeps following", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.layout({ extraHeight: -36 });
+    expect(live.position()).toBe(264);
+    // The clamp landed at the old end. By the time it fires, there are 46 more pixels below it.
+    live.scroll({ extraHeight: 10 });
+    expect(live.position()).toBe(264);
+    expect(live.atEnd()).toBe(true);
+
+    live.resize();
+
+    expect(live.position()).toBe(310);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
+test.each(["reserved gutter", "overlay"] as const)(
+  "a scrollbar track click stops following when pointerup comes before the first scroll (%s)",
+  async (scrollbar) => {
+    const live = startHarness([...SIX]);
+
+    try {
+      const viewport = live.viewport();
+      if (scrollbar === "overlay") {
+        Object.defineProperty(viewport, "clientWidth", {
+          configurable: true,
+          value: VIEWPORT_WIDTH,
+        });
+      }
+      const pointer = {
+        bubbles: true,
+        clientX: VIEWPORT_WIDTH - SCROLLBAR_WIDTH / 2,
+        pointerId: 1,
+        pointerType: "mouse",
+      };
+      viewport.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1 }));
+      // Chromium releases the pointer before delivering the scroll caused by the track click.
+      viewport.dispatchEvent(new PointerEvent("pointerup", pointer));
+      await nextFrame();
+      expect(live.atEnd()).toBe(true);
+
+      live.scroll({ extraHeight: 10, scrollTop: 264 });
+      live.resize();
+
+      expect(live.position()).toBe(264);
+      expect(live.atEnd()).toBe(false);
+    } finally {
+      live.stop();
+    }
+  }
+);
+
+test("a wheel that did not scroll expires before a later clamp", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.viewport().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 }));
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    live.layout({ extraHeight: -36 });
+    live.scroll({ extraHeight: 10 });
+    live.resize();
+
+    expect(live.position()).toBe(310);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
 test("the count holds the ids the reader has not seen", () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     expect(live.atEnd()).toBe(false);
     expect(live.count()).toBe(0);
 
@@ -364,11 +474,11 @@ test("scrolling back to the live end clears the count and resumes following", ()
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     live.update({ contentIds: [...SIX, "g"] });
     expect(live.count()).toBe(1);
 
-    live.scroll({ scrollTop: 400 });
+    live.readerScroll({ scrollTop: 400 });
 
     expect(live.atEnd()).toBe(true);
     expect(live.count()).toBe(0);
@@ -382,7 +492,7 @@ test("jumpToEnd clears the count and resumes following", () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     live.update({ contentIds: [...SIX, "g"] });
     expect(live.count()).toBe(1);
 
@@ -400,7 +510,7 @@ test("an own send forces the live end", () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     expect(live.atEnd()).toBe(false);
 
     // The send's own callback can land a render before the message it sent reaches the
@@ -409,7 +519,7 @@ test("an own send forces the live end", () => {
     expect(live.position()).toBe(300);
     expect(live.atEnd()).toBe(true);
 
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     expect(live.atEnd()).toBe(false);
 
     // A second send from where the reader has scrolled back to does the same.
@@ -427,7 +537,7 @@ test("a rebuild that still holds the remembered turn keeps it where the reader h
   try {
     // At `scrollTop` 150 the topmost turn on screen is `b`, its top 50 px above the viewport's
     // own top edge.
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
     expect(live.atEnd()).toBe(false);
 
     // The replay drops the oldest turn and brings a newer one, so `b` is now the first turn in
@@ -446,7 +556,7 @@ test("a rebuild that dropped the remembered turn goes to the live end", () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
     expect(live.atEnd()).toBe(false);
 
     // The replay's budget dropped everything the reader was on, `b` included.
@@ -471,7 +581,7 @@ test("a reader's scroll back after a rebuild that moved them nowhere is still th
     expect(live.position()).toBe(300);
     expect(live.atEnd()).toBe(true);
 
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
 
     expect(live.atEnd()).toBe(false);
     expect(live.position()).toBe(100);
@@ -492,7 +602,7 @@ test("a reader's scroll back after a shrink they did not cause still stops follo
 
     // The reader then scrolls back deliberately. Nothing the shrink did carries over to this
     // event.
-    live.scroll({ scrollTop: 0 });
+    live.readerScroll({ scrollTop: 0 });
 
     expect(live.atEnd()).toBe(false);
     expect(live.position()).toBe(0);
@@ -505,6 +615,9 @@ test("a replaced viewport element still answers the reader's scroll", () => {
   const live = startHarness([...SIX]);
 
   try {
+    const oldViewport = live.viewport();
+    const wheel = new WheelEvent("wheel", { bubbles: true, deltaY: -100 });
+    oldViewport.dispatchEvent(wheel);
     // The error boundary around the transcript renders a fresh node once a reset clears the
     // error it held. The hook is still mounted, and the listener it bound to the old node is
     // gone with it.
@@ -512,7 +625,15 @@ test("a replaced viewport element still answers the reader's scroll", () => {
     expect(live.position()).toBe(300);
     expect(live.atEnd()).toBe(true);
 
-    live.scroll({ scrollTop: 100 });
+    // The old input and any further input on the detached node belong to the old viewport.
+    oldViewport.dispatchEvent(wheel);
+    live.layout({ extraHeight: -36 });
+    live.scroll({ extraHeight: 0 });
+    live.resize();
+    expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
+
+    live.readerScroll({ scrollTop: 100 });
 
     expect(live.atEnd()).toBe(false);
     expect(live.position()).toBe(100);
@@ -540,7 +661,7 @@ test("a rebuild whose turns reach the DOM a commit later still holds the remembe
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
 
     // assistant-ui applies a rebuilt transcript in a passive effect (`useExternalStoreRuntime`),
     // so this render carries the new ids while the DOM still holds the old turns: compensating
@@ -571,7 +692,7 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
 
     // The replay's budget dropped `b`, but the DOM still shows it: judging the rebuild here
     // would find the reader's turn alive and keep a place that is about to vanish.
@@ -603,7 +724,7 @@ test("the jump to the live end is the page's own move, and the reader's scroll i
     expect(thePageLeftItThere(live.viewport())).toBe(true);
 
     // The reader scrolls back: the box stands where none of the page's own calls left it.
-    live.scroll({ scrollTop: 100 });
+    live.readerScroll({ scrollTop: 100 });
     expect(thePageLeftItThere(live.viewport())).toBe(false);
 
     // Jump to latest is the page's own move again.
@@ -618,7 +739,7 @@ test("a rebuild putting the remembered turn back is the page's own move", () => 
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
     expect(thePageLeftItThere(live.viewport())).toBe(false);
 
     // The compensation that holds the reader's turn where they had it across a replay goes
@@ -752,7 +873,7 @@ test("a view left behind the one in front keeps its place through the shell's ow
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
     expect(live.reported().at(-1)).toEqual({ id: "b", top: -50 });
 
     // Left behind: the shell lays it out over the page, the content fits its new box, and the
@@ -781,10 +902,10 @@ test("the place the reader holds is reported, and cleared once they follow again
     // A mount at the live end is a reader with no place: the store keeps none for it.
     expect(live.reported().at(-1)).toBeNull();
 
-    live.scroll({ scrollTop: 150 });
+    live.readerScroll({ scrollTop: 150 });
     expect(live.reported().at(-1)).toEqual({ id: "b", top: -50 });
 
-    live.scroll({ scrollTop: 250 });
+    live.readerScroll({ scrollTop: 250 });
     expect(live.reported().at(-1)).toEqual({ id: "c", top: -50 });
 
     live.jumpToEnd();

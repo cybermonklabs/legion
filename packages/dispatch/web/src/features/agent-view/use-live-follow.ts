@@ -5,9 +5,9 @@
  * to assistant-ui's viewport, whose auto-scroll yanks the reader to the bottom every time the
  * session starts a turn, so reading back through history while the session works is impossible.
  *
- * It owns the anchoring too: the viewport carries `overflow-anchor: none`, so every adjustment
- * the transcript makes is this hook's own and arrives nowhere as a scroll event it would have to
- * tell from the reader's.
+ * It owns the anchoring too: the viewport carries `overflow-anchor: none`. The browser can still
+ * clamp the scroll position when the content shrinks, so a falling scroll position only ends
+ * following if the reader has also given the viewport scroll input.
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -22,10 +22,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
+import { movesTheReader } from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 
 /** assistant-ui's own tolerance: a sub-pixel remainder is still the end of the transcript. */
 const END_TOLERANCE_PX = 1;
+/** Leave room for a scroll delivered in the next frame, then wait for it to go quiet. */
+const SCROLL_IDLE_FRAMES = 2;
 const TURN_ID_ATTRIBUTE = "data-message-id";
 const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
@@ -158,7 +161,7 @@ export function useLiveFollow({
   const [newCount, setNewCount] = useState(0);
   const following = useRef(initialPlace === null);
   const lastScrollTop = useRef(0);
-  const lastScrollHeight = useRef(0);
+  const readerScrollInput = useRef(false);
   const seen = useRef<ReadonlySet<string>>(new Set<string>());
   // The transcript `seen` was built from, so `follow()` rebuilds the set only when the transcript
   // itself is a new array: it is called from every scroll event at the live end and from the
@@ -196,7 +199,6 @@ export function useLiveFollow({
 
   const record = useCallback((element: HTMLElement) => {
     lastScrollTop.current = element.scrollTop;
-    lastScrollHeight.current = element.scrollHeight;
   }, []);
 
   /** The place the reader holds now, kept here and told to the store that holds it for this
@@ -245,17 +247,14 @@ export function useLiveFollow({
 
   /**
    * What the viewport's current geometry says about following, recording it for the next reading.
-   * A fall in `scrollTop` is the one signal that the reader took over: growth never lowers it,
-   * and with `overflow-anchor: none` on the viewport the browser adjusts nothing of its own, so
-   * the only fall no reader made is a shrink's clamp (a fold collapsing, a shorter rebuild),
-   * which by definition lands at the live end and is answered there. Deliberately not
-   * assistant-ui's rule, which also demands `scrollHeight` be *unchanged* and so misses the
-   * reader who scrolls back while a turn is streaming, this view's whole complaint.
+   * A browser clamp may have landed at the end when it happened, but by the time its scroll
+   * event arrives the transcript can have grown again. A fall away from the live end counts
+   * only with reader input, regardless of what the content height did in the same frame.
    */
   const observe = useCallback(
-    (element: HTMLElement): boolean => {
-      const fell = lastScrollTop.current - element.scrollTop > END_TOLERANCE_PX;
-      record(element);
+    (element: HTMLElement, top = element.scrollTop): boolean => {
+      const fell = lastScrollTop.current - top > END_TOLERANCE_PX;
+      lastScrollTop.current = top;
       if (awaitingTurns(element, remembered.current)) {
         // Nothing drawn and a place held: the view is still waking. Not following, and nothing
         // for a caller to put back either - the commit that draws the turns answers both.
@@ -265,7 +264,7 @@ export function useLiveFollow({
         follow();
         return true;
       }
-      if (following.current && fell) {
+      if (following.current && fell && readerScrollInput.current) {
         following.current = false;
         remember(rememberTurn(element));
         setAtEnd(false);
@@ -276,7 +275,7 @@ export function useLiveFollow({
       // turn grows. A scroll event has nothing of its own to answer there.
       return following.current;
     },
-    [follow, record, remember]
+    [follow, remember]
   );
 
   /**
@@ -404,32 +403,98 @@ export function useLiveFollow({
     };
   }, [settleRebuild, viewport]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = viewport;
-    if (element === null) {
-      return;
-    }
+    // Clamps of a view laid out behind the one in front are never the reader's.
+    if (element === null || !front) return;
+
+    let idleFrame: number | undefined;
+    let idleFrames = 0;
+    let scrollbarPointer: number | undefined;
+    const settleScrollInput = () => {
+      if (scrollbarPointer === undefined && idleFrames < SCROLL_IDLE_FRAMES) {
+        idleFrames += 1;
+        idleFrame = window.requestAnimationFrame(settleScrollInput);
+      } else {
+        idleFrame = undefined;
+        readerScrollInput.current = scrollbarPointer !== undefined;
+      }
+    };
+    const extendScrollInput = () => {
+      readerScrollInput.current = true;
+      idleFrames = 0;
+      if (scrollbarPointer === undefined && idleFrame === undefined) {
+        idleFrame = window.requestAnimationFrame(settleScrollInput);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (movesTheReader(event)) extendScrollInput();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target !== element ||
+        event.button !== 0 ||
+        event.pointerType === "touch" ||
+        element.scrollHeight <= element.clientHeight
+      ) {
+        return;
+      }
+      const { clientWidth } = element;
+      if (element.offsetWidth !== clientWidth) {
+        // A reserved gutter is outside the client area, on either side of the transcript.
+        const x = event.clientX - element.getBoundingClientRect().left;
+        const { clientLeft } = element;
+        if (x >= clientLeft && x < clientLeft + clientWidth) return;
+      }
+      // An overlay scrollbar reserves no gutter but can target the viewport itself. Neither
+      // kind of press ends following until the viewport actually scrolls back.
+      scrollbarPointer = event.pointerId;
+      extendScrollInput();
+    };
+    const releaseScrollbar = () => {
+      if (scrollbarPointer === undefined) return;
+      scrollbarPointer = undefined;
+      // A track click can deliver pointerup before its first scroll; a drag can deliver its
+      // last scroll after release. Let the same quiet-frame rule end their input.
+      extendScrollInput();
+    };
+    const onPointerEnd = (event: PointerEvent) => {
+      if (event.pointerId === scrollbarPointer) releaseScrollbar();
+    };
     const onScroll = () => {
-      // Nothing the reader did: a view that is not in front is being laid out over the page,
-      // and the clamp that follows arrives here as a scroll of its own (`front`).
-      if (!inFront.current || restoringDispatch.current) {
-        return;
-      }
-      // A scroll of a viewport with no turn in it says nothing about where a waking reader is,
-      // and `rememberTurn` would answer it with the one place that loses theirs: none.
-      if (awaitingTurns(element, remembered.current)) {
-        return;
-      }
-      // The reader's place is re-read on every scroll they make away from the live end, not only
-      // on the one that stopped following: `rememberTurn` is a hit test, so taking the place
-      // again on an event `observe` has already read it on costs one layout read.
-      if (!observe(element)) {
+      // A scroll of a viewport with no turn in it says nothing about where a waking reader is.
+      if (restoringDispatch.current || awaitingTurns(element, remembered.current)) return;
+      const top = element.scrollTop;
+      // Refresh while an input is still moving the viewport, but not for the hook's own
+      // writes: jump and restore already record where they put the viewport.
+      if (readerScrollInput.current && top !== lastScrollTop.current) extendScrollInput();
+      if (!observe(element, top)) {
         remember(rememberTurn(element));
       }
     };
+    const capture = { capture: true, passive: true };
     element.addEventListener("scroll", onScroll, { passive: true });
-    return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, remember, viewport]);
+    element.addEventListener("wheel", extendScrollInput, capture);
+    element.addEventListener("touchmove", extendScrollInput, capture);
+    element.addEventListener("keydown", onKeyDown, capture);
+    element.addEventListener("pointerdown", onPointerDown, capture);
+    // A scrollbar drag can end outside the viewport, so listen for its release on the window.
+    window.addEventListener("pointerup", onPointerEnd, capture);
+    window.addEventListener("pointercancel", onPointerEnd, capture);
+    window.addEventListener("blur", releaseScrollbar);
+    return () => {
+      element.removeEventListener("scroll", onScroll);
+      element.removeEventListener("wheel", extendScrollInput, true);
+      element.removeEventListener("touchmove", extendScrollInput, true);
+      element.removeEventListener("keydown", onKeyDown, true);
+      element.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerEnd, true);
+      window.removeEventListener("pointercancel", onPointerEnd, true);
+      window.removeEventListener("blur", releaseScrollbar);
+      if (idleFrame !== undefined) window.cancelAnimationFrame(idleFrame);
+      readerScrollInput.current = false;
+    };
+  }, [front, observe, remember, viewport]);
 
   // Neither a turn's text growing as it streams nor the viewport's own height changing is a render
   // of this hook's: without the observer the newest line settles just below the fold and stays
