@@ -75,16 +75,12 @@ function cardState(status: string): CardState {
   return MOVING_STATUSES.has(status) ? "bright" : "dim";
 }
 
-/** Whether the newest change under a card falls since 00:00 in the reader's own time zone. */
 function changedToday(activeAt: string): boolean {
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
   return Date.parse(activeAt) >= midnight.getTime();
 }
 
-/** Where a card stands in its lane's grid: the column of its dependency step, which the server
- *  numbers from 0 with no gap (`placeIssueMapColumns`), counted from 1, and its row inside that
- *  column, counted in the order the cards arrive in. */
 interface Placed {
   readonly card: IssueMapCard;
   readonly column: number;
@@ -163,13 +159,6 @@ function sameMeasure(before: Measured | undefined, now: Measured | undefined): b
   return true;
 }
 
-/**
- * The boxes the arrows are routed from, measured again whenever they can have moved: the window
- * resizing, a font loading and the cards themselves changing size, which a `ResizeObserver` over
- * the map and each card reports. Every trigger joins into one measurement per animation frame,
- * because routing 300 arrows over 200 cards takes about half a second. A measurement equal to the
- * one before it keeps the same object, so the routing is not run again for it.
- */
 function useMeasuredCards(
   host: RefObject<HTMLElement | null>,
   keys: readonly string[]
@@ -207,12 +196,6 @@ function useMeasuredCards(
   return measured;
 }
 
-/**
- * Keeps a failure to route the arrows inside the arrow layer: `routeArrows` throws where it finds
- * no route, which is a defect of the layout rather than of the answer, and the cards and their
- * link words carry every link in words. Report the incomplete layer on the map as well as to
- * the console, without taking the cards down with it. Changed arrows or boxes reset it.
- */
 class ArrowBoundary extends Component<
   { children: ReactNode; arrows: readonly MapArrow[]; measured: Measured | undefined },
   { failed: boolean }
@@ -250,8 +233,6 @@ class ArrowBoundary extends Component<
   }
 }
 
-/** The arrows over the cards, each from the right side of the card it leaves to the card that
- *  waits on it, and each marked with the card the reader points at. */
 function ArrowLayer({
   arrows,
   measured,
@@ -318,7 +299,6 @@ function ArrowLayer({
   );
 }
 
-/** Measurement stays outside the error boundary so a resized layout can recover a failed route. */
 function MeasuredArrows({
   arrows,
   host,
@@ -349,8 +329,6 @@ function cardClassName(state: CardState, marked: boolean): string {
   return `${CARD_CLASS} ${ground} ${edge}${marked ? " shadow-md" : ""}`;
 }
 
-/** One card: a link to the issue's own page, carrying everything the map says of it,
- *  and the words of its links. */
 function MapCard({
   card,
   head = false,
@@ -493,19 +471,20 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   const marked = hovered ?? focused;
   const host = useRef<HTMLDivElement | null>(null);
   const answer = map.data === undefined || "refusal" in map.data ? undefined : map.data;
+  const cards = useMemo(() => drawnCards(answer), [answer]);
   const words = useMemo(() => issueMapWords(answer), [answer]);
-  const keys = useMemo(() => drawnCards(answer).map((card) => card.key), [answer]);
+  const keys = useMemo(() => cards.map((card) => card.key), [cards]);
   const arrows = useMemo((): readonly MapArrow[] => {
-    const cards = new Map(drawnCards(answer).map((card) => [card.key, card]));
+    const cardByKey = new Map(cards.map((card) => [card.key, card]));
     return (answer?.arrows ?? []).map((arrow) => {
-      const from = cards.get(arrow.from);
+      const from = cardByKey.get(arrow.from);
       return {
         from: arrow.from,
         loop: from !== undefined && "group" in from && from.group?.includes(arrow.to) === true,
         to: arrow.to,
       };
     });
-  }, [answer]);
+  }, [answer, cards]);
   const markedCards = useMemo(
     () =>
       marked === undefined

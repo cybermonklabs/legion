@@ -95,13 +95,9 @@ interface Lines {
 
 type Point = readonly [number, number];
 
-/** A segment of an arrow already routed: the arrow's `from` and `to`, the points among its start
- *  and its end that the segment touches, and what it adds to the along cost of each grid edge it
- *  runs on or near, as pairs of an edge and its px. */
+/** What a routed segment adds to the along cost of each grid edge it runs on or near, as pairs
+ *  of an edge and its px. */
 interface Laid {
-  readonly from: string;
-  readonly to: string;
-  readonly ports: readonly string[];
   readonly edges: readonly number[];
 }
 
@@ -207,7 +203,6 @@ function coordinate([x, y]: Point): string {
   return `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}`;
 }
 
-/** A binary heap of search states by their estimated cost. */
 class StateHeap {
   private readonly keys: number[] = [];
   private readonly states: number[] = [];
@@ -366,13 +361,11 @@ class Grid {
           edges.push(edge, px);
         }
       }
-      const ports: string[] = [];
-      if (index === 1) ports.push(coordinate(points[0]));
-      if (index === points.length - 1) ports.push(coordinate(points[index]));
-      const segment: Laid = { from: arrow.from, to: arrow.to, ports, edges };
+      const segment: Laid = { edges };
       file(this.byFrom, arrow.from, segment);
       file(this.byTo, arrow.to, segment);
-      for (const port of ports) file(this.byPort, port, segment);
+      if (index === 1) file(this.byPort, coordinate(points[0]), segment);
+      if (index === points.length - 1) file(this.byPort, coordinate(points[index]), segment);
     }
   }
 

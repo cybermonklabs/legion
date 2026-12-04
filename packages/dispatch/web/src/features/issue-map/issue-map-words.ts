@@ -20,10 +20,8 @@ export interface CardWords {
   readonly lines: readonly string[];
 }
 
-/** Every card of one lane, its head first: a head is a card like any other, drawn before the
- *  first column and carrying arrows of its own. */
 function laneCards(lane: IssueMapLane): readonly (IssueMapHead | IssueMapCard)[] {
-  return [...(lane.head === null ? [] : [lane.head]), ...(lane.cards ?? [])];
+  return lane.head === null ? (lane.cards ?? []) : [lane.head, ...(lane.cards ?? [])];
 }
 
 /** Every card the answer draws, lane by lane, each lane's head first. */
