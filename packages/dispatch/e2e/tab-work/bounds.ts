@@ -1,0 +1,690 @@
+/**
+ * The bounds of the tab-work measure: the judgment of each of its seven groups, from INFRA-7103's
+ * checks (`c-event-reads`, `c-lists-live`, `c-hidden`, `c-sign-in`, `c-tab-work-measure`) and its
+ * Decisions, and the list of broad rules the measure prints with their reasons.
+ *
+ * Each judge takes what the browser spec counted and answers its breaches and its UNKNOWNs. A
+ * breach names the page, the class, the read and its count; an UNKNOWN names what the measure
+ * could not count, where the window had to make it.
+ *
+ * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
+ * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c). The owner
+ * of an event is its issue (`issue_key`) where it names one, else its project; an event of neither
+ * has no owner. The owner of a read is read off its route (`ownerOfRead`): the first path parameter
+ * of the template that follows an `issues`, `projects` or `artifacts` segment names an issue, a
+ * project or a document (`/api/v1/issues/{key}/comments` is a read of issue `key`); a template with
+ * none is narrowed by its query's `issue`, `project` or `artifact` where it carries one; and every
+ * other read is a whole list, such as the Inbox, the roster, or an issues list narrowed to no
+ * owner. A read is the event's own when it names the event's issue, or the document the event
+ * names (`artifact_id`), or, for an event of a project and no issue, that project. So an issues
+ * list of P is no read of an event of issue A: it is a list wider than A. A whole list is always
+ * another owner's read.
+ */
+
+import type { EventType } from "@legion/contracts";
+
+import type { TabWorkPage } from "./pages";
+import { parseReadKey, type ReadAnswer, type RequestKind, routeOf } from "./reads";
+import type { EventReading, SpanRead } from "./window";
+
+/** Every group of bounds, in the order the report prints them. */
+export const TAB_WORK_GROUPS = [
+  "requests",
+  "hidden",
+  "polls",
+  "lists",
+  "live",
+  "sign-in",
+  "sockets",
+] as const;
+
+export type TabWorkGroup = (typeof TAB_WORK_GROUPS)[number];
+
+/** Whether `name` names a group. */
+export function isTabWorkGroup(name: string): name is TabWorkGroup {
+  return (TAB_WORK_GROUPS as readonly string[]).includes(name);
+}
+
+/** One breach of a bound. */
+export interface Breach {
+  readonly group: TabWorkGroup;
+  readonly page: TabWorkPage | null;
+  readonly classType: EventType | null;
+  readonly read: string | null;
+  readonly count: number;
+  readonly why: string;
+  /** Whether the window was made with the test hook (D6), which the breach says. */
+  readonly hookWindow: boolean;
+}
+
+/** One thing a group could not count. */
+export interface GroupUnknown {
+  readonly group: TabWorkGroup | "run";
+  readonly page: TabWorkPage | null;
+  readonly classType: EventType | null;
+  readonly why: string;
+}
+
+/** A group's judgment: its breaches, its UNKNOWNs, and what it lists apart and judges not. */
+export interface GroupVerdict {
+  readonly group: TabWorkGroup;
+  readonly breaches: readonly Breach[];
+  readonly unknowns: readonly GroupUnknown[];
+  readonly listedApart: readonly string[];
+}
+
+function verdict(
+  group: TabWorkGroup,
+  breaches: Breach[],
+  unknowns: GroupUnknown[],
+  listedApart: string[] = []
+): GroupVerdict {
+  return { breaches, group, listedApart, unknowns };
+}
+
+function breach(
+  group: TabWorkGroup,
+  page: TabWorkPage | null,
+  why: string,
+  count: number,
+  extra: { classType?: EventType | null; read?: string | null; hookWindow?: boolean } = {}
+): Breach {
+  return {
+    classType: extra.classType ?? null,
+    count,
+    group,
+    hookWindow: extra.hookWindow ?? false,
+    page,
+    read: extra.read ?? null,
+    why,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Owners
+
+/** Whose a read is: an issue's, a project's, a document's, or a whole list's. */
+export type ReadOwner =
+  | { readonly ownerKind: "issue" | "project" | "artifact"; readonly ownerKey: string }
+  | { readonly ownerKind: "list" };
+
+const OWNER_SEGMENTS: Readonly<Record<string, "issue" | "project" | "artifact">> = {
+  artifacts: "artifact",
+  issues: "issue",
+  projects: "project",
+};
+
+const OWNER_QUERY: Readonly<Record<string, "issue" | "project" | "artifact">> = {
+  artifact: "artifact",
+  issue: "issue",
+  project: "project",
+};
+
+/** The owner of the read `key` (`readKey`'s form: `GET /path?query`). */
+export function ownerOfRead(key: string): ReadOwner {
+  const { method, url } = parseReadKey(key);
+  const match = routeOf(method, url.pathname);
+  if (match !== undefined) {
+    const segments = match.operation.pathSegments;
+    for (let at = 1; at < segments.length; at += 1) {
+      const part = segments[at] ?? "";
+      const kind = OWNER_SEGMENTS[segments[at - 1] ?? ""];
+      if (kind !== undefined && part.startsWith("{") && part.endsWith("}")) {
+        const ownerKey = match.pathValues[part.slice(1, -1)];
+        if (ownerKey !== undefined) return { ownerKey, ownerKind: kind };
+      }
+    }
+  }
+  for (const [name, kind] of Object.entries(OWNER_QUERY)) {
+    const ownerKey = url.searchParams.get(name);
+    if (ownerKey !== null && ownerKey !== "") return { ownerKey, ownerKind: kind };
+  }
+  return { ownerKind: "list" };
+}
+
+/** Whether the read `key` is a read of `event`'s own issue, document or project. */
+export function isOwnersRead(key: string, event: EventReading): boolean {
+  const owner = ownerOfRead(key);
+  if (owner.ownerKind === "list") return false;
+  if (owner.ownerKind === "issue")
+    return event.issueKey !== null && owner.ownerKey === event.issueKey;
+  if (owner.ownerKind === "artifact") {
+    return event.artifactId !== null && owner.ownerKey === event.artifactId;
+  }
+  return (
+    event.issueKey === null && event.projectKey !== null && owner.ownerKey === event.projectKey
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Broad rules
+
+/** A rule that lets an event's window read a read its event did not change, with its reason. */
+export interface BroadRule {
+  readonly rule: string;
+  readonly reason: string;
+  readonly names: (event: EventReading, key: string) => boolean;
+}
+
+/** The project an issue key belongs to: its key up to the last `-`. */
+function projectOfIssue(issueKey: string): string {
+  return issueKey.slice(0, Math.max(0, issueKey.lastIndexOf("-")));
+}
+
+function payloadField(event: EventReading, field: string): unknown {
+  const payload = event.payload;
+  return typeof payload === "object" && payload !== null ? Reflect.get(payload, field) : undefined;
+}
+
+/** The two broad rules INFRA-7103's Decisions name. */
+export const BROAD_RULES: readonly BroadRule[] = [
+  {
+    names: (event, key) => {
+      if (event.eventType !== "project.access_changed" || event.projectKey === null) return false;
+      const owner = ownerOfRead(key);
+      return (
+        owner.ownerKind === "list" ||
+        (owner.ownerKind === "project" && owner.ownerKey === event.projectKey) ||
+        (owner.ownerKind === "issue" && projectOfIssue(owner.ownerKey) === event.projectKey) ||
+        owner.ownerKind === "artifact"
+      );
+    },
+    reason: "a change of access can change any read of the project",
+    rule: "project.access_changed",
+  },
+  {
+    names: (event, key) => {
+      if (event.eventType !== "artifact.version") return false;
+      const named = payloadField(event, "artifact_id");
+      if (typeof named === "string" && named !== "") return false;
+      const owner = ownerOfRead(key);
+      if (owner.ownerKind === "artifact") return true;
+      return (
+        owner.ownerKind === "issue" &&
+        owner.ownerKey === event.issueKey &&
+        parseReadKey(key).route.includes("/artifacts")
+      );
+    },
+    reason: "a version that names no document can change each document read of its issue",
+    rule: "artifact.version with no artifact_id",
+  },
+];
+
+/** The hook-window rule, which the printed list of broad rules holds beside them. */
+export const HOOK_WINDOW_RULE = {
+  reason:
+    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: a request to a read of the event's own issue or project is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list counts against the bound as in any window",
+  rule: "a window the test hook makes is judged by the owner its event names",
+} as const;
+
+/** The printed list of broad rules, each with its reason. */
+export function broadRuleLines(): string[] {
+  return [...BROAD_RULES, HOOK_WINDOW_RULE].map(
+    (rule) => `broad rule ${rule.rule}: ${rule.reason}`
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// requests
+
+/** One read a page requested in one class window. */
+export interface WindowRead {
+  readonly key: string;
+  readonly requests: number;
+  readonly answer: ReadAnswer;
+}
+
+/** One page's line of one class window, as `requests` judges it. */
+export interface RequestsWindow {
+  readonly page: TabWorkPage;
+  readonly classType: EventType;
+  readonly source: "write" | "hook";
+  /** The class event, as the observer received it; null where the window had none. */
+  readonly event: EventReading | null;
+  /** The requests the page made at its load. */
+  readonly loadRequests: number;
+  /** Why the class's window is UNKNOWN, or null where it counted. */
+  readonly windowUnknown: string | null;
+  readonly reads: readonly WindowRead[];
+}
+
+/** How `requests` reads one read of a window: the bound it is held to, and whether it is judged
+ *  by the server's answers. */
+export type ReadJudgment = "owner" | "changed" | "unchanged" | "unchanged-broad" | "new";
+
+/** How the read `read` of `window` is judged (the hook-window rule, the broad rules, the answer). */
+export function readJudgment(window: RequestsWindow, read: WindowRead): ReadJudgment {
+  if (read.answer === "new") return "new";
+  if (window.source === "hook" && window.event !== null && isOwnersRead(read.key, window.event)) {
+    return "owner";
+  }
+  if (read.answer === "changed") return "changed";
+  const event = window.event;
+  return event !== null && BROAD_RULES.some((rule) => rule.names(event, read.key))
+    ? "unchanged-broad"
+    : "unchanged";
+}
+
+/** The `requests` group: for each page, class and shown read, at most 1 request where the read's
+ *  answer changed; 0 where it did not, unless a broad rule names it (then at most 1); at most 1 to
+ *  each new read; and in a hook window, at most 1 to each read of the event's owner, which is not
+ *  judged changed or unchanged. UNKNOWN where the page made no request at its load, or where the
+ *  class's window is UNKNOWN. */
+export function judgeRequests(windows: readonly RequestsWindow[]): GroupVerdict {
+  const breaches: Breach[] = [];
+  const unknowns: GroupUnknown[] = [];
+  const unknownPages = new Set<TabWorkPage>();
+  for (const window of windows) {
+    if (window.loadRequests === 0 && !unknownPages.has(window.page)) {
+      unknownPages.add(window.page);
+      unknowns.push({
+        classType: null,
+        group: "requests",
+        page: window.page,
+        why: "the page made no request at its load",
+      });
+    }
+    if (window.windowUnknown !== null) {
+      unknowns.push({
+        classType: window.classType,
+        group: "requests",
+        page: window.page,
+        why: window.windowUnknown,
+      });
+      continue;
+    }
+    const hookWindow = window.source === "hook";
+    for (const read of window.reads) {
+      const judged = readJudgment(window, read);
+      const allowed = judged === "unchanged" ? 0 : 1;
+      if (read.requests <= allowed) continue;
+      const why =
+        judged === "unchanged"
+          ? hookWindow
+            ? "a request to a read that a published event did not change"
+            : "a request to a read that the event did not change"
+          : judged === "owner"
+            ? "more than one request to a read of the published event's owner"
+            : judged === "new"
+              ? "more than one request to a new read"
+              : judged === "unchanged-broad"
+                ? "more than one request to a read a broad rule names"
+                : "more than one request to a read that the event changed";
+      breaches.push(
+        breach("requests", window.page, why, read.requests, {
+          classType: window.classType,
+          hookWindow,
+          read: read.key,
+        })
+      );
+    }
+  }
+  return verdict("requests", breaches, unknowns);
+}
+
+// ---------------------------------------------------------------------------------------------
+// hidden
+
+/** One tab's hidden step: all five tabs hidden as `setHidden` does, ten product writes, the clock
+ *  run 5 minutes, and the tab shown again. */
+export interface HiddenTab {
+  readonly page: TabWorkPage;
+  /** The read of each request the tab sent while hidden. */
+  readonly requestsWhileHidden: readonly string[];
+  /** The views and agent streams its open sockets held at 5 minutes. */
+  readonly viewsAtFiveMinutes: number;
+  readonly agentStreamsAtFiveMinutes: number;
+  /** Whether it sent a subscribe frame at its load. */
+  readonly subscribedAtLoad: boolean;
+  /** The shown reads the ten writes changed, by the server's answers before and after. */
+  readonly changedWhileHidden: readonly string[];
+  /** Each read it requested once shown, and how many times. */
+  readonly readsAfterShow: readonly { readonly key: string; readonly requests: number }[];
+}
+
+/** The `hidden` group: a hidden tab sends 0 requests and at 5 minutes holds 0 views and 0 agent
+ *  streams; shown again, it reads each read that changed while it was hidden once, and no read
+ *  more than once. UNKNOWN where the ten writes changed none of its reads, or it sent no subscribe
+ *  frame at its load. */
+export function judgeHidden(tabs: readonly HiddenTab[]): GroupVerdict {
+  const breaches: Breach[] = [];
+  const unknowns: GroupUnknown[] = [];
+  for (const tab of tabs) {
+    const unknown = (why: string) =>
+      unknowns.push({ classType: null, group: "hidden", page: tab.page, why });
+    if (tab.changedWhileHidden.length === 0) {
+      unknown("the tab had no read that the 10 writes changed");
+    }
+    if (!tab.subscribedAtLoad) unknown("the tab sent no subscribe frame at its load");
+    const sent = new Map<string, number>();
+    for (const key of tab.requestsWhileHidden) sent.set(key, (sent.get(key) ?? 0) + 1);
+    for (const [key, count] of sent) {
+      breaches.push(breach("hidden", tab.page, "a request while hidden", count, { read: key }));
+    }
+    if (tab.viewsAtFiveMinutes > 0) {
+      breaches.push(
+        breach("hidden", tab.page, "live views held at 5 minutes hidden", tab.viewsAtFiveMinutes)
+      );
+    }
+    if (tab.agentStreamsAtFiveMinutes > 0) {
+      breaches.push(
+        breach(
+          "hidden",
+          tab.page,
+          "agent streams held at 5 minutes hidden",
+          tab.agentStreamsAtFiveMinutes
+        )
+      );
+    }
+    const afterShow = new Map(tab.readsAfterShow.map((read) => [read.key, read.requests]));
+    for (const key of tab.changedWhileHidden) {
+      if ((afterShow.get(key) ?? 0) === 0) {
+        breaches.push(
+          breach(
+            "hidden",
+            tab.page,
+            "no read, once shown, of a read that changed while hidden",
+            0,
+            {
+              read: key,
+            }
+          )
+        );
+      }
+    }
+    for (const read of tab.readsAfterShow) {
+      if (read.requests > 1) {
+        breaches.push(
+          breach("hidden", tab.page, "more than one request to a read once shown", read.requests, {
+            read: read.key,
+          })
+        );
+      }
+    }
+  }
+  return verdict("hidden", breaches, unknowns);
+}
+
+// ---------------------------------------------------------------------------------------------
+// polls
+
+/** One tab's reads over the quiet step: 5 minutes of its clock with every tab shown and no write. */
+export interface PollsTab {
+  readonly page: TabWorkPage;
+  readonly reads: readonly Pick<SpanRead, "key" | "kind" | "requests">[];
+}
+
+function isDispatchKind(kind: RequestKind): boolean {
+  return kind === "dispatch" || kind === "auth";
+}
+
+/** The `polls` group: 0 requests to a Dispatch route over the quiet step; the GitHub reads are
+ *  listed apart, by route, and are no breach. UNKNOWN where the issue page made no GitHub read, so
+ *  its clock did not run. */
+export function judgePolls(tabs: readonly PollsTab[]): GroupVerdict {
+  const breaches: Breach[] = [];
+  const listedApart: string[] = [];
+  for (const tab of tabs) {
+    for (const read of tab.reads) {
+      if (isDispatchKind(read.kind)) {
+        breaches.push(
+          breach("polls", tab.page, "a request on a timer", read.requests, { read: read.key })
+        );
+      } else if (read.kind === "github") {
+        listedApart.push(`${tab.page} GitHub ${read.key}: ${read.requests}`);
+      }
+    }
+  }
+  const issueGithub = tabs.some(
+    (tab) => tab.page === "issue" && tab.reads.some((read) => read.kind === "github")
+  );
+  const unknowns: GroupUnknown[] = issueGithub
+    ? []
+    : [
+        {
+          classType: null,
+          group: "polls",
+          page: "issue",
+          why: "the issue page made no GitHub read in the 5 minutes: its clock did not run",
+        },
+      ];
+  return verdict("polls", breaches, unknowns, listedApart);
+}
+
+// ---------------------------------------------------------------------------------------------
+// lists
+
+/** The list families `lists` bounds, each by the OpenAPI operation ids that read it. A row of
+ *  `e2e/__tests__/tab-work-bounds.test.ts` holds each id to the committed documents. */
+export const LIST_FAMILIES: readonly {
+  readonly family: string;
+  readonly operationIds: readonly string[];
+}[] = [
+  { family: "the roster", operationIds: ["getApiV1Agents", "getApiV2Agents"] },
+  {
+    family: "the credential pending list",
+    operationIds: ["getApiV1CredentialRequests", "getApiV2CredentialRequests"],
+  },
+  { family: "the Inbox", operationIds: ["getApiV1Inbox", "getApiV2Asks"] },
+  {
+    family: "the project's issues, which the board reads",
+    operationIds: ["getApiV1Issues", "getApiV2Issues", "getApiV2ProjectsByKeyIssues"],
+  },
+  {
+    family: "an issue's comments",
+    operationIds: ["getApiV1IssuesByKeyComments", "getApiV2IssuesByKeyComments"],
+  },
+];
+
+/** The most items a list read may ask for and be answered. */
+export const LIST_LIMIT = 200;
+
+/** The list family the read `key` belongs to, or undefined for a read of none. */
+export function listFamilyOf(key: string): string | undefined {
+  const { method, url } = parseReadKey(key);
+  const operationId = routeOf(method, url.pathname)?.operation.operationId;
+  return LIST_FAMILIES.find(
+    (family) => operationId !== undefined && family.operationIds.includes(operationId)
+  )?.family;
+}
+
+/** The items a list's answer holds: an array's length, or the longest array an object holds at
+ *  its top; null for an answer that holds none. */
+export function listItems(body: unknown): number | null {
+  if (Array.isArray(body)) return body.length;
+  if (typeof body !== "object" || body === null) return null;
+  const lengths = Object.values(body)
+    .filter((value) => Array.isArray(value))
+    .map((value) => (Array.isArray(value) ? value.length : 0));
+  return lengths.length === 0 ? null : Math.max(...lengths);
+}
+
+/** One request of a list read a page made, and the items its answer held. */
+export interface ListRead {
+  readonly page: TabWorkPage;
+  readonly key: string;
+  readonly itemsAnswered: number | null;
+}
+
+/** The `lists` group: each read of a list family carries a `limit` of at most 200 and answers at
+ *  most 200 items. UNKNOWN where no page read any of the families. */
+export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
+  const breaches: Breach[] = [];
+  let listed = 0;
+  for (const read of reads) {
+    const family = listFamilyOf(read.key);
+    if (family === undefined) continue;
+    listed += 1;
+    const limit = parseReadKey(read.key).url.searchParams.get("limit");
+    const asked = limit === null ? Number.NaN : Number(limit);
+    if (!Number.isFinite(asked) || asked > LIST_LIMIT) {
+      breaches.push(
+        breach(
+          "lists",
+          read.page,
+          limit === null
+            ? `a read of ${family} with no limit`
+            : `a read of ${family} with limit ${limit}`,
+          1,
+          { read: read.key }
+        )
+      );
+    }
+    if (read.itemsAnswered !== null && read.itemsAnswered > LIST_LIMIT) {
+      breaches.push(
+        breach(
+          "lists",
+          read.page,
+          `${family} answered more than ${LIST_LIMIT} items`,
+          read.itemsAnswered,
+          {
+            read: read.key,
+          }
+        )
+      );
+    }
+  }
+  const unknowns: GroupUnknown[] =
+    listed === 0
+      ? [
+          {
+            classType: null,
+            group: "lists",
+            page: null,
+            why: "no page read any of the bounded lists",
+          },
+        ]
+      : [];
+  return verdict("lists", breaches, unknowns);
+}
+
+// ---------------------------------------------------------------------------------------------
+// live
+
+/** One tab's live sockets over the run, and the frames it received of each class event. */
+export interface LiveTab {
+  readonly page: TabWorkPage;
+  readonly liveSocketsOpened: number;
+  /** The most `/ws/live` sockets it held open at once, and how many were open at the end. */
+  readonly mostOpenAtOnce: number;
+  readonly openAtEnd: number;
+  /** Whether it subscribed to the whole events view. */
+  readonly subscribedEventsView: boolean;
+  /** For each class window: the frames of its event the tab received, and whether the event
+   *  changed any of the tab's shown reads. */
+  readonly classFrames: readonly {
+    readonly classType: EventType;
+    readonly eventFrames: number;
+    readonly changedShownReads: number;
+  }[];
+}
+
+/** The `live` group: each tab holds exactly 1 `/ws/live` socket, no tab subscribes to the whole
+ *  events view, and a tab receives 0 frames of a class event that changed none of its shown
+ *  reads. UNKNOWN where a tab opened no `/ws/live` socket. */
+export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
+  const breaches: Breach[] = [];
+  const unknowns: GroupUnknown[] = [];
+  for (const tab of tabs) {
+    if (tab.liveSocketsOpened === 0) {
+      unknowns.push({
+        classType: null,
+        group: "live",
+        page: tab.page,
+        why: "the tab opened no /ws/live socket",
+      });
+      continue;
+    }
+    if (tab.mostOpenAtOnce > 1 || tab.openAtEnd !== 1) {
+      breaches.push(
+        breach(
+          "live",
+          tab.page,
+          `/ws/live sockets: ${tab.mostOpenAtOnce} open at once, ${tab.openAtEnd} at the end`,
+          tab.mostOpenAtOnce
+        )
+      );
+    }
+    if (tab.subscribedEventsView) {
+      breaches.push(breach("live", tab.page, "a subscription to the whole events view", 1));
+    }
+    for (const frames of tab.classFrames) {
+      if (frames.eventFrames > 0 && frames.changedShownReads === 0) {
+        breaches.push(
+          breach(
+            "live",
+            tab.page,
+            "frames of an event that changed none of the tab's shown reads",
+            frames.eventFrames,
+            {
+              classType: frames.classType,
+            }
+          )
+        );
+      }
+    }
+  }
+  return verdict("live", breaches, unknowns);
+}
+
+// ---------------------------------------------------------------------------------------------
+// sign-in
+
+/** The sign-in step's counts: in a context of two tabs at `/`, the `/auth/whoami` requests of each
+ *  tab for each change of sign-in; then the requests of two settled signed-out tabs while a third
+ *  opens and the clocks run 5 minutes. */
+export interface SignInSteps {
+  readonly changes: readonly { readonly change: string; readonly whoamiByTab: readonly number[] }[];
+  readonly settledSignedOutWhoami: readonly number[];
+}
+
+/** The `sign-in` group: each tab sends at most 1 `/auth/whoami` for each change; the two settled
+ *  signed-out tabs send 0 while a third opens. UNKNOWN where neither tab sent one for a change. */
+export function judgeSignIn(steps: SignInSteps): GroupVerdict {
+  const breaches: Breach[] = [];
+  const unknowns: GroupUnknown[] = [];
+  for (const { change, whoamiByTab } of steps.changes) {
+    if (whoamiByTab.every((count) => count === 0)) {
+      unknowns.push({
+        classType: null,
+        group: "sign-in",
+        page: null,
+        why: `neither tab sent a /auth/whoami when ${change}`,
+      });
+    }
+    whoamiByTab.forEach((count, tab) => {
+      if (count > 1) {
+        breaches.push(
+          breach("sign-in", null, `tab ${tab + 1} when ${change}: /auth/whoami requests`, count)
+        );
+      }
+    });
+  }
+  steps.settledSignedOutWhoami.forEach((count, tab) => {
+    if (count > 0) {
+      breaches.push(
+        breach(
+          "sign-in",
+          null,
+          `settled signed-out tab ${tab + 1} while a third opened: /auth/whoami requests`,
+          count
+        )
+      );
+    }
+  });
+  return verdict("sign-in", breaches, unknowns);
+}
+
+// ---------------------------------------------------------------------------------------------
+// sockets
+
+/** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
+ *  editor child's bound, INFRA-7133). Never UNKNOWN: 0 sockets is a pass. */
+export function judgeSockets(
+  pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
+): GroupVerdict {
+  const breaches = pages
+    .filter((page) => page.docSockets > 0)
+    .map((page) => breach("sockets", page.page, "/ws/doc sockets", page.docSockets));
+  return verdict("sockets", breaches, []);
+}
