@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The reply and comment forms that the controller, architect, worker and retro skills give agents
+  say in plain words what each issue, tree, ask or comment is, with its link after those words, as
+  AskGate's rule 7 asks. Each form keeps its first words: `Filed the issue that fixes <what>
+  (<link>)`, `Not filed: Legion already works on the issue that delivers <what> (<link>), …`,
+  `Admitted the issue that <what it delivers> (<link>)`, `Parked the tree that <what its root
+  delivers> (<link>)` and the other park, defer and parked-decision replies. The second line of a
+  park comment, the key of the wait, says in words which issue is held or whose acceptance fails,
+  with its link. The controller's start-up reads, triage, and the worker's and the architect's
+  reads of these replies take both the older lines and the new ones. A label that holds a line
+  break is no longer copied into the message that asks a person to hand its issue over.
+custom:
+    Issue: pr6999

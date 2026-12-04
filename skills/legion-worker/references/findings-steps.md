@@ -16,7 +16,7 @@ Read this when `skill://legion-worker/references/findings.md` sends you here for
    EOF
    ```
 
-For the controller, post the same comment on that project's report issue (the issue the deployment instructions name for Legion's reports, else the project's `Legion daily report`; a closed one takes a comment too, and with none, your own issue), with `--mention 'role:legion-<project>-controller'`. The controller replies under it and mentions your role. A `Filed` reply names the issue it filed or put the evidence on by its link. On a `Not filed:` reply that names a role (`role:<token>`), write nothing. On `Not filed: it stops your work, so it is yours to fix`, fix it. On any other `Not filed:` reply, open the ask yourself (`skill://legion-worker/references/findings.md`, step 3 of its first section).
+For the controller, post the same comment on that project's report issue (the issue the deployment instructions name for Legion's reports, else the project's `Legion daily report`; a closed one takes a comment too, and with none, your own issue), with `--mention 'role:legion-<project>-controller'`. The controller replies under it and mentions your role. A `Filed` reply names the issue it filed or put the evidence on by its link. On a reply that starts `Not filed: Legion already works on` (or the older `Not filed: dispatch://<KEY>; role:<token> is mentioned here`), write nothing. On `Not filed: it stops your work, so it is yours to fix`, fix it. On any other `Not filed:` reply, open the ask yourself (`skill://legion-worker/references/findings.md`, step 3 of its first section).
 
 Apart from that reply, file nothing and wait for nothing. A production check's result names your comment, `dispatch://<KEY>/comment/<id>`.
 
