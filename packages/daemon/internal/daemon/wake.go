@@ -620,7 +620,8 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 // role, a CI settlement or a backstop), each queue a start row, and the claim reads released until
 // that start runs. A queued start holds no delivery of a role with an open resume
 // (store.Store.TakeDeliveryWake), and the resume wakes every lane at once (projectPause.Resumed),
-// so a held notice, hook prompt, merge-queue removal or merge forward's message of the same role
+// so a held notice, phase-ended message, hook prompt, review round cap's prompt, merge-queue
+// removal or merge forward's message of the same role, each a delivery wakeForDelivery wakes for,
 // can run before that start and find the role released under the held wake. The third is the wake
 // an earlier delivery row of the role, which the pause held, took after the resume. That row
 // resumes the claim in process at once, and the claim reads launching, with no process, while its

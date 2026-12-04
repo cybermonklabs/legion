@@ -73,7 +73,9 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // the pod nor cancels the release.
 //
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim —
-// the claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does
+// for a hook prompt and a phase-ended message the claim that works the step of the row's role, as
+// record.WorkerClaim gives it, and for the review round cap's prompt the claim the row carries and
+// its executor publishes to (record.CapPrompt.Claim), which can be another role's — the issue does
 // not have, or whose claim failed, was retired or was suspended for any cause but an idle release
 // (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
 // resume, the operator's or the controller's, and either brings a pod of its own, so a release
@@ -105,15 +107,21 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
-// suspended by an idle release, of the one claim the row is for: the claim record.WorkerClaim gives
-// the row's role, which is the claim of the role's phases row while that row runs a step of the
-// plan (step_task set), else the role's own claim, whose token names the role's own agent
-// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
-// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not
-// be the claim the row reaches: a row whose role's own claim has failed holds no pod, though a
-// keyed agent's claim on that role runs. The phases table keys a row by issue, role and step, so
-// a role can hold several rows; the subquery takes the role's row now, the first in record's
-// phaseRowNowOrder, and tests that one row's step and claim, as
+// suspended by an idle release, of the one claim the row is for. For the review round cap's prompt
+// that is the claim the row carries and its executor publishes to
+// (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
+// agent's step when the cap was reached, which can be another role's claim, as the planner's can
+// work the implementer's step. A later change of the role's phases row does not move it — a new
+// generation clears the row's step_task and keeps its claim — and the pause's read of the row
+// names the same claim (record's pauseHeldClaim). For a hook prompt and a phase-ended message it is
+// the claim record.WorkerClaim gives the row's role, which is the claim of the role's phases row
+// while that row runs a step of the plan (step_task set), else the role's own claim, whose token
+// names the role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`),
+// whatever role that claim is on now. A claim takes the role of each step its agent runs, so a
+// claim on the row's role need not be the claim the row reaches: a row whose role's own claim has
+// failed holds no pod, though a keyed agent's claim on that role runs. The phases table keys a row
+// by issue, role and step, so a role can hold several rows; the subquery takes the role's row now,
+// the first in record's phaseRowNowOrder, and tests that one row's step and claim, as
 // record.WorkerClaim reads it. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
@@ -125,10 +133,11 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
+		and c.token = case when outbox.kind = 'cap_prompt' then outbox.payload->>'claim'
+			else coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
 				from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
 				order by p.entry desc, p.step_task collate "C" desc, p.step_place desc limit 1),
-			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
+				'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role')) end
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
