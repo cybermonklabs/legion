@@ -28,7 +28,7 @@ import { authored, type TextMarks } from "./ask-text";
  * and its reading pane, the issue page, a document's margin, a document's ask block and
  * `ThreadBody`.
  *
- * The badge is the server's own answer (`waiting_on_person`: whoever the ask was handed to,
+ * The badge is the server's own answer (`waiting_on_person`: the explicit recipient,
  * else the assignee of its issue, else the default assignee of its project, which every project
  * names), and the picker over it is the same
  * invisible native `<select>` the assignee and priority pickers use, so the menu is one tap on
