@@ -21,6 +21,16 @@ import (
 
 func TestR13AnAcceptedPlainWriteWithNoIssueKeepsItsCount(t *testing.T) {
 	t.Parallel()
+	t.Run("seen_sequence", func(t *testing.T) {
+		testR13AcceptedPlainWriteWithNoIssue(t, false)
+	})
+	t.Run("unseen_later_move", func(t *testing.T) {
+		testR13AcceptedPlainWriteWithNoIssue(t, true)
+	})
+}
+
+func testR13AcceptedPlainWriteWithNoIssue(t *testing.T, unseenMove bool) {
+	t.Helper()
 	const key = "LEGION-843"
 	pool := isolatedOutboxPool(t)
 	seedRecord(t, pool, record.Issue{Key: key, Status: "todo", DispatchStatus: "triage", LastDispatchSeq: 10, SeenSeq: 10})
@@ -36,11 +46,24 @@ func TestR13AnAcceptedPlainWriteWithNoIssueKeepsItsCount(t *testing.T) {
 	}
 
 	var accepted atomic.Bool
+	var readsAfterPatch atomic.Int32
+	events := []json.RawMessage{
+		issueEvent(key, 11, "comment.created", dispatch.Actor{Kind: "system", ID: "parent-status-rule"},
+			map[string]any{"id": "status-change-comment", "body": "Status changed."}),
+	}
+	if unseenMove {
+		events = append(events, issueEvent(key, 12, "issue.updated", dispatch.Actor{Kind: "user", ID: "person"},
+			map[string]any{"key": key, "status": "backlog", "changed": []string{"status"}}))
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v2/issues/"+key, func(w http.ResponseWriter, _ *http.Request) {
 		status, seq := "triage", 10
 		if accepted.Load() {
+			readsAfterPatch.Add(1)
 			status, seq = "todo", 11
+			if unseenMove {
+				status, seq = "backlog", 12
+			}
 		}
 		fmt.Fprintf(w, `{"key":%q,"project":"LEGION","status":%q,"last_seq":%d}`, key, status, seq)
 	})
@@ -48,17 +71,37 @@ func TestR13AnAcceptedPlainWriteWithNoIssueKeepsItsCount(t *testing.T) {
 		accepted.Store(true)
 		fmt.Fprint(w, `{}`)
 	})
+	mux.HandleFunc("GET /api/v1/issues/"+key+"/events", func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			t.Errorf("serve the status events: %v", err)
+		}
+	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	q.runner.dispatch = dispatch.New(server.URL, server.Client().Transport)
 
 	q.run()
+	if n := readsAfterPatch.Load(); n != 1 {
+		t.Fatalf("GETs after the accepted PATCH = %d, want 1", n)
+	}
 	got := recordOf(t, pool, records, key)
+	if unseenMove {
+		if got.Status != "todo" || got.DispatchStatus != "triage" || got.StatusOwner != q.id || !q.queued() || factApplied(t, pool, settledID(q)) {
+			t.Fatalf("settled ahead of unseen backlog event: counted %q, Dispatch %q, owner %d, row queued %t", got.Status, got.DispatchStatus, got.StatusOwner, q.queued())
+		}
+		if got.SeenSeq != 10 || got.LastDispatchSeq != 10 {
+			t.Fatalf("unseen backlog event moved the cursors: seen %d, last Dispatch %d, want both 10", got.SeenSeq, got.LastDispatchSeq)
+		}
+		return
+	}
 	if got.Status != "todo" || !record.InLegionsWork(got) {
 		t.Fatalf("accepted PATCH left %s in %s; want todo in Legion's work", got.Status, got.Phase)
 	}
 	if got.DispatchStatus != "todo" || got.StatusOwner != 0 || q.queued() {
 		t.Fatalf("count did not settle: Dispatch status %q, owner %d, row queued %t", got.DispatchStatus, got.StatusOwner, q.queued())
+	}
+	if got.SeenSeq != 11 {
+		t.Fatalf("settlement did not wait for the read's sequence: seen %d, want 11", got.SeenSeq)
 	}
 	if got.LastDispatchSeq != 10 {
 		t.Fatalf("settlement read applied an event: last Dispatch sequence = %d, want 10", got.LastDispatchSeq)

@@ -1328,8 +1328,9 @@ func (r *outbox) settleCountAnswers(ctx context.Context, row record.OutboxRow, w
 	var shown []record.StatusObservation
 	if write.TracksCount {
 		var err error
-		// A kept plain PATCH already saw the events before it, and a matching
-		// read already waited for its event. Option steps have their own fences.
+		// A kept plain write skips the wait here: its PATCH reply was already
+		// handled, or finishPlainStatus or applyOwnStatus waited for its read.
+		// Option writes and refusals can still need to wait for their reads.
 		shown, err = r.statusAnswers(ctx, row, write, answers, write.HasOption() || !kept)
 		if err != nil {
 			return err
@@ -1401,11 +1402,17 @@ func (r *outbox) statusAnswers(ctx context.Context, row record.OutboxRow, write 
 }
 
 func statusEntryIssues(entries []dispatch.StatusChangeEntry) map[string]*dispatch.Issue {
+	// Incomplete entries need a read before they can answer the count.
 	answers := make(map[string]*dispatch.Issue, len(entries))
 	for _, entry := range entries {
-		if entry.Issue != nil {
-			answers[entry.Key] = entry.Issue
+		if entry.Issue == nil {
+			continue
 		}
+		if entry.Issue.Status == "" {
+			delete(answers, entry.Key)
+			continue
+		}
+		answers[entry.Key] = entry.Issue
 	}
 	return answers
 }
@@ -1413,7 +1420,7 @@ func statusEntryIssues(entries []dispatch.StatusChangeEntry) map[string]*dispatc
 // statusAnswerRead uses a committed step before doing a GET, and shares any GET
 // between the status count and gate mark that depend on the same issue.
 func (r *outbox) statusAnswerRead(ctx context.Context, row record.OutboxRow, key string, answers map[string]*dispatch.Issue) (*dispatch.Issue, error) {
-	if issue, known := answers[key]; known && (issue == nil || issue.Status != "") {
+	if issue, known := answers[key]; known {
 		return issue, nil
 	}
 	issue, err := r.dispatch.IssueRow(ctx, key)

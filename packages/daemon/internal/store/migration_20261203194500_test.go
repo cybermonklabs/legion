@@ -26,14 +26,14 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name               string
-		pastOutboxKinds    bool
 		versionBelowOwners int
 	}{
-		{"to main's session agent", false, claimSessionAgentVersion},
-		{"to main's phase step key", false, phaseStepKeyVersion},
-		{"past main's outbox kinds table", true, mergedIntoIssueBaseVersion},
+		{"to main's session agent", claimSessionAgentVersion},
+		{"to main's phase step key", phaseStepKeyVersion},
+		{"past main's outbox kinds table", mergedIntoIssueBaseVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			st := emptyStore(t)
 			migrateThrough(t, st, claimSessionAgentVersion)
@@ -76,7 +76,7 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 					t.Fatalf("way back of the session agent: %v", err)
 				}
 			}
-			if tc.pastOutboxKinds {
+			if tc.versionBelowOwners < phaseStepKeyVersion {
 				if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
 					t.Fatalf("way back of the phase step key: %v", err)
 				}

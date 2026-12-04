@@ -206,55 +206,55 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks is the embedded migration set difference against main at
-// ad2efbea and at 3241fe3d. None of these migrations rewrites main's admitted kinds.
-var thisBranchsMigrationsMainLacks = map[int]bool{
-	holdsGateVersion: true, issueFactsVersion: true, claimsIssueVersion: true,
-	declineWorkKeyVersion: true, retentionEndVersion: true, statusCountOwnersVersion: true,
-}
-
 // Upgrade a database migrated by main with all its outbox kinds pending.
 // The upgrade keeps those rows and adds only retention_end to the table.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
-	t.Run("main at ad2efbea", func(t *testing.T) { checkUpgradeWithMainsNewestKinds(t, phaseStepKeyVersion) })
-	t.Run("main at 3241fe3d", func(t *testing.T) { checkUpgradeWithMainsNewestKinds(t, claimSessionAgentVersion) })
+	for _, release := range []releaseDatabase{
+		{
+			name:   "main at ad2efbea",
+			newest: phaseStepKeyVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
+		},
+		{
+			name:   "main at 3241fe3d",
+			newest: claimSessionAgentVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
+		},
+	} {
+		t.Run(release.name, func(t *testing.T) {
+			t.Parallel()
+			var kinds []string
+			release.seed = func(t *testing.T, store *Store) {
+				kinds = seedMainsNewestKinds(t, store)
+			}
+			release.check = func(t *testing.T, store *Store) {
+				checkMainsNewestKinds(t, store, kinds)
+			}
+			upgradeFrom(t, release)
+		})
+	}
 }
 
-func checkUpgradeWithMainsNewestKinds(t *testing.T, newest int) {
+func seedMainsNewestKinds(t *testing.T, store *Store) []string {
 	t.Helper()
-	ctx := context.Background()
-	store := emptyStore(t)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > newest {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
-		}
-	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != newest {
-		t.Fatalf("schema version before upgrading main = %d (%v), want %d", version, err, newest)
-	}
 	kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
 	if len(kinds) != 41 {
 		t.Fatalf("main's outbox_kinds holds %v, want the 41 kinds of %d", kinds, migrations.OutboxKinds)
 	}
-	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	if _, err := store.pool.Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select kind, 'LEGION-208', '{}', 0, now(), '' from outbox_kinds order by kind`); err != nil {
 		t.Fatalf("queue one row of each kind main's daemon writes: %v", err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("upgrade the database main migrated with a row of each of %v pending: %v", kinds, err)
-	}
+	return kinds
+}
+
+func checkMainsNewestKinds(t *testing.T, store *Store, kinds []string) {
+	t.Helper()
 	if once := rowsAsText(t, store, `select kind from outbox group by kind having count(*) = 1 order by kind`); !slices.Equal(once, kinds) {
 		t.Fatalf("outbox kinds with exactly one pending row after the upgrade = %v, want %v", once, kinds)
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
+	if version, err := store.SchemaVersion(t.Context()); err != nil || version != statusCountOwnersVersion {
 		t.Fatalf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d", version, err, statusCountOwnersVersion)
 	}
 	if err := queueRowOfKind(store, "retention_end"); err != nil {

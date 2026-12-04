@@ -69,7 +69,7 @@ person (`skill://legion-worker/references/findings.md`), which you send to the a
 
 ## Gates and children
 
-An open child in another project, a root there, holds the parent's phases; its architect or a person moves it.
+An open child in another project, a root there, holds the parent's phases; never release or end it.
 
 Extend the issue's own primary document in place as the specification (never a second "spec"
 artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the

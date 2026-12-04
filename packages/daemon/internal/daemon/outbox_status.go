@@ -1175,15 +1175,24 @@ func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payloa
 
 func (r *outbox) finishPlainStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue, changed bool, settled *bool) error {
 	if changed && shown.Key == "" && r.pool != nil && payload.TracksCount {
-		// Dispatch accepted the PATCH but returned no issue. Settle from reads,
-		// without applying them as the caller's own writes.
+		// Dispatch accepted the PATCH but returned no issue. Wait for the read's
+		// events without applying the read as the caller's own write.
 		answers := make(map[string]*dispatch.Issue)
+		issue, err := r.statusAnswerRead(ctx, row, row.Issue, answers)
+		if err != nil {
+			return err
+		}
+		if issue != nil {
+			if err := r.awaitSeen(ctx, row, issue.LastSeq); err != nil {
+				return err
+			}
+		}
 		if err := r.settleCountAnswers(ctx, row, payload, answers, true, nil); err != nil {
 			return err
 		}
 		*settled = true
 		var entries []dispatch.StatusChangeEntry
-		if issue := answers[row.Issue]; issue != nil {
+		if issue != nil {
 			// Keep a dropped request's replay pending until the record sees
 			// the read's sequence. The read does not identify the writer.
 			entries = []dispatch.StatusChangeEntry{{Key: row.Issue, Issue: issue}}
