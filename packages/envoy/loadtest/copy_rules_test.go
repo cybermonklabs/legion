@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -245,7 +246,12 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 	termHandler := newCopyTestServer(t, termDB)
 	copyTestPost(t, termHandler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
 	copyTestPost(t, termHandler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
-	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_stats, search_term_totals`); err != nil {
+	// The create's related-item check starts a term refresh in the background (ensureSearchTermStats,
+	// api/related_terms.go), which may still run here. It locks the project's search_term_totals row
+	// before it writes search_term_stats. TRUNCATE takes its locks in the order it names the tables,
+	// so it names them in that same order: the reverse order deadlocks with the running refresh
+	// (SQLSTATE 40P01).
+	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_totals, search_term_stats`); err != nil {
 		t.Fatalf("empty the term counts: %v", err)
 	}
 	termReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/TRM/related?title=harbour+crane+calibration&keywords_only=true", nil)
@@ -472,6 +478,148 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			t.Errorf("search_items holds %d %s rows after the copy's rebuild, want %d (%d * %d)",
 				after[kind], kind, copyTestMultiple*before[kind], copyTestMultiple, before[kind])
 		}
+	}
+}
+
+// TestCopyKeepsPriorityMembersAcrossReplicas proves that copying a source with a priority, an
+// advancing root issue (with no parent), its child and grandchild, and an unrelated issue at
+// multiple 3 leaves priority_members equal to the recursive walk (graphcensus.CensusPriorityMembers)
+// and gives each replica of the root its own row (own true) and each replica of the child and
+// grandchild its inherited row (inherited true), matching the source's counts times 3, while
+// keeping the priority_members_fill singleton row intact.
+func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+
+	const priorityID = "ship-copy-rules"
+	var rootKey, childKey, grandchildKey, unrelatedKey string
+	decodeKey := func(t *testing.T, raw []byte) string {
+		t.Helper()
+		var resp struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("decode issue response: %v", err)
+		}
+		return resp.Key
+	}
+
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRM","name":"Priority Members"}`)
+		copyTestPost(t, handler, "/api/v1/priorities", fmt.Sprintf(
+			`{"id":%q,"title":"Ship copy rules","description":"Keep priority membership across copies.","owner":"alice"}`,
+			priorityID,
+		))
+		rootKey = decodeKey(t, copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(
+			`{"project":"PRM","title":"Harbour crane calibration","advances":[%q],"force":true}`,
+			priorityID,
+		)))
+		childKey = decodeKey(t, copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(
+			`{"project":"PRM","title":"Glacier survey logistics","parent":%q,"force":true}`,
+			rootKey,
+		)))
+		grandchildKey = decodeKey(t, copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(
+			`{"project":"PRM","title":"Violin bridge repair","parent":%q,"force":true}`,
+			childKey,
+		)))
+		unrelatedKey = decodeKey(t, copyTestPost(t, handler, "/api/v1/issues",
+			`{"project":"PRM","title":"Orchard pruning schedule","force":true}`,
+		))
+	})
+
+	countMembers := func() (total, own, inherited int64) {
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*),
+			       count(*) filter (where own),
+			       count(*) filter (where inherited)
+			from priority_members
+			where priority_id = $1
+		`, priorityID).Scan(&total, &own, &inherited); err != nil {
+			t.Fatalf("count priority_members: %v", err)
+		}
+		return total, own, inherited
+	}
+
+	srcTotal, srcOwn, srcInherited := countMembers()
+	if srcTotal != 3 || srcOwn != 1 || srcInherited != 2 {
+		t.Fatalf("source priority_members counts = (total=%d, own=%d, inherited=%d), want (3, 1, 2)",
+			srcTotal, srcOwn, srcInherited)
+	}
+
+	const multiple = 3
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID:          "priority-members",
+		Multiple:        multiple,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	report, err := graphcensus.CensusPriorityMembers(ctx, database)
+	if err != nil {
+		t.Fatalf("CensusPriorityMembers: %v", err)
+	}
+	if !report.Equal() {
+		var buf bytes.Buffer
+		report.Write(&buf)
+		t.Errorf("priority_members disagrees with the walk after copy:\n%s", buf.String())
+	}
+
+	gotTotal, gotOwn, gotInherited := countMembers()
+	if gotTotal != multiple*srcTotal || gotOwn != multiple*srcOwn || gotInherited != multiple*srcInherited {
+		t.Errorf("copied priority_members counts = (total=%d, own=%d, inherited=%d), want (%d, %d, %d)",
+			gotTotal, gotOwn, gotInherited, multiple*srcTotal, multiple*srcOwn, multiple*srcInherited)
+	}
+
+	readRow := func(issueKey string) (present, own, inherited bool) {
+		err := database.Pool.QueryRow(ctx, `
+			select own, inherited
+			from priority_members
+			where priority_id = $1 and issue_key = $2
+		`, priorityID, issueKey).Scan(&own, &inherited)
+		if err != nil {
+			return false, false, false
+		}
+		return true, own, inherited
+	}
+
+	const sourceIssues = 4
+	for r := range multiple {
+		rRoot := replicaKey(t, rootKey, sourceIssues, r)
+		if present, own, inherited := readRow(rRoot); !present || !own || inherited {
+			t.Errorf("replica %d root %s: priority_members = (present=%v, own=%v, inherited=%v), want (true, true, false)",
+				r, rRoot, present, own, inherited)
+		}
+		for _, tc := range []struct {
+			role string
+			key  string
+		}{
+			{"child", replicaKey(t, childKey, sourceIssues, r)},
+			{"grandchild", replicaKey(t, grandchildKey, sourceIssues, r)},
+		} {
+			if present, own, inherited := readRow(tc.key); !present || own || !inherited {
+				t.Errorf("replica %d %s %s: priority_members = (present=%v, own=%v, inherited=%v), want (true, false, true)",
+					r, tc.role, tc.key, present, own, inherited)
+			}
+		}
+		rUnrelated := replicaKey(t, unrelatedKey, sourceIssues, r)
+		if present, own, inherited := readRow(rUnrelated); present {
+			t.Errorf("replica %d unrelated %s: unexpected priority_members row (own=%v, inherited=%v)",
+				r, rUnrelated, own, inherited)
+		}
+	}
+
+	if fillRows := countTable(t, ctx, database.Pool, "priority_members_fill"); fillRows != 1 {
+		t.Errorf("priority_members_fill holds %d rows after the copy, want 1", fillRows)
+	}
+	if _, err := database.FillPriorityMembers(ctx); err != nil {
+		t.Fatalf("FillPriorityMembers after copy: %v", err)
+	}
+	fin, _ := fakeFinisher(15*time.Minute, &bytes.Buffer{})
+	if err := fin.waitPriorityMembers(ctx, database.Pool); err != nil {
+		t.Fatalf("seed-finish's priority-members wait: %v", err)
 	}
 }
 
