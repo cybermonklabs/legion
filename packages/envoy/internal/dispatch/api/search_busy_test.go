@@ -185,7 +185,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
 	read, _ := hold.srv.searchSnapshot()
-	local := hold.srv.relatedMeaningStage(stageDeadline, nil, read, "", "astrolabe", nil, nil, false)
+	local := hold.srv.relatedMeaningStage(stageDeadline, nil, read, "", "astrolabe", nil, nil)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
 	}
@@ -200,7 +200,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, read, queryVector(), "ACME", nil); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, read, queryVector(), "ACME"); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
 	if response := searchRequest(t, hold.handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
@@ -271,7 +271,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		read, _ := srv.searchSnapshot()
-		answered <- srv.relatedMeaningStage(t.Context(), nil, read, "SLOT", "astrolabe", pick, nil, false)
+		answered <- srv.relatedMeaningStage(t.Context(), nil, read, "SLOT", "astrolabe", pick, nil)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
@@ -355,7 +355,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	go func() {
 		defer close(finished)
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"}, false)
+			model.Actor{Kind: "user", ID: "alice"})
 	}()
 	t.Cleanup(func() { <-finished })
 	t.Cleanup(releaseAll)
@@ -495,7 +495,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	answered := make(chan relatedStage, 1)
 	running.Go(func() {
 		read, _ := srv.searchSnapshot()
-		answered <- srv.relatedMeaningStage(stageRead, legRead, read, "QUEUE", relatedLegQuestion, pickedRelatedTerms(), nil, false)
+		answered <- srv.relatedMeaningStage(stageRead, legRead, read, "QUEUE", relatedLegQuestion, pickedRelatedTerms(), nil)
 	})
 	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
 	later := make(chan error, 1)
@@ -550,7 +550,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	stageRead, legRead := concurrentReads(t, meaning)
 
 	read, _ := srv.searchSnapshot()
-	stage := srv.relatedMeaningStage(stageRead, legRead, read, "READ", relatedLegQuestion, pickedRelatedTerms(), nil, false)
+	stage := srv.relatedMeaningStage(stageRead, legRead, read, "READ", relatedLegQuestion, pickedRelatedTerms(), nil)
 	if stage.reason != "" || stage.cross == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
 			stage.reason, stage.cross != nil)

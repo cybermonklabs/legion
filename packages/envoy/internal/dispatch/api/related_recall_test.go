@@ -1084,7 +1084,7 @@ func (m *recallMeaning) rank(t *testing.T, srv *server, vectors embed.Embedder, 
 	close(pick.ready)
 	input := relatedInput{project: project, text: text, source: suggestionSource{kind: "issue", issueKey: query}}
 	read := vectorsets.Snapshot{Set: m.set, Embedder: vectors, Floor: floor}
-	stage := srv.relatedMeaningStage(context.Background(), nil, read, project, text, pick, input.excluded(), false)
+	stage := srv.relatedMeaningStage(context.Background(), nil, read, project, text, pick, input.excluded())
 	if stage.reason != "" {
 		t.Fatalf("the check's meaning stage for %s at the floor %v did not answer: %s", query, floor, stage.reason)
 	}
