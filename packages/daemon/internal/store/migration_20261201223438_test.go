@@ -159,9 +159,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261203194037_tree_run, and the ways back of the seven migrations above this
-// one in that store run first, newest first, as a rollback runs them: the tree run's, the phase
-// step key's 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
+// migrated through 20261203194037_tree_run, and the ways back of the eight migrations above this
+// one in that store run first, newest first, as a rollback runs them: the tree run's, the claim
+// session agent's 20261203110224, the phase step key's 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
 // 20261203030000_merged_into_issue_base, the branch refusals',
 // 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no migration
 // above 20261203194037, whose own way back would run before theirs. So the release before
@@ -177,6 +177,9 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheTreeRunWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
 	}
