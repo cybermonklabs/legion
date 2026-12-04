@@ -2,9 +2,10 @@
  *  this rule counts each such call in every web test and web test support file.
  *
  *  An item is a call whose callee is named `spyOn` (`spyOn(…)`, `vi.spyOn(…)`, `jest.spyOn(…)`)
- *  and whose first argument is the identifier `api`, wherever the call stands and however many
- *  lines it runs over. A spy named in a comment or a string is no call. The census keeps one count
- *  for each file, so `find` returns one item for each call and the core counts them by file.
+ *  and whose first argument, past type assertions and parentheses, is the identifier `api`,
+ *  wherever the call stands and however many lines it runs over. A spy named in a comment or a
+ *  string is no call. The census keeps one count for each file, so `find` returns one item for
+ *  each call and the core counts them by file.
  */
 
 import * as ts from "typescript";
@@ -17,6 +18,7 @@ import {
   parseCode,
   perFile,
   type Rule,
+  withoutWrappers,
 } from "../rule";
 
 export const rule: Rule = {
@@ -31,7 +33,9 @@ export const rule: Rule = {
     forEachNode(source, (node) => {
       if (!ts.isCallExpression(node) || calleeName(node) !== "spyOn") return;
       const [first] = node.arguments;
-      if (first !== undefined && ts.isIdentifier(first) && first.text === "api") {
+      if (first === undefined) return;
+      const target = withoutWrappers(first);
+      if (ts.isIdentifier(target) && target.text === "api") {
         calls.push(oneLine(node.getText(source)));
       }
     });

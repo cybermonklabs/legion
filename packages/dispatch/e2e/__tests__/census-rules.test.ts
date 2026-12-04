@@ -6,9 +6,9 @@
  *  `source-text-read`, `class-string` and `source-skip`; and R-Q, R-P, R-L, R-G, R-J and R-H, for
  *  the rules of the harness, `hand-sql`, `psql-child`, `shell-sleep`, `row-guard`, `junit-reader`
  *  and `head-comment-job`. Each is the `rule` of `e2e/tools/census/rules/<id>.ts`, and each row is
- *  one test. R-T12, R-T13, R-Q13, R-P6, R-L6, R-G11 and R-G12 are this change's own: each holds a
- *  form that the rule's first run over the tree read wrongly. R-P7 holds the rule table's `$` form,
- *  which no row of the plan plants.
+ *  one test. R-S6, R-T12, R-T13, R-Q13, R-P6, R-L6, R-G11 and R-G12 are this change's own: each
+ *  holds a form that the rule's first run over the tree read wrongly. R-P7 holds the rule table's
+ *  `$` form, which no row of the plan plants.
  *
  *  THE FIXTURES. Each planted input is a case of `fixtures/census/<rule id>.txt`, one file for each
  *  rule, because no census rule reads a `.txt` file: an input planted in this file's code would be
@@ -94,6 +94,12 @@ const rows: readonly Row[] = [
     id: "R-S5",
     rule: spyonApi,
     what: "a spy on the api module through vi counts one",
+    expected: 1,
+  },
+  {
+    id: "R-S6",
+    rule: spyonApi,
+    what: "a spy on the api module wrapped in a type assertion counts one",
     expected: 1,
   },
 

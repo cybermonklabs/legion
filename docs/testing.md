@@ -445,6 +445,8 @@ itself, whose tests import its sources by relative path.
   from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait
   refuses to start.
 
+- In `packages/dispatch`, `bun run lint` refuses fixed waits and `bun run census:tests` checks the other test-census rules against ratcheting baselines (`packages/dispatch/README.md`, "Test census and fixed-wait rule").
+
 - A command whose rows wait through it loads the row-deadline preload,
   `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script
   does. The preload marks the start of each row, the end of each row's body, the end of each row
