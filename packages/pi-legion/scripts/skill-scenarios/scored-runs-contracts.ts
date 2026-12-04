@@ -16,20 +16,34 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-const nonEmpty = z.string().min(1);
+export const nonEmpty = z.string().min(1);
 const absolutePath = z.string().startsWith("/");
 const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
-const commitId = z.string().regex(/^[0-9a-f]{40}$/);
+export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
-const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
 const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
+
+/** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
+ * (200 for a route that exits 0). */
+export const GhRoute = z.looseObject({
+  match: z.string(),
+  stdout: z.unknown().optional(),
+  stderr: z.string().optional(),
+  exit: z.number().optional(),
+  status: z.number().optional(),
+  keep: z.enum(["review", "comment"]).optional(),
+  list: z.enum(["reviews", "comments"]).optional(),
+  lookup: z.literal("review").optional(),
+  pull: z.number().optional(),
+});
 
 // C1. The files of a run's directory.
 
