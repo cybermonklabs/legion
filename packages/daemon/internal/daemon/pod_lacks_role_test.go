@@ -122,15 +122,21 @@ func (r *lacksRoleRuntime) takeIssue(issue string) {
 	}
 }
 
-// PodLacksRole answers the checker of an issue whose pod was built before it, with that pod.
-func (r *lacksRoleRuntime) PodLacksRole(issue string, role claim.Role) (string, bool) {
+// PodLacks answers the checker of an issue whose pod was built before it, with that pod: the
+// checker is the one name such a pod lacks, as a role of a step or as a claim's slot
+// (runtime.PodLacks).
+func (r *lacksRoleRuntime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pods[issue]
-	if p == nil || p.gone || !p.lacksChecker || role != checkerRole {
-		return "", false
+	if p == nil || p.gone || !p.lacksChecker {
+		return "", runtime.PodLack{}
 	}
-	return p.uid, true
+	lack := runtime.PodLacks(func(name claim.Role) bool { return name == checkerRole }, slot, role)
+	if !lack.Any() {
+		return "", runtime.PodLack{}
+	}
+	return p.uid, lack
 }
 
 // IssuePod answers the pod an issue's Sandbox holds, "" once a replacement or a teardown took it.
@@ -165,7 +171,7 @@ func (r *lacksRoleRuntime) launchPod(spec runtime.SpawnSpec) (string, error) {
 	if p.lacksChecker && spec.Role == checkerRole {
 		r.refused = append(r.refused, lacksRoleRefusal{claim: spec.Claim, pod: p.uid})
 		return "", fmt.Errorf("launch %s: %w", spec.Claim,
-			runtime.AwaitsPodUpdate(lacksRoleLocator(spec.Claim, spec.Issue, p.uid, spec.Generation), spec.Issue, checkerRole))
+			runtime.AwaitsPodUpdate(lacksRoleLocator(spec.Claim, spec.Issue, p.uid, spec.Generation), spec.Issue, string(checkerRole)))
 	}
 	return p.uid, nil
 }

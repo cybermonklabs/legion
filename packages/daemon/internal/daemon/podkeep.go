@@ -149,7 +149,7 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 // declined holds back the round that would end the wait (podKeepStands): each start of waiting
 // and each claim of group that waits on the pod (waitingRoles). It is one pod-wait-held notice
 // that names the roles not told of this decline yet, the pod, what the decline found and what ends
-// the wait (podWaitDeclinedWords). A claim records the pod, so the walk owns it (walkOwnsPod) and
+// the wait (podWaitDeclinedRoundWords). A claim records the pod, so the walk owns it (walkOwnsPod) and
 // the fence of a start tells nothing of the wait (the outbox's podlessWaitNotice): the notice
 // says what the walk decided. The mark of this telling is the supervision's
 // (podWaitHeldTold), so a restart tells again; a claim's wait also begins again at a restart
@@ -158,12 +158,36 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, declined pods.IdleDecline) {
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting),
 		func(roles []claim.Role) string {
-			return podWaitDeclinedWords(issue, pod, roles, declinedHold(declined), true)
+			return podWaitDeclinedRoundWords(issue, pod, roles, declinedHold(declined))
 		},
 		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the controller is told")
 }
 
-// declinedHold is the hold podWaitDeclinedWords words a wait by, for declined, the decline of the
+// podWaitDeclinedRoundWords is what the controller is told of roles of issue that wait on pod, the
+// issue's pod built before the deployment defined them, while the decline on record holds back the
+// update round the walk opens once the decline ends (tellWaitHeld): a claim of the issue records a
+// process in the pod or waits on it, so the walk owns the pod, and the project's controller can ask
+// for that round now (requestPodUpdate). It says what the read of the workspace found, or that the
+// last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words of
+// a start's own wait where no claim records the pod are the outbox's (podWaitDeclinedWords). The
+// controller agent reads it in its session and people read it in its history, so it follows
+// ASD-STE100.
+func podWaitDeclinedRoundWords(issue, pod string, roles []claim.Role, hold workflow.IdleHold) string {
+	who := runtime.JoinRoles(roles)
+	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
+	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
+		found = "The last read of its workspace failed."
+		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
+	}
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before the deployment defined %s. %s "+
+		"The daemon keeps the pod and opens no update round for %s while that read stands. %s "+
+		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
+		"You can also ask for an update round of the pod now. You are told this once.",
+		who, issue, pod, issue, who, found, who, ends)
+}
+
+// declinedHold is the hold podWaitDeclinedWords and podWaitDeclinedRoundWords word a wait by, for declined, the decline of the
 // pod on record that holds the wait's round back: a read that failed
 // (pods.DeclineWorkspaceUnread) is workflow.IdleHoldUnownedWorkspaceUnread, and a read that found
 // work that origin does not hold is workflow.IdleHoldUnownedUnpushedWork.
@@ -175,15 +199,16 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 }
 
 // waitingRoles is each role that waits on pod, issue's pod, for its update round because the pod
-// was built without it (waitsOnPod): the role of each start of waiting, then the role of each
-// claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each once. A
+// was built without its role or its claim's slot (startPodLack): the role of each start of waiting,
+// then the role of each claim of group whose launch waits on the pod for that cause
+// (awaitingPodClaims), each once. A
 // launch that waits on the pod for another cause, a pod with no exchange identity or a reviewer's
 // pod below the contract floor, names no role here: every notice the walk words from these roles
 // says the pod was made before the deployment defined them.
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []claim.Role {
 	var roles []claim.Role
 	for _, start := range waiting {
-		if waitsOnPod(s.runtime, issue, pod, start.Role) && !slices.Contains(roles, start.Role) {
+		if startPodLack(s.runtime, issue, pod, start.Slot, start.Role).Any() && !slices.Contains(roles, start.Role) {
 			roles = append(roles, start.Role)
 		}
 	}
@@ -196,17 +221,26 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 }
 
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
-// (supervise.Claim.AwaitsPod) because the pod was built without its role (waitsOnPod), in the
-// group's order. waitingRoles and waitBegan both read through it so the claims that name a notice
+// (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
+// names (startPodLack, claimSlot), in the group's order. waitingRoles and waitBegan both read through it so the claims that name a notice
 // and the claims that date its wait are always the same set.
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []supervise.Claim {
 	var claims []supervise.Claim
 	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod && waitsOnPod(rt, issue, pod, c.Role) {
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod && startPodLack(rt, issue, pod, claimSlot(c), c.Role).Any() {
 			claims = append(claims, c)
 		}
 	}
 	return claims
+}
+
+// claimSlot is the slot of its pod that c's process runs in (claim.Token.Slot), and its role's own
+// name where the token names no slot, as a start of an issue's role runs in its role's slot.
+func claimSlot(c supervise.Claim) claim.Agent {
+	if slot, ok := c.Token.Slot(); ok {
+		return slot
+	}
+	return claim.Agent(c.Role)
 }
 
 // tellWaitOnce queues one pod-wait-held notice of issue, in words, of each role of waiting the walk

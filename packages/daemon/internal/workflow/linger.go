@@ -818,8 +818,8 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 // request of every claim of a member writes (claimTargets): one for each stored claim, which names
 // it only where it is not its role's own token, and one by the role alone for each role the member
 // can hold whose step's claim is none of those, so a claim that comes up after this read gets its
-// close when the row runs. The executor at this head reads each row's role alone and closes that
-// role's own token (everyClaim). Each row names the root generation whose linger it closes: a
+// close when the row runs. The executor closes the claim each row stands for
+// (record.SuperviseRequest.ClaimOf). Each row names the root generation whose linger it closes: a
 // member keeps its own generation across re-admission, so only that tells this linger's rows from
 // a later one's. The linger's expiry writes them for every member but one whose retro after its
 // close is open

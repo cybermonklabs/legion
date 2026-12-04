@@ -47,7 +47,7 @@ func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 			if spec.Claim != token {
 				return nil
 			}
-			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, role))
+			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, string(role)))
 		}
 	}
 	r.rt.OnResume, r.rt.OnSpawn = refuse("Resume"), refuse("Spawn")
@@ -314,7 +314,7 @@ func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleRelea
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
 		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
-	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, role)
+	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, claim.Agent(role), role)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
 		r.startTried(row.ID, row.LastError, errors.Is(err, runtime.ErrAwaitsPodUpdate))
@@ -520,13 +520,14 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				rig.wantPodWaitToldNothing("two tries and two sweeps where the idle release of the pod ends the wait")
 				return
 			}
-			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole)
+			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
+			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made)
 			if tc.declined {
 				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
 				if err != nil {
 					t.Fatalf("read the decline of the pod: %v", err)
 				}
-				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, declinedHold(declined), false)
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined))
 			}
 			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
 				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
@@ -647,13 +648,13 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 // the pod (supervise.Claim.AwaitsPod), while pod_update_max_open_rounds lets one round open and
 // another issue, which sorts first, holds it. Every pod-wait-held notice says the pod was made
 // before the deployment defined the roles it names, and the runtime reads the pod as built with
-// the implementer (waitsOnPod), so over the sweeps the walk names the implementer in no notice
+// the implementer (startPodLack), so over the sweeps the walk names the implementer in no notice
 // (waitingRoles): alone it tells nothing, and beside the operator's spawn of the checker, a role
 // the pod was built without, whose claim waits on the same pod, it tells once of the checker
 // alone, which shows the walk still tells over that limit. The sweeps whose asks noRoundOver
 // counts come after the other issue's claim records its round, so the ask of that round is queued
 // before them. The control is waitingRoles taking every role of a claim that waits on the pod
-// (awaitingPodClaims with no waitsOnPod), which names the implementer in a notice in both rows.
+// (awaitingPodClaims with no startPodLack), which names the implementer in a notice in both rows.
 func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
