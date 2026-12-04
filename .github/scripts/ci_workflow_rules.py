@@ -1095,8 +1095,10 @@ RESULTS_WHY = {
           f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11). "
           f"The one save admitted is job {MODELS_JOB}'s step {CORPUS_SAVE}: actions/cache/save pinned by a full "
           f"commit SHA, under a key that starts with {CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step "
-          f"upload, so it saves at the depth deep alone, the schedule's, which runs main's commit, once the report "
-          f"is uploaded"),
+          f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
+          f"main's commit and saves the entry every branch restores, or on a push run of a branch whose caller asks "
+          f"for the depth deep, whose entry GitHub keeps in that branch's own scope, where no other branch or main "
+          f"restores it"),
     "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
           "this public repository shows: no job of these files holds a private input, and a public one is written "
           "in the file"),
