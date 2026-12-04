@@ -47,7 +47,8 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
  * it by `project/slug`. The slug does not move with any of the three, so the same keys name the
  * document after it. Answers when the owner's document list has been read again, or has failed to
  * be (`refreshOwnerArtifacts`). The delete of a file or an image, whole or one earlier version of
- * it (`RemoveFile`), refreshes the same reads, which show the file and its versions.
+ * it (`RemoveFile`), refreshes the same reads, which show the file and its versions, and before
+ * them every read its event refreshes (`fileRemovalTargets`), which name the file elsewhere.
  *
  * The live stream refreshes the same reads from the event the write appends
  * (`api/event-refresh.ts`), which is how one reader's correction reaches another's page; this is

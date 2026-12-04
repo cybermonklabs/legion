@@ -323,7 +323,7 @@ export function ArtifactHeader({
                   onRemoved={(removed) => {
                     // After a whole-file delete, take the reader back to the owner's list:
                     // the issue's Artifacts tab for an issue file, or the project's documents
-                    // list for a project file (D10). Only navigate if still viewing this file.
+                    // list for a project file.
                     if (drawn.current === removed.id) {
                       navigate(
                         removed.issue_key === null

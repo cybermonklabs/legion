@@ -1285,7 +1285,7 @@ test("a link whose words hold a mark is one link with its words and marks", asyn
       throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
     }),
     // The link to a picture pins its version, whose names read the picture waits on before it
-    // draws (D10): Dispatch answers that version standing.
+    // draws: Dispatch answers that version standing.
     answerTargetsStanding()
   );
   const client = clientWithIssue();

@@ -4,7 +4,7 @@ import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/pr
 
 import { pictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
-import type { WatchedPicture } from "../refs/reference-target";
+import type { WatchedPicture } from "../refs/picture-state";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -142,7 +142,7 @@ export function pictureView(
   showLink();
   if (named !== undefined) {
     // Both pinned (`@vN`) and unpinned pictures watch their target state before setting `src`, so
-    // a cached deleted version is never drawn before the read confirms it is live (D10).
+    // a cached deleted version is never drawn before the read confirms it is live.
     stopWatching = watchPicture(route, (state) => {
       lastState = state;
       const src = state.deleted !== null ? undefined : state.src;

@@ -90,11 +90,12 @@ function BlockPicture({
 
 /**
  * A picture a body embeds, loaded from its version's same-origin bytes route as the reader's
- * browser loads any page resource: the version the source pins, once the names read of that
- * version answers it standing (`usePinnedPicture`), else the artifact's latest, read from the
- * summary its link would read (`useReferenceTarget`'s `picture`), so a source written without
- * `@vN` shows its newest picture and follows a new version when one is uploaded. Either read
- * comes before `src`, so a browser cache cannot draw a deleted version or image (D10). `block`
+ * browser loads any page resource, by the one rule for a picture (`pictureState`): the version
+ * the source pins, once the names read of that version answers it standing (`usePinnedPicture`),
+ * else the artifact's latest, read from the summary its link would read (`useReferenceTarget`'s
+ * `picture`, which draws a latest version as an embedded picture does), so a source written
+ * without `@vN` shows its newest picture and follows a new version when one is uploaded. Either
+ * read comes before `src`, so a browser cache cannot draw a deleted version or image. `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
  * beside its caption. Until that read answers the picture standing, and for a target that is no

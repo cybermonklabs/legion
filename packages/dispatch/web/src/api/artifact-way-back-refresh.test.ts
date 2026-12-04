@@ -8,9 +8,9 @@ import {
 } from "../features/refs/reference-target";
 
 import { ApiError } from "./client";
-import { eventRefreshTargets } from "./event-refresh";
+import { eventRefreshTargets, fileRemovalTargets } from "./event-refresh";
 import { ownQuery, refreshQueries } from "./query-refresh";
-import type { DispatchEvent, ReferenceQuestions } from "./types";
+import type { Artifact, DispatchEvent, ReferenceQuestions } from "./types";
 
 type WayBackType = "artifact.renamed" | "artifact.removed" | "artifact.restored";
 
@@ -696,4 +696,50 @@ test("artifact.removed with a version refreshes the artifact's versions and pinn
     JSON.stringify(["project", "CORE", "artifacts"]),
     JSON.stringify(pinnedProjectKey),
   ]);
+});
+
+// The tab that deletes a file or one version of it refreshes, whether or not its live stream is
+// up, what the delete's own `artifact.removed` refreshes (`fileRemovalTargets`): among them the
+// summary a reference to the file draws from - its issue's, or a project file's own - and the
+// names reads of its address, pinned and unpinned, which events alone keep fresh.
+test("a file's delete in its own tab refreshes the summary that lists it and the names reads of its address", () => {
+  const file: Artifact = {
+    created_at: "2026-11-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-3",
+    issue_key: "CORE-1",
+    kind: "image",
+    name: "Launch notes",
+    primary: false,
+    project: "CORE",
+    ref_key: "CORE-1/launch-notes",
+    session_id: null,
+    slug: "launch-notes",
+    versions: [],
+  };
+  const owners = [
+    [file, ["issue-summary", "CORE-1"], "dispatch://CORE-1/artifact/launch-notes"],
+    [
+      { ...file, issue_key: null, ref_key: "CORE/launch-notes" },
+      ["doc-summary", "CORE", "launch-notes"],
+      "dispatch://CORE/artifact/launch-notes",
+    ],
+  ] as const;
+  for (const [removed, summary, address] of owners) {
+    for (const version of [undefined, 1]) {
+      const reads = [
+        [summary, { id: "artifact-3", kind: "image", latest_version: 2, name: "Launch notes" }],
+        [["reference-targets", [address]], { targets: [] }],
+        [["reference-targets", [`${address}@v1`]], { targets: [] }],
+      ] as const;
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      for (const [queryKey, data] of reads) queryClient.setQueryData(queryKey, data);
+      refreshQueries(queryClient, fileRemovalTargets(removed, version));
+      const fresh = reads
+        .filter(([queryKey]) => queryClient.getQueryState(queryKey)?.isInvalidated !== true)
+        .map(([queryKey]) => JSON.stringify(queryKey));
+      expect(fresh, `the delete of ${removed.ref_key} at version ${version}`).toEqual([]);
+      queryClient.clear();
+    }
+  }
 });

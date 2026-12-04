@@ -4,7 +4,9 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage, isArtifactNotFound, removedEvenIfGone } from "../../api/client";
+import { fileRemovalTargets } from "../../api/event-refresh";
 import { waitingForPausedReads } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact, ArtifactReferences } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -178,7 +180,11 @@ export function RemoveFile({
       ),
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
-    onSuccess: (_result, { artifact: removed }, press: WritePress) => {
+    onSuccess: (_result, { artifact: removed, version: removedVersion }, press: WritePress) => {
+      // What names the file elsewhere in the app - the summary that lists it, the names reads of
+      // its address - is read again as its `artifact.removed` reads it, whether or not the live
+      // stream is up; then the file's own reads, whose list the button waits on.
+      refreshQueries(queryClient, fileRemovalTargets(removed, removedVersion));
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed);
       return holdThrough(removed.id, list, press).finally(() => setConfirming(false));

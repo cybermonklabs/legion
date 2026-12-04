@@ -64,7 +64,6 @@ interface Document {
   readonly versions?: StoredVersion[];
   referencedBy?: readonly LinkedReference[];
   readonly screenshots?: readonly LinkedScreenshot[];
-  readonly agentOwned?: boolean;
   deleted?: { readonly at: string; readonly by: { readonly kind: string; readonly id: string } };
 }
 
@@ -185,16 +184,6 @@ beforeEach(() => {
         { number: 2, size: 64, mime: "image/png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
       ],
     },
-    {
-      id: "conv-8",
-      slug: "conv-bin",
-      name: "conv.bin",
-      kind: "file",
-      primary: false,
-      issue: "DSP-1",
-      agentOwned: true,
-      versions: [{ number: 1, size: 16, mime: "application/octet-stream" }],
-    },
   ];
   requests = [];
   refuseDeletedList = false;
@@ -217,7 +206,6 @@ function served(document: Document) {
     deleted: _deleted,
     referencedBy: _referencedBy,
     screenshots: _screenshots,
-    agentOwned: _agentOwned,
     versions,
     ...rest
   } = document;
@@ -369,15 +357,6 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     }
     const { actor } = (await request.json()) as { actor: { kind: string; id: string } };
     if (request.method === "DELETE" && byId[2] === undefined) {
-      if (document.agentOwned) {
-        return Response.json(
-          {
-            code: "ARTIFACT_AGENT_OWNED",
-            error: `${document.name} belongs to an agent's conversation and cannot be deleted`,
-          },
-          { status: 400 }
-        );
-      }
       if (document.primary) {
         return Response.json(
           {
@@ -397,15 +376,6 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       return new Response(null, { status: 204 });
     }
     if (request.method === "DELETE" && byId[3] !== undefined) {
-      if (document.agentOwned) {
-        return Response.json(
-          {
-            code: "ARTIFACT_AGENT_OWNED",
-            error: `${document.name} belongs to an agent's conversation and cannot be deleted`,
-          },
-          { status: 400 }
-        );
-      }
       if (document.kind === "doc") {
         return Response.json(
           {
@@ -966,11 +936,6 @@ describe("dispatch artifact-delete for a file or an image", () => {
       "a missing version",
       ["artifact-delete", "--issue", "DSP-1", "--artifact", "slot-replay.tar.gz", "--version", "9"],
       "VERSION_NOT_FOUND: slot-replay.tar.gz has no version 9",
-    ],
-    [
-      "a conversation file",
-      ["artifact-delete", "--issue", "DSP-1", "--artifact", "conv.bin"],
-      "ARTIFACT_AGENT_OWNED: conv.bin belongs to an agent's conversation and cannot be deleted",
     ],
   ])("exits non-zero with Dispatch's refusal for %s", async (_what, argv, expected) => {
     const { code, stdout } = await run(argv);

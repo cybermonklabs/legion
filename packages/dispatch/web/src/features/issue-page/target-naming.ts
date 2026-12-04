@@ -235,8 +235,8 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       const target = names.get(reference);
       const deleted = postDeletion(target);
       // A deleted file or a pinned deleted version of a live file is answered `gone: true` with
-      // `deleted_at` and `deleted_by` (D10): treat it as a deleted artifact rather than a bare
-      // gone target so its chip and published name draw `Deleted by <actor>`.
+      // `deleted_at` and `deleted_by`: treat it as a deleted artifact rather than a bare gone
+      // target so its chip and published name draw `Deleted by <actor>`.
       const deletedArtifact = target?.kind === "artifact" && deleted !== null;
       const gone = (target?.gone ?? false) && !deletedArtifact;
       // A deleted post's deleted line already says what became of its text, so it carries no

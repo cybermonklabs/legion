@@ -132,8 +132,8 @@ function emptyThread(input: Ask): () => Promise<AskRead> {
 
 /** The reads the picture an upload lands in a draft makes, answered as Dispatch answers them for
  *  CORE-1's `shot.png`: its version's names read standing, which the picture waits on before it
- *  draws (D10), and CORE-1's summary listing it, which the picture's reference reads until then.
- *  Hands back the restore of both. */
+ *  draws, and CORE-1's summary listing it, which the picture's reference reads until then. Hands
+ *  back the restore of both. */
 function answerLandedPicture(): () => void {
   const getReferenceTargets = answerTargetsStanding();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({

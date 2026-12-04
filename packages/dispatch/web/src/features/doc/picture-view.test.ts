@@ -4,7 +4,7 @@ import { Schema } from "prosemirror-model";
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { WatchedPicture } from "../refs/reference-target";
+import type { WatchedPicture } from "../refs/picture-state";
 import { type DispatchReferenceRoute, referencedArtifact } from "../refs/routes";
 import { pictureView } from "./picture-view";
 
@@ -360,7 +360,7 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
   }
 });
 
-// Picture state table rows in the editor's node view (pinned & unpinned, deleted & live).
+// The states of a picture in the editor's node view: pinned and unpinned, deleted and live.
 const DELETED_STATE: WatchedPicture = {
   deleted: { at: "2026-12-01T10:00:00Z", by: { id: "alice", kind: "user" } },
   label: "Deleted by alice",
@@ -368,7 +368,7 @@ const DELETED_STATE: WatchedPicture = {
 };
 
 test("editor picture table: pinned live draws, pinned deleted draws Deleted without setting src", () => {
-  // Row 1: pinned @vN live
+  // Pinned @vN, live.
   const live = fakeWatch();
   const liveView = pictureView(
     picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
@@ -388,7 +388,7 @@ test("editor picture table: pinned live draws, pinned deleted draws Deleted with
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );
 
-  // Row 2: pinned @vN deleted at load -> Deleted link, no img src
+  // Pinned @vN, deleted at load: the Deleted link, and no img src.
   const deleted = fakeWatch(DELETED_STATE);
   const deletedView = pictureView(
     picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
@@ -403,7 +403,7 @@ test("editor picture table: pinned live draws, pinned deleted draws Deleted with
 });
 
 test("editor picture table: unpinned live/deleted, live transition on delete, and error fallback", () => {
-  // Row 3 & Row 5: unpinned live draws latest, then switches to Deleted on artifact.removed
+  // Unpinned, live: draws the latest, then switches to Deleted on artifact.removed.
   const watcher = fakeWatch({
     deleted: null,
     label: "shot.png",
@@ -424,7 +424,7 @@ test("editor picture table: unpinned live/deleted, live transition on delete, an
   expect(dom.querySelector("img")).toBeNull();
   expect(linkOf(dom).textContent).toBe("Deleted by alice");
 
-  // Row 4: unpinned deleted at load
+  // Unpinned, deleted at load.
   const deletedAtLoad = fakeWatch(DELETED_STATE);
   const deletedView = pictureView(
     picture("dispatch://CORE-1/artifact/shot-png", "shot.png"),
@@ -435,7 +435,7 @@ test("editor picture table: unpinned live/deleted, live transition on delete, an
   expect((deletedView.dom as HTMLElement).querySelector("img")).toBeNull();
   expect(linkOf(deletedView.dom as HTMLElement).textContent).toBe("Deleted by alice");
 
-  // Row 7: bytes route errors (410) -> fallback link carries the target's name or Deleted label
+  // The bytes route errors (410): the fallback link carries the target's name or Deleted label.
   const errored = fakeWatch({
     deleted: null,
     label: "shot.png",

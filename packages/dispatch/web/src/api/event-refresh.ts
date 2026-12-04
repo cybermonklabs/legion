@@ -2392,3 +2392,34 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   }
   return targets;
 }
+
+/**
+ * The reads the delete of the file or image `artifact` moves - of the whole file, or of its
+ * `version` alone - which the tab that made the delete reads again itself (`RemoveFile`): every
+ * read its `artifact.removed` refreshes once the live stream brings it (`eventRefreshTargets`),
+ * by the same rules. Among them are the summary of the file's issue or of the project file, and
+ * the names reads of its address, pinned and unpinned, which events alone keep fresh
+ * (`EVENT_FRESH`), so without them a tab whose stream is down would go on drawing the deleted file
+ * elsewhere in the app, from the summary it holds and the bytes the browser kept. The event is the
+ * one Dispatch appends for the delete as the rules read it: no rule of an `artifact.removed` reads
+ * its id, its sequence, its time, whether it wakes anyone or its actor, so those are left empty.
+ * Its artifact is the one the tab deleted, as the page read it: that read's type spells each of
+ * the artifact's enums as a string, where the event log's spells their values.
+ */
+export function fileRemovalTargets(
+  artifact: Artifact,
+  version: number | undefined
+): RefreshTarget[] {
+  return eventRefreshTargets({
+    actor: { id: "", kind: "user" },
+    artifact_id: artifact.id,
+    created_at: "",
+    id: 0,
+    issue_key: artifact.issue_key,
+    notify: false,
+    payload: version === undefined ? { artifact } : { artifact, version },
+    project: artifact.project,
+    seq: 0,
+    type: "artifact.removed",
+  } as DispatchEvent);
+}

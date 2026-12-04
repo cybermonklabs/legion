@@ -141,7 +141,7 @@ const NO_TOOLTIPS: PageWords = {
 
 test("the question is drawn whole, with its picture", async () => {
   // The picture pins its version, whose names read it waits on before it draws, answered
-  // standing (D10); until then it is its reference, which reads CORE-1's summary.
+  // standing; until then it is its reference, which reads CORE-1's summary.
   const getReferenceTargets = answerTargetsStanding();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [

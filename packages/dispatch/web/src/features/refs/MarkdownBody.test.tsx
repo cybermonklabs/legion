@@ -77,7 +77,7 @@ describe("Dispatch pictures", () => {
   // (`parse-worker-fixture.ts`) and answer it: what they prove - a long name drawn and opened -
   // is proved on the path the dashboard itself takes for a body that size.
   let worker: InstalledParseWorker;
-  // A picture pinned to a version reads that version's names read before it draws (D10), which
+  // A picture pinned to a version reads that version's names read before it draws, which
   // Dispatch answers standing for every picture these rows draw.
   let targets: Mock<typeof api.getReferenceTargets>;
 
@@ -184,7 +184,7 @@ describe("Dispatch pictures", () => {
     );
 
     try {
-      // The thumbnail is drawn once its version's names read answers it standing (D10).
+      // The thumbnail is drawn once its version's names read answers it standing.
       const thumbnail = await waitFor(() => {
         const image = within(view.container)
           .getByRole("link", { name: "shot.png" })
@@ -1693,7 +1693,7 @@ describe("A long body parsed in the worker", () => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
       issueSummary([picture])
     );
-    // The picture reads its version's names read before it draws (D10), answered standing.
+    // The picture reads its version's names read before it draws, answered standing.
     const getReferenceTargets = answerTargetsStanding();
     const markdown = longBody(
       "A picture over a list\n\n![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"

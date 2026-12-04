@@ -723,7 +723,7 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
   // The screenshot is a picture pinned to its version, which waits on that version's names read,
-  // answered standing (D10); until then it is its reference, which reads CORE-1's summary.
+  // answered standing; until then it is its reference, which reads CORE-1's summary.
   const getReferenceTargets = answerTargetsStanding();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [

@@ -70,8 +70,8 @@ function Location(): ReactNode {
 
 /**
  * The file's own page, with its header, its blob view and the owner's list route: when the
- * artifact leaves the issue's list, its address draws `DeletedDocumentRoute` (row 12), and when a
- * whole delete lands, the page moves back to the issue's artifacts tab (row 8, row 13).
+ * artifact leaves the issue's list, its address draws `DeletedDocumentRoute`, and when a whole
+ * delete lands, the page moves back to the issue's artifacts tab.
  */
 function FilePage({ isClosed = false }: { readonly isClosed?: boolean }): ReactNode {
   const { pathname, search } = useLocation();
@@ -145,9 +145,9 @@ const artifactsListPath = buildIssuePath({ key: "CORE-1", kind: "artifacts" });
 
 const EMPTY_REFERENCES: ArtifactReferences = { outgoing: [], referenced_by: [], screenshots: [] };
 
-// Row 1: a live file's page -> load -> Delete shows; on an earlier version's page Delete version N
-// shows; on the latest version's page no Delete version.
-test("row 1: Delete shows on a file page, Delete version N on an earlier version, none on the latest", async () => {
+// A live file's page: Delete shows; on an earlier version's page Delete version N shows; on the
+// latest version's page no Delete version.
+test("Delete shows on a file page, Delete version N on an earlier version, none on the latest", async () => {
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
 
   const live = renderFilePage(filePath);
@@ -179,9 +179,9 @@ test("row 1: Delete shows on a file page, Delete version N on an earlier version
   }
 });
 
-// Row 2: closed -> press Delete -> the dialog opens with the spec's text and the linked items'
-// read in flight.
-test("row 2: pressing Delete opens the dialog with the spec's text and the linked items' read in flight", async () => {
+// Pressing Delete opens the dialog with the spec's text, while the linked items' read is in
+// flight.
+test("pressing Delete opens the dialog with the spec's text and the linked items' read in flight", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
   const pending = Promise.withResolvers<ArtifactReferences>();
@@ -210,10 +210,9 @@ test("row 2: pressing Delete opens the dialog with the spec's text and the linke
   }
 });
 
-// Row 3: open, read in flight -> the read answers items -> one link for each edge, by the ref
-// Dispatch built for it, a project document's comment among them, and each screenshot, and the
-// count line.
-test("row 3: linked items show one link per edge and screenshot with the count line", async () => {
+// The linked items' read answers items: one link for each edge, by the ref Dispatch built for it,
+// a project document's comment among them, and each screenshot, and the count line.
+test("linked items show one link per edge and screenshot with the count line", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
   const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue({
@@ -277,8 +276,7 @@ test("row 3: linked items show one link per edge and screenshot with the count l
   }
 });
 
-// Row 4: open, read in flight -> the read answers none -> Nothing links to this file.
-test("row 4: when nothing links to the file, the dialog says Nothing links to this file.", async () => {
+test("when nothing links to the file, the dialog says Nothing links to this file.", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
   const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
@@ -299,8 +297,7 @@ test("row 4: when nothing links to the file, the dialog says Nothing links to th
   }
 });
 
-// Row 5: open -> the read fails -> the read's error in the dialog; Delete still sends.
-test("row 5: when the linked items read fails, the error shows in the dialog and Delete still sends", async () => {
+test("when the linked items read fails, the error shows in the dialog and Delete still sends", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [fileArtifact()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -332,8 +329,7 @@ test("row 5: when the linked items read fails, the error shows in the dialog and
   }
 });
 
-// Row 6: open -> press Cancel -> the dialog closes; no request is sent; the file stays.
-test("row 6: pressing Cancel closes the dialog without sending DELETE and keeps the file", async () => {
+test("pressing Cancel closes the dialog without sending DELETE and keeps the file", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
   const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
@@ -360,9 +356,7 @@ test("row 6: pressing Cancel closes the dialog without sending DELETE and keeps 
   }
 });
 
-// Row 7: open -> press Delete -> one DELETE; the button shows its busy label; a second press sends
-// nothing.
-test("row 7: pressing Delete sends one DELETE, holds the button busy, and ignores a second press", async () => {
+test("pressing Delete sends one DELETE, holds the button busy, and ignores a second press", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [fileArtifact()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -401,8 +395,7 @@ test("row 7: pressing Delete sends one DELETE, holds the button busy, and ignore
   }
 });
 
-// Row 8: sending -> 204 of a whole delete -> the owner's list, without the file.
-test("row 8: after a 204 whole delete, the page navigates to the owner's list without the file", async () => {
+test("after a 204 whole delete, the page navigates to the owner's list without the file", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [fileArtifact()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -434,9 +427,7 @@ test("row 8: after a 204 whole delete, the page navigates to the owner's list wi
   }
 });
 
-// Row 9: sending -> 204 of a version's delete -> the version's deleted text; the other versions
-// unchanged.
-test("row 9: after a 204 version delete, the version shows its deleted text and other versions stay", async () => {
+test("after a 204 version delete, the version shows its deleted text and other versions stay", async () => {
   const user = userEvent.setup();
   let stored = fileArtifact();
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -498,9 +489,8 @@ test("row 9: after a 204 version delete, the version shows its deleted text and 
   }
 });
 
-// Row 10: sending -> a refusal (409 ARTIFACT_VERSION_LATEST) -> the refusal's words in the dialog
-// (role="alert"); Delete tries again.
-test("row 10: a 409 ARTIFACT_VERSION_LATEST refusal shows in the dialog alert and Delete tries again", async () => {
+// A refusal (409 ARTIFACT_VERSION_LATEST) shows its words in the dialog (role="alert").
+test("a 409 ARTIFACT_VERSION_LATEST refusal shows in the dialog alert and Delete tries again", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
   const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
@@ -533,9 +523,8 @@ test("row 10: a 409 ARTIFACT_VERSION_LATEST refusal shows in the dialog alert an
   }
 });
 
-// Row 11: sending -> the request stops (timeout, offline) -> stoppedWriteNote; nothing reads as
-// deleted.
-test("row 11: when the delete stops, stoppedWriteNote shows and nothing reads as deleted", async () => {
+// The request stops (a timeout, offline): the stopped write's note, and nothing reads as deleted.
+test("when the delete stops, stoppedWriteNote shows and nothing reads as deleted", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
@@ -573,9 +562,9 @@ test("row 11: when the delete stops, stoppedWriteNote shows and nothing reads as
   }
 });
 
-// Row 12: open -> artifact.removed of this file from another page -> the dialog closes and the
-// page shows the deleted text.
-test("row 12: artifact.removed from another page closes the open dialog and shows the deleted text", async () => {
+// The file's `artifact.removed` from another page, while the dialog is open: the dialog closes
+// and the page shows the deleted text.
+test("artifact.removed from another page closes the open dialog and shows the deleted text", async () => {
   const user = userEvent.setup();
   const deletedFile = fileArtifact({
     deleted_at: "2026-12-01T12:00:00Z",
@@ -637,8 +626,8 @@ test("row 12: artifact.removed from another page closes the open dialog and show
   }
 });
 
-// Row 13: a closed issue's file -> press Delete, confirm -> as row 8 (owner's list without file).
-test("row 13: a closed issue's file can be deleted and returns to the owner's list", async () => {
+// A closed issue's file is deleted as an open issue's is, back to the owner's list.
+test("a closed issue's file can be deleted and returns to the owner's list", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [fileArtifact()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -673,3 +662,76 @@ test("row 13: a closed issue's file can be deleted and returns to the owner's li
     deleteArtifact.mockRestore();
   }
 });
+
+// The tab that deletes the file reads again what names it elsewhere, as the delete's
+// `artifact.removed` does once the live stream brings it: the issue's summary and the names reads
+// of the file's address, pinned and unpinned, which events alone keep fresh. So with that stream
+// down, another page of the tab that embeds the file reads it deleted, rather than drawing it from
+// the summary it held and the bytes the browser kept.
+test.each([
+  ["the whole file", filePath, "Delete"],
+  ["an earlier version", version1Path, "Delete version 1"],
+] as const)(
+  "the delete of %s marks the issue's summary and the file's names reads stale",
+  async (_case, path, press) => {
+    const user = userEvent.setup();
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+    const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+      EMPTY_REFERENCES
+    );
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+    const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockResolvedValue(undefined);
+    const view = renderFilePage(path);
+    // What the tab's other pages read of the file, each answered before the delete.
+    const naming = [
+      [
+        ["issue-summary", "CORE-1"],
+        {
+          documents: [
+            {
+              id: "file-1",
+              kind: "file",
+              latest_version: 2,
+              name: "bundle.tar.gz",
+              primary: false,
+              slug: "bundle-tar-gz",
+            },
+          ],
+          key: "CORE-1",
+          project: "CORE",
+          status: "in_progress",
+          title: "Issue one",
+        },
+      ],
+      ...[
+        "dispatch://CORE-1/artifact/bundle-tar-gz",
+        "dispatch://CORE-1/artifact/bundle-tar-gz@v1",
+      ].map(
+        (ref) =>
+          [
+            ["reference-targets", [ref]],
+            { targets: [{ gone: false, kind: "artifact", name: "bundle.tar.gz", ref }] },
+          ] as const
+      ),
+    ] as const;
+    for (const [queryKey, answer] of naming) view.queryClient.setQueryData(queryKey, answer);
+
+    try {
+      await screen.findByRole("heading", { name: "bundle.tar.gz" });
+      await user.click(screen.getByRole("button", { name: press }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      const fresh = naming
+        .map(([queryKey]) => queryKey)
+        .filter((queryKey) => view.queryClient.getQueryState(queryKey)?.isInvalidated !== true);
+      expect(fresh).toEqual([]);
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      getArtifactReferences.mockRestore();
+      deleteArtifact.mockRestore();
+      deleteArtifactVersion.mockRestore();
+    }
+  }
+);

@@ -1,9 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueReferenceSummary, ReferenceTargets } from "../../api/types";
@@ -81,7 +82,8 @@ function deletedTarget(...refs: string[]): ReferenceTargets {
 
 function renderPicture(
   route: DispatchReferenceRoute,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  beside: ReactNode = null
 ) {
   const view = render(
     <MemoryRouter>
@@ -89,27 +91,30 @@ function renderPicture(
         <a href="/issues/CORE-1/artifacts/shot-png">
           <DispatchPicture caption="shot.png" route={route} variant="block" />
         </a>
+        {beside}
       </QueryClientProvider>
     </MemoryRouter>
   );
   return { ...view, queryClient };
 }
 
-/** The event a delete of the image appends, of its `version` alone where one is given, which the
- *  live stream hands the page's refresh (`eventRefreshTargets`) as another reader's write. */
-function removedEvent(version?: number): DispatchEvent {
+/** The event a delete of the image appends, of its `version` alone where one is given, on its
+ *  issue or, with `issueKey: null`, on its project, which the live stream hands the page's
+ *  refresh (`eventRefreshTargets`) as another reader's write. */
+function removedEvent(version?: number, issueKey: string | null = "CORE-1"): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },
+    artifact_id: "img-1",
     created_at: "2026-12-01T10:00:00Z",
     id: 42,
-    issue_key: "CORE-1",
+    issue_key: issueKey,
     notify: false,
     payload: {
       artifact: {
         created_at: "2026-11-10T00:00:00Z",
         created_by: { id: "alice", kind: "user" },
         id: "img-1",
-        issue_key: "CORE-1",
+        issue_key: issueKey,
         kind: "image",
         name: "shot.png",
         primary: false,
@@ -127,8 +132,48 @@ function removedEvent(version?: number): DispatchEvent {
   };
 }
 
-// Row 1: pinned @vN, version live -> the picture draws.
-test("row 1: pinned picture whose version is live draws the image after checking reference-targets", async () => {
+/** Records every `src` an `<img>` of the page is given from now on, in any commit, until `stop`:
+ *  `sources` answers them, the changes not yet delivered to the record among them. */
+function watchImageSources(): { readonly sources: () => string[]; readonly stop: () => void } {
+  const sources: string[] = [];
+  const record = (records: readonly MutationRecord[]) => {
+    for (const change of records) {
+      const nodes = change.type === "attributes" ? [change.target] : Array.from(change.addedNodes);
+      for (const node of nodes) {
+        if (!(node instanceof Element)) continue;
+        const images = node instanceof HTMLImageElement ? [node] : node.querySelectorAll("img");
+        for (const image of images) {
+          const src = image.getAttribute("src");
+          if (src !== null) sources.push(src);
+        }
+      }
+    }
+  };
+  const observer = new MutationObserver(record);
+  observer.observe(document.body, {
+    attributeFilter: ["src"],
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
+  return {
+    sources: () => {
+      record(observer.takeRecords());
+      return sources;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+/** The status of the read under `queryKey`, drawn beside a picture without reading it itself
+ *  (`enabled: false`). Every observer of a read hears of its answer in one batch, so the commit
+ *  that draws a failure of the read here draws the picture's answer to that failure too. */
+function ReadStatus({ queryKey }: { readonly queryKey: QueryKey }): ReactNode {
+  const read = useQuery({ enabled: false, queryKey });
+  return <output data-testid="read-status">{read.status}</output>;
+}
+
+test("a pinned picture whose version is live draws the image after checking reference-targets", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(2));
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue(
     liveTarget("dispatch://CORE-1/artifact/shot-png@v1")
@@ -146,8 +191,7 @@ test("row 1: pinned picture whose version is live draws the image after checking
   }
 });
 
-// Row 2: pinned @vN, version deleted at load -> the Deleted link; no request for the bytes.
-test("row 2: pinned picture whose version is deleted at load draws the Deleted link and never sets img src", async () => {
+test("a pinned picture whose version is deleted at load draws the Deleted link and never sets img src", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(2));
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue(
     deletedTarget("dispatch://CORE-1/artifact/shot-png@v1")
@@ -164,8 +208,7 @@ test("row 2: pinned picture whose version is deleted at load draws the Deleted l
   }
 });
 
-// Row 3: unpinned, file live -> the latest version draws.
-test("row 3: unpinned picture whose file is live draws the latest version", async () => {
+test("an unpinned picture whose file is live draws the latest version", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(3));
   const view = renderPicture(UNPINNED_ROUTE);
 
@@ -178,8 +221,7 @@ test("row 3: unpinned picture whose file is live draws the latest version", asyn
   }
 });
 
-// Row 4: unpinned, file deleted at load -> the Deleted link.
-test("row 4: unpinned picture whose file is deleted at load draws the Deleted link", async () => {
+test("an unpinned picture whose file is deleted at load draws the Deleted link", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(emptySummary());
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue(
     deletedTarget("dispatch://CORE-1/artifact/shot-png")
@@ -196,8 +238,7 @@ test("row 4: unpinned picture whose file is deleted at load draws the Deleted li
   }
 });
 
-// Row 5: either -> drawn, then artifact.removed arrives -> the Deleted link, with no reload.
-test("row 5: a drawn picture switches to the Deleted link with no reload when artifact.removed arrives", async () => {
+test("a drawn picture switches to the Deleted link with no reload when artifact.removed arrives", async () => {
   let deleted = false;
   const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() =>
     Promise.resolve(deleted ? emptySummary() : liveSummary(2))
@@ -224,12 +265,12 @@ test("row 5: a drawn picture switches to the Deleted link with no reload when ar
   }
 });
 
-// Row 5, an event that changes nothing the picture shows: a picture whose summary was read before
-// it mounted, as another reference on the page reads it, stays drawn while an issue's title change
+// An event that changes nothing the picture shows: a picture whose summary was read before it
+// mounted, as another reference on the page reads it, stays drawn while an issue's title change
 // refreshes that summary, and after. Only a read that was stale when the picture mounted holds its
-// bytes back (row 6); one an event marks stale after the mount keeps the picture until the refetch
-// lands, which is how a delete takes it down (row 5).
-test("row 5: a drawn picture stays drawn throughout the refetch an unrelated event makes of its summary", async () => {
+// bytes back (the rows of a picture opened again below); one an event marks stale after the mount
+// keeps the picture until the refetch lands, which is how a delete takes it down (the row above).
+test("a drawn picture stays drawn throughout the refetch an unrelated event makes of its summary", async () => {
   const refetch = Promise.withResolvers<IssueReferenceSummary>();
   const getIssueSummary = spyOn(api, "getIssueSummary")
     .mockResolvedValueOnce(liveSummary(2))
@@ -281,7 +322,7 @@ test("row 5: a drawn picture stays drawn throughout the refetch an unrelated eve
   }
 });
 
-// Row 6: either -> drawn before the delete in this browser, page opened again -> the Deleted link;
+// A picture drawn before the delete in this browser, page opened again: the Deleted link, and
 // the cached bytes are not drawn. The page's query client still holds the first visit's live
 // answers, which the delete's `artifact.removed` marks stale while no picture observes them
 // (`event-refresh.ts`); a stale read hands its old answer to the next mount while it is read
@@ -292,7 +333,7 @@ test.each([
   ["a pinned picture whose version", PINNED_ROUTE, 1],
   ["an unpinned picture whose image", UNPINNED_ROUTE, undefined],
 ] as const)(
-  "row 6: %s is deleted after it drew, opened again, draws the Deleted link and never the cached bytes",
+  "%s is deleted after it drew, opened again, draws the Deleted link and never the cached bytes",
   async (_case, route, version) => {
     let deleted = false;
     // A version's delete leaves the file in its issue's summary; a whole delete takes it out.
@@ -303,23 +344,6 @@ test.each([
       Promise.resolve(deleted ? deletedTarget(...refs) : liveTarget(...refs))
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    // Every `src` an `<img>` of the second visit is given, in any commit.
-    const drawn: string[] = [];
-    const recordImages = (records: readonly MutationRecord[]) => {
-      for (const record of records) {
-        const nodes =
-          record.type === "attributes" ? [record.target] : Array.from(record.addedNodes);
-        for (const node of nodes) {
-          if (!(node instanceof Element)) continue;
-          const images = node instanceof HTMLImageElement ? [node] : node.querySelectorAll("img");
-          for (const image of images) {
-            const src = image.getAttribute("src");
-            if (src !== null) drawn.push(src);
-          }
-        }
-      }
-    };
-    const observer = new MutationObserver(recordImages);
 
     // First visit: the image draws and the browser caches its immutable version bytes.
     const firstVisit = renderPicture(route, queryClient);
@@ -336,20 +360,14 @@ test.each([
       refreshQueries(queryClient, eventRefreshTargets(removedEvent(version), "bob"));
     });
 
-    observer.observe(document.body, {
-      attributeFilter: ["src"],
-      attributes: true,
-      childList: true,
-      subtree: true,
-    });
+    const images = watchImageSources();
     const secondVisit = renderPicture(route, queryClient);
     try {
       await waitFor(() => expect(screen.getByText("Deleted by alice")).not.toBeNull());
       expect(screen.queryByRole("img")).toBeNull();
-      recordImages(observer.takeRecords());
-      expect(drawn).toEqual([]);
+      expect(images.sources()).toEqual([]);
     } finally {
-      observer.disconnect();
+      images.stop();
       secondVisit.unmount();
       queryClient.clear();
       getIssueSummary.mockRestore();
@@ -358,9 +376,9 @@ test.each([
   }
 );
 
-// Row 6, the picture still live: the reads a refresh marked stale hold back `src` only until they
-// answer again, and then the picture draws its version from that fresh answer.
-test("row 6: a live picture opened again over answers a refresh marked stale draws once they answer again", async () => {
+// The picture still live: the reads a refresh marked stale hold back `src` only until they answer
+// again, and then the picture draws its version from that fresh answer.
+test("a live picture opened again over answers a refresh marked stale draws once they answer again", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(2));
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
     Promise.resolve(liveTarget(...refs))
@@ -393,10 +411,10 @@ test("row 6: a live picture opened again over answers a refresh marked stale dra
   }
 });
 
-// Row 7: either -> the bytes route answers 410 (img error) -> the Deleted link. The `<img>` gives
-// way to the reference's link on its own error, while every read still answers the version live,
-// so the link reads the image's name; the delete's event then brings its mark.
-test("row 7: when the image bytes request fails (410), the picture falls back to the Deleted link", async () => {
+// The bytes route answers 410 (img error): the `<img>` gives way to the reference's link on its own
+// error, while every read still answers the version live, so the link reads the image's name; the
+// delete's event then brings its mark.
+test("when the image bytes request fails (410), the picture falls back to the Deleted link", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(2));
   let targetDeleted = false;
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
@@ -423,6 +441,113 @@ test("row 7: when the image bytes request fails (410), the picture falls back to
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
+  }
+});
+
+/** A read Dispatch could not answer: a 503, which a read is asked again for. */
+function unavailable(): Promise<never> {
+  return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "try again" }));
+}
+
+// A picture opened again over answers a refresh marked stale, whose reads then fail to answer
+// again. TanStack counts a failed fetch as one after the mount (`isFetchedAfterMount`) and keeps
+// the answer the failure would have replaced, which may be from before a delete: the picture sets
+// no `src` from it, and neither does the thumbnail of the link it reads as. The read it waits on
+// is the names read for a pinned picture and the summary for an unpinned one.
+test.each([
+  [
+    "a pinned picture",
+    PINNED_ROUTE,
+    ["reference-targets", ["dispatch://CORE-1/artifact/shot-png@v1"]],
+  ],
+  ["an unpinned picture", UNPINNED_ROUTE, ["issue-summary", "CORE-1"]],
+] as const)(
+  "%s opened again over answers a refresh marked stale sets no src when they fail to answer again",
+  async (_case, route, read) => {
+    let failing = false;
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() =>
+      failing ? unavailable() : Promise.resolve(liveSummary(2))
+    );
+    const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+      failing ? unavailable() : Promise.resolve(liveTarget(...refs))
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const firstVisit = renderPicture(route, queryClient);
+    try {
+      await screen.findByRole("img", { name: "shot.png" });
+    } finally {
+      firstVisit.unmount();
+    }
+    // A gap in the feed refreshes every read the client holds, each marked stale while
+    // unobserved, and Dispatch then fails to answer them.
+    await act(async () => {
+      refreshQueries(queryClient);
+    });
+    failing = true;
+
+    const images = watchImageSources();
+    const secondVisit = renderPicture(route, queryClient, <ReadStatus queryKey={read} />);
+    try {
+      await waitFor(() => expect(screen.getByTestId("read-status")).toHaveTextContent("error"));
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(images.sources()).toEqual([]);
+    } finally {
+      images.stop();
+      secondVisit.unmount();
+      queryClient.clear();
+      getIssueSummary.mockRestore();
+      getReferenceTargets.mockRestore();
+    }
+  }
+);
+
+// A project's picture whose document summary an event reads again, answered `410
+// ARTIFACT_DELETED`: TanStack keeps the summary from before the refusal as the read's data, and
+// the names read that would answer the delete's mark fails. The picture is taken down at the
+// refusal, never drawn on from the summary it kept.
+test("a project's picture is taken down when its summary answers 410 ARTIFACT_DELETED, though its names read fails", async () => {
+  const route: DispatchReferenceRoute = { kind: "document", project: "CORE", slug: "shot-png" };
+  let deleted = false;
+  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockImplementation(
+    () =>
+      deleted
+        ? Promise.reject(
+            new ApiError(410, {
+              code: "ARTIFACT_DELETED",
+              error: "shot.png was deleted by user alice at 2026-12-01T10:00:00Z.",
+            })
+          )
+        : Promise.resolve({
+            id: "img-1",
+            kind: "image",
+            latest_version: 2,
+            name: "shot.png",
+            project: "CORE",
+            slug: "shot-png",
+          })
+  );
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(unavailable);
+  const view = renderPicture(
+    route,
+    undefined,
+    <ReadStatus queryKey={["doc-summary", "CORE", "shot-png"]} />
+  );
+
+  try {
+    const img = await screen.findByRole("img", { name: "shot.png" });
+    expect(img).toHaveAttribute("src", "/api/v1/projects/CORE/artifacts/shot-png/versions/2");
+
+    deleted = true;
+    await act(async () => {
+      refreshQueries(view.queryClient, eventRefreshTargets(removedEvent(undefined, null), "bob"));
+    });
+    await waitFor(() => expect(screen.getByTestId("read-status")).toHaveTextContent("error"));
+    expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+  } finally {
+    view.unmount();
+    getProjectDocumentSummary.mockRestore();
     getReferenceTargets.mockRestore();
   }
 });

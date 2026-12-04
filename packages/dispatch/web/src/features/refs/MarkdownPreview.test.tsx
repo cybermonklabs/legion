@@ -318,8 +318,8 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
   const markdown = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
-  // The picture waits on its version's names read, which Dispatch answers standing (D10); until
-  // then it is its reference, which reads CORE-1's summary.
+  // The picture waits on its version's names read, which Dispatch answers standing; until then it
+  // is its reference, which reads CORE-1's summary.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     ...issue,
     documents: [

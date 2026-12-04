@@ -193,8 +193,8 @@ test.each(
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     questionsOf(row.questions ?? {})
   );
-  // A picture pinned to a version waits on its version's names read before it draws (D10),
-  // which Dispatch answers standing.
+  // A picture pinned to a version waits on its version's names read before it draws, which
+  // Dispatch answers standing.
   const getReferenceTargets = answerTargetsStanding();
   const bodyView = render(
     withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} />)

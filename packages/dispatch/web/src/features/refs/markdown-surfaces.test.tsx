@@ -768,7 +768,7 @@ describe("a Dispatch picture on every surface", () => {
     // A picture that fell back to its reference resolves it against this issue's summary, which
     // lists no document, rather than reaching the network.
     getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-    // The picture pins its version, whose names read it waits on before it draws (D10): Dispatch
+    // The picture pins its version, whose names read it waits on before it draws: Dispatch
     // answers that version standing.
     getReferenceTargets = answerTargetsStanding();
     // This page's origin is not the suite's, so the shell's own `/auth/whoami` answer does not
