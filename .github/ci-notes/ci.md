@@ -4789,10 +4789,11 @@ smoke 120.7 s, envoy-client's NATS stall 107.3 s, the session state rig 88.4 s, 
 stall 77.2 s, the CI-result suite 54.6 s, pi-envoy's stall 32.0 s, the broker credential tests
 29.7 s, the comment mention 19.0 s, the role topics 18.1 s, the refused result 16.4 s, the
 design-gate advice 13.8 s, the keyed resend 12.5 s, the moved-approval advice 11.9 s and the
-result-role suite 9.6 s. Leg 1 holds the six suites that start only test/envoy-stack.ts's
+result-role suite 9.6 s. Leg 1 holds the seven suites that start only test/envoy-stack.ts's
 listener and natsd (the smoke, the three stalls of the client, claude-envoy and pi-envoy, the
-session state rig and the role topics), which the go-envoy cache builds, so it skips the build of
-the eight commands: its four longest fill the runner's four cores and the two others the cores the
+session state rig, the role topics and the newer-subject delivery suite, which joined the job
+after those six jobs), which the go-envoy cache builds, so it skips the build of the eight
+commands: its four longest fill the runner's four cores and the three others the cores the
 shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the nine that start a
 Dispatch server, the NATS auth service or the CI-result stack, the fixture CI job's suite among
 them, and alone pays that build, about 80 s with six commands, before about 60 s of pool without
