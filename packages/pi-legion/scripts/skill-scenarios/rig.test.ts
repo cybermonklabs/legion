@@ -3083,6 +3083,53 @@ function labelTree(
   );
 }
 
+/** Runs cmd_profile with the stand-in model, without building a full rig. */
+function cmdProfile(work: string, label: string, checkout: string, ...options: string[]) {
+  return bash(
+    `${defs(
+      "fail",
+      "label_dir",
+      "on_exit",
+      "drop_unready_keys",
+      "checkout_commit",
+      "install_model_route",
+      "install_standin_route",
+      "route_config",
+      "route_model_line",
+      "cmd_profile"
+    )}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile "\${@:2}" >/dev/null`,
+    [work, label, checkout, ...options],
+    { SKILL_SCENARIOS_MODEL: "standin" }
+  );
+}
+
+/** Plants a ready label and its map link without running cmd_profile. */
+function fakeLabel(
+  work: string,
+  name: string,
+  checkout: string,
+  id = randomBytes(8).toString("hex")
+) {
+  const maps = path.join(work, "maps", "profiles");
+  mkdirSync(maps, { recursive: true });
+  const profile = path.join(work, "profiles", id);
+  const agent = path.join(profile, "home/.omp/profiles/skills/agent");
+  mkdirSync(agent, { recursive: true });
+  symlinkSync(`../../profiles/${id}`, path.join(maps, name));
+  writeFileSync(
+    path.join(agent, "config.yml"),
+    "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
+  );
+  for (const [file, text] of [
+    ["ready", ""],
+    ["checkout", `${checkout}\n`],
+    ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
+    ["pin-sha256", `${"5".repeat(64)}\n`],
+    ["profile", "skills\n"],
+  ] as const)
+    writeFileSync(path.join(profile, file), text);
+}
+
 test("controller-p0 T35: base-step3 replaces only step 3 and reproduces #6622's base file byte for byte", () => {
   const repo = freshDir("pr-6622");
   const work = freshDir("pr-6622-work");
@@ -3171,11 +3218,7 @@ describe("label_tree", () => {
       ].join("\n")
     );
     // The tree's profile copies the record's manifest lines into built-from.
-    const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
-      [work, tree],
-      { SKILL_SCENARIOS_MODEL: "standin" }
-    );
+    const profile = cmdProfile(work, "every-verb", tree);
     expect({ code: profile.code, stderr: profile.code === 0 ? "" : profile.stderr }).toEqual({
       code: 0,
       stderr: "",
@@ -3365,12 +3408,6 @@ describe("a label built with --no-launch-notices", () => {
   test("cmd_profile marks the label and records `launch-notices none` in built-from; an option it does not know is refused", () => {
     const { repo } = labelRepo();
     const work = freshDir("profile-notices");
-    const profile = (label: string, ...options: string[]) =>
-      bash(
-        `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile "\${@:2}" >/dev/null`,
-        [work, label, repo, ...options],
-        { SKILL_SCENARIOS_MODEL: "standin" }
-      );
     const label = (name: string) => {
       const P = path.join(work, "maps", "profiles", name);
       return {
@@ -3380,9 +3417,13 @@ describe("a label built with --no-launch-notices", () => {
           .filter((line) => line.startsWith("launch-notices")),
       };
     };
-    expect(profile("quiet", "--no-launch-notices")).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(cmdProfile(work, "quiet", repo, "--no-launch-notices")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
     expect(label("quiet")).toEqual({ marked: true, recorded: ["launch-notices none"] });
-    expect(profile("plain")).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(cmdProfile(work, "plain", repo)).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(label("plain")).toEqual({ marked: false, recorded: [] });
     const envoy = path.join(work, "envoy.json");
     writeFileSync(envoy, '{"askgate":{"enabled":false}}\n');
@@ -3390,7 +3431,7 @@ describe("a label built with --no-launch-notices", () => {
       ["envoy-first", ["--envoy-json", envoy, "--no-launch-notices"]],
       ["notices-first", ["--no-launch-notices", "--envoy-json", envoy]],
     ] as const) {
-      expect(profile(name, ...options)).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(cmdProfile(work, name, repo, ...options)).toEqual({ code: 0, stdout: "", stderr: "" });
       expect(label(name)).toEqual({ marked: true, recorded: ["launch-notices none"] });
       expect(
         readFileSync(
@@ -3401,7 +3442,7 @@ describe("a label built with --no-launch-notices", () => {
     }
     const profiles = path.join(work, "profiles");
     const before = readdirSync(profiles).sort();
-    const refused = profile("unknown", "--no-launch-notices", "--launch-notices");
+    const refused = cmdProfile(work, "unknown", repo, "--no-launch-notices", "--launch-notices");
     expect({ code: refused.code, stderr: refused.stderr }).toEqual({
       code: 1,
       stderr:
@@ -3419,30 +3460,9 @@ describe("load_label", () => {
   // could be read as the other's.
   test("labels of one checkout share one RIG_TEXTS_BIN, and labels of two checkouts do not", () => {
     const work = freshDir("load-label");
-    const maps = path.join(work, "maps", "profiles");
-    mkdirSync(maps, { recursive: true });
-    const label = (name: string, checkout: string) => {
-      const id = randomBytes(8).toString("hex");
-      const P = path.join(work, "profiles", id);
-      const agent = path.join(P, "home/.omp/profiles/skills/agent");
-      mkdirSync(agent, { recursive: true });
-      symlinkSync(`../../profiles/${id}`, path.join(maps, name));
-      writeFileSync(
-        path.join(agent, "config.yml"),
-        "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
-      );
-      for (const [file, text] of [
-        ["ready", ""],
-        ["checkout", `${checkout}\n`],
-        ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
-        ["pin-sha256", `${"5".repeat(64)}\n`],
-        ["profile", "skills\n"],
-      ] as const)
-        writeFileSync(path.join(P, file), text);
-    };
-    label("head", "/checkouts/one");
-    label("head-control", "/checkouts/one");
-    label("main", "/checkouts/two");
+    fakeLabel(work, "head", "/checkouts/one");
+    fakeLabel(work, "head-control", "/checkouts/one");
+    fakeLabel(work, "main", "/checkouts/two");
     const bins = Object.fromEntries(
       ["head", "head-control", "main"].map((name) => {
         const loaded = bash(
@@ -3483,26 +3503,9 @@ describe("a label older than its entry", () => {
     expect(check.stderr).toContain(
       `label old: its checkout ${co} has no packages/pi-legion/scripts/skill-scenarios/label-texts.sh`
     );
-    // rig.sh batch-scored refuses it before any service starts. The label's profile is a
-    // directory of a random name, which the map's link names (rig.sh's header, "the map").
+    // rig.sh batch-scored refuses it before any service starts.
     const work = freshDir("old-label-work");
-    const P = path.join(work, "profiles/0123456789abcdef");
-    mkdirSync(path.join(work, "maps/profiles"), { recursive: true });
-    symlinkSync("../../profiles/0123456789abcdef", path.join(work, "maps/profiles/old"));
-    const agent = path.join(P, "home/.omp/profiles/skills/agent");
-    mkdirSync(agent, { recursive: true });
-    writeFileSync(
-      path.join(agent, "config.yml"),
-      "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
-    );
-    for (const [file, text] of [
-      ["ready", ""],
-      ["checkout", `${co}\n`],
-      ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
-      ["pin-sha256", `${"5".repeat(64)}\n`],
-      ["profile", "skills\n"],
-    ] as const)
-      writeFileSync(path.join(P, file), text);
+    fakeLabel(work, "old", co, "0123456789abcdef");
     const batch = childSpawn(
       { ...RIG_STEP, part: "rig.sh batch-scored" },
       ["bash", path.join(scenarios, "rig.sh"), "batch-scored", "owner-walk", "1", "old"],
@@ -7509,7 +7512,9 @@ describe("a kept notice", () => {
   // claims/ready; both cells claim at 1 s (SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS), through the
   // same timer. A run that ends at its bound with no turn is a rig error, so batch-scored would
   // launch the control's cell three times; SKILL_SCENARIOS_LAUNCHES=1 makes it one, and the row
-  // reads the positive cell's first run alone.
+  // reads the positive cell's first run alone. And a SKILL_SCENARIOS_TURN_TIMEOUT that stops
+  // reaching launch_rpc: the control would then wait SKILL_SCENARIOS_TIMEOUT's 120 s and still
+  // end at its bound with no card, so the row reads the bound its held.txt names.
   test.skipIf(missing.length > 0)(
     "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
     async () => {
@@ -7592,15 +7597,15 @@ describe("a kept notice", () => {
       SKILL_SCENARIOS_OWNER_WALK_CASE: "child-B-claude",
       // Each service's readiness wait (rig.sh's header, "Every wait for a service the rig
       // starts"): each run builds and starts its own Dispatch server inside it, which took more
-      // than 10 s in a 2-CPU Legion pod (2026-12-04), and a service that never says it is ready
-      // still fails the row here, not at the 1,500 s default.
+      // than 10 s in a 2-CPU Legion pod, and a service that never says it is ready still fails the
+      // row here, not at the 1,500 s default.
       SKILL_SCENARIOS_TIMEOUT: "120",
       // Each turn's bound, and the control's wait for the notice turn that must not come. The
       // positive's session claimed its role 1.0 s after claims/ready, its card came 0.01 s after
-      // the claim and its turn ended 0.5 s after that (2026-11-30, a box at a load of 300), and the
-      // rig looks at a run's end every 10 s (rpc.sh's rpc_poll): so the control's second look, 10 s
-      // after claims/ready, reads a card it should not have got and the turn that card started. A
-      // shorter bound would wait as long, since the look's sleep is not cut short.
+      // the claim and its turn ended 0.5 s after that (on a box at a load of 300), and the rig
+      // looks at a run's end every 10 s (rpc.sh's rpc_poll): so the control's second look, 10 s
+      // after claims/ready, reads a card it should not have got and the turn that card started.
+      // A shorter bound would wait as long, since the look's sleep is not cut short.
       SKILL_SCENARIOS_TURN_TIMEOUT: "10",
       SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000",
       SKILL_SCENARIOS_LAUNCHES: "1",
@@ -7728,10 +7733,12 @@ describe("a kept notice", () => {
       const claim = entriesOf(run).find(
         (entry) => entry.type === "custom" && entry.customType === "envoy-role-claim"
       );
+      const held = path.join(run, "held.txt");
       expect({
         name,
         ...seen(run, notice.message),
         claimedAfterPublish: Date.parse(claim?.timestamp ?? "") > publishedAt,
+        held: existsSync(held) ? readFileSync(held, "utf8") : "no held.txt",
       }).toEqual({
         name,
         out: "exit=bound",
@@ -7739,6 +7746,7 @@ describe("a kept notice", () => {
         card: -1,
         answer: -1,
         claimedAfterPublish: true,
+        held: "the run did not end within 10 seconds: no turn started\n",
       });
     }
   }
