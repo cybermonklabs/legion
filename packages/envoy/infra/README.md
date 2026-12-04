@@ -93,9 +93,12 @@ needs nothing stopped.
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
   hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
   with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
-  stream info KV_envoy_known_sessions` reads every copy. Each listener's known-session store then
-  opens it with no restart, within about six minutes: its retry backs off to five minutes, and the
-  listener's check, every 30 seconds, wakes it once a read finds the bucket there.
+  stream info KV_envoy_known_sessions` reads every copy.
+  Once the grant covers an existing bucket, the listener opens it without a restart: within
+  the shared ten-minute no-grant backoff, or at once after a NATS reconnect.
+  When the grant covers the bucket but the bucket is missing, the store starts retrying after
+  1 s and backs off to five minutes.
+  The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
 Until the auth service's cutover gives the operator an identity the auth service admits, no
 hub has the buckets user's key, and a missing bucket is created with `envoy-infra buckets create
@@ -4908,13 +4911,14 @@ It publishes to:
   included, with a warning that says so (one more WARN line a minute at most), refuses every
   claim's handover of a replaced session's messages with a warning, and names no successor on
   `GET /v1/sessions/{session_id}/successors`.
-  That WARN is the store's own line, not the whole log a missing grant leaves: the server refuses
-  each open attempt's publish to `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, which the
-  connection reports as one `envoy nats async error` at ERROR per attempt (`options`' async error
-  callback, `internal/bus/connect.go`), and the keeper's ask about the bucket, once every ten
-  minutes, adds one more, with the keeper's own WARN logged once.
-  It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
-  reconnect), so it takes the grant without a restart;
+  That WARN is the store's own line. When the server refuses a publish to
+  `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, the connection logs `envoy nats async error`
+  once at WARN until the server answers that subject again.
+  The keeper, known-session store and start-up wait share one ten-minute no-grant backoff
+  (`bus.CopiedBucketNoGrantBackoff`), so a listener whose grant lags asks at most once every
+  ten minutes, or at once after a NATS reconnect.
+  Under a working grant, the store retries a missing bucket or an unanswered open in the
+  background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
   stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function

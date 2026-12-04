@@ -427,9 +427,9 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 // takes away and gives back (testnats.NkeyGrant): while it is away every request the store makes
 // is dropped by the server, so a move to a recovered connection fails as it fails against a
 // cluster that refuses this listener - a grant rolled back, or a bucket deleted under its
-// watcher - and succeeds again once it is back. The retry's waits are the test's, since the
-// production schedule's first wait is a second and its cap five minutes; extra adds options of
-// the test's own.
+// watcher - and succeeds again once it is back. The raw NATS connection leaves failed requests
+// unanswered, so the store uses the test's waits instead of the normal 1 s to five-minute
+// backoff for unanswered requests. Extra options belong to the calling test.
 func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)

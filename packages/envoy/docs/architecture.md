@@ -1036,14 +1036,19 @@ comes, as for a stopped session whose registration is refused after its admissio
 stored in chunks is joined and written again with every topic it held, and one whose chunks are
 gone is written whole from its manifest's view. A leader that does not answer, and a clear the
 bucket refuses, answer the registration `503` with `Retry-After: 1`
-(`session.ErrPrincipalUnrecorded`) with nothing of it admitted. A listener whose known-session
-bucket is not open (its NATS grant does not carry the bucket, or its store's first attempt, which
-waits 2 s, did not open it) can read and write no record until an attempt of its store's own
-opens it, 1 s doubling to at most 5 minutes apart, which takes a grant that lands later with no
-restart: it admits each registration, heartbeats included, with no principal recorded, answers it
-with a warning that says so, and logs that at most once a minute; and it refuses every claim's
-handover until its bucket opens. A registration admitted while the bucket was not open writes no
-record even where the bucket opened since (`session.Admission`). The
+(`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
+A listener whose known-session bucket is not open can read and write no record until its store
+opens the bucket; the first attempt waits at most 2 s.
+While the server refuses the bucket's grant, the store waits ten minutes between attempts
+(`bus.CopiedBucketNoGrantBackoff`, shared with the keeper).
+For a missing bucket or an unanswered open under a working grant, it retries after 1 s,
+doubling the wait to at most 5 minutes.
+It probes at once after a NATS reconnect and can pick up a new grant without restarting.
+Until the bucket opens, the listener admits each registration, heartbeats included, with no
+principal recorded, answers it with a warning that says so, and logs that at most once a minute;
+it refuses every claim's handover.
+A registration admitted while the bucket was not open writes no record even where the bucket
+opened since (`session.Admission`). The
 admission answers the revision it read or wrote (`session.Admission`), and the registration's
 own write is a compare-and-swap at exactly that revision: a record written since - by another
 registration of the session, through any listener, whose admission cleared this principal or

@@ -74,9 +74,9 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
 // it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
 // When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The denial is the server's own: the user's publish grant names
-// none of the bucket's subjects, so the request is dropped as a denied JetStream request is in
-// production, and the attempt costs the whole wait rather than ending on a refusal.
+// writes and reads from then on. The grant names none of the bucket's subjects. The test uses a
+// raw NATS connection, so the denied request times out instead of returning a permission refusal
+// immediately as a bus client's connection would.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
@@ -93,8 +93,8 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// The production schedule's first wait is a second and its cap five minutes, which a
-		// test would spend waiting; every attempt it makes is the same.
+		// Shorten the retry for unanswered opens. This raw connection does not trigger the
+		// ten-minute grant backoff used by the listener's bus client.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	opening := time.Since(started)
 	if err != nil {
