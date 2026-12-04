@@ -31,7 +31,8 @@ var plantedKey = func() string {
 	return "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END " + "PRIVATE KEY-----"
 }()
 
-// credentialRules is gitleaks' default rule set, compiled.
+// credentialRules is CredentialRules compiled: gitleaks' default rule set with the one allowlist of
+// a Dispatch document token.
 func credentialRules(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := CredentialRules()
@@ -161,8 +162,9 @@ func TestTheCredentialRulesAllowADispatchDocumentToken(t *testing.T) {
 		t.Errorf("gitleaks' default rules alone matched the rule %s with a secret of %d characters, want generic-api-key with the token's 64 digits alone",
 			finding.RuleID, len(finding.Secret))
 	}
+	rules := credentialRules(t)
 	for _, text := range []string{line, `{"token":"sha256:` + plantedDocumentDigits + `"}` + "\n"} {
-		found, err := credentialRules(t).Credentials(bound(t), text)
+		found, err := rules.Credentials(bound(t), text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,6 +195,7 @@ func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
 // credentials form still refuses it, with the same findings: 63 digits, uppercase digits, another
 // hash's prefix, and the digits with no prefix after the colon.
 func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
+	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"63 digits", " sha256:" + plantedDocumentDigits[:63]},
 		{"uppercase digits", " sha256:" + strings.ToUpper(plantedDocumentDigits)},
@@ -201,14 +204,14 @@ func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "the spec's token" + tc.value + " as the owner read it\n"
-			alone, err := defaultRulesAlone(t).Credentials(bound(t), text)
+			alone, err := defaults.Credentials(bound(t), text)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if want := []CredentialFinding{{Rule: "generic-api-key", Line: 1}}; !slices.Equal(alone, want) {
 				t.Fatalf("gitleaks' default rules alone found %v, want %v: the row plants no value they refuse", alone, want)
 			}
-			found, err := credentialRules(t).Credentials(bound(t), text)
+			found, err := rules.Credentials(bound(t), text)
 			if err != nil {
 				t.Fatal(err)
 			}

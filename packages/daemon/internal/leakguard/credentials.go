@@ -88,11 +88,11 @@ func (r *RuleSet) Credentials(ctx context.Context, text string) ([]CredentialFin
 	return slices.Compact(found), nil
 }
 
-// CheckCredentials is the check of text, a write of what, by gitleaks' default rules alone, with
-// the one allowlist of a Dispatch document token (CredentialRules): no shared check, no
-// private-name rule, no visibility read and no read of any
-// environment. `legion leak-check credentials` runs it over a text that may stay inside the
-// company but must hold no secret, such as a rebuilt case a build bucket holds for its runs.
+// CheckCredentials is the check of text, a write of what, by gitleaks' default rule set with the
+// one allowlist of a Dispatch document token (CredentialRules): no shared check, no private-name
+// rule, no visibility read and no read of any environment. `legion leak-check credentials` runs it
+// over a text that may stay inside the company but must hold no secret, such as a rebuilt case a
+// build bucket holds for its runs.
 //
 // It answers nil where no rule matches; a *Refusal by byCredentialRules whose report is one line
 // for each finding, "line <n>: <rule id>", to maxLinesShown lines and one more that counts the rest

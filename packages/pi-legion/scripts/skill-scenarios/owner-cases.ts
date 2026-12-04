@@ -42,6 +42,7 @@ import {
   type CapturedRead,
   type DispatchReadLine,
   type DispatchWriteLine,
+  DocumentText,
   FAMILIES,
   OWNER_CASES_ARMS,
   type OwnerCase,
@@ -170,7 +171,6 @@ const IssueRecord = z.looseObject({
 });
 type IssueRecord = z.infer<typeof IssueRecord>;
 const DocumentList = z.array(z.looseObject({ id: z.string(), name: z.string() }));
-const DocumentText = z.looseObject({ markdown: z.string() });
 
 /** A path without its query. */
 const routeOf = (path: string) => path.split("?")[0] ?? path;

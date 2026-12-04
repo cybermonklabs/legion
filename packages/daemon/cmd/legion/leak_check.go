@@ -16,7 +16,7 @@ import (
 const (
 	leakCheckPrePushUsage     = "usage: legion leak-check pre-push <remote> <url>  (git's pre-push hook runs it, never a person: git's update lines on standard input, the repository as the working directory)"
 	leakCheckTextUsage        = "usage: legion leak-check text <kind>  (the text on standard input, <kind> what a refusal calls the write)"
-	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rules alone)"
+	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set with the one allowlist of a Dispatch document token)"
 )
 
 // leakCheckStdin is where the command reads the write it checks — git's update lines for a
@@ -32,7 +32,8 @@ var leakCheckStdin io.Reader = os.Stdin
 // The pre-push form clears with no check a push that can only write to a path on this machine,
 // and the guard reads no such push (runLeakCheckPrePush). The third, credentials, is no write to a
 // public place: it scans a text that may stay inside the company but must hold no secret with
-// gitleaks' default rules alone (runLeakCheckCredentials).
+// gitleaks' default rule set with the one allowlist of a Dispatch document token
+// (runLeakCheckCredentials).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",

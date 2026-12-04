@@ -532,9 +532,7 @@ test("rebuild deletes each staged case when its runs end", async () => {
   expect(uploads).toHaveLength(1);
   expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
     { case: kase.id, event: "scan", result: "clean" },
-    { case: kase.id, event: "staging", object: uploads[0], sha256: expect.any(String) },
-    { case: kase.id, event: "staged", object: uploads[0], sha256: expect.any(String) },
-    { case: kase.id, event: "deleted", object: uploads[0], sha256: expect.any(String) },
+    ...stagedRows(kase.id, uploads[0]),
   ]);
 });
 
@@ -1929,35 +1927,22 @@ test.each([
 ] as const)(
   "rebuild stages a planning case whose fixed reads include a route that keeps no history, in the %s mode, and records that read uncaptured with %s",
   async (mode, code) => {
-    const { dir, deps, objects, uploads } = fixture();
-    const production = await planningDispatch(dir, mode);
     const input = RebuildCase.parse({ ...planningKase, dispatchReads: [boardRoute] });
-    let staged: StagedBundle | undefined;
     let replayed: { status: number; body: unknown } | undefined;
-    await rebuild(input, dir, production.env, {
-      ...deps,
-      dispatch: captureDispatch,
-      async runJobs(object) {
-        const bundle = stagedObject(objects, object);
-        staged = JSON.parse(bundle);
-        await runStagedCase(
-          bundle,
-          path.join(dir, "run"),
-          {},
-          async (_cwd, agent) => {
-            const response = await fetch(`${agent.DISPATCH_URL}${boardRoute}?${atTheCut}`);
-            replayed = { status: response.status, body: await response.json() };
-          },
-          checkout
-        );
+    const { production, result, uploads, staged, record } = await stageDocuments(input, {
+      mode,
+      run: async (_cwd, agent) => {
+        const response = await fetch(`${agent.DISPATCH_URL}${boardRoute}?${atTheCut}`);
+        replayed = { status: response.status, body: await response.json() };
       },
     });
+    expect(result).toBeUndefined();
     expect(production.requests).toContain(
       mode === "query" ? `${boardRoute}?${atTheCut}` : boardRoute
     );
     expect(uploads).toHaveLength(1);
     expect(staged?.dispatch.map((read) => read.path)).toEqual([...planningReads, "/api/v1/whoami"]);
-    expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    expect(record).toEqual([
       { case: input.id, event: "dispatch", result: "uncaptured", path: boardRoute, reason: code },
       { case: input.id, event: "scan", result: "clean" },
       ...stagedRows(input.id, uploads[0]),
@@ -1997,19 +1982,14 @@ test("rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 4
 // for it rather than left an outage.
 test("rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TIMEOUT, records it uncaptured, and leaves Dispatch unavailable for another 503", async () => {
   const input = RebuildCase.parse({ ...planningKase, dispatchReads: [searchRoute] });
-  const timedOut = fixture();
-  const production = await planningDispatch(timedOut.dir, "broker");
-  let staged: StagedBundle | undefined;
-  await rebuild(input, timedOut.dir, production.env, {
-    ...timedOut.deps,
-    dispatch: captureDispatch,
-    async runJobs(object) {
-      staged = JSON.parse(stagedObject(timedOut.objects, object));
-    },
-  });
+  const timedOut = await stageDocuments(input);
+  expect(timedOut.result).toBeUndefined();
   expect(timedOut.uploads).toHaveLength(1);
-  expect(staged?.dispatch.map((read) => read.path)).toEqual([...planningReads, "/api/v1/whoami"]);
-  expect(await jsonl(path.join(timedOut.dir, "rebuild.jsonl"))).toEqual([
+  expect(timedOut.staged?.dispatch.map((read) => read.path)).toEqual([
+    ...planningReads,
+    "/api/v1/whoami",
+  ]);
+  expect(timedOut.record).toEqual([
     {
       case: input.id,
       event: "dispatch",
@@ -2021,14 +2001,11 @@ test("rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TI
     ...stagedRows(input.id, timedOut.uploads[0]),
   ]);
 
-  const busy = fixture();
-  const other = await planningDispatch(busy.dir, "broker", { searchCode: "SEARCH_BUSY" });
+  const busy = await stageDocuments(input, { searchCode: "SEARCH_BUSY" });
   const reason = `Dispatch GET ${searchRoute} answered 503`;
-  await expect(
-    rebuild(input, busy.dir, other.env, { ...busy.deps, dispatch: captureDispatch })
-  ).rejects.toThrow(reason);
+  expect(busy.result).toEqual(new Error(reason));
   expect(busy.uploads).toEqual([]);
-  expect(await jsonl(path.join(busy.dir, "rebuild.jsonl"))).toEqual([
+  expect(busy.record).toEqual([
     { case: input.id, event: "dispatch", result: "unavailable", reason },
   ]);
 });
@@ -2961,12 +2938,7 @@ test("rebuild stages a planning case under the credentials scan whose text names
   expect(uploads).toHaveLength(1);
   expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
     { case: credentialsKase.id, event: "scan", result: "clean" },
-    ...["staging", "staged", "deleted"].map((event) => ({
-      case: credentialsKase.id,
-      event,
-      object: uploads[0],
-      sha256: expect.any(String),
-    })),
+    ...stagedRows(credentialsKase.id, uploads[0]),
   ]);
   expect(await readFile(`${legion}.stdin`, "utf8")).toContain(customerProse);
 });
@@ -2997,18 +2969,25 @@ const pastedSession = `${[
   .join("\n")}\n`;
 
 /**
- * Stages `input`, a planning case under the credentials scan (its stand-in), from the planning
- * world with `world`'s answers laid over it (planningDispatch); the fixture, the bundle it
- * staged, if any, what the stage answered, and its record. With `run`, the staged case's run
- * meets the run's launcher.
+ * Stages `input`, a planning case (under the credentials scan, its stand-in, where it sets
+ * `world.scan`), from the planning world in `mode`, the broker's unless it is given, with
+ * `dispatch`'s answers and refusals laid over it (planningDispatch); the fixture, that Dispatch,
+ * the bundle it staged, if any, what the stage answered, and its record. With `run`, the staged
+ * case's run meets the run's launcher.
  */
 async function stageDocuments(
   input: RebuildCase,
-  world: Record<string, unknown>,
-  run?: (cwd: string, agent: Environment) => Promise<void>
+  {
+    mode = "broker",
+    run,
+    ...dispatch
+  }: NonNullable<Parameters<typeof planningDispatch>[2]> & {
+    mode?: "broker" | "query";
+    run?: (cwd: string, agent: Environment) => Promise<void>;
+  } = {}
 ) {
   const staging = fixture();
-  const production = await planningDispatch(staging.dir, "broker", { world });
+  const production = await planningDispatch(staging.dir, mode, dispatch);
   const legion = await credentialsForm(staging.dir);
   let staged: StagedBundle | undefined;
   const result = await rebuild(input, staging.dir, production.env, {
@@ -3024,7 +3003,7 @@ async function stageDocuments(
     },
   }).catch((error: unknown) => error);
   const record = await jsonl(path.join(staging.dir, "rebuild.jsonl"));
-  return { ...staging, staged, result, record };
+  return { ...staging, production, staged, result, record };
 }
 
 /** The error and record row of a case the rule bet-992 refuses for `read`, because `why`. */
@@ -3041,7 +3020,7 @@ function bet992Refused(input: RebuildCase, read: string, why: string) {
 test("rebuild refuses a planning case whose turn read a document that holds a run pasted as JSON Lines", async () => {
   const input = RebuildCase.parse({ ...credentialsKase, dispatchReads: [notesVersion] });
   const { result, record, uploads } = await stageDocuments(input, {
-    [notesVersion]: pastedSession,
+    world: { [notesVersion]: pastedSession },
   });
   const refused = bet992Refused(input, notesVersion, "a document that holds a pasted run");
   expect(result).toEqual(refused.error);
@@ -3056,12 +3035,48 @@ test("rebuild refuses a planning case whose turn read a document text that holds
   const dialogue =
     "# Notes\n\nHuman: Plan the stale reads.\nAssistant: I read the spec first.\nHuman: Go on.\n";
   const { result, record, uploads } = await stageDocuments(input, {
-    [specText]: liveText(dialogue),
+    world: { [specText]: liveText(dialogue) },
   });
   const refused = bet992Refused(input, specText, "a document that holds a pasted run");
   expect(result).toEqual(refused.error);
   expect(record).toEqual([refused.row]);
   expect(uploads).toEqual([]);
+});
+
+// Catches: a planning case staged though a document text its own turn read holds a run pasted as
+// JSON Lines in a fenced code block after a backtick line indented 4 spaces, indented code to
+// CommonMark and no fence, so that line taken for the opening of a fence the real fence closes.
+// The control indents that line 3 spaces, a fence whose body holds the real fence's opening and
+// the run among its lines, and is staged.
+test("rebuild refuses a planning case whose turn read a document text that holds a run pasted in a fence after a backtick line indented 4 spaces", async () => {
+  const input = RebuildCase.parse({ ...credentialsKase, dispatchReads: [specText] });
+  const notes = (indent: string) =>
+    liveText(
+      [
+        "# Notes",
+        "",
+        "The CLI prints a fence as a line of its own:",
+        "",
+        `${indent}\`\`\``,
+        "",
+        "```jsonl",
+        pastedSession.trimEnd(),
+        "```",
+      ].join("\n")
+    );
+  const indented = await stageDocuments(input, { world: { [specText]: notes("    ") } });
+  const refused = bet992Refused(input, specText, "a document that holds a pasted run");
+  expect(indented.result).toEqual(refused.error);
+  expect(indented.record).toEqual([refused.row]);
+  expect(indented.uploads).toEqual([]);
+
+  const fence = await stageDocuments(input, { world: { [specText]: notes("   ") } });
+  expect(fence.result).toBeUndefined();
+  expect(fence.uploads).toHaveLength(1);
+  expect(fence.record).toEqual([
+    { case: input.id, event: "scan", result: "clean" },
+    ...stagedRows(input.id, fence.uploads[0]),
+  ]);
 });
 
 /** The name of one of the data platforms BET-992 names, and a repository named after it, as a
@@ -3093,15 +3108,17 @@ test("rebuild stages a planning case whose reads name a data platform and quote 
     "User: the owner who reads this spec.",
   ].join("\n");
   const { record, uploads, staged } = await stageDocuments(input, {
-    "/api/v1/issues/DEMO-21": dispatchIssue("DEMO-21", "DEMO-20", {
-      title: `Keep the ${platform} cache`,
-      artifacts: [
-        planningDocument("art-21", "DEMO-21", "spec.md", "doc"),
-        planningDocument("art-22", "DEMO-21", "notes.txt", "file"),
-      ],
-      created_at: planningStart,
-    }),
-    [specText]: liveText(spec),
+    world: {
+      "/api/v1/issues/DEMO-21": dispatchIssue("DEMO-21", "DEMO-20", {
+        title: `Keep the ${platform} cache`,
+        artifacts: [
+          planningDocument("art-21", "DEMO-21", "spec.md", "doc"),
+          planningDocument("art-22", "DEMO-21", "notes.txt", "file"),
+        ],
+        created_at: planningStart,
+      }),
+      [specText]: liveText(spec),
+    },
   });
   expect(uploads).toHaveLength(1);
   expect(record).toEqual([
@@ -3119,21 +3136,20 @@ test("rebuild stages a planning case whose reads name a data platform and quote 
 // but REBUILD_NOT_CAPTURED, or logged without withheld, so no run that met it is counted.
 test("rebuild refuses a case whose turn read a version that is not UTF-8 text, and withholds one only a follow-up read meets", async () => {
   const turn = RebuildCase.parse({ ...credentialsKase, dispatchReads: [notesVersion] });
-  const read = await stageDocuments(turn, { [notesVersion]: archiveBytes });
+  const read = await stageDocuments(turn, { world: { [notesVersion]: archiveBytes } });
   const refused = bet992Refused(turn, notesVersion, "a document that is not UTF-8 text");
   expect(read.result).toEqual(refused.error);
   expect(read.record).toEqual([refused.row]);
   expect(read.uploads).toEqual([]);
 
   let replayed: { status: number; body: unknown } | undefined;
-  const followed = await stageDocuments(
-    credentialsKase,
-    { [notesVersion]: archiveBytes },
-    async (_cwd, agent) => {
+  const followed = await stageDocuments(credentialsKase, {
+    world: { [notesVersion]: archiveBytes },
+    run: async (_cwd, agent) => {
       const response = await fetch(`${agent.DISPATCH_URL}${notesVersion}?${atTheCut}`);
       replayed = { status: response.status, body: await response.json() };
-    }
-  );
+    },
+  });
   expect(followed.result).toBeUndefined();
   expect(followed.uploads).toHaveLength(1);
   expect(followed.staged?.dispatch.map((each) => each.path)).not.toContain(notesVersion);

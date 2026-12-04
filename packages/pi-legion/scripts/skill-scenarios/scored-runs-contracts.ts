@@ -3,9 +3,9 @@
  * entry (`label-texts.sh` and its three tests), the stand-ins, the seed, the scorer and the
  * acceptance worker. The side that reads a file parses it with the schema here, so a file that one
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
- * Every object is strict: a field this module does not name is refused. The one exception is the
- * recorded plans answer, a Dispatch answer whose fields are Dispatch's: it is read as far as the
- * rig needs it (`RecordedPlans`).
+ * Every object is strict: a field this module does not name is refused. The exceptions are two
+ * Dispatch answers whose fields are Dispatch's, the recorded plans answer and a document's text:
+ * each is read as far as the rig needs it (`RecordedPlans`, `DocumentText`).
  *
  * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
  * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
@@ -175,8 +175,8 @@ export function runPass(clauses: readonly ScoreClause[]): ClausePass {
 }
 
 /** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. A run
- * of a scenario of REPLAY_SCENARIOS carries both replay records (replayRecords), and a run of any
- * other scenario neither. */
+ * of a scenario of REPLAY_SCENARIOS carries each replay record (replayRecords), and a run of any
+ * other scenario none. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -199,7 +199,7 @@ export const ScoredRow = z
       });
     }
     const replay = REPLAY_SCENARIOS.includes(row.scenario);
-    for (const field of ["uncaptured", "withheld", "noRoute", "refusedWrites"] as const)
+    for (const field of Object.keys(replayRecords) as (keyof typeof replayRecords)[])
       if (replay !== (row[field] !== undefined))
         context.addIssue({
           code: "custom",
@@ -752,6 +752,9 @@ export type CapturedRead = z.infer<typeof CapturedRead>;
  * answers that the judge's input quotes (the planned issues and their ancestors, their documents,
  * their comments, the plans read), as the staged case holds them. */
 export const CapturedReads = z.array(CapturedRead);
+/** A document's text or one of its versions as Dispatch answers either in JSON, as far as
+ * owner-cases.ts and rebuild.ts read it: its `markdown`. The rest is Dispatch's. */
+export const DocumentText = z.looseObject({ markdown: z.string() });
 
 // C6. A judgment.
 

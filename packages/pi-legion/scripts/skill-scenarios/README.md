@@ -15,7 +15,7 @@ The tool sends only `GET` requests to Dispatch, and reads each at the case's tim
 In both modes every 2xx or 304 answer must name the cut in `Dispatch-As-Of`, except the plans read below.
 It refuses a case if the issue returns 404, but keeps a 404 for any other read. It records outages as `unavailable` and refuses other unsuccessful statuses.
 A read that Dispatch serves no answer of at the cut is not captured and does not refuse the case: a route that keeps no history answers `400 AS_OF_NOT_SERVED` to an `as_of` and `403 AS_OF_TOKEN_NOT_SERVED` to the broker's cut token, and a search whose statement ran past its bound answers `503 SEARCH_TIMEOUT`.
-The tool decides by the answer's `code`, so a 4xx with any other code still refuses the case, and a 5xx with any other code is still an outage.
+The tool decides by the answer's `code`, so a 400 or 403 with any other code still refuses the case, and a 503 with any other code is still an outage.
 The bundle holds no answer for such a read, so the run meets it as it meets any read the capture holds no answer for.
 `rebuild.jsonl` gets one row for each such read, its path as the CLI sends it and the code as its reason, for example `{"event": "dispatch", "result": "uncaptured", "path": "/api/v1/projects/INFRA/legion/board", "reason": "AS_OF_NOT_SERVED"}`.
 The plans read keeps its own handling (below).

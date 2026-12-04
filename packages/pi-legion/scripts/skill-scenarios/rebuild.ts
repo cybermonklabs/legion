@@ -39,10 +39,17 @@ import {
   parseInstant,
   resolveDispatch,
 } from "./production-dispatch";
-import { parsedJson, ReplayWrites, recordedWriteRefusal, type ServedRead } from "./replay-writes";
+import {
+  FENCE,
+  parsedJson,
+  ReplayWrites,
+  recordedWriteRefusal,
+  type ServedRead,
+} from "./replay-writes";
 import {
   commitId,
   type DispatchReadLine,
+  DocumentText,
   GhRoute,
   issueKey,
   nonEmpty,
@@ -309,7 +316,7 @@ type UncapturedRead = { path: string; code: string };
 
 /** What a capture holds: each answer Dispatch gave at the case's time, and each read it served no
  * answer of then, both in the order read. */
-export type DispatchCapture = { answers: RecordedRead[]; uncaptured: UncapturedRead[] };
+type DispatchCapture = { answers: RecordedRead[]; uncaptured: UncapturedRead[] };
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
@@ -855,11 +862,12 @@ const CREDENTIAL_FINDING = /^ {2}line \d+: ([a-z0-9][a-z0-9._-]*)$/gm;
 /**
  * The scan of a case whose `world.scan` is `credentials`: `<legion> leak-check credentials
  * "rebuilt case"` over the lines `scanWithLeakGuard` feeds the public check. The form runs
- * gitleaks' own default rule set alone (packages/daemon/internal/leakguard's CheckCredentials), so
- * it refuses credentials and private keys and passes a customer's name or a private name, which
- * may stay in the build bucket; it exits as the text form does. Its refusal prints the line and
- * the id of each rule that matched and never the text, so its stderr is read for the ids; a line
- * of it in no other shape is dropped, so nothing else of it reaches the record.
+ * gitleaks' default rule set with the one allowlist of a Dispatch document token
+ * (packages/daemon/internal/leakguard's CheckCredentials), so it refuses credentials and private
+ * keys and passes a customer's name or a private name, which may stay in the build bucket; it
+ * exits as the text form does. Its refusal prints the line and the id of each rule that matched
+ * and never the text, so its stderr is read for the ids; a line of it in no other shape is
+ * dropped, so nothing else of it reaches the record.
  */
 export async function scanForCredentials(file: string, legion: string): Promise<CredentialScan> {
   const proc = Bun.spawn([legion, "leak-check", "credentials", "rebuilt case"], {
@@ -927,14 +935,12 @@ function bet992Refusal(
     if (!turnReads.includes(read.path) || !DOCUMENT_READ.test(read.path)) continue;
     if (!("body" in read)) return { path: read.path, why: "a document that is not UTF-8 text" };
     const parsed = parsedJson(read.body);
-    const text =
-      parsed !== null &&
-      typeof parsed === "object" &&
-      "markdown" in parsed &&
-      typeof parsed.markdown === "string"
-        ? parsed.markdown
-        : read.body;
-    if (isPastedRun(text)) return { path: read.path, why: "a document that holds a pasted run" };
+    const markdown = DocumentText.safeParse(parsed).data?.markdown;
+    const pasted =
+      markdown === undefined
+        ? isPastedRun(read.body, parsed)
+        : isPastedRun(markdown, parsedJson(markdown));
+    if (pasted) return { path: read.path, why: "a document that holds a pasted run" };
   }
   return undefined;
 }
@@ -950,12 +956,11 @@ const TURN_ROLES: Readonly<Record<string, true>> = {
 /** A line of plain-text dialogue that starts a turn of the person's side, and one of the model's. */
 const PERSON_TURN = /^(?:Human|User|H):/;
 const MODEL_TURN = /^(?:Assistant|A):/;
-/** The fence that opens or closes a fenced code block, as CommonMark reads one. */
-const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /**
  * Whether `text`, a document's text or a version of it, is a pasted run: a transcript in a format
- * of its own, told by its shape, not a record that quotes a line of one. It is one when
+ * of its own, told by its shape, not a record that quotes a line of one. `whole` is `text` parsed
+ * (parsedJson). It is one when
  * - JSON in it holds at least 3 message records of at least 2 distinct roles, a record being an
  *   object whose `role` is user, assistant, system, tool or human and that has a `content` or a
  *   `text` member, at any depth, so that a record an entry holds counts as an Oh My Pi or Claude
@@ -966,28 +971,36 @@ const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
  *   side, `Assistant:` or `A:` of the model's), at least one from each side.
  * A record that quotes one message or one line of a run holds fewer than 3, and passes.
  */
-export function isPastedRun(text: string): boolean {
-  const lines = text.split("\n").map((line) => line.trimStart());
-  const person = lines.filter((line) => PERSON_TURN.test(line)).length;
-  const model = lines.filter((line) => MODEL_TURN.test(line)).length;
+function isPastedRun(text: string, whole: unknown): boolean {
+  const lines = text.split("\n");
+  const trimmed = lines.map((line) => line.trimStart());
+  const person = trimmed.filter((line) => PERSON_TURN.test(line)).length;
+  const model = trimmed.filter((line) => MODEL_TURN.test(line)).length;
   if (person > 0 && model > 0 && person + model >= 3) return true;
-  return [text, ...fencedBodies(lines)].some((source) => {
+  const pasted = (values: readonly unknown[]) => {
     const roles: string[] = [];
-    for (const value of jsonValues(source)) messageRoles(value, roles);
+    for (const value of values) messageRoles(value, roles);
     return roles.length >= 3 && new Set(roles).size >= 2;
-  });
+  };
+  return (
+    pasted(jsonValues(text, whole)) ||
+    fencedBodies(lines).some((body) => pasted(jsonValues(body, parsedJson(body))))
+  );
 }
 
-/** The JSON `source` holds: its one value where it is JSON, else the value of each of its lines
- * where every line that is not blank is JSON (JSON Lines), else none. */
-function jsonValues(source: string): unknown[] {
-  const whole = parsedJson(source);
+/** The JSON `source` holds, `whole` being `source` parsed (parsedJson): that one value where it is
+ * JSON, else the value of each of its lines where every line that is not blank is JSON (JSON
+ * Lines), else none. */
+function jsonValues(source: string, whole: unknown): unknown[] {
   if (whole !== undefined) return [whole];
-  const values = source
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => parsedJson(line));
-  return values.every((value) => value !== undefined) ? values : [];
+  const values: unknown[] = [];
+  for (const line of source.split("\n")) {
+    if (line.trim() === "") continue;
+    const value = parsedJson(line);
+    if (value === undefined) return [];
+    values.push(value);
+  }
+  return values;
 }
 
 /** Pushes onto `roles` the role of each message record `value` holds, at any depth (`isPastedRun`). */
@@ -1008,14 +1021,15 @@ function messageRoles(value: unknown, roles: string[]): void {
   for (const item of Object.values(value)) messageRoles(item, roles);
 }
 
-/** The body of each fenced code block of a text's `lines`, its leading spaces cut: between a fence
- * and the next fence of the same character at least as long, or the text's end. */
+/** The body of each fenced code block of a text's `lines`, each body line's leading spaces cut:
+ * between a fence (FENCE, which reads a line's own indentation) and the next fence of the same
+ * character at least as long, or the text's end. */
 function fencedBodies(lines: readonly string[]): string[] {
   const bodies: string[] = [];
   let fence: string | undefined;
   let body: string[] = [];
   for (const line of lines) {
-    const marker = CODE_FENCE.exec(line)?.[1];
+    const marker = FENCE.exec(line)?.[1];
     if (fence === undefined) {
       if (marker !== undefined) [fence, body] = [marker, []];
     } else if (
@@ -1026,7 +1040,7 @@ function fencedBodies(lines: readonly string[]): string[] {
     ) {
       bodies.push(body.join("\n"));
       fence = undefined;
-    } else body.push(line);
+    } else body.push(line.trimStart());
   }
   if (fence !== undefined) bodies.push(body.join("\n"));
   return bodies;
@@ -1120,7 +1134,8 @@ const NOT_SERVED_AT_A_CUT: ReadonlyMap<number, string> = new Map([
 const RefusalCode = z.looseObject({ code: z.string() });
 
 /** The code of `response` when it is one of NOT_SERVED_AT_A_CUT, by its status and the code its
- * body names, which reads the body; undefined for any other answer, whose body it leaves unread. */
+ * body names; undefined for any other answer. It reads the body only when the status is one
+ * NOT_SERVED_AT_A_CUT names. */
 async function notServedAtTheCut(response: Response): Promise<string | undefined> {
   const code = NOT_SERVED_AT_A_CUT.get(response.status);
   if (code === undefined) return undefined;
@@ -1411,6 +1426,8 @@ function ownSessionRead(
   query: URLSearchParams,
   now: bigint
 ): ServedRead | undefined {
+  const answersPath = `/api/v1/agents/${encodeURIComponent(session)}/answers`;
+  if (pathname !== "/api/v1/asks/open" && pathname !== answersPath) return undefined;
   const keys = [...query.keys()];
   const sinces = query.getAll("since");
   const since = sinces[0] === undefined ? undefined : parseInstant(sinces[0]);
@@ -1433,10 +1450,11 @@ function ownSessionRead(
       waiting_on_agent: 0,
       asks: [],
     };
-  } else if (pathname === `/api/v1/agents/${encodeURIComponent(session)}/answers`) {
+  } else {
     // max_chars, where named, is one integer as strconv.Atoi reads it (parseQueryInt), in bounds.
     const maxChars = query.getAll("max_chars");
-    const limit = /^[+-]?\d+$/.test(maxChars[0] ?? "1") ? Number(maxChars[0] ?? 1) : Number.NaN;
+    const rawLimit = maxChars[0] ?? "1";
+    const limit = /^[+-]?\d+$/.test(rawLimit) ? Number(rawLimit) : Number.NaN;
     if (
       keys.some((key) => key !== "since" && key !== "max_chars") ||
       maxChars.length > 1 ||
@@ -1449,7 +1467,7 @@ function ownSessionRead(
       total: 0,
       items: [],
     };
-  } else return undefined;
+  }
   return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
 }
 
@@ -1523,10 +1541,11 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           replay !== undefined &&
           asOf.values.length === 1 &&
           named !== undefined &&
-          parseInstant(named) === parseInstant(replay.at);
+          parseInstant(named) === cut;
+        const capturedRoute = atCut ? asOf.route : route;
         // A read of what the run wrote is answered from its writes, and a read of the run's own
         // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
-        const asked = new URL(atCut ? asOf.route : route, request.url);
+        const asked = new URL(capturedRoute, request.url);
         const served =
           replay === undefined || cut === undefined || !(atCut || asOf.values.length === 0)
             ? undefined
@@ -1546,9 +1565,9 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
             },
           });
         }
-        const answer = byPath.get(atCut ? asOf.route : route);
+        const answer = byPath.get(capturedRoute);
         if (!answer) {
-          const withheld = replay?.withheld.includes(atCut ? asOf.route : route) === true;
+          const withheld = replay?.withheld.includes(capturedRoute) === true;
           await recordRead(404, false, withheld ? { withheld } : {});
           return Response.json(
             {

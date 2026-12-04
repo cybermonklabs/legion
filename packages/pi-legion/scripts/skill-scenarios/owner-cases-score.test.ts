@@ -771,9 +771,15 @@ describe("the cells", () => {
     runs: string,
     arm: OwnerCasesArm,
     passes: (item: string, k: number) => boolean,
-    uncaptured: (k: number) => string[] = () => [],
-    refused: (k: number) => RefusedWrite[] = () => [],
-    withheld: (k: number) => string[] = () => []
+    {
+      uncaptured = () => [],
+      refused = () => [],
+      withheld = () => [],
+    }: {
+      uncaptured?: (k: number) => string[];
+      refused?: (k: number) => RefusedWrite[];
+      withheld?: (k: number) => string[];
+    } = {}
   ): void {
     let k = 0;
     for (const kase of OWNER_CASES)
@@ -874,15 +880,13 @@ describe("the cells", () => {
       path: `/api/v1/issues/${key}/asks`,
       reason: `POST /api/v1/issues/${key}/asks is not a write the stand-in answers`,
     });
-    plantRows(
-      runs,
-      "n",
-      () => true,
-      (k) => (k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : []),
-      (k) =>
+    plantRows(runs, "n", () => true, {
+      uncaptured: (k) =>
+        k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : [],
+      refused: (k) =>
         k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : [],
-      (k) => (k === 3 ? ["/api/v1/artifacts/art-9/versions/2"] : [])
-    );
+      withheld: (k) => (k === 3 ? ["/api/v1/artifacts/art-9/versions/2"] : []),
+    });
     const line = ownerCasesArmLines(runs).find((each) => each.startsWith("arm n,"));
     expect(line).toBe(
       "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"

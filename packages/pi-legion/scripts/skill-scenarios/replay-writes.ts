@@ -85,7 +85,7 @@ export type WriteOutcome = {
   readonly reason?: string;
 };
 
-/** A read the run's writes answer. */
+/** A read the run itself answers. */
 export type ServedRead = {
   readonly status: number;
   readonly contentType: string;
@@ -272,7 +272,9 @@ type IssueState = {
   writes: number;
 };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** The fence that opens or closes a fenced code block, as CommonMark reads one: at most 3 spaces of
+ *  indentation, then 3 or more backticks or tildes. */
+export const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const CONTAINER = /^ {0,3}(:{3,})[A-Za-z]/;
 
 /** The index past the last line of the top-level block that starts at line `start`: a fenced code
