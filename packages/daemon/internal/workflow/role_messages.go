@@ -73,9 +73,10 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if recipient.role == "" {
 			continue
 		}
-		token := recipient.claim
+		var token claim.Token
 		switch {
-		case token != "":
+		case recipient.claim != "":
+			token, err = recipient.claim, nil
 		case read(recipient.issue):
 			token, err = workers.of(recipient.role)
 		default:
