@@ -3623,11 +3623,36 @@ mode, which the script's header describes in full:
   the first 20 lines of the priority page's forms, `issue-list-base-advances.txt`; at the head, of
   the forms' lines, the first 5 with each of `first_byte_ms`, `stream_end`, `status=499` and
   `query_keys`, `issue-list-stack.txt`. The base side alone fetches the base commit.
+- `heap-only`, c-heap-only, at the base and at the head (`ISSUE_LIST_SIDE`, as for `load`):
+  `load`'s setup, seed and step, with the same mix, sessions, writes and warm-up,
+  a 10-minute window (`ISSUE_LIST_DURATION` overrides it),
+  no `EXPLAIN` of the forms and no judge,
+  and `LOADTEST_STATS_SNAPSHOT=1`,
+  with which `run-step.sh` runs `vacuum (analyze)` after its reset and the probe and writes `stats-before.json`,
+  and writes `stats-after.json` once the load is over and Dispatch has stopped:
+  `pg_stat_user_tables` and `pg_relation_size` of `issues` and of `issue_last_event`,
+  `pg_stat_user_indexes` of each of their indexes, `pg_stat_wal` and `pg_current_wal_lsn()`,
+  with nulls for a table the build has not, as the base has no `issue_last_event`
+  (`step.tgz` carries both files).
+  From those and the step's `dispatch.log` it writes `heap-only.json` and, as tables, `heap-only.md`:
+  the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
+  the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
+  of the access log's `msg="dispatch: request"` lines between the two snapshots,
+  the WAL bytes (the LSN difference), records and full-page images, each per write request too,
+  and for each table its updates, its heap-only (HOT) updates and their share,
+  and its heap's, its indexes' and each index's size at both snapshots.
+  It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
-  run against the Job's own PostgreSQL 18 (an `initdb` of its own, with pgvector, started with the
-  settings of CI's Postgres services: `bash .github/scripts/postgres-service-settings.sh --command`
-  given to `pg_ctl -o`, which `testpg.txt` records beside each setting the server read from its
-  command line) with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
+  run against the Job's own PostgreSQL 18
+  (an `initdb` of its own, with pgvector,
+  collating under `en_US.UTF-8` with the libc provider as CI's Postgres does,
+  from a locale `localedef` compiles into the work directory, which `LOCPATH` names to `initdb` and the server,
+  since the image has none and the priority-list harness tests read the order the database sorts in;
+  started with the settings of CI's Postgres services:
+  `bash .github/scripts/postgres-service-settings.sh --command` given to `pg_ctl -o`,
+  which `testpg.txt` records beside each setting the server read from its command line
+  and the database's `datcollate` and `datlocprovider`)
+  with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
   tests skip and which CI never sets: the eight stream tests in one run, the heap test in a run of
   its own, and the four priority-list harness tests in a third. Then the stream's block of 250,
   500 and 1,000 rows on the 7,558-issue listing: for each block but the tree's default
@@ -3652,6 +3677,18 @@ mode, which the script's header describes in full:
   `ISSUE_LIST_QUALITY_REPORT=1`, `tools/quality`'s report of the two commits too.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
+- `heap-only-judge RUN RUN RUN RUN` is the submitter's too, after four `heap-only` runs:
+  two at the base, then two at the head, each a run's name under `ISSUE_LIST_BUCKET`,
+  whose `heap-only.json` it reads with `gcloud storage cat`.
+  It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
+  its HOT share of `issues` updates at least the lower base share;
+  its WAL records per write request at most the higher base value;
+  and the heap of `issues` and each index of `issues` at its first snapshot
+  at most the larger base value plus the two base runs' difference of it
+  (an index a run has not counts 0 there).
+  Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1);
+  four runs it cannot read, or a run with no write request or no update of `issues` to judge, are refused (exit 2).
+  It touches no cluster.
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -3668,7 +3705,8 @@ exits 143: a Spot reclaim's SIGTERM then copies `logs.tgz` once the command runn
 The manifest is agent-infra's `build-warm` template.
 `check-stream`, `v1-same` and `lint-counts` run under gVisor, as the issue pod runs Postgres and the same tests.
 `load` is a timed comparison of the base and the head, whose latency must not move with the pods beside it,
-so its render sets the container's CPU request equal to its limit,
+and `heap-only` runs in the same shape, as c-heap-only asks,
+so their render sets the container's CPU request equal to its limit,
 gives the pod template the label `theorem.dev/cpu-qos: "guaranteed"`, so the CPU-burst policy keeps that request,
 and deletes `runtimeClassName`, so Postgres and Dispatch are timed without gVisor's syscall cost
 (the deployment's heavy-work page on timed runs).
@@ -3681,7 +3719,9 @@ the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
 `load` runs on the on-demand class with a CPU request and limit of 16
 (the limit it had before, so Dispatch's `GOMAXPROCS` is unchanged),
-32 GiB and a 4-hour deadline, and the other modes on Spot.
+32 GiB and a 4-hour deadline,
+`heap-only` likewise with a 2-hour deadline,
+and the other modes on Spot.
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:
 
 ```bash
@@ -3691,6 +3731,10 @@ export ISSUE_LIST_BUCKET=gs://<build bucket>/out/infra-7548
 export ISSUE_LIST_COMMIT=<the pushed head, 40 hex> ISSUE_LIST_BASE_COMMIT=<the base, 40 hex>
 ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=load-base-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-base-1.yaml"
 ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=load-head-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-head-1.yaml"
+ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-base-1.yaml"
+ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-base-2.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-1.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-2.yaml"
 ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
@@ -3703,6 +3747,12 @@ The render names the session `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` or `PI_SESS
 Create only after the dry run prints `kueue.x-k8s.io/multikueue`, and follow the Job as the
 deployment's heavy-work page says: the worker deletes the pod and its log seconds after the Job
 ends, so the bucket and Cloud Logging keep what it said.
+
+Once the four `heap-only` runs have passed, c-heap-only's verdict is, with `ISSUE_LIST_BUCKET` as above:
+
+```bash
+bash issue-list-run.sh heap-only-judge heap-only-base-1 heap-only-base-2 heap-only-head-1 heap-only-head-2
+```
 
 ## The guard
 

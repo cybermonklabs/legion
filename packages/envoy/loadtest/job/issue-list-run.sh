@@ -35,8 +35,26 @@
 #                 hosts and addresses made placeholders: at the base the priority page's lines, as
 #                 issue-list-base-advances.txt; at the head the forms' lines with first_byte_ms,
 #                 stream_end, status=499 or query_keys, as issue-list-stack.txt.
+#   heap-only     c-heap-only. load's setup, seed and step at ISSUE_LIST_SIDE's commit (the same Job
+#                 shape, mix, sessions, writes and warm-up) with a 10-minute window, no EXPLAIN of
+#                 the forms and no judge, and with LOADTEST_STATS_SNAPSHOT=1: run-step.sh vacuums and
+#                 analyzes the step's database after its reset and the probe and writes
+#                 stats-before.json, and writes stats-after.json once the load is over and Dispatch
+#                 has stopped (pg_stat_user_tables and pg_relation_size of issues and of
+#                 issue_last_event, pg_stat_user_indexes of each of their indexes, pg_stat_wal and
+#                 pg_current_wal_lsn(); step.tgz carries both). From those and the step's
+#                 dispatch.log it writes heap-only.json, one object: the run, the side, the commits,
+#                 the PostgreSQL version, the container's CPUs and kernel (gVisor's or the node's),
+#                 the snapshots' times and span, the write requests (POST, PUT, PATCH and DELETE) and
+#                 the read requests of the access log's msg="dispatch: request" lines between them,
+#                 the WAL bytes (the LSN difference), records and full-page images, each per write
+#                 request too, and for each table its updates, its heap-only (HOT) updates and their
+#                 share, and its heap's, its indexes' and each index's size at both snapshots (null
+#                 for a table the build has not); and heap-only.md, the same as tables. It passes
+#                 once both are in the bucket; heap-only-judge, below, gives the check's verdict.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
-#                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, started with the
+#                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
+#                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
 #                 --command) with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which the four scale
 #                 tests skip: the eight stream tests in one run, the heap test in a run of its own,
@@ -73,6 +91,18 @@
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
 #   render MODE   the submitter's, in its own pod: prints the Job of MODE (below). Touches no cluster.
+#   heap-only-judge RUN RUN RUN RUN
+#                 the submitter's, in its own pod, after four heap-only runs: two at the base, then
+#                 two at the head, each a run's name under ISSUE_LIST_BUCKET, whose heap-only.json it
+#                 reads with gcloud storage cat. It prints the four runs' tables and c-heap-only's
+#                 verdict term by term, for each head run on its own: its HOT share of issues
+#                 updates at least the lower base share; its WAL records per write request at most
+#                 the higher base value; and the heap of issues and each index of issues at its first
+#                 snapshot at most the larger base value plus the two base runs' difference of it (an
+#                 index a run has not counts 0 there). Its last line is `heap-only-judge: pass`
+#                 (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1); four runs it
+#                 cannot read, or a run with no write request or no update of issues to judge, are
+#                 refused (exit 2). Touches no cluster.
 #   help          prints this header.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
@@ -91,9 +121,9 @@
 #
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
-#   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, v1-same and lint-counts; check-stream
+#   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v1-same and lint-counts; check-stream
 #                           runs the base tree only when it is set
-#   ISSUE_LIST_SIDE         load alone: base or head, the commit Dispatch is built at
+#   ISSUE_LIST_SIDE         load and heap-only alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
@@ -104,7 +134,8 @@
 #                           is 2h, and 3h20m for v1-same, below its 4-hour deadline less its
 #                           setup; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
-#                           load's writes a second, sessions, warm-up and window: 20.6, 1000, 5m, 30m
+#                           load's and heap-only's writes a second, sessions, warm-up and window:
+#                           20.6, 1000, 5m, and 30m for load and 10m for heap-only
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
 #                           the node's other pods (loadtest/README.md, "A quiet box before each step");
 #                           the step still records box_busy_before in meta.json
@@ -122,6 +153,10 @@
 #   export ISSUE_LIST_COMMIT=<the pushed head, 40 hex> ISSUE_LIST_BASE_COMMIT=<the base, 40 hex>
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=load-base-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-base-1.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=load-head-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-head-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-base-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-base-2.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-2.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 #   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 #   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
@@ -130,7 +165,10 @@
 #
 # Create only after the dry run prints kueue.x-k8s.io/multikueue, and follow the Job as the
 # deployment's heavy-work page says: the worker deletes the pod and its log seconds after the Job
-# ends, so the bucket and Cloud Logging keep what it said.
+# ends, so the bucket and Cloud Logging keep what it said. Once the four heap-only runs have passed,
+# c-heap-only's verdict is, with ISSUE_LIST_BUCKET as above:
+#
+#   bash issue-list-run.sh heap-only-judge heap-only-base-1 heap-only-base-2 heap-only-head-1 heap-only-head-2
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -194,6 +232,23 @@ render_mode() {
       # and the page cache of the corpus, which, with no gVisor, the kernel can evict.
       class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
+    heap-only)
+      # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
+      # cost its whole run (references/sizing.md, "Which class").
+      # deadline: [measured] in the four runs c-heap-only repeats (hot-base-1, hot-base-2,
+      # hot-head-1, hot-head-2: load runs in this shape whose run-step.sh took the snapshots), 32 to
+      # 34 min from run.txt to logs.tgz: the setup 1 to 2 min, the seed 11 to 13 min, load's EXPLAIN
+      # of the forms about 2 min, which this mode leaves out, and the step about 16.5 min (its
+      # reset, the probe, the vacuum, the 5-minute warm-up, the 10-minute window, the grace and the
+      # tables). That is about 32 min here; 2 h holds two such runs, the first and one rerun, with
+      # the node's start and the clone, under the class's 43,200 s.
+      # cpu: load's, since c-heap-only runs in c-limits' Job shape: a CPU request equal to its limit
+      # of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render), so the
+      # updates and the WAL it counts are those of the build c-limits times.
+      # memory: [measured] in the same four runs, a cgroup memory peak of 19.4 to 20.0 GiB at the
+      # step's end (cgroup-end.txt), the page cache of the corpus among it; 32 GiB as load.
+      class=default deadline=7200 cpu_request=16 cpu_limit=16 memory=32Gi
+      ;;
     check-stream)
       # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
       # rule gives a pod that cannot resume.
@@ -242,17 +297,17 @@ render_mode() {
 
 # render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
 # filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
-# render_mode, and its two deadlines made integers. For load, a timed run whose row sets its CPU
-# request equal to its limit, the same expression gives the pod template the label
-# theorem.dev/cpu-qos "guaranteed", so the manager's CPU-burst policy keeps that request, and
-# deletes its runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); the other modes keep gVisor. The container's own script names its
-# variables without braces, so the render leaves it alone; a ${NAME} left in the printed Job is
-# refused.
+# render_mode, and its two deadlines made integers. For load and heap-only, timed runs in c-limits'
+# shape whose rows set the CPU request equal to the limit, the same expression gives the pod
+# template the label theorem.dev/cpu-qos "guaranteed", so the manager's CPU-burst policy keeps that
+# request, and deletes its runtimeClassName, so Postgres and Dispatch are timed without gVisor's
+# syscall cost (references/timing.md); the other modes keep gVisor. The container's own script
+# names its variables without braces, so the render leaves it alone; a ${NAME} left in the printed
+# Job is refused.
 render() {
   local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, check-stream, v1-same and lint-counts\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, check-stream, v1-same and lint-counts\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -267,11 +322,12 @@ render() {
     check-stream) [[ -z ${ISSUE_LIST_BASE_COMMIT:-} || ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
     *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
   esac || refused+=("ISSUE_LIST_BASE_COMMIT='${ISSUE_LIST_BASE_COMMIT:-}' is not a 40-hex commit, which $mode needs")
-  if [ "$mode" = load ]; then
-    [[ ${ISSUE_LIST_SIDE:-} =~ ^(base|head)$ ]] || refused+=("ISSUE_LIST_SIDE='${ISSUE_LIST_SIDE:-}' is neither base nor head, which load needs")
-  elif [ -n "${ISSUE_LIST_SIDE:-}" ]; then
-    refused+=("ISSUE_LIST_SIDE is load's alone, and $mode was given '${ISSUE_LIST_SIDE}'")
-  fi
+  case $mode in
+    load | heap-only)
+      [[ ${ISSUE_LIST_SIDE:-} =~ ^(base|head)$ ]] || refused+=("ISSUE_LIST_SIDE='${ISSUE_LIST_SIDE:-}' is neither base nor head, which $mode needs")
+      ;;
+    *) [ -z "${ISSUE_LIST_SIDE:-}" ] || refused+=("ISSUE_LIST_SIDE is load's and heap-only's alone, and $mode was given '${ISSUE_LIST_SIDE}'") ;;
+  esac
   if [ "$mode" = lint-counts ]; then
     [[ ${ISSUE_LIST_QUALITY_REPORT:-} =~ ^1?$ ]] || refused+=("ISSUE_LIST_QUALITY_REPORT='${ISSUE_LIST_QUALITY_REPORT}' is neither 1 nor empty")
   elif [ -n "${ISSUE_LIST_QUALITY_REPORT:-}" ]; then
@@ -293,7 +349,7 @@ render() {
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
-        with(select(strenv(ISSUE_LIST_MODE) == "load");
+        with(select(strenv(ISSUE_LIST_MODE) == "load" or strenv(ISSUE_LIST_MODE) == "heap-only");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
           del(.spec.template.spec.runtimeClassName))' \
       "$job_dir/issue-list-job.yaml"
@@ -437,15 +493,25 @@ test_pg_port=5432
 # test_db, the DISPATCH_TEST_DATABASE_URL of every test run, and records the server's version, its
 # extensions, the options it started with and each setting the server says came from its command
 # line. Dispatch's migrations create vector, so a server without pgvector is refused.
+# Its databases collate as CI's: the ci image's Postgres (a copy of pgvector's,
+# .github/ci-images.yaml) makes its cluster under en_US.utf8 with the libc provider, and tests of
+# the priority list read the order the database sorts in, which under C, byte order, puts web-ui
+# before webapp and under en_US.UTF-8 after it, so they pass in CI and failed here under C. The
+# image lists no en_US.UTF-8 among its locales, and its user cannot write /usr/lib/locale, so
+# localedef compiles that locale from the image's own sources into $work/locale, and initdb and the
+# server run with LOCPATH naming that directory, where glibc looks for it first. testpg.txt records
+# the database's datcollate, datctype and datlocprovider beside its settings.
 start_test_pg() {
-  local version extensions settings ci=$src/.github/scripts/postgres-service-settings.sh options
+  local version extensions settings collation ci=$src/.github/scripts/postgres-service-settings.sh options
   options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
   [[ $options == "postgres -c "* ]] || fail "$ci --command printed '$options', not a postgres command line"
   options=${options#postgres }
   test_pgdata=$work/testpg/data
-  mkdir -p -- "$work/testpg"
-  "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale=C >"$work/testpg/initdb.log" 2>&1 ||
-    fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
+  mkdir -p -- "$work/testpg" "$work/locale"
+  localedef -i en_US -f UTF-8 "$work/locale/en_US.UTF-8" >"$work/testpg/localedef.log" 2>&1 ||
+    fail "localedef could not compile en_US.UTF-8 into $work/locale (testpg/localedef.log)"
+  LOCPATH=$work/locale "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale-provider=libc --locale=en_US.UTF-8 \
+    >"$work/testpg/initdb.log" 2>&1 || fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
   cat >>"$test_pgdata/postgresql.conf" <<EOF
 
 # issue-list-run.sh: on 127.0.0.1 alone, no socket path; CI's settings are pg_ctl's -o.
@@ -453,7 +519,7 @@ listen_addresses = '127.0.0.1'
 port = $test_pg_port
 unix_socket_directories = ''
 EOF
-  "$pg_bin/pg_ctl" -D "$test_pgdata" -o "$options" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
+  LOCPATH=$work/locale "$pg_bin/pg_ctl" -D "$test_pgdata" -o "$options" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
     fail "the Job's Postgres did not start (testpg/postgres.log)"
   test_db="postgres://postgres@127.0.0.1:$test_pg_port/postgres?sslmode=disable"
   version=$("$pg_bin/psql" -X -At -d "$test_db" -c 'select version()') || fail "the Job's Postgres answers no select version()"
@@ -463,8 +529,10 @@ EOF
   grep -q '^vector ' <<<"$extensions" || fail "the Job's Postgres has no pgvector (vector), which Dispatch's migrations create"
   settings=$("$pg_bin/psql" -X -At -d "$test_db" -c "select string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source = 'command line'") ||
     fail "the Job's Postgres lists no settings"
-  printf "version: %s\navailable extensions:\n%s\nstarted with: pg_ctl -o '%s' (.github/scripts/postgres-service-settings.sh --command)\nsettings from its command line: %s\n" \
-    "$version" "  ${extensions//$'\n'/$'\n  '}" "$options" "$settings" >"$out/testpg.txt"
+  collation=$("$pg_bin/psql" -X -At -d "$test_db" -c "select 'datcollate=' || datcollate || ' datctype=' || datctype || ' datlocprovider=' || datlocprovider::text from pg_database where datname = 'postgres'") ||
+    fail "the Job's Postgres names no collation of its database postgres"
+  printf "version: %s\navailable extensions:\n%s\nstarted with: pg_ctl -o '%s' (.github/scripts/postgres-service-settings.sh --command)\nsettings from its command line: %s\ndatabase postgres: %s\n" \
+    "$version" "  ${extensions//$'\n'/$'\n  '}" "$options" "$settings" "$collation" >"$out/testpg.txt"
   upload "$out/testpg.txt"
 }
 
@@ -1109,9 +1177,12 @@ capture_fixture() {
   upload "$file"
 }
 
-run_load() {
-  local requests named pg built from to verdict=0 f
-  local -a judge
+# load_setup: load's and heap-only's part before the step. It builds Dispatch at the side's commit
+# (dispatch_commit) with stack.sh setup on the image's PostgreSQL 18 (pg, its version), starts the
+# stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists, each checked by what it
+# says, and reads the mix's forms (mix_forms) and its rate (requests, the forms' rates summed).
+load_setup() {
+  local named built
   # The head side reads the base commit's hash alone, which report.md names.
   [ "$side" != base ] || fetch_commit "$base_commit"
   case $side in
@@ -1127,7 +1198,7 @@ run_load() {
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT=$dispatch_commit
   export LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
   export LOADTEST_MAX_BUSY_BEFORE=${LOADTEST_MAX_BUSY_BEFORE:-1}
-  unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC
+  unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC LOADTEST_STATS_SNAPSHOT
   stack_json=$LOADTEST_ROOT/stack.json
 
   logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
@@ -1158,9 +1229,14 @@ run_load() {
   requests=$(jq -r .rate "$forms" | awk '{ s += $1 } END { printf "%.2f", s }')
   named=$(grep -oE -- '--requests [0-9.]+' "$mix" | awk '{ print $2; exit }')
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
+}
 
-  explain_forms
-
+# load_step: load's and heap-only's step, run-step.sh issue-lists --probe over the mix at its rate
+# (step, its directory), with the container's cgroup read at its start and at its end, checked by
+# what it says; its tables, summary, meta.json, run.log, access log (gzipped) and archive (step.tgz,
+# the access log left out) go to the bucket.
+load_step() {
+  local f
   # The step: every form of the mix at its rate, the writes at ten times production's, behind the
   # probe, after its own reset of the database from the template.
   step=$LOADTEST_ROOT/runs/issue-lists
@@ -1184,6 +1260,14 @@ run_load() {
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
   done
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
+}
+
+run_load() {
+  local from to verdict=0
+  local -a judge
+  load_setup
+  explain_forms
+  load_step
   capture_fixture
 
   # The report: each route, filter, form and size class judged on the read limits, the run's shares
@@ -1223,6 +1307,225 @@ run_load() {
   fail "loadgen accesslog -judge gave no verdict (report.log)$why_explain"
 }
 
+# ---- heap-only ---------------------------------------------------------------------------------
+
+# heap_only_summary BEFORE AFTER LOG: heap-only.json's object (the header) from the step's two stats
+# snapshots (run-step.sh stats_snapshot) and its access log LOG, with the run's own values from the
+# globals run, side, head_commit, base_commit, dispatch_commit, pg, cpus and runtime. awk counts the
+# request lines of LOG whose time is between the two snapshots' (each time made seconds since the
+# epoch, its offset from UTC taken off), a POST, PUT, PATCH or DELETE as a write and any other
+# method as a read; jq takes each counter's difference between the two snapshots, the WAL bytes
+# from the two LSNs, and each table's and index's size at both.
+heap_only_summary() {
+  local requests
+  requests=$(awk -v from="$(jq -r .at "$1")" -v to="$(jq -r .at "$2")" '
+    # epoch(T): the ISO 8601 time T (YYYY-MM-DDTHH:MM:SS, a fraction or none, then Z or an offset
+    # +HH:MM or -HH:MM) as seconds since 1970-01-01T00:00:00Z, its date counted to days in eras of
+    # 400 years, each of which has 146,097 days.
+    function epoch(t,   y, m, d, s, z, era, yoe) {
+      y = substr(t, 1, 4) + 0; m = substr(t, 6, 2) + 0; d = substr(t, 9, 2) + 0
+      s = substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 2)
+      z = substr(t, 20)
+      if (match(z, /^\.[0-9]+/)) { s += ("0" substr(z, 1, RLENGTH)) + 0; z = substr(z, RLENGTH + 1) }
+      if (z != "Z") s -= (substr(z, 1, 1) == "-" ? -1 : 1) * (substr(z, 2, 2) * 3600 + substr(z, 5, 2) * 60)
+      if (m <= 2) y--
+      era = int(y / 400); yoe = y - era * 400
+      return (era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + int((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1 - 719468) * 86400 + s
+    }
+    BEGIN {
+      iso = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?(Z|[+-][0-9][0-9]:[0-9][0-9])$"
+      if (from !~ iso || to !~ iso) {
+        printf "heap_only_summary: the snapshots name no time of the form YYYY-MM-DDTHH:MM:SS[.f]Z: \"%s\" and \"%s\"\n", from, to >"/dev/stderr"
+        failed = 1
+        exit 1
+      }
+      t0 = epoch(from); t1 = epoch(to); key = "msg=\"dispatch: request\" method="
+    }
+    substr($1, 1, 5) == "time=" && (i = index($0, key)) > 0 {
+      t = epoch(substr($1, 6))
+      if (t < t0 || t > t1) next
+      method = substr($0, i + length(key)); sub(/ .*/, "", method)
+      if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") writes++; else reads++
+    }
+    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
+  jq -n --slurpfile before "$1" --slurpfile after "$2" --argjson requests "$requests" --arg run "$run" --arg side "$side" \
+    --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
+    --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$runtime" '
+    # lsn: a WAL location, two hexadecimal halves high/low, as bytes.
+    def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
+      | .[0] * 4294967296 + .[1];
+    def per($n): if $n > 0 then . / $n else null end;
+    # table(f; g): the table whose counters f and indexes g give in a snapshot: its updates, its
+    # heap-only updates and their share, and its heap, its indexes and each index in bytes at the
+    # first snapshot and at the second; null where a snapshot has no such table.
+    def table(f; g):
+      ($before[0] | f) as $b | ($after[0] | f) as $a
+      | if $b == null or $a == null then null else
+          ($a.n_tup_upd - $b.n_tup_upd) as $updates
+          | ($a.n_tup_hot_upd - $b.n_tup_hot_upd) as $hot
+          | [($before[0], $after[0]) | g // [] | map({key: .name, value: .bytes}) | from_entries] as [$ib, $ia]
+          | {updates: $updates, hot_updates: $hot, hot_share: ($hot | per($updates)),
+             newpage_updates: (($a.n_tup_newpage_upd // 0) - ($b.n_tup_newpage_upd // 0)),
+             heap_bytes: [$b.heap_bytes, $a.heap_bytes], indexes_bytes: [$b.indexes_bytes, $a.indexes_bytes],
+             indexes: ([($ib, $ia) | keys[]] | unique | map({key: ., value: [$ib[.], $ia[.]]}) | from_entries)}
+        end;
+    $before[0] as $b | $after[0] as $a
+    | (($a.wal_lsn | lsn) - ($b.wal_lsn | lsn)) as $wal_bytes
+    | ($a.wal.wal_records - $b.wal.wal_records) as $records
+    | {run: $run, side: $side, head_commit: $head, base_commit: $base, dispatch_commit: $dispatch, postgres: $postgres,
+       cpus: {requested: ($cpu_requested | tonumber? // $cpu_requested), limit: ($cpu_limit | tonumber? // $cpu_limit)},
+       runtime: $runtime, snapshots: [$b.at, $a.at]}
+      + $requests
+      + {wal: {bytes: $wal_bytes, records: $records, full_page_images: ($a.wal.wal_fpi - $b.wal.wal_fpi),
+               bytes_per_write_request: ($wal_bytes | per($requests.write_requests)),
+               records_per_write_request: ($records | per($requests.write_requests))},
+         issues: table(.issues; .indexes),
+         issue_last_event: table(.issue_last_event; .issue_last_event_indexes)}'
+}
+
+# heap_only_formats: the jq definitions heap_only_tables and heap_only_judge write their numbers
+# with: num a count or a size in bytes with its thousands marked, dec2 two decimals, pct a share as
+# a percentage, mib and kib a size in MiB and in KiB, pair(f) a [first snapshot, second] pair; each
+# "-" for null, a table or an index the run has not.
+# shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
+heap_only_formats='
+  def group: if length <= 3 then . else (.[0:-3] | group) + "," + .[-3:] end;
+  def num: if . == null then "-" elif . < 0 then "-" + (-. | num) else round | tostring | group end;
+  def dec2: if . == null then "-" else (. * 100 | round) as $c
+    | "\($c / 100 | floor | num).\($c % 100 | tostring | if length < 2 then "0" + . else . end)" end;
+  def pct: if . == null then "-" else (. * 100 | dec2) + "%" end;
+  def mib: if . == null then "-" else (. / 1048576 * 10 | round) as $t | "\($t / 10 | floor | num).\($t % 10) MiB" end;
+  def kib: if . == null then "-" else . / 1024 | num end;
+  def pair(f): if . == null then "-" else "\(.[0] | f) / \(.[1] | f)" end;'
+
+# heap_only_tables: the tables of the heap-only runs whose heap-only.json objects are the array on
+# stdin, a row a run in its order: each run's build and container, its requests and WAL, its two
+# tables' updates and sizes, and each index's size in KiB at the first snapshot and at the second.
+heap_only_tables() {
+  jq -r "$heap_only_formats"'
+    "| run | side | Dispatch built at | PostgreSQL | CPU request / limit | kernel | first snapshot | span |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    (.[] | "| \(.run) | \(.side) | \(.dispatch_commit[0:12]) | \(.postgres) | \(.cpus.requested) / \(.cpus.limit) | \(.runtime) | \(.snapshots[0]) | \(.span_s | dec2) s |"),
+    "",
+    "| run | write requests | read requests | updates of `issues` | HOT updates | HOT share | WAL bytes | WAL bytes per write request | WAL records | WAL records per write request | full-page images |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    (.[] | "| \(.run) | \(.write_requests | num) | \(.read_requests | num) | \(.issues.updates | num) | \(.issues.hot_updates | num) | \(.issues.hot_share | pct) | \(.wal.bytes | num) | \(.wal.bytes_per_write_request | num) | \(.wal.records | num) | \(.wal.records_per_write_request | dec2) | \(.wal.full_page_images | num) |"),
+    "",
+    "| run | `issues` heap, before / after | its indexes, before / after | updates of `issue_last_event` | HOT updates | HOT share | `issue_last_event` heap, before / after | its indexes, before / after |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    (.[] | "| \(.run) | \(.issues.heap_bytes | pair(mib)) | \(.issues.indexes_bytes | pair(mib)) | \(.issue_last_event.updates | num) | \(.issue_last_event.hot_updates | num) | \(.issue_last_event.hot_share | pct) | \(.issue_last_event.heap_bytes | pair(mib)) | \(.issue_last_event.indexes_bytes | pair(mib)) |"),
+    "",
+    "Each index, in KiB, at the first snapshot and at the second:",
+    "",
+    "| index | \(map(.run) | join(" | ")) |",
+    "| --- |\(map(" --- |") | join(""))",
+    (. as $runs
+      | [.[] | ((.issues.indexes // {}) | keys[] | {table: "issues", index: .}), ((.issue_last_event.indexes // {}) | keys[] | {table: "issue_last_event", index: .})]
+      | unique_by([.table != "issues", .index])[] as $x
+      | "| `\($x.index)` of `\($x.table)` | \([$runs[] | .[$x.table].indexes[$x.index] | pair(kib)] | join(" | ")) |")'
+}
+
+# heap_only_report: heap-only.json (heap_only_summary) and heap-only.md (its tables, after the run's
+# commits, its load and how the numbers were read) of the step, in $out. A step whose snapshots are
+# missing, or with no update of issues or no write request between them, ends the run.
+heap_only_report() {
+  local f
+  for f in stats-before.json stats-after.json; do
+    [ -s "$step/$f" ] || fail "run-step.sh wrote no $f in the step directory with LOADTEST_STATS_SNAPSHOT=1 (step.log)"
+  done
+  heap_only_summary "$step/stats-before.json" "$step/stats-after.json" "$step/dispatch.log" >"$out/heap-only.json" ||
+    fail "could not compute heap-only.json from the step's stats snapshots and its dispatch.log"
+  jq -e '.issues.updates > 0 and .write_requests > 0' "$out/heap-only.json" >/dev/null ||
+    fail "heap-only.json counts no update of issues or no write request between the snapshots, which c-heap-only judges"
+  {
+    printf '# c-heap-only run %s, the %s\n\n' "$run" "$side"
+    printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window.\n\n' \
+      "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration"
+    printf '%s\n\n' "How: run-step.sh issue-lists --probe with LOADTEST_STATS_SNAPSHOT=1 took the first snapshot after its reset, the probe and a vacuum (analyze) of the database, and the second after the load, once Dispatch had stopped (stats-before.json and stats-after.json in step.tgz): pg_stat_user_tables and pg_relation_size of issues and of issue_last_event, pg_stat_user_indexes of each of their indexes, pg_stat_wal and pg_current_wal_lsn(). The write requests are the msg=\"dispatch: request\" lines of the step's dispatch.log between the two snapshots whose method is POST, PUT, PATCH or DELETE, and the read requests the other such lines; the WAL bytes are the difference of the two LSNs. A table or an index the build has not shows -."
+    jq -s . "$out/heap-only.json" | heap_only_tables
+  } >"$out/heap-only.md"
+}
+
+run_heap_only() {
+  load_setup
+  export LOADTEST_STATS_SNAPSHOT=1
+  load_step
+  runtime=$(uname -sr)
+  heap_only_report
+  upload "$out/heap-only.json" "$out/heap-only.md"
+  printf '\n========== heap-only.md ==========\n' >&2
+  cat -- "$out/heap-only.md" >&2
+  finish 0
+}
+
+# heap_only_judge RUN RUN RUN RUN: c-heap-only's verdict (the header) over the heap-only.json of two
+# base runs and then two head runs, read from ISSUE_LIST_BUCKET with gcloud storage cat: the four
+# runs' tables (heap_only_tables); a note for a run whose side is not its place's; a line for each
+# term, with the two base runs' values, the bound they give and each head run's value against it;
+# and the last line, `heap-only-judge: pass` (status 0) or `heap-only-judge: fail:` and each term
+# that fails with its head runs (status 1). Runs it cannot read or judge are refused (status 2).
+heap_only_judge() {
+  local r doc runs="" unjudged verdict
+  if (($# != 4)); then
+    printf 'issue-list-run: heap-only-judge takes four runs, two at the base and then two at the head, and was given %s\n' "$#" >&2
+    return 2
+  fi
+  if [[ ! ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]]; then
+    printf "issue-list-run: heap-only-judge: ISSUE_LIST_BUCKET='%s' is not the gs://<bucket>/<prefix> the runs are under\n" "${ISSUE_LIST_BUCKET:-}" >&2
+    return 2
+  fi
+  for r in "$@"; do
+    if [[ ! $r =~ ^[A-Za-z0-9._-]+$ ]]; then
+      printf "issue-list-run: heap-only-judge: the run '%s' may hold only letters, digits, '.', '_' and '-'\n" "$r" >&2
+      return 2
+    fi
+    doc=$(gcloud storage cat "$ISSUE_LIST_BUCKET/$r/heap-only.json") || {
+      printf 'issue-list-run: heap-only-judge: could not read %s\n' "$ISSUE_LIST_BUCKET/$r/heap-only.json" >&2
+      return 2
+    }
+    runs+=$doc$'\n'
+  done
+  runs=$(jq -c -s . <<<"$runs") || {
+    printf 'issue-list-run: heap-only-judge: the four heap-only.json are not each one JSON object\n' >&2
+    return 2
+  }
+  unjudged=$(jq -r '.[] | select((.issues.updates // 0) <= 0 or (.write_requests // 0) <= 0) | .run' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: no update of issues or no write request to judge in %s\n' "$(paste -sd ' ' <<<"$unjudged")" >&2
+    return 2
+  fi
+  heap_only_tables <<<"$runs"
+  printf '\n'
+  verdict=$(jq -r "$heap_only_formats"'
+    .[0:2] as $base | .[2:4] as $head
+    # spread(f): the values of f in the two base runs, the lower, the higher and their difference.
+    | def spread(f): [$base[] | f] as $v
+        | {values: $v, low: ($v | min), high: ($v | max), diff: ($v[0] - $v[1] | if . < 0 then -. else . end)};
+    # size(name; f): the term of a size at the first snapshot: at most the larger base value plus
+    # the difference of the two base values, a size a run has not counted 0.
+    def size($name; f): spread(f // 0) as $s | ($s.high + $s.diff) as $bound
+      | {name: $name, base: ($s.values | map(num + " bytes")), bound: "at most \($bound | num) bytes, the larger base value plus the difference of the two",
+         heads: [$head[] | {run, value: (((f // 0) | num) + " bytes"), pass: ((f // 0) <= $bound)}]};
+    (to_entries[] | (if .key < 2 then "base" else "head" end) as $place | select(.value.side != $place)
+      | "heap-only-judge: note: \(.value.run) is a run of the \(.value.side), given in the place of a \($place) run"),
+    ([(spread(.issues.hot_share) as $s
+        | {name: "the HOT share of issues updates", base: ($s.values | map(pct)), bound: "at least \($s.low | pct), the lower base share",
+           heads: [$head[] | {run, value: (.issues.hot_share | pct), pass: (.issues.hot_share >= $s.low)}]}),
+      (spread(.wal.records_per_write_request) as $s
+        | {name: "WAL records per write request", base: ($s.values | map(dec2)), bound: "at most \($s.high | dec2), the higher base value",
+           heads: [$head[] | {run, value: (.wal.records_per_write_request | dec2), pass: (.wal.records_per_write_request <= $s.high)}]}),
+      size("the heap of issues at the first snapshot"; .issues.heap_bytes[0]),
+      (([.[].issues.indexes | keys[]] | unique)[] as $i | size("the index \($i) of issues at the first snapshot"; .issues.indexes[$i][0]))]
+     | (.[] | "heap-only-judge: \(.name): the base runs \(.base | join(" and ")), so \(.bound); \(.heads | map("\(.run) \(.value) \(if .pass then "passes" else "fails" end)") | join(", "))"),
+       ([.[] | select(any(.heads[]; .pass | not)) | "\(.name) (\([.heads[] | select(.pass | not) | .run] | join(", ")))"] as $failed
+        | if $failed == [] then "heap-only-judge: pass" else "heap-only-judge: fail: \($failed | join("; "))" end))' <<<"$runs") || {
+    printf 'issue-list-run: heap-only-judge: jq could not judge the four runs\n' >&2
+    return 2
+  }
+  printf '%s\n' "$verdict"
+  [ "${verdict##*$'\n'}" = "heap-only-judge: pass" ] || return 1
+}
+
 # ---- main --------------------------------------------------------------------------------------
 
 mode=${1:-}
@@ -1236,9 +1539,14 @@ case $mode in
     render "$@"
     exit
     ;;
-  load | check-stream | v1-same | lint-counts) ;;
+  heap-only-judge)
+    shift
+    heap_only_judge "$@"
+    exit
+    ;;
+  load | heap-only | check-stream | v1-same | lint-counts) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, check-stream, v1-same, lint-counts, render and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, check-stream, v1-same, lint-counts, render, heap-only-judge and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -1268,7 +1576,11 @@ esac
 events=${ISSUE_LIST_EVENTS:-20.6}
 sessions=${ISSUE_LIST_SESSIONS:-1000}
 warmup=${ISSUE_LIST_WARMUP:-5m}
-duration=${ISSUE_LIST_DURATION:-30m}
+# c-heap-only's window is 10 minutes, c-limits' 30.
+case $mode in
+  heap-only) duration=${ISSUE_LIST_DURATION:-10m} ;;
+  *) duration=${ISSUE_LIST_DURATION:-30m} ;;
+esac
 explain_errors=0
 
 # Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
@@ -1289,9 +1601,9 @@ case $mode in
   check-stream) [[ -z $base_commit || $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit" ;;
   *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
 esac
-if [ "$mode" = load ]; then
-  [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which load needs"
-fi
+case $mode in
+  load | heap-only) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
+esac
 [[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
@@ -1305,6 +1617,7 @@ upload "$out/run.txt"
 
 case $mode in
   load) run_load ;;
+  heap-only) run_heap_only ;;
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;
