@@ -252,7 +252,7 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 }
 
 // Under more than one gated step, the message is of the standing of every step the deployment
-// gates, not of the one row the event names. A merger's own start is held while any required step
+// gates, not of the one row the event names. The start of a merger that has not started is held while any required step
 // is closed (the outbox's readGateSnapshot over classify.StandingGate), so an "opened" message
 // sent while another document is still under review would say that a merge the closed gate held
 // is released while the gate still holds it (dispatch://INFRA-714/spec R5, under the steps

@@ -27,8 +27,9 @@ import (
 // supervise holds the claim (supervise.SuspendedByHold, Machine.EndHold).
 //
 // The hold is the deployment's word (Config.Hold) over the one predicate the close message reads
-// under `start` too (record.TreeGate.Standing, the standing gate), which the hold asks under
-// `work` alone (holdIsWork). The record keeps the hold of each tree (record.WorkHold): the close
+// under `start` too (record.TreeGate.StandingTold, the told standing), which the hold asks under
+// `work` alone (holdIsWork), while the fences read the record's standing (record.TreeGate.Standing,
+// through GateHoldsWork). The record keeps the hold of each tree (record.WorkHold): the close
 // writes it, and the boot reads it to tell a tree whose close was never applied from one whose
 // drain is under way (workHoldBooted). The opening deletes the hold that stands and keeps it, with
 // what ended it, as the record of the tree's last opening (record.Store.OpenWorkHold). Every start
@@ -337,8 +338,8 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 		for _, role := range claim.Roles {
 			list(member, role)
 		}
-		for _, step := range OpenStepsOf(member) {
-			if claim.HeldByWorkHold(step.Role) {
+		for _, step := range member.Running {
+			if member.TakesWork(step) && claim.HeldByWorkHold(step.Role) && !claim.IsBuiltin(step.Role) {
 				list(member, step.Role)
 			}
 		}
@@ -751,14 +752,20 @@ func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.Ru
 		return record.RunningStep{}, false
 	}
 	_, agent, _ := token.Cut()
-	open := OpenStepsOf(issue)
-	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role && step.Agent == agent }); at >= 0 {
-		return open[at], true
+	var unnamed record.RunningStep
+	var hasUnnamed bool
+	for _, step := range issue.Running {
+		if step.Role != role || !issue.TakesWork(step) {
+			continue
+		}
+		if step.Agent == agent {
+			return step, true
+		}
+		if step.Agent == "" && !hasUnnamed {
+			unnamed, hasUnnamed = step, true
+		}
 	}
-	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role && step.Agent == "" }); at >= 0 {
-		return open[at], true
-	}
-	return record.RunningStep{}, false
+	return unnamed, hasUnnamed
 }
 
 // endWorkHold ends root's work hold at the engine's now: the tree's work_holds row goes, and the

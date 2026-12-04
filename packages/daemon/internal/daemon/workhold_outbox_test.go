@@ -970,11 +970,7 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 				WakeKind: pods.WakeRoleMessage, Task: "A message reached your role."})
 		}},
 		{name: "wakeForDelivery and deliverHeld: a merge forward's ask", act: func(r *workHoldRig) {
-			r.inTx(func(tx pgx.Tx) error {
-				return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.tree.key, Repo: "acme/widgets",
-					Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{},
-					MergeForward: &record.MergeForward{Head: "head1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now()}})
-			})
+			r.putMergeForward("")
 			r.enqueue(record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "head1", Base: "main",
 				Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen})
 		}, left: []record.OutboxKind{record.OutboxKindMergeForward}, registers: claim.RoleImplementer},
@@ -1338,6 +1334,7 @@ func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 	})
 	for _, w := range []struct {
 		name      string
+		setup     func(t *testing.T, hold config.Hold) *workHoldRig
 		act       func(r *workHoldRig)
 		delivered bool
 	}{
@@ -1369,6 +1366,21 @@ func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 			r.mergerEntry(1, "")
 			r.apply("restart", intake.RestartPhase{Issue: r.tree.key, Role: merger})
 		}},
+		{name: "a retry of an entry whose pending task a turn confirmed",
+			setup: func(t *testing.T, hold config.Hold) *workHoldRig {
+				r := newWorkHoldRig(t, legionTree(phase.Merging, hold))
+				at := r.clock.Now()
+				r.create(merger, supervise.Claim{Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 0,
+					State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+					Session: "ses-merger", SessionFile: "/tmp/merger.jsonl",
+					Pending: &supervise.Delivery{ID: "outbox:1", Task: "Merge the pull request.",
+						Generation: 1, Entry: 1, Phase: phase.Merging, QueuedAt: at, DeliveredAt: at, ConfirmedAt: at}})
+				return r
+			},
+			act: func(r *workHoldRig) {
+				r.mergerEntry(1, "")
+				r.apply("restart", intake.RestartPhase{Issue: r.tree.key, Role: merger})
+			}},
 		{name: "a start of its phase", act: func(r *workHoldRig) {
 			r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: merger, Generation: 1, Phase: phase.Merging,
 				Task: "Merge the pull request."})
@@ -1376,7 +1388,11 @@ func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 		{name: "the cutover's repair of a merger it left released", act: cutoverMergerRepaired},
 	} {
 		t.Run(w.name, func(t *testing.T) {
-			r := mergingWithAReleasedMerger(t, hold)
+			setup := w.setup
+			if setup == nil {
+				setup = mergingWithAReleasedMerger
+			}
+			r := setup(t, hold)
 			r.close(4)
 			r.drain()
 			if got := r.launches(merger); got != 0 {
@@ -1416,20 +1432,29 @@ func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 	}
 }
 
-func (r *workHoldRig) mergerForwardMessage(step record.MergeForwardStep) {
+func (r *workHoldRig) putMergeForward(landed string) *record.MergeForward {
 	r.t.Helper()
-	forward := &record.MergeForward{Head: "head1", Base: "main", Phase: phase.Testing,
+	forward := &record.MergeForward{Head: "head1", Landed: landed, Base: "main", Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now()}
 	head := forward.Head
-	if step == record.MergeForwardLanded {
-		forward.Landed = "head2"
-		head = forward.Landed
+	if landed != "" {
+		head = landed
 	}
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen,
 			Issue: r.tree.key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + r.tree.key,
 			HeadSHA: head, Failing: []string{}, MergeForward: forward})
 	})
+	return forward
+}
+
+func (r *workHoldRig) mergerForwardMessage(step record.MergeForwardStep) {
+	r.t.Helper()
+	landed := ""
+	if step == record.MergeForwardLanded {
+		landed = "head2"
+	}
+	forward := r.putMergeForward(landed)
 	r.enqueue(record.MergeForwardMessage{Role: claim.RoleMerger, Step: step, Head: forward.Head,
 		Landed: forward.Landed, Base: forward.Base, Phase: phase.Merging, PullRequest: 42, Why: forward.Why})
 }
@@ -1496,11 +1521,12 @@ func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 			Session: "ses-merger", SessionFile: "/tmp/merger.jsonl"})
 	}
 	for _, tc := range []struct {
-		name string
-		at   phase.Phase
-		act  func(*workHoldRig)
+		name       string
+		at         phase.Phase
+		hasPending bool
+		act        func(*workHoldRig)
 	}{
-		{"transition into merging", phase.Retro, func(r *workHoldRig) {
+		{name: "transition into merging", at: phase.Retro, act: func(r *workHoldRig) {
 			r.inTx(func(tx pgx.Tx) error {
 				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer,
 					Claim: r.token(claim.RoleImplementer)})
@@ -1508,19 +1534,29 @@ func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 			r.apply("retro-done", intake.HandoffComplete{Issue: r.tree.key, Role: claim.RoleImplementer,
 				Claim: r.token(claim.RoleImplementer), Generation: 1, Commit: "head1", Summary: "Retro done."})
 		}},
-		{"retry of the merging entry", phase.Merging, func(r *workHoldRig) {
+		{name: "retry of the merging entry", at: phase.Merging, act: func(r *workHoldRig) {
 			r.mergerEntry(1, "")
 			r.apply("retry", intake.RestartPhase{Issue: r.tree.key, Role: merger})
 		}},
-		{"boot resumes a claim behind its entry", phase.Merging, func(r *workHoldRig) {
+		{name: "retry of an entry whose pending task is unconfirmed", at: phase.Merging, hasPending: true, act: func(r *workHoldRig) {
+			r.mergerEntry(1, "")
+			at := r.clock.Now()
+			r.create(merger, supervise.Claim{Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 0,
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+				Session: "ses-merger", SessionFile: "/tmp/merger.jsonl",
+				Pending: &supervise.Delivery{ID: "outbox:1", Task: "Merge the pull request.",
+					Generation: 1, Entry: 1, Phase: phase.Merging, QueuedAt: at, DeliveredAt: at}})
+			r.apply("retry", intake.RestartPhase{Issue: r.tree.key, Role: merger})
+		}},
+		{name: "boot resumes a claim behind its entry", at: phase.Merging, act: func(r *workHoldRig) {
 			behind(r, supervise.SuspendedByDaemon)
 			r.apply("boot", intake.DaemonBooted{})
 		}},
-		{"admission sends the owed entry", phase.Merging, func(r *workHoldRig) {
+		{name: "admission sends the owed entry", at: phase.Merging, act: func(r *workHoldRig) {
 			behind(r, supervise.SuspendedByReleased)
 			r.apply("tick", intake.ControllerTick{})
 		}},
-		{"cutover repair sends the owed entry", phase.Merging, func(r *workHoldRig) {
+		{name: "cutover repair sends the owed entry", at: phase.Merging, act: func(r *workHoldRig) {
 			behind(r, supervise.SuspendedByReleased)
 			r.mergerEntry(1, "head1")
 			r.apply("cutover", intake.CutoverMergerRepair{})
@@ -1550,6 +1586,12 @@ func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 			if got := r.launches(merger); got != 1 {
 				t.Fatalf("the merger launched %d times within the backoff after the opening, want once", got)
 			}
+			if tc.hasPending {
+				readyClaimAs(t, r.sup, r.token(merger), merger, "ses-merger")
+				r.takeTheTask(merger)
+				r.clock.advance(record.RetryBackoffMost)
+				r.runOnce()
+			}
 			if got := r.rows(record.OutboxKindSupervise, "start", merger); got != 0 {
 				t.Fatalf("the outbox still holds %d merger starts after opening, want none", got)
 			}
@@ -1558,8 +1600,9 @@ func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 	}
 	for _, step := range record.DesignSteps {
 		t.Run(string(step)+" gate", func(t *testing.T) {
-			r := newWorkHoldRig(t, holdTree{key: "LEGION-208", project: "LEGION", document: "artifact-208",
-				approved: 3, took: 4, at: phase.Merging, hold: hold, steps: []record.DesignStep{step}})
+			tree := legionTree(phase.Merging, hold)
+			tree.steps = []record.DesignStep{step}
+			r := newWorkHoldRig(t, tree)
 			r.mergerEntry(1, "")
 			artifact := "gated-" + string(step)
 			gate := record.DesignGate{Issue: r.tree.key, Step: step, ArtifactID: artifact,
@@ -1632,11 +1675,7 @@ func TestGatesHoldMergerNewsOnlyWaitsOnTheRecord(t *testing.T) {
 // it (workflow's mergeForward).
 func askedOfTheImplementer(r *workHoldRig) record.MergeForwardMessage {
 	r.t.Helper()
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.tree.key, Repo: "acme/widgets",
-			Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "head1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now()}})
-	})
+	r.putMergeForward("")
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "head1", Base: "main",
 		Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
 }

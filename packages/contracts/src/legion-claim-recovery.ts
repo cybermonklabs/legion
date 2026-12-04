@@ -37,7 +37,9 @@ export const legionStepRole = z.string().refine(isStepRole, {
  *
  * The controller's door gives `HELD_BY_WORK_HOLD` (409) to its resume, its retry and its
  * `fresh_session` of a phase worker but the merger of a tree whose work hold stands (`gates.hold:
- * work`, the tree's standing design gate closed; no value of the hold holds the merge), whatever
+ * work`, the tree's standing design gate closed; the hold stops no merger: a merger at work goes
+ * on, and the start of a merger that has not started waits at the daemon's own fence of the
+ * gate), whatever
  * suspended the worker — the hold's stop, or the controller's own suspension before the close or
  * after it — before it reads anything else of the claim, and the agent is left as it was. The
  * gate's opening starts a worker the hold stopped, and an operator's own resume or retry starts

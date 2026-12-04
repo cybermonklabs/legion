@@ -59,9 +59,9 @@ func (gate DesignGate) Steps() []record.DesignStep {
 }
 
 // Hold is `gates.hold`: what a new version of an approved document of a gated step holds until the
-// gate opens again: a person approves the version, or Dispatch's digest shows the approval standing
-// for it, or an exact undo carries the approval back. The loader takes no other word, so a loaded
-// Config holds one of the two.
+// gate opens again: a person approves the version, Dispatch's digest shows the approval standing
+// for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's
+// approval. The loader takes no other word, so a loaded Config holds one of the two.
 type Hold string
 
 const (

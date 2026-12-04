@@ -5891,7 +5891,8 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 
 // holdIsWork is whether the deployment's hold is `work` (config.HoldWork): a closed standing gate
 // holds every worker of its tree but the architects and the merger (claim.HeldByWorkHold), not
-// only the first phase of each issue that has not started and the start of each merger.
+// only the first phase of each issue that has not started and the start of each merger that has
+// not started.
 func (r *outbox) holdIsWork() bool { return r.gateHold == config.HoldWork }
 
 // gateSnapshot is the design gate of an issue's tree as one read of the record holds it
@@ -5908,7 +5909,8 @@ type gateSnapshot struct {
 // readGateSnapshot reads the design gate of the issue's tree in one read-only transaction, for the
 // fences of a start the gate holds (designGateHoldsStart: a merger's start and a member's first
 // phase): the gate treeGateTx reads, closed where it stands (record.TreeGate.Standing, treeGate's
-// rule), so a new version of a registered Verification document holds the merger and the first
+// rule), so a new version of a registered Verification document holds the start of a merger that
+// has not started and the first
 // phase as a new spec version does. It is read just before the row acts, as every other fence of a
 // row is. withRoot reads the tree's root in the same transaction where the rows hold the gate open,
 // for a caller that reads Dispatch next.
@@ -6113,7 +6115,7 @@ func (r *outbox) settleHeldOpening(ctx context.Context, issue record.Issue, role
 // start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
 // reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Every other
 // start of a merger is of a merger at work and goes on: a wake row
-// (record.SuperviseRequest.WakeKind: a CI settlement's task, the release backstop, a hook prompt)
+// (record.SuperviseRequest.WakeKind: a CI settlement's task, the release backstop, a listener's wake)
 // and a start of a merger whose claim took its entry's task. Every other start the gate holds is
 // the work hold's (startWaitsForTheHold), which reads the record.
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow,
@@ -6121,8 +6123,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	if payload.Role == claim.RoleMerger {
 		switch {
 		case payload.News:
-			_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
-			return err
+			return r.mergerHeldOnTheRecord(ctx, issue)
 		case mergerHasNotStarted(payload, machine, found):
 			return r.mergerWaitsForTheDesignGate(ctx, issue)
 		}
@@ -6131,14 +6132,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	if !firstPhaseStart(payload, roleRow) {
 		return nil
 	}
-	snapshot, err := r.readGateSnapshot(ctx, issue, true)
-	if err != nil {
-		return err
-	}
-	if snapshot.closed {
-		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
-	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
+	return r.gateHoldsStart(ctx, issue, "the first phase of "+issue.Key, true)
 }
 
 // mergerHasNotStarted says whether payload, a start of a merger that carries no news alone, is the
@@ -6201,33 +6195,38 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 // (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
 // the daemon can hold it while Dispatch does not show the approval standing.
 //
-// A merger whose start has run is at work, and the gate holds nothing of it: its wake rows, a held
-// message to it once released (deliverHeld: a merge-queue removal, and a merge forward's hold and
-// landed) and a delivery's wake of it (deliveryWake) wait for its news alone
-// (mergerWaitsForItsNews), so it merges as when no version waits.
+// The gate holds no other row of a merger: a wake row, a start whose entry's task its claim took,
+// a held message to it once released (deliverHeld: a merge-queue removal, and a merge forward's
+// hold and landed) and a delivery's wake of it (deliveryWake) wait for its news alone
+// (mergerWaitsForItsNews); its start of news alone waits on the record (mergerHeldOnTheRecord).
 func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue) error {
-	snapshot, err := r.mergerHeldOnTheRecord(ctx, issue, true)
-	if err != nil {
-		return err
-	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the merger of "+issue.Key)
+	return r.gateHoldsStart(ctx, issue, "the merger of "+issue.Key, true)
 }
 
 // mergerHeldOnTheRecord is the merger's fence of the design gate as the record reads it: a wait
 // while its tree's design gate is closed (readGateSnapshot). The record's other hold of a merger's
 // start, the news of the approved design it is owed and no start can carry yet, is read just
 // before it, at the first fence of every start (startWaitsForTheHold, mergerWaitsForItsNews), so
-// this reads the gate alone. It returns the gate it read, with the tree's root where withRoot asks
-// for it, for the read of Dispatch that follows.
-func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, withRoot)
+// this reads the gate alone.
+func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue) error {
+	return r.gateHoldsStart(ctx, issue, "the merger of "+issue.Key, false)
+}
+
+// gateHoldsStart is the design-gate fence shared by a member's first phase and a merger's start:
+// it reads the tree's gate from the record (readGateSnapshot), waits while it is closed, and,
+// where inDispatch is true, confirms the approval stands in Dispatch (designGateStandsInDispatch).
+func (r *outbox) gateHoldsStart(ctx context.Context, issue record.Issue, what string, inDispatch bool) error {
+	snapshot, err := r.readGateSnapshot(ctx, issue, inDispatch)
 	if err != nil {
-		return gateSnapshot{}, err
+		return err
 	}
 	if snapshot.closed {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+		return wait.Errorf("%s waits for the design gate of %s to open", what, issue.Tree)
 	}
-	return snapshot, nil
+	if !inDispatch {
+		return nil
+	}
+	return r.designGateStandsInDispatch(ctx, issue, snapshot, what)
 }
 
 // mergerWaitsForItsNews is the merger's wait for its news at the fence of its start

@@ -1099,7 +1099,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 // opens the gate, and they are told that too: each took the version before, so each is owed the
 // new one's news, and the task that carries it leads with the opening, its told row recording the
 // opening as owed in place of the opened message (openingDelivery).
-func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
+func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingRoot(t, pool)

@@ -305,8 +305,10 @@ gates:
                                        # design-gate-steps=none when the list is empty.
   hold: start                          # what a new version of an approved document of a gated
                                        # step holds until the gate opens again: a person
-                                       # approves the version, or Dispatch's digest shows the
-                                       # approval standing for it, as after an exact undo.
+                                       # approves the version, Dispatch's digest shows the
+                                       # approval standing for it, Dispatch carries the
+                                       # approval after an exact undo, or the step opens on an
+                                       # ancestor's approval.
                                        # Under either value, each issue's first phase and each
                                        # merger wait if they have not started. A merger at work
                                        # goes on and merges.

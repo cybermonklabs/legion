@@ -117,7 +117,7 @@ Under both values, the first phase of each issue that has not started and each m
 A merger at work goes on and merges.
 `start`, the default, holds nothing else.
 Under `work`, no phase or step starts, including the retro.
-The daemon stops every other phase worker when its turn ends or 2 minutes after the close message reached it, and keeps its session.
+The daemon stops each phase worker except a merger at work when its turn ends or 2 minutes after the close message reached it, and keeps its session.
 See [The design gate](/legion/legion/concepts/#the-design-gate).
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the

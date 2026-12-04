@@ -3,12 +3,13 @@ custom:
   Issue: pr4661
 body: |-
   `gates.hold` in `legion.yaml` says what a new version of an approved document of a gated step
-  holds until every gated step stands open again: a person approves that version, Dispatch's
-  digest shows the approval standing for it, or the step opens on an ancestor's approval. Under
+  holds until every gated step stands open again: a person approves the version, Dispatch's
+  digest shows the approval standing for it, Dispatch carries the approval after an exact undo,
+  or the step opens on an ancestor's approval. Under
   both `start` (the default) and `work`, the first phase of each issue that has not started and
   each merger that has not started wait. A merger at
   work goes on and merges. The daemon does not stop it, wake it for the close message, or tell
-  it to take its pull request out of the merge queue. A hook prompt to a released merger still
+  it to take its pull request out of the merge queue. A hook prompt to a released merger now
   waits until the daemon records the approved design news the merger is owed. The open message
   under either value says `A merge the closed gate held is released.` No message of the gate's
   close is sent when the gate opened again before the daemon could send it, including the
@@ -18,8 +19,8 @@ body: |-
   and tells the other phase workers and the root's architect that their phase goes on and
   a merger that has not started waits until every gated step stands open again.
   Under `work`, no phase or step starts, including the retro. A merge-forward message to a
-  released worker that is not a merger waits until the gate opens. The daemon tells each
-  other phase worker to end its turn, stops it when the turn ends or 2 minutes after the
+  released worker that is not a merger waits until the gate opens. The daemon tells each phase
+  worker but a merger at work to end its turn, stops it when the turn ends or 2 minutes after the
   close message reached it, and keeps its session. The 2 minutes count from the delivery of
   the message that the daemon confirmed. A daemon restart or a late confirmation can make the
   stop later, by the length of the restart or of a retry's backoff, but never earlier. A project

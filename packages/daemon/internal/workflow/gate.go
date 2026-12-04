@@ -1809,8 +1809,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// version this event carries is that step's document's, and a message naming the spec would
 	// send a reader to the wrong one (INFRA-1272).
 	if !open {
+		closed := gateClosedSentence(root.Tree, step, document, version, false)
+		mergerClosed := gateClosedSentence(root.Tree, step, document, version, true)
 		for _, to := range addressed {
-			body := gateClosedSentence(root.Tree, step, document, version, to.role == claim.RoleMerger)
+			body := closed
+			if to.role == claim.RoleMerger {
+				body = mergerClosed
+			}
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body, Close: true}); err != nil {
 				return err
 			}

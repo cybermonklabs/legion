@@ -4222,7 +4222,7 @@ A `design_changes` row that this release queued waits in the outbox under the ea
 The earlier release decodes each outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields` in `record/outbox.go`), and it does not know two members that this release adds to a payload.
 It refuses on every attempt a `supervise` row that carries `news`, which is a news-only start.
 Such a start waits while its claim works a turn.
-A merger's start waits until the daemon records what changed in the approved design.
+A merger's start of news alone waits while its tree's design gate is closed, and until the daemon records what changed in the approved design.
 It also refuses on every attempt a `design_gates_publish` row that carries `holds`, which is every such row this release queued with at least one entry (an emptied set carries none).
 Its `RoleRuns` decodes each queued supervise row of the role and generation it reads, so each admission pass that reads that role's run fails too.
 Its `pending_task_deliveries` upsert names only its own columns, and its `on conflict ... do update` leaves `design_news`, `carried_news`, `carried_ran` and `news_only` as this release wrote them.
@@ -11741,7 +11741,7 @@ The boot's resume by rule passes over a released claim (`booted`), and a wake or
 Two other boot steps can start a released claim.
 Admission's pass at a boot does what each of its passes does: when a released claim stands behind the entry that its phases row names, the pass sends that entry's task to the claim (`owedEntryRoles`, `internal/admit/admit.go`).
 The first boot of this release also queues, once, a start for each merger that the cutover from `awaiting_merge`, the phase of the builds before `legion-v20.5.0`, left stopped (`cutoverMergerRepair`, `internal/workflow/cutover_merger_repair.go`).
-That merger starts as at any start of the `merging` phase, which holds no admission slot: at once, or, where the approved design of its tree changed, once the daemon has recorded what changed.
+A merger that already took its merging task starts at once or, where the approved design of its tree changed, once the daemon has recorded what changed; one that has not started waits until every gated step of its tree stands open.
 A wake that arrives while the release runs cancels it, up to the moment the first role process of the pod is stopped, and the roles go on in the same pod.
 After that moment, the release's record of a role's claim as `released` is its point of no return for that role: a wake of that role no longer cancels the release.
 The release's teardown runs to its end, and the wake's start waits for it, because no start of a role of the issue runs while the issue's teardown row is in the outbox.

@@ -22,7 +22,8 @@ import (
 // runs when it opens again (dispatch://INFRA-714/spec R5). The start is held, not dropped: the row
 // stays on its backoff with nobody spawned, and the same row starts the merger once the approval
 // lands. The merger took version 3 and what changed up to version 4 is recorded, so the news it is
-// owed holds nothing back once the gate opens (mergerWaitsForTheDesignGate).
+// owed holds nothing back (mergerWaitsForItsNews) and the closed-gate wait is the gate's and not
+// the news's.
 func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	t.Parallel()
 	underBothGateHolds(t, mergerWaitsForItsTreesDesignGate)
@@ -82,8 +83,8 @@ func mergerWaitsForItsTreesDesignGate(t *testing.T, hold config.Hold) {
 // opens on the basis, which records the root's version registered as the step's approved version
 // and keeps the person's approval of the older version apart (record.OpenOnBasis). No person
 // approved version 4 of the root's document here. The merger took version 3 and what changed up to
-// version 4 is recorded, so the news it is owed holds nothing back once the step opens
-// (mergerWaitsForTheDesignGate).
+// version 4 is recorded, so the news it is owed holds nothing back (mergerWaitsForItsNews) and the
+// closed-gate wait is the gate's and not the news's.
 func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	t.Parallel()
 	underBothGateHolds(t, mergerWaitsForItsStepToOpenOnABasis)

@@ -147,10 +147,10 @@ func (r *workHoldRig) wantNoCloseTold(version int, when string) {
 	}
 }
 
-// wantTheImplementersWait fails t where the start fence of the root's implementer (the outbox's
+// wantTheStartFenceWait fails t where the start fence of the root's implementer (the outbox's
 // startWaitsForTheHold) does not answer want, a wait that is routine (routineWait) exactly where
 // routine says.
-func (r *workHoldRig) wantTheImplementersWait(routine bool, want, when string) {
+func (r *workHoldRig) wantTheStartFenceWait(routine bool, want, when string) {
 	r.t.Helper()
 	err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), claim.RoleImplementer, false)
 	if !errors.Is(err, wait.ErrWaiting) || routineWait(err) != routine || err.Error() != want {
@@ -170,7 +170,7 @@ func (r *workHoldRig) wantTheDigestWaitWarns() {
 	r.t.Helper()
 	want := fmt.Sprintf("the implementer of %s waits for Dispatch's digest of version 4 of the spec document (%s) of %s: "+
 		"the design gate reads closed until the digest shows the approval standing for that version", r.tree.key, r.tree.document, r.tree.key)
-	r.wantTheImplementersWait(false, want, "in the fill window")
+	r.wantTheStartFenceWait(false, want, "in the fill window")
 	logs := &syncBuffer{}
 	r.runner.log = jsonLogger(logs)
 	r.drain()
@@ -246,7 +246,7 @@ func TestWorkHoldHoldsAStartThroughTheFillWindowAndStopsNoOne(t *testing.T) {
 			}
 			r.wantHeld(claim.RoleTester, 1, "once the digest refused version 4")
 			r.wantTheImplementerWaits(phase.Implementing, "the refused digest")
-			r.wantTheImplementersWait(true, fmt.Sprintf("the implementer of %s waits for the work hold of its tree to end: "+
+			r.wantTheStartFenceWait(true, fmt.Sprintf("the implementer of %s waits for the work hold of its tree to end: "+
 				"version 4 of the spec document (%s) of %s closed the design gate", r.tree.key, r.tree.document, r.tree.key),
 				"once the digest refused version 4")
 		})

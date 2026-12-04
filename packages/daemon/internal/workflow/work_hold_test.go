@@ -690,13 +690,10 @@ func TestStartHoldKeepsTodaysTextsAndStopsNothing(t *testing.T) {
 	rig := newHoldRig(t)
 	engine := rig.engine(config.HoldStart)
 	rig.close(engine, 4)
-	const head = "The design gate of LEGION-208 closed: version 4 of its spec document (artifact-208) is with its reviewer, " +
-		"so the design you are working to may change."
-	const others = head + " Your phase goes on; a merger that has not started waits until every gated step stands open again."
 	closed := map[string][]record.RoleMessage{
-		"LEGION-208": {{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: others, Close: true}},
-		"LEGION-209": {{Role: treeRoleToken(t, "LEGION-209", claim.RoleImplementer), Body: others, Close: true}},
-		"LEGION-210": {{Role: treeRoleToken(t, "LEGION-210", claim.RoleMerger), Body: head + " Your phase goes on.", Close: true}},
+		"LEGION-208": {{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: legionHold.startClose(4), Close: true}},
+		"LEGION-209": {{Role: treeRoleToken(t, "LEGION-209", claim.RoleImplementer), Body: legionHold.startClose(4), Close: true}},
+		"LEGION-210": {{Role: treeRoleToken(t, "LEGION-210", claim.RoleMerger), Body: legionHold.mergerClose(4), Close: true}},
 	}
 	for issue, want := range closed {
 		wantMessages(t, rig.pool, issue, want)
@@ -823,27 +820,15 @@ func TestWorkHoldTellsEveryArchitectAndEveryWorker(t *testing.T) {
 // (openingDelivery).
 func TestGatesHoldTellsEachRecipientItsTextsWordForWord(t *testing.T) {
 	t.Parallel()
-	const (
-		closed = "The design gate of LEGION-208 closed: version 4 of its spec document (artifact-208) is with its reviewer, " +
-			"so the design you are working to may change."
-		held = "The deployment holds the tree's work until every gated step stands open again: no phase starts, " +
-			"and the daemon stops each phase worker but a merger at work, with its session kept, when its turn ends " +
-			"or 2 minutes after this message."
-		mergerWaits = "Your phase goes on; a merger that has not started waits until every gated step stands open again."
-		opened      = "The design gate of LEGION-208 opened: a person approved version 4 of its spec document (artifact-208), " +
-			"and every step the deployment gates now stands open, so the design you are working to is the approved one. " +
-			"A merge the closed gate held is released."
-		issueUnchanged = " Nothing your issue holds changed since version 4, which your phase took."
-		treeUnchanged  = " Nothing the tree holds changed since version 4, which you took."
-	)
+	opened := legionHold.opened(4)
+	issueUnchanged := " " + nothingChangedClause(4)
+	treeUnchanged := " " + treeNothingChangedClause(4)
 	for _, tc := range []struct {
 		hold                      config.Hold
 		architect, worker, merger string
 	}{
-		{hold: config.HoldStart, architect: closed + " " + mergerWaits, worker: closed + " " + mergerWaits, merger: closed + " Your phase goes on."},
-		{hold: config.HoldWork,
-			architect: closed + " " + held + " Your own work goes on, and a step that you report starts nothing until every gated step stands open again.",
-			worker:    closed + " " + held + " End your turn now.", merger: closed + " Your phase goes on."},
+		{hold: config.HoldStart, architect: legionHold.startClose(4), worker: legionHold.startClose(4), merger: legionHold.mergerClose(4)},
+		{hold: config.HoldWork, architect: legionHold.architectClose(4), worker: legionHold.workerClose(4), merger: legionHold.mergerClose(4)},
 	} {
 		t.Run(string(tc.hold), func(t *testing.T) {
 			rig := newHoldRig(t)
@@ -1895,8 +1880,8 @@ func TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep(t *testing.T) {
 				}
 				return nil
 			})
-			if step, ok := HeldStep(issueOf(t, pool, holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), nil), root.Key),
-				claim.RoleImplementer, other); !ok || step.Agent != second {
+			engine := holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if step, ok := HeldStep(issueOf(t, pool, engine, root.Key), claim.RoleImplementer, other); !ok || step.Agent != second {
 				t.Fatalf("the open step of %s's claim is %+v (%t), want step 2, whose agent is %s", other, step, ok, second)
 			}
 			seedHoldClaim(t, pool, "legion", root.Key, root.Key, claim.RoleImplementer, supervise.StateIdle, "")
@@ -1910,7 +1895,6 @@ func TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep(t *testing.T) {
 				string(other), root.Key, string(state), string(by)); err != nil {
 				t.Fatalf("seed the claim of %s: %v", other, err)
 			}
-			engine := holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 			applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-208",
 				Kind: intake.DispatchArtifactVersion, Version: 4})
 			stopByTheHold(t, pool, string(first))

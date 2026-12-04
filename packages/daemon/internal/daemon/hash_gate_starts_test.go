@@ -252,7 +252,7 @@ func (r *startsRig) heldWake(role claim.Role) error {
 // logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
 // copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
 // issue. A merger already at work, whose start carries news alone, reads the record alone, and
-// no other start reads Dispatch: a later phase, a held retry, a re-admitted mid-phase member, a
+// no other start reads Dispatch: a later phase, a held retry of a first phase, a re-admitted mid-phase member, a
 // return from awaiting_children, a held wake of another role, and a held message to a released
 // merger, which is at work and goes on (it reads no gate, on the record or in Dispatch). A tree
 // with no gate row, and a deployment that gates no step, read nothing. Each case counts the
@@ -264,14 +264,11 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		name string
 		// run makes the start of the kind ready on r and runs it once.
 		run func(r *startsRig) error
-		// acted says whether the start acted once it was let through.
-		acted func(r *startsRig) bool
 	}
-	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
 	kinds := []kind{
-		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
-		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
-		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
+		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }},
+		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }},
+		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }},
 	}
 	// A held message to a released merger is a merger at work's: the gate holds nothing of it, so
 	// the message wakes the merger on a gate Dispatch does not show standing and on a closed record,
@@ -296,7 +293,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 	}
-	// A merger's start is held or let through as the first phases are, which spawns tells.
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
@@ -305,8 +301,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err != nil && !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it let through", err)
 			}
-			if !k.acted(r) || r.client.reads() != 1 || len(r.seeds()) != 0 {
-				t.Fatalf("acted = %t, reads = %d, seeds = %v (%v); want it acted on one read and no seed", k.acted(r), r.client.reads(), r.seeds(), err)
+			if r.spawns() != 1 || r.client.reads() != 1 || len(r.seeds()) != 0 {
+				t.Fatalf("spawns = %d, reads = %d, seeds = %v (%v); want it acted on one read and no seed", r.spawns(), r.client.reads(), r.seeds(), err)
 			}
 		})
 		t.Run(k.name+" waits while the approval does not stand, and seeds the step once", func(t *testing.T) {
@@ -319,8 +315,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				if err := k.run(r); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), startsDoc) {
 					t.Fatalf("try %d: the start = %v, want it held (wait.ErrWaiting) naming the document", try, err)
 				}
-				if k.acted(r) || r.client.reads() != try {
-					t.Fatalf("try %d: acted = %t, reads = %d; want it held after %d reads", try, k.acted(r), r.client.reads(), try)
+				if r.spawns() != 0 || r.client.reads() != try {
+					t.Fatalf("try %d: spawns = %d, reads = %d; want it held after %d reads", try, r.spawns(), r.client.reads(), try)
 				}
 				if got := r.seeds(); len(got) != 1 || got[0] != want[0] {
 					t.Fatalf("try %d: gate seeds = %+v, want the one seed of the step %+v", try, got, want)
@@ -336,8 +332,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err := k.run(r); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it held (wait.ErrWaiting)", err)
 			}
-			if k.acted(r) || r.client.reads() != 0 || len(r.seeds()) != 0 {
-				t.Fatalf("acted = %t, reads = %d, seeds = %v; want it held with no read, though Dispatch shows the approval standing", k.acted(r), r.client.reads(), r.seeds())
+			if r.spawns() != 0 || r.client.reads() != 0 || len(r.seeds()) != 0 {
+				t.Fatalf("spawns = %d, reads = %d, seeds = %v; want it held with no read, though Dispatch shows the approval standing", r.spawns(), r.client.reads(), r.seeds())
 			}
 		})
 	}
