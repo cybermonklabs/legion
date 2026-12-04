@@ -197,7 +197,7 @@ def darwin_vet_script(workdir):
             'done <<< "$flags"')
 
 
-def darwin_vet(job, step, workdir):
+def darwin_vet(job, step, workdir, pool=None):
     """A step that vets every package of a module, its tests and every tagged file included, as
     darwin/arm64 compiles them: the vet each Go module's job runs so that a file compiling on
     linux alone fails the pull request, not a Mac. The step loops over the tag sets BUILD_TAGS
@@ -205,11 +205,15 @@ def darwin_vet(job, step, workdir):
     GOARCH in front of the go command put it outside the simple form: it is pinned whole, with
     one Run per set the script prints for the module now, each carrying the platform and that
     set, which makes the closure the one darwin compiles. check-ci-filters.sh's rule 20 then asks
-    go list whether those vets between them pass over any file darwin builds under some tags.
+    go list whether those vets between them pass over any file darwin builds under some tags. When
+    `pool` names a harness-pool entry, the pinned script is wrapped with pooled_script.
 
     The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans;
     darwin_vet_reads names both for the gate's `reads`."""
-    return pinned_step(job, step, workdir, darwin_vet_script(workdir), [
+    script = darwin_vet_script(workdir)
+    if pool is not None:
+        script = pooled_script(workdir, pool, script)
+    return pinned_step(job, step, workdir, script, [
         (workdir, ["./..."], f"GOOS=darwin GOARCH=arm64 go vet -tags {','.join(tags) or '(none)'} ./...",
          {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "darwin", "GOARCH": "arm64"}})
         for tags in tag_sets(Path(workdir), "darwin", "arm64")
@@ -1725,7 +1729,6 @@ NOTE_AND_SPEC_PACKAGES = ["internal/dispatch/architecture/notes", "internal/runn
                           "cmd/architecture-check", "cmd/spec-check", "cmd/ci-report"]
 NOTE_AND_SPEC_STEP = "Test the architecture-note and spec-file rules and their commands"
 NOTE_AND_SPEC_PKGS = [f"./{p}/" for p in NOTE_AND_SPEC_PACKAGES]
-NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
 
 # listenerwire's tests and wirecheck's, the tool its clients test runs, which envoy-go-build runs
 # in a step of their own, their one run. clients_test.go type-checks the daemon's listener clients
@@ -1736,7 +1739,6 @@ NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
 LISTENERWIRE_PACKAGES = ["listenerwire", "internal/wirecheck"]
 LISTENERWIRE_STEP = "Test the listener's wire package, its clients and wirecheck"
 LISTENERWIRE_PKGS = [f"./{p}/" for p in LISTENERWIRE_PACKAGES]
-LISTENERWIRE_TEXT = "go test -count=1 " + " ".join(LISTENERWIRE_PKGS)
 
 # The route adopter, cmd/dispatch-route-adopt, runs its rows under git and under jj, so
 # envoy-go-skips installs jj (./.github/actions/install-jj) and tests the package in a step of its
@@ -2752,7 +2754,8 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # the others on the runner's cores (.github/ci-notes/ci.md#the-harness-pool).
 HARNESS_POOL = ".github/scripts/harness-pool.sh"
 # The step that waits for the commands a job queued through HARNESS_POOL and is the verdict on
-# them; envoy-go-checks, the test job, envoy-session-stall and text-checks each have one.
+# them; envoy-go-checks, the test job, envoy-session-stall, text-checks and envoy-go-build each
+# have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 
 
@@ -2769,6 +2772,16 @@ def pooled(workdir, name, command, minutes=None):
     up = "/".join([".."] * len(Path(workdir).parts))
     bound = f"--minutes {minutes} " if minutes is not None else ""
     return f"{up + '/' if up else ''}{HARNESS_POOL} start {bound}{name} {command}"
+
+
+def pooled_script(workdir, name, script, minutes=None):
+    """The run: of a pooled step whose command is a multi-line script: read into a variable via a
+    quoted here-document so nothing expands before the pool runs it, then queued under `bash -e`
+    (as GitHub runs a step's own run: script)."""
+    if "EOF" in script.splitlines():
+        raise ValueError("pooled_script: script holds a line that is EOF, which ends its here-document")
+    command = 'bash -e -c "$script"'
+    return f"IFS= read -r -d '' script <<'EOF' || true\n{script}\nEOF\n{pooled(workdir, name, command, minutes)}"
 
 
 def harness_pool_reads(job):
@@ -2801,16 +2814,16 @@ def go_cpu_reads(job, workflow=""):
 
 
 # The check that no migration a database may have run is edited without its replaces line: a
-# script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
-# stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
-# base and starts no go command.
+# pooled script that builds the command with `go build` and runs the binary against BASE, so
+# pinned whole, and the Run stands for the command it compiles. MIGRATION_BASE_STEP runs
+# EDITED_MIGRATIONS_BASE synchronously first, picks and fetches the base, and writes it to
+# GITHUB_OUTPUT for this check and the pmdoc differential.
+MIGRATION_BASE_STEP = "Write the migration base the edited-migrations check and the pmdoc differential compare with"
 EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
-    f'base=$(../../{EDITED_MIGRATIONS_BASE})',
-    'echo "base=$base" >> "$GITHUB_OUTPUT"',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
-    '"$RUNNER_TEMP/edited-migrations" --base "$base"',
+    '"$RUNNER_TEMP/edited-migrations" --base "$BASE"',
 ])
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"

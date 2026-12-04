@@ -793,10 +793,11 @@ The job installs Bun and the workspace for the generated Go contracts check, "Ch
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
-job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
-re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
-readings unlike the read-only engine's, and version readings unlike the editing engine's.
+read-only engine. Both it and the edited-migrations check take the migration-base step's base
+output. Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
+panics, head panics in the gate's re-read, documents newly refused by the writer, engine readings
+Go's schema refuses, display readings unlike the read-only engine's, and version readings unlike
+the editing engine's.
 Churn, engine-tree churn, and lost fixed points are reported without failing the job.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
 when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
@@ -3161,7 +3162,16 @@ after the jj install and the step that points origin/main at the commit TestRegi
 Those three setup steps and that one stay plain steps: a pooled call takes the PATH the steps
 before its own left, and the origin/main step's fetch is the job's one fetch with a depth. The
 wait comes before the job's upload of the go test events, since a call's events file is whole
-only once the call has ended.
+only once the call has ended. envoy-go-build queues its fifteen independent check, build, vet and
+test steps (multi-line scripts through a quoted here-document into `bash -e -c`), longest first:
+twelve after the two composite actions, Bun, Go, gotestsum and the `go-envoy` restore; the darwin
+vet after the `go-envoy-darwin-vet` restore; and the edited-migrations check and the pmdoc
+differential (`--minutes 3`) after the plain step that runs
+.github/scripts/edited-migrations-base.sh and writes its `base` output. Those setup, cache-restore
+and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the
+base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
+The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy
+binaries` and the gotestsum steps write those files in the pool.
 
 Each job that queues harnesses also keeps a record of when each line of each harness's log was
 written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
