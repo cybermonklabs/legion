@@ -195,10 +195,18 @@ leg that ends by itself above a lane's `slowest_seconds` is read the same way: i
 slowest, and the budgets follow it, so a budget never rests on a margin its own window breaks.
 
 Many of the 31 runs above were pull-request runs, and a push to a pull request now starts no run:
-the workflow has no `pull_request` trigger, and its head says why. A new reading comes from the
-weekly scheduled run on main, and from a run started by hand on a branch with
-`gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
-workflow, the tool, its progress preload or the web-cold lane's preload gets a run before its merge.
+the workflow has no `pull_request` trigger ([below](#why-a-pull-request-starts-no-run)). A new
+reading comes from the weekly scheduled run on main, and from a run started by hand on a branch
+with `gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
+workflow, the tool or either preload gets a run before its merge.
+
+## Why a pull request starts no run
+
+The workflow's `pull_request` trigger was removed for its cost: in the 7 days to 2026-12-04 it
+started 200 runs on pull-request pushes across 6 pull requests, about 49,000 runner-minutes, 1.5%
+of the repository's runner time that week (the runner-capacity report,
+dispatch://INFRA-6469/artifact/ci-review-runners-md). A change that needs a run before its merge
+gets one by hand, with the command the workflow's head gives.
 
 ## A leg's deadline, and what a stopped leg names
 
