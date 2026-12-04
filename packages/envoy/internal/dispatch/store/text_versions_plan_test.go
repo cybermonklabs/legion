@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -201,10 +200,10 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsUnwrittenMainQuery, nil, cursor, textVersionsFillWindow)
 	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "text_versions_unwritten_main", textVersionsUnwrittenMainQuery, parameters, literals)
 
-	logTextVersionsUnwrittenPlan(t, "textVersionsUnwrittenQuery with its values", newValued)
-	logTextVersionsUnwrittenPlan(t, "textVersionsUnwrittenQuery under the generic plan", newGeneric)
-	logTextVersionsUnwrittenPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
-	logTextVersionsUnwrittenPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
+	explaintest.LogPlan(t, "textVersionsUnwrittenQuery with its values", newValued)
+	explaintest.LogPlan(t, "textVersionsUnwrittenQuery under the generic plan", newGeneric)
+	explaintest.LogPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
+	explaintest.LogPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
 
 	keys := explaintest.NewIndexKeys(store.Pool)
 	requireTextVersionsUnwrittenBounded(t, keys, newValued, "textVersionsUnwrittenQuery with its values")
@@ -214,23 +213,6 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 		func(tb testing.TB) {
 			requireTextVersionsUnwrittenBounded(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan")
 		})
-}
-
-// logTextVersionsUnwrittenPlan logs plan's outline, each index scan with its condition, and the
-// shared buffers its top node, and so the whole statement, hit and read.
-func logTextVersionsUnwrittenPlan(t *testing.T, label string, plan json.RawMessage) {
-	t.Helper()
-	nodes := explaintest.Nodes(t, plan)
-	if len(nodes) == 0 {
-		t.Fatalf("%s has no plan nodes:\n%s", label, plan)
-	}
-	var scans []string
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		scans = append(scans, fmt.Sprintf("%s: %s", scan, cmp.Or(scan.Cond, "no index condition")))
-	}
-	hit, read := nodes[0].SharedHitBlocks, nodes[0].SharedReadBlocks
-	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s\n%s",
-		label, hit, read, hit+read, explaintest.Outline(t, plan), strings.Join(scans, "\n"))
 }
 
 // requireTextVersionsUnwrittenBounded holds plan, an analyzed plan of textVersionsUnwrittenQuery

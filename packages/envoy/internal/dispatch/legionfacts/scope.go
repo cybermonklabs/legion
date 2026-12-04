@@ -236,7 +236,7 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 // that legionProjects judges its standing by ($1: this process's build; $2: when this process
 // started; $3: now less registryLag; $4: the roll row's moment).
 //
-// Each of the three membership probes is an ordered scalar subquery inside a lateral rather than
+// Each of the three membership probes is a scalar subquery inside a lateral rather than
 // an `or`-joined `exists`. Postgres keeps each `exists` under `or` as a subplan and prices it
 // (and any unordered `limit 1` subquery any matching row can satisfy) for the first row it expects,
 // from the share of rows the predicate keeps (one over the column's distinct values). A
@@ -247,14 +247,16 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 // index range as the only cheap plan. The `order by` column is there solely for that plan choice
 // and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
 // because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
+// Only the `legion_observations` and `issue_facts` probes are ordered: the `legion_settings` probe
+// has no order and needs none, because `project` is that table's primary key, so it answers at
+// most one row through it.
 //
 // `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
 // would copy `held.stored` into both the select list (`held.stored is null`) and the `where`
 // clause and run the `issue_facts` probe twice per project. With the lateral kept intact, each
 // probe reads one index range of one project: `legion_settings` through its primary key,
-// `legion_observations` through an index that leads with `project`
-// (`legion_observations_project_observed_at` or `legion_observations_point`), and `issue_facts`
-// through its primary key or another index that leads with `project_key`.
+// `legion_observations` through `legion_observations_project_observed_at`, and `issue_facts`
+// through its primary key.
 //
 // On production, 25 projects and 1,129,481 `legion_observations` rows in 13,769 pages, read on
 // 2026-12-04 (dispatch://INFRA-7788/artifact/infra-7788-legion-projects-out-txt), main's

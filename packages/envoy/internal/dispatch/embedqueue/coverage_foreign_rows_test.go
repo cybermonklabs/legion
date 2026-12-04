@@ -1,13 +1,11 @@
 package embedqueue
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -263,12 +261,10 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	identity := "'" + strings.ReplaceAll(configuredIdentity, "'", "''") + "'"
-	kinds := "'{" + strings.Join(coverageKinds, ",") + "}'"
 
 	newValued := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, foreignRows, nil, configuredIdentity)
-	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "foreign_rows", foreignRows,
-		[]string{"text"}, []string{identity})
+	parameters, literals := benchtime.PreparedArguments(t, "foreignRows", configuredIdentity)
+	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "foreign_rows", foreignRows, parameters, literals)
 	mainSchema, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction main's statement is explained in: %v", err)
@@ -276,16 +272,17 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	defer func() { _ = mainSchema.Rollback(ctx) }()
 	mustExec(t, mainSchema, `drop index `+vectorModelIndex+`, `+deadModelIndex)
 	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, mainSchema, foreignRowsMainStatement, nil, coverageKinds, configuredIdentity)
+	mainParameters, mainLiterals := benchtime.PreparedArguments(t, "main's statement at 6fe28d84be", coverageKinds, configuredIdentity)
 	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, mainSchema, "foreign_rows_main", foreignRowsMainStatement,
-		[]string{"text[]", "text"}, []string{kinds, identity})
+		mainParameters, mainLiterals)
 	if err := mainSchema.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the drop of %s and %s: %v", vectorModelIndex, deadModelIndex, err)
 	}
 
-	logForeignRowsPlan(t, "foreignRows with its value", newValued)
-	logForeignRowsPlan(t, "foreignRows under the generic plan", newGeneric)
-	logForeignRowsPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
-	logForeignRowsPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
+	explaintest.LogPlan(t, "foreignRows with its value", newValued)
+	explaintest.LogPlan(t, "foreignRows under the generic plan", newGeneric)
+	explaintest.LogPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
+	explaintest.LogPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
 
 	for _, control := range []struct {
 		subject string
@@ -313,23 +310,6 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		func(tb testing.TB) {
 			requireForeignRowsProbed(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan")
 		})
-}
-
-// logForeignRowsPlan logs plan's outline, each index scan with its condition, and the shared
-// buffers its top node, and so the whole statement, hit and read.
-func logForeignRowsPlan(t *testing.T, label string, plan json.RawMessage) {
-	t.Helper()
-	nodes := explaintest.Nodes(t, plan)
-	if len(nodes) == 0 {
-		t.Fatalf("%s has no plan nodes:\n%s", label, plan)
-	}
-	var scans []string
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		scans = append(scans, fmt.Sprintf("%s: %s", scan, cmp.Or(scan.Cond, "no index condition")))
-	}
-	hit, read := nodes[0].SharedHitBlocks, nodes[0].SharedReadBlocks
-	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s\n%s",
-		label, hit, read, hit+read, explaintest.Outline(t, plan), strings.Join(scans, "\n"))
 }
 
 // requireForeignRowsProbed holds plan, an analyzed plan of foreignRows or of main's statement over
@@ -363,9 +343,6 @@ func requireForeignRowsProbed(t testing.TB, keys *explaintest.IndexKeys, plan js
 			continue
 		}
 		probes[node.Index]++
-		if key := keys.FirstKey(t, node.Index); !explaintest.CondNamesFirstKey(node.IndexCond, key) {
-			t.Errorf("%s reads %s under %q, not under a condition on %s:\n%s", subject, node, node.IndexCond, key, outline)
-		}
 		if node.Loops == 0 {
 			t.Errorf("%s never ran %s, so its rows and buffers say nothing:\n%s", subject, node, outline)
 		}
@@ -374,6 +351,7 @@ func requireForeignRowsProbed(t testing.TB, keys *explaintest.IndexKeys, plan js
 		}
 	}
 	for _, index := range []string{vectorModelIndex, deadModelIndex} {
+		keys.RequireIndexKeyed(t, plan, index, subject, explaintest.CondRequired)
 		if probes[index] != 3 {
 			t.Errorf("%s reads %s by %d probes, want 3: below the identity, above it and among the nulls:\n%s",
 				subject, index, probes[index], outline)

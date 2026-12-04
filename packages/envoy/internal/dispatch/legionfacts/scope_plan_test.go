@@ -4,12 +4,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -83,6 +82,7 @@ func rowKeys(rows []legionProjectRow) []string {
 // rows present, computed_rows = 0), computed_build values (matching $1, other, NULL), and
 // computed_at timestamps on both sides of $2, $3 and $4.
 func TestLegionProjectsQueryMatchesMain(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
 
@@ -161,24 +161,23 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		rows    int
 		build   *string
 	}
-	strPtr := func(s string) *string { return &s }
 	marks := []markSeed{
 		// In none of the three tables, even with a mark: must remain absent.
-		{project: "NONEMARK", at: agedCutoff.Add(-time.Hour), rows: 5, build: strPtr(build)},
+		{project: "NONEMARK", at: agedCutoff.Add(-time.Hour), rows: 5, build: new(build)},
 		// Settings-only, emptied (computed_rows > 0, no issue_facts), before $3/$2/$4, our build.
-		{project: "SETEMPTIED", at: agedCutoff.Add(-time.Hour), rows: 10, build: strPtr(build)},
+		{project: "SETEMPTIED", at: agedCutoff.Add(-time.Hour), rows: 10, build: new(build)},
 		// Settings-only, computed_rows = 0 (not emptied), between $3 and $2, other build.
-		{project: "SETZERO", at: agedCutoff.Add(time.Hour), rows: 0, build: strPtr(otherBuild)},
+		{project: "SETZERO", at: agedCutoff.Add(time.Hour), rows: 0, build: new(otherBuild)},
 		// Observations-only, emptied, equal to $2 (not < $2, > $3, <= $4), our build.
-		{project: "OBSEMPTIED", at: started, rows: 3, build: strPtr(build)},
+		{project: "OBSEMPTIED", at: started, rows: 3, build: new(build)},
 		// Facts-only, stored rows present (not emptied), after $4, our build.
-		{project: "FACTSONLY", at: rollAt.Add(time.Hour), rows: 7, build: strPtr(build)},
+		{project: "FACTSONLY", at: rollAt.Add(time.Hour), rows: 7, build: new(build)},
 		// Facts-only, NULL computed_build, equal to $3 (<= $3, < $2, <= $4).
 		{project: "FACTSNULL", at: agedCutoff, rows: 1, build: nil},
 		// All three tables, stored rows present (not emptied), equal to $4, other build.
-		{project: "ALLTHREE", at: rollAt, rows: 4, build: strPtr(otherBuild)},
+		{project: "ALLTHREE", at: rollAt, rows: 4, build: new(otherBuild)},
 		// Settings + observations without facts (emptied), between $2 and $4, our build.
-		{project: "SETOBS", at: started.Add(time.Hour), rows: 2, build: strPtr(build)},
+		{project: "SETOBS", at: started.Add(time.Hour), rows: 2, build: new(build)},
 	}
 	for _, m := range marks {
 		if _, err := pool.Exec(ctx, `
@@ -235,6 +234,7 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 // an index keyed on its project column, each of the three probed tables must be scanned at most
 // once per project, and main's statement at 6fe28d84be must fail the same check.
 func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
 
@@ -308,13 +308,7 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 		t.Fatalf("legionProjectsQuery differs from main on the plan fixture:\ngot:  %+v\nwant: %+v", got, want)
 	}
 
-	params := []string{"text", "timestamptz", "timestamptz", "timestamptz"}
-	literals := []string{
-		"'" + build + "'",
-		"'" + started.Format(time.RFC3339) + "'",
-		"'" + agedCutoff.Format(time.RFC3339) + "'",
-		"'" + rollAt.Format(time.RFC3339) + "'",
-	}
+	parameters, literals := benchtime.PreparedArguments(t, "legionProjectsQuery", build, started, agedCutoff, rollAt)
 
 	connection, err := pool.Acquire(ctx)
 	if err != nil {
@@ -323,49 +317,62 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	defer connection.Release()
 
 	newValued := explaintest.AnalyzedPlanUnder(t, ctx, pool, legionProjectsQuery, nil, build, started, agedCutoff, rollAt)
-	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "legion_projects_new", legionProjectsQuery, params, literals)
+	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "legion_projects_new", legionProjectsQuery, parameters, literals)
 	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, pool, legionProjectsMainQuery, nil, build, started, agedCutoff, rollAt)
-	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "legion_projects_main", legionProjectsMainQuery, params, literals)
+	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "legion_projects_main", legionProjectsMainQuery, parameters, literals)
 
-	logPlanSummary(t, "new (with values)", newValued)
-	logPlanSummary(t, "new (generic plan)", newGeneric)
-	logPlanSummary(t, "main at 6fe28d84be (with values)", mainValued)
-	logPlanSummary(t, "main at 6fe28d84be (generic plan)", mainGeneric)
+	explaintest.LogPlan(t, "new (with values)", newValued)
+	explaintest.LogPlan(t, "new (generic plan)", newGeneric)
+	explaintest.LogPlan(t, "main at 6fe28d84be (with values)", mainValued)
+	explaintest.LogPlan(t, "main at 6fe28d84be (generic plan)", mainGeneric)
 
 	keys := explaintest.NewIndexKeys(pool)
+	tables := indexTables(t, ctx, pool)
 
-	requireLegionProjectsPlanBounded(t, keys, newValued, "legionProjectsQuery with values", projectCount)
-	requireLegionProjectsPlanBounded(t, keys, newGeneric, "legionProjectsQuery under the generic plan", projectCount)
+	requireLegionProjectsPlanBounded(t, keys, tables, newValued, "legionProjectsQuery with values", projectCount)
+	requireLegionProjectsPlanBounded(t, keys, tables, newGeneric, "legionProjectsQuery under the generic plan", projectCount)
 
 	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be with values", "the control",
 		"sequential scans of legion_observations or issue_facts from indexed per-project probes", mainValued,
 		func(tb testing.TB) {
-			requireLegionProjectsPlanBounded(tb, keys, mainValued, "main's statement at 6fe28d84be with values", projectCount)
+			requireLegionProjectsPlanBounded(tb, keys, tables, mainValued, "main's statement at 6fe28d84be with values", projectCount)
 		})
 	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be under the generic plan", "the control",
 		"sequential scans of legion_observations or issue_facts from indexed per-project probes", mainGeneric,
 		func(tb testing.TB) {
-			requireLegionProjectsPlanBounded(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan", projectCount)
+			requireLegionProjectsPlanBounded(tb, keys, tables, mainGeneric, "main's statement at 6fe28d84be under the generic plan", projectCount)
 		})
 }
 
-func logPlanSummary(t *testing.T, label string, plan json.RawMessage) {
+// indexTables is every index of the database's public schema, with the table it is on.
+func indexTables(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	nodes := explaintest.Nodes(t, plan)
-	if len(nodes) == 0 {
-		t.Fatalf("%s has no plan nodes:\n%s", label, plan)
+	rows, err := pool.Query(ctx, `select indexname, tablename from pg_indexes where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("read the indexes: %v", err)
 	}
-	hit := nodes[0].SharedHitBlocks
-	read := nodes[0].SharedReadBlocks
-	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s",
-		label, hit, read, hit+read, explaintest.Outline(t, plan))
+	defer rows.Close()
+	tables := map[string]string{}
+	for rows.Next() {
+		var index, table string
+		if err := rows.Scan(&index, &table); err != nil {
+			t.Fatalf("read an index: %v", err)
+		}
+		tables[index] = table
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the indexes: %v", err)
+	}
+	return tables
 }
 
 // requireLegionProjectsPlanBounded holds plan to reading every growing table through an index
-// keyed on its project column and scanning each probed table at most once per project. Every
-// failure is reported through t.Errorf so explaintest.RequireControlFails can run this same check
-// against main's statement.
-func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, projectCount int) {
+// keyed on its project column and scanning each probed table at most once per project. tables is
+// each index of the database with the table it is on (indexTables), which names the relation a
+// Bitmap Index Scan reads, since that scan names its index alone. Every failure is reported
+// through t.Errorf so explaintest.RequireControlFails can run this same check against main's
+// statement.
+func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys, tables map[string]string, plan json.RawMessage, subject string, projectCount int) {
 	t.Helper()
 
 	for _, relation := range []string{"legion_observations", "issue_facts"} {
@@ -397,7 +404,7 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 	}
 	seenIndex := map[string]bool{}
 	for _, scan := range explaintest.IndexScans(t, plan) {
-		relation := probedRelationForIndexScan(scan)
+		relation := cmp.Or(scan.Relation, tables[scan.Index])
 		wantCol, tracked := projectColumn[relation]
 		if !tracked {
 			continue
@@ -440,16 +447,4 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 				subject, rows, relation, projectCount, projectCount, explaintest.Outline(t, plan))
 		}
 	}
-}
-
-func probedRelationForIndexScan(scan explaintest.IndexScan) string {
-	if scan.Relation != "" {
-		return scan.Relation
-	}
-	for _, relation := range []string{"legion_observations", "issue_facts", "legion_settings"} {
-		if strings.HasPrefix(scan.Index, relation+"_") {
-			return relation
-		}
-	}
-	return fmt.Sprintf("unknown(%s)", scan.Index)
 }
