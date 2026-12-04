@@ -912,7 +912,7 @@ func (i Issue) WorkingPhase() phase.Phase {
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
 // implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
 // work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
+// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
@@ -1190,7 +1190,9 @@ func (m EventMark) ID() int64 {
 	return 0
 }
 
-// PhaseRow is the durable part of a role's work on an issue; live claim facts are joined for state.
+// PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
+// retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
+// facts are joined for state.
 type PhaseRow struct {
 	Issue string
 	Role  claim.Role
@@ -1387,14 +1389,17 @@ type PhaseRow struct {
 	// Given is the last task a phase worker was given for an entry, with that entry and the
 	// issue's generation it was given in (GivenTask); its one reader reads it through GivenFor.
 	Given GivenTask
-	// StepTask and StepPlace are the step this role's row runs, for an issue with plan rows: the
-	// plan's task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro
-	// on the implementer's row and for the merge on the merger's row, written by the start that
-	// raises the entry (workflow's enter). A role runs at most one step of an issue, so the row's
-	// handoff, completion, entry and decision above are the facts of that step's run. An issue with
-	// no plan rows keeps "" and 0, and so does every row the release before the column wrote. A new
-	// generation clears both with the entry's task (ClearGeneration), since the task ids belong to
-	// one generation's plan; a carried hand-over keeps its rows, and the step with them.
+	// StepTask and StepPlace are the step this row runs, for an issue with plan rows: the plan's
+	// task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro on the
+	// implementer's row and for the merge on the merger's row, written by the start that raises the
+	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
+	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
+	// and each row's handoff, completion, entry and decision above are the facts of its step's run
+	// (PhaseRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
+	// each role, and so does every row the release before the column wrote. A new generation folds
+	// the rows of each role into the one PhaseRowOf picks and clears both fields with the entry's
+	// task (ClearGeneration), since the task ids belong to one generation's plan; a carried
+	// hand-over keeps its rows, and the step with them.
 	StepTask  string
 	StepPlace int
 }
@@ -1446,16 +1451,17 @@ func (p PhaseRow) GivenFor(generation uint64) (string, bool) {
 	return p.Given.Task, true
 }
 
-// Completed says whether the role completed its current phase: its completion reported a commit
-// or named a handoff record, both of which clearing the handoff at the next phase's start
-// (workflow's clearHandoff) and a new generation (Store.ClearGeneration) empty.
+// Completed says whether the role completed the phase of this row's run: its completion reported a
+// commit or named a handoff record, both of which clearing the handoff when the role starts its
+// next phase on this row (workflow's clearHandoff) and a new generation (Store.ClearGeneration)
+// empty. A later step of the role starts on a row of its own, so this row keeps its step's report.
 func (p PhaseRow) Completed() bool {
 	return p.HandoffCommit != "" || p.HandoffRecord != ""
 }
 
-// PhaseRole names one row of the phases record: the issue and the role whose row it is, which
-// together are that row's key. It is how a batched read of many issues' rows answers
-// (Store.PhaseEntries).
+// PhaseRole names one role of an issue in the phases record: the row a batched read of many
+// issues' rows answers for it (Store.PhaseEntries) is the role's row now, the one PhaseRowOf
+// picks, since the run of each step a role runs keeps a row of its own.
 type PhaseRole struct {
 	Issue string
 	Role  claim.Role
@@ -2853,6 +2859,10 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
+	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
+	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	AwaitsPodSince *time.Time
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
@@ -3141,15 +3151,15 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	// DispatchChildren is every mirrored issue of the Dispatch project key project whose parent is
-	// one of parents, grouped by parent and in key order within each group; a parent with no
-	// children has no entry, and no parents reads nothing. A later step reads it to decide whether
-	// a parent's own first phase waits for a child of its own that is still open.
-	DispatchChildren(ctx context.Context, tx pgx.Tx, project string, parents []string) (map[string][]DispatchIssueRow, error)
-	// HasDispatchChildren is whether the mirror holds an issue of the Dispatch project key project
-	// whose parent is parent, of any status: one row's existence, read without the rows
-	// themselves (DispatchChildren reads them).
-	HasDispatchChildren(ctx context.Context, tx pgx.Tx, project, parent string) (bool, error)
+	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
+	// parents, grouped by parent and in key order within each group; a parent with no children has
+	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
+	// own first phase waits for a child of its own that is still open.
+	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
+	// HasDispatchChildren is whether the mirror holds an issue, of any Dispatch project, whose
+	// parent is parent, of any status: one row's existence, read without the rows themselves
+	// (DispatchChildren reads them).
+	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is
@@ -3188,7 +3198,13 @@ type Store interface {
 	// row the record does not hold is absent from the answer, which reads as the zero entry: a
 	// role no transition has ever handed work on.
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
+	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
+	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
+	// that row rather than a second row beside it. A row of that step standing beside the row of no
+	// step fails the move on the primary key.
+	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
 	// its settled heads with it, for a fact's handling that may write the record back or weighs a
@@ -3519,13 +3535,15 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), and each role's handoff, review rounds, verdict and summary. Each role keeps
-	// its claim and the handoff it last named, so a commit an earlier generation reported is never
-	// new again. It answers each issue whose gate rows it deleted, once, in key order, and queues
-	// nothing: the set Dispatch holds for such an issue is the one those rows recorded, so the
-	// caller queues the empty set's publication for each, in tx, through its own store, which is
-	// the one that wakes the issue's board lane on commit (workflow.Engine.ClearGeneration, the
-	// daemon's projectRecords). issue is the record as tx holds it.
+	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
+	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
+	// into its row now (PhaseRowOf). Each role keeps its claim and the handoff it last named, so a
+	// commit an earlier generation reported is never new again. It answers each issue whose gate
+	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
+	// issue is the one those rows recorded, so the caller queues the empty set's publication for
+	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
+	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
+	// tx holds it.
 	//
 	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
 	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
@@ -3536,7 +3554,7 @@ type Store interface {
 	// person's word again. A person who requested changes and then approved the latest version as
 	// their hand-over would send the new architect, or the controller, to revise the spec they
 	// approved. Which rows forget deletes, and which it leaves, is the forget's own rule
-	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropQueuedChanges). forget is required, so
+	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropOutboxRows). forget is required, so
 	// no clear can skip it: a nil forget is refused before anything is written. The workflow
 	// passes a forget that asks what every start, catch-up and delivery asks, through
 	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
@@ -3758,6 +3776,17 @@ type Store interface {
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
 	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
+	// done whose basis, standing or pending, is an issue of another project (the text of its key
+	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
+	// daemon never hears, since it drops every event of another project's issue, so the controller
+	// tick reads each again. A step whose basis has ended is not among them.
+	GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error)
+	// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
+	// still in the outbox reads, whether it is due, running or waiting out its backoff: a seed
+	// queued for a step is the read another one would make, so the controller tick queues none
+	// beside it. A gate seed written before a deployment named steps reads the spec step.
+	QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error)
 	// GatesRestingOn is every gate that rests on one of ancestors in this generation
 	// (DesignGate.RestsOnIssue), in issue and then step order, of every tree: each a basis on
 	// such an ancestor opened at some point, and each whose basis names one now, standing or
@@ -4058,6 +4087,14 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
+	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
+	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
+	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
@@ -4092,7 +4129,7 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4152,12 +4189,19 @@ type Store interface {
 	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
 	// finds nothing to delete.
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-	// DropQueuedChanges deletes each outbox row of rows, a row a runner has leased included: the
-	// changes requests a clear's forget found that the person's approval followed (KeptForget,
-	// QueuedChanges), whose gates the clear then deletes. A runner mid-attempt reads its lease in
-	// the snapshot it asks the gates in (OutboxLeased), so it finishes such a row unpublished, and
-	// its finish then finds nothing to delete.
-	DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error
+	// DropSetBacksOver deletes every set-back of issue (ReassertStatusRow) that undoes status, a
+	// row the runner has leased included: a sign-off that is taken drops, in its own transaction,
+	// the set-back of retro its route queued before its write, and any other set-back of a retro,
+	// which the acceptance now stands for. A runner mid-attempt reads the record under the issue's
+	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
+	// overAcceptance).
+	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
+	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
+	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds
+	// nothing to delete. Every other executor runs its payload and fences only at its finish, so a
+	// row of another kind deleted under its lease would still act.
+	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
 	// which checkWakeDue cannot fence by the wake the check records. The workflow drops them where it
@@ -4165,7 +4209,7 @@ type Store interface {
 	// is dropped too; its fact is the one applying, and its finish then finds nothing to delete.
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
-	// another transaction deleted it while the runner held it (DropCatchUps, DropQueuedChanges).
+	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
@@ -4196,6 +4240,14 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+}
+
+// WaitingStart is a role whose start row waits because its issue's pod was built before the
+// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
+// rows that wait (Store.StartsWaitingForPodSince).
+type WaitingStart struct {
+	Role  claim.Role
+	Since time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.
@@ -4486,11 +4538,16 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
 // the zero row where the record holds no row of that role: a role no transition has ever handed
 // work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
-// row by its issue and its role, so the rows the record reads hold one row of each role, and that
-// row is the one picked. Rows that hold several of one role read the same way at every reader: the
-// highest entry, and of rows level on one entry the later step, by task and then place (rowAbove).
-// The statements that pick a role's row among many issues' rows state the same order
-// (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
+// row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
+// each step it ran and the implementer one for its retro beside them, and a step's start raises
+// its entry above every row of its role: the row with the highest entry is the row of the step the
+// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
+// role works there, and need not be after the task moves on: a move back out of the retro to a
+// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
+// retro's row. Rows level on one entry, which only a release before that rule wrote, are told
+// apart by their step, the later first, by task and then place (rowAbove). The statements that
+// pick a role's row among many issues' rows, and the fold of a new generation, state the same
+// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	if i := PhaseRowIndex(rows, role); i >= 0 {
 		return rows[i]

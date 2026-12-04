@@ -483,8 +483,12 @@ func WithReconnectWait(d time.Duration) DialOption {
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
-// take it through jetStreamWait. 0, the default, keeps the bus's wait. A deadline the bus arms
-// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
+// take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
+// constants: a requestConfirmed whose ctx has no deadline (confirmedWait, storedMessageWait
+// otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
+// callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise). RequestCore
+// keeps storedMessageWait. 0, the default, keeps the bus's waits. A deadline the bus arms itself
+// from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
 // the test expects to go unanswered may take the short value, and the test waits for its give-up
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
@@ -820,8 +824,10 @@ type Client struct {
 	// by default), read through ownDialClock. It is set before the client connects and never
 	// changed.
 	dialClock clock.Clock
-	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client,
-	// zero for the bus's own (jetStreamWait). It is set before the client connects and never changed.
+	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client
+	// (jetStreamWait), of its requestConfirmed whose ctx has no deadline (confirmedWait) and of the
+	// stream read SessionConsumers shares (streamReadWait), zero for the bus's waits. It is set
+	// before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -1535,6 +1541,27 @@ func (c *Client) jetStreamWait() time.Duration {
 		return RequestTimeout
 	}
 	return cmp.Or(c.requestWait, RequestTimeout)
+}
+
+// confirmedWait bounds a request of the client's requestConfirmed whose caller set no deadline of
+// its own: WithRequestWait's, or storedMessageWait for a client that set none, a zero-value
+// Client, and a nil one. A test's client built through its connect helper so ends such a request
+// at the test's give-up, not at the bus's ten seconds, which a loaded runner can pass.
+func (c *Client) confirmedWait() time.Duration {
+	if c == nil {
+		return storedMessageWait
+	}
+	return cmp.Or(c.requestWait, storedMessageWait)
+}
+
+// streamReadWait bounds one read of the stream's state that SessionConsumers shares among its
+// callers (sendStreamRead): WithRequestWait's, or sessionStreamReadWait for a client that set
+// none, a zero-value Client, and a nil one.
+func (c *Client) streamReadWait() time.Duration {
+	if c == nil {
+		return sessionStreamReadWait
+	}
+	return cmp.Or(c.requestWait, sessionStreamReadWait)
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
@@ -3455,11 +3482,12 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 // It is the body of every raw write of the stored path: the subject check, the acknowledgement
 // bound, the connect and the send (sendStored). Its callers name their own failures, since what
 // a refusal means is theirs: PublishCursorAt and Client.WriteTakeoverRecordAt, which write under a
-// precondition and read a lost one by preconditionLost; SessionConsumers.recordResumeFloorAt,
-// which writes a record whose one writer keeps no sequence to write against, so the newest write
-// stands; Client.WriteTakeoverRecord, which writes a subject no other writer has; and
-// Client.WriteHandoverRecord, which writes only while its subject holds nothing and reads any
-// refusal of that as the record being there already.
+// precondition and read a lost one by preconditionLost; Client.WriteTakeoverRecord, which writes
+// only while its subject holds nothing and reads the subject back after a resend's refusal, to
+// tell its own claim's record from another's; Client.WriteHandoverRecord, which writes only while
+// its subject holds nothing and reads any refusal of that as the record being there already; and
+// SessionConsumers.recordResumeFloorAt, which writes a record whose one writer keeps no sequence
+// to write against, so the newest write stands.
 //
 // extra is one option rather than a variadic list because each caller has exactly one or none:
 // a list would have the caller build a slice and this method append to it, where the two sends
@@ -3499,8 +3527,11 @@ func cursorMoved(err error) error {
 // copy a write that meets another writer's write still being replicated is answered 10164, not
 // 10071, and has lost all the same. A refusal that wraps ErrUnacknowledged is no such proof: it
 // refused a resend after a send that went unanswered (sendStored), and that first send may have
-// stored this write and moved the subject itself. It is the one test both conditional writes read
-// a refusal by: PublishCursorAt (cursorMoved) and Client.WriteTakeoverRecordAt.
+// stored this write and moved the subject itself. It is the one test the two writes that name the
+// sequence they read take a refusal by: PublishCursorAt (cursorMoved) and
+// Client.WriteTakeoverRecordAt. Client.WriteTakeoverRecord, whose precondition is an empty subject,
+// takes a refusal by the same rule: one that wraps no ErrUnacknowledged is another writer's record,
+// and one that wraps it counts as stored only when a read of the subject finds this write's claim.
 func preconditionLost(err error) bool {
 	return IsCASConflict(err) && !errors.Is(err, ErrUnacknowledged)
 }
