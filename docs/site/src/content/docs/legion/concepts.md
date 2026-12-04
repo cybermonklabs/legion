@@ -489,7 +489,7 @@ With a Dispatch that sends a digest verdict, the gate follows Dispatch's own ver
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds each member's first phase until the digest comes, as a closed gate holds it, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
+While that version owes its digest, the gate holds each member's first phase until the digest comes, as a closed gate holds it, and under `gates.hold: work` it also holds every start that the hold holds and the architect's `owner-step`; it stops nobody, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
 Just before each first phase starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
 No value of `gates.hold` holds the merge, so the merger's start reads no gate.
 
@@ -548,8 +548,8 @@ When the gate opens, the daemon sends that task first, and then the task that na
 Under `work`, the daemon tells no architect to start its own acceptance (`acceptance:owner`) while the gate is closed.
 The notices that tell the architect its acceptance wait, including `owner-step`; a catch-up lists the issue but does not ask for its acceptance.
 Other notices still arrive.
-When the gate opens, the daemon delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
-While the hold stands, the backstop of a released architect's pod does not wake it for acceptance; delivery of the `owner-step` at the opening wakes it if it is still released.
+When the gate opens, the daemon sends the notice that the issue waits in `accepting` where none waits, and delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
+While the gate is closed, and while a new version owes its digest, the backstop of a released architect's pod does not wake it for acceptance; delivery of the `owner-step` when the gate opens wakes it if it is still released.
 The daemon records a step that an architect reports while the gate is closed, such as its sign-off or a move back.
 The start that the report makes waits for the opening, as every phase start but the merger's does.
 

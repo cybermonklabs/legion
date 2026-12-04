@@ -13,10 +13,14 @@ import (
 
 // H36, decision 17: the state shows why each issue the work hold holds waits — `why: held`, with
 // the version that closed its tree's gate — for each member of a running tree whose hold the record
-// keeps (record.WorkHold) and whose work is a phase worker's but the merger's. The root, whose
-// architect works on, a member in merging, whose merger goes on (decision 28: no value of the hold
-// holds the merge), a member that has not started, a closed member, a tree the record holds no
-// hold of, a hold of an older generation of its tree and a tree that lingers carry no such answer.
+// keeps (record.WorkHold) and whose work is a phase worker's but the merger's, or a role's the
+// deployment defines, which runs as step: the hold stops such a role too (claim.HeldByWorkHold),
+// though phase.RoleFor names no role for step. The root, whose architect works on, a member in
+// merging, whose merger goes on (decision 28: no value of the hold holds the merge), a member
+// that has not started, a closed member, a tree the record holds no hold of, a hold of an older
+// generation of its tree and a tree that lingers carry no such answer. Its negative control is
+// workHeld reading the role of the phase alone (phase.RoleFor): LEGION-805, at step, then reads
+// no held answer, and the case fails at its why.
 func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 	approved := 3
 	closedRow := func(root string) map[record.DesignStep]record.DesignGate {
@@ -24,6 +28,9 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 			ArtifactID: "artifact-" + root[len("LEGION-"):], LatestVersion: 4, ApprovedVersion: &approved,
 			ApprovedMark: record.EventMark{Seq: 3, At: projectedAt.Add(-time.Hour)}, EverOpened: true}}
 	}
+	atStep := lineIssue("LEGION-805", "LEGION-800", "in_progress", phase.Step, "R")
+	atStep.Running = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+		Phase: phase.Step, Agent: "checker"}}
 	readmitted := lineIssue("LEGION-900", "LEGION-900", "in_progress", phase.Admitted, "N")
 	readmitted.Generation = 2
 	lingering := lineIssue("LEGION-950", "LEGION-950", "in_progress", phase.Admitted, "P")
@@ -40,6 +47,7 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 			lineIssue("LEGION-802", "LEGION-800", "in_progress", phase.Merging, "C"),
 			lineIssue("LEGION-803", "LEGION-800", "todo", phase.Admitted, "D"),
 			lineIssue("LEGION-804", "LEGION-800", "done", phase.Done, "E"),
+			atStep,
 			lineIssue("LEGION-850", "LEGION-850", "in_progress", phase.Admitted, "F"),
 			lineIssue("LEGION-851", "LEGION-850", "in_progress", phase.Testing, "G"),
 			readmitted,
@@ -51,6 +59,7 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 			{Issue: "LEGION-801", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-851", Index: 1, AdmittedAt: projectedAt},
 			{Issue: "LEGION-901", Index: 2, AdmittedAt: projectedAt},
+			{Issue: "LEGION-805", Index: 3, AdmittedAt: projectedAt},
 		},
 		lifecycles: []string{"LEGION-800", "LEGION-850", "LEGION-900", "LEGION-950"},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
@@ -66,17 +75,25 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	want := &api.WhyView{State: api.WhyHeld, Reason: "Its phase is " + string(phase.Implementing) + ", and the work hold holds the work of its tree " +
-		"LEGION-800 until every gated step stands open again: version 4 of its spec document (artifact-800) closed the design gate."}
-	if got := got.Issues["LEGION-801"].Why; !reflect.DeepEqual(got, want) {
-		t.Errorf("LEGION-801's why = %+v, want %+v", got, want)
+	heldIn800 := func(at phase.Phase) *api.WhyView {
+		return &api.WhyView{State: api.WhyHeld, Reason: "Its phase is " + string(at) + ", and the work hold holds the work of its tree " +
+			"LEGION-800 until every gated step stands open again: version 4 of its spec document (artifact-800) closed the design gate."}
 	}
+	want := map[string]*api.WhyView{"LEGION-801": heldIn800(phase.Implementing), "LEGION-805": heldIn800(phase.Step)}
 	for key, view := range got.Issues {
-		if key == "LEGION-801" {
+		if held, ok := want[key]; ok {
+			if !reflect.DeepEqual(view.Why, held) {
+				t.Errorf("%s's why = %+v, want %+v", key, view.Why, held)
+			}
 			continue
 		}
 		if view.Why != nil && view.Why.State == api.WhyHeld {
 			t.Errorf("%s's why = %+v, want no held answer", key, view.Why)
+		}
+	}
+	for key := range want {
+		if _, projected := got.Issues[key]; !projected {
+			t.Errorf("the state holds no view of %s, want its held answer", key)
 		}
 	}
 }

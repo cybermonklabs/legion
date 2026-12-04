@@ -554,7 +554,7 @@
   - TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker  # 0.0 s
   - TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin  # 0.0 s
   - TestTheMergeStateReadMovesAnApprovedIssueToAccepting  # 0.2 s
-  - TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed  # 0.1 s
+  - TestTheMergersStartGoesOnWhileItsTreesDesignGateIsClosed  # 0.1 s
   - TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened  # 1.4 s
   - TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold  # 7.4 s
   - TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms  # 0.3 s
@@ -1163,9 +1163,7 @@
   - TestTheLoadProbeStopsWithTheDaemon  # 0.0 s
   - TestTheMergeStateFollowsGitHubAcrossARestart  # 0.6 s
   - TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded  # 0.6 s
-  - TestTheMergersStartRunsOnceItsStepOpensOnABasis  # 0.1 s
   - TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded  # 0.1 s
-  - TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed  # 0.2 s
   - TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds  # 2.1 s
   - TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened  # 1.5 s
   - TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes  # 0.2 s

@@ -52,17 +52,11 @@ body: |-
   a read that finds such work, fails or cannot be made holds the replacement. The next sweep reads
   the workspace again. In the controller's round, a read that finds such work, fails or cannot be
   made keeps the pod and ends the round. Where no role process runs in the pod,
-  the pod's launcher reads the workspace in its place, by the same rule. An issue at a phase
-  worker's phase but `merging` of a held tree reads
-  `why.state` `held`, with the version that closed the gate. A caller below the contract for entry
-  `20261204061038` is served such an issue with no `why`. While the hold stands, no architect is
-  told to start its own acceptance. The `phase-finished` notice of a move into `accepting`, the
-  `awaiting-children` notice of a return to it, and every `owner-step` of that acceptance wait.
-  Other notices go, and catch-ups omit the acceptance instruction. The opening delivers the
-  waiting `owner-step`, or queues one if the acceptance run is still open and none waits. The
-  backstop of a released architect queues the notice without waking the architect while the hold
-  stands. Delivery at the opening wakes the architect if it is still released. When the gate
-  opens again, the daemon starts each claim it stopped with one task. That task names the version
+  the pod's launcher reads the workspace in its place, by the same rule. An issue of a held tree
+  at a phase worker's phase but `merging`, or at `step`, reads `why.state` `held`, with the
+  version that closed the gate. A caller below the contract for entry `20261204061038` is served
+  such an issue with no `why`. When the gate opens again, the daemon starts each claim it stopped
+  with one task. That task names the version
   that closed the gate and tells the worker to check what its turn already did. The daemon builds
   the task when the start runs, so a start that waits
   through a second close and opening names the later version and the later approval. That task

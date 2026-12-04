@@ -190,8 +190,11 @@ func workHoldStands(ctx context.Context, tx pgx.Tx, store record.Store, root *re
 // The return's notice names awaiting_children as the phase it left; the notice of a move into
 // that wait does not ask for acceptance.
 //
-// Under work the outbox waits before waking the owner and lets later notices pass this one
-// (deliverNotice, earlierNoticeFor). A waiting notice also counts as a telling of the
+// In this release accepting is always the owner's place: the step `acceptance:owner` of a plan and
+// the accepting of today's line that an issue with no plan rows walks (plan.Supported takes
+// acceptance with the key owner alone). Under `work`, while the tree's standing gate is closed, the
+// outbox holds such a notice before it wakes the owner, and lets every later notice of the owner
+// pass it (deliverNotice, earlierNoticeFor). A waiting notice also counts as a telling of the
 // acceptance at the opening (tellAcceptancesAtTheOpening).
 func TellsOwnersAcceptance(issue record.Issue, notice record.Notice) bool {
 	if issue.Phase != phase.Accepting {
@@ -506,9 +509,10 @@ func (e *Engine) tellAndEndWorkHold(ctx context.Context, tx pgx.Tx, root record.
 // tellAcceptancesAtTheOpening tells the architect of each in-workflow member in accepting
 // what the hold kept out of its notices and catch-ups. It queues the phase-finished notice
 // unless a notice that tells acceptance is already waiting (TellsOwnersAcceptance).
-// Independently, it queues the owner's task for each open run that has no owner-step waiting
-// (owedOwnersStep). This also tells owners whose ready resumed a session that had received an
-// owner-step before the close and therefore queued no new one (tellOwedAfterCatchUp).
+// Independently, it queues the owner's task (tellOwner) for each open run that has no owner-step
+// waiting (owedOwnersStep). This also tells owners whose ready resumed a session that had received
+// an owner-step before the close and therefore queued no new one (tellOwedAfterCatchUp), so it is
+// no telling again of a step no turn heard (tellOwedStep) and logs a line of its own.
 func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
 	if err != nil {
@@ -551,11 +555,15 @@ func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, roo
 		if err != nil {
 			return err
 		}
-		if ok {
-			if err := e.tellOwedStep(ctx, tx, member, owed, toldByTheOpening); err != nil {
-				return err
-			}
+		if !ok {
+			continue
 		}
+		if err := e.tellOwner(ctx, tx, member, owed.step, owed.run.Starts, owed.task); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the work hold's end tells the owner of an acceptance its owner-step", "issue", member.Key,
+			"tree", root.Tree, "task", owed.step.place.Task, "kind", owed.step.place.Kind, "place", owed.step.place.Place,
+			"starts", owed.run.Starts)
 	}
 	return nil
 }
@@ -574,7 +582,7 @@ func (e *Engine) ownersAcceptanceNotice(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil {
 		return record.Notice{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue, role)
+	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return record.Notice{}, err
 	}
@@ -666,9 +674,9 @@ func (e *Engine) heldOpeningMessage(ctx context.Context, tx pgx.Tx, opening *hel
 
 // HeldStep is the step of issue that the claim token of role works, as the workflow reads a
 // step's worker: a step of role among issue's steps that take work (OpenStepsOf), the one whose
-// agent names token's claim (claim.Token.Cut) where there is one, else the first in task id order;
-// ok is false for an architect, which works no step of its issue here (accepting is its own), and
-// for a role no such step names. The opening tells and starts a holder by it
+// agent names token's claim (claim.Token.Cut) where there is one, else the first in task id order
+// (openStepIn); ok is false for an architect, which works no step of its issue here (accepting is
+// its own), and for a role no such step names. The opening tells and starts a holder by it
 // (heldOpeningMessage, openHeldClaims), and a start that ends the hold of a claim settles the
 // opening on the record of its step's agent by it (internal/daemon's settleHeldOpening), whatever
 // role the plan gives the step, a role the deployment defines among them.
@@ -677,22 +685,11 @@ func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.Ru
 		return record.RunningStep{}, false
 	}
 	_, agent, _ := token.Cut()
-	var first *record.RunningStep
-	for _, step := range OpenStepsOf(issue) {
-		if step.Role != role {
-			continue
-		}
-		if step.Agent == agent {
-			return step, true
-		}
-		if first == nil {
-			first = &step
-		}
+	open := OpenStepsOf(issue)
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role && step.Agent == agent }); at >= 0 {
+		return open[at], true
 	}
-	if first == nil {
-		return record.RunningStep{}, false
-	}
-	return *first, true
+	return openStepIn(open, role)
 }
 
 // endWorkHold ends root's work hold at the engine's now: the tree's work_holds row goes, and the
@@ -794,16 +791,25 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 
 // startHeldPhase is the opening's start of c, a claim the hold stopped that holds its issue's
 // phase: the work of the entry its phases row names where the claim stands behind it, and the
-// phase's resume task where it does not, each behind opening.
+// phase's resume task where it does not, as ResumeTask composes it, each behind opening. The walk
+// of the issue's run is read once for both.
 func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, opening string) error {
-	row, err := e.phaseRow(ctx, tx, c.issue, c.role)
+	w, err := e.walk(ctx, tx, c.issue)
+	if err != nil {
+		return err
+	}
+	row, err := e.phaseRowOn(ctx, tx, c.issue, w, c.role)
 	if err != nil {
 		return err
 	}
 	if GivenEntry(c.run) < row.Entry {
 		return e.sendOwedEntry(ctx, tx, c.issue, c.role, row, nil, startMarks{opening: opening})
 	}
-	resume, err := e.ResumeTask(ctx, tx, c.issue)
+	work, err := e.resumeTaskOn(ctx, tx, c.issue, w, nil)
+	if err != nil {
+		return err
+	}
+	resume, err := e.withBaseMergeRun(ctx, tx, c.issue, work)
 	if err != nil {
 		return err
 	}

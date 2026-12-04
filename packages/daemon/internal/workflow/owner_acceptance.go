@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -41,11 +42,9 @@ import (
 //     fire of the backstop that the first wake tick after the boot arms for an owner the release
 //     before released with none (the daemon's armMissedOwnerBackstops), which then acts as that
 //     backstop;
-//   - the boot's repair of an acceptance a release before left with no owner at work
+//   - and the boot's repair of an acceptance a release before left with no owner at work
 //     (ownersAcceptanceRepair): run 2 of a run that release started under the architect above,
-//     and an owner it left failed, which is started again;
-//   - and the work hold's opening, for an acceptance whose owner-step does not wait
-//     (tellAcceptancesAtTheOpening).
+//     and an owner it left failed, which is started again.
 //
 // No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
 // finds the owner's last report explaining its wait tells nothing until that report's bound has
@@ -58,6 +57,10 @@ import (
 // notice of the owner passes it (TellsOwnersAcceptance, the daemon's deliverNotice and
 // earlierNoticeFor): no architect is told to start its own acceptance while the hold stands. The
 // owner-step waiting stops each later telling again (owedOwnersStep), and goes at the opening.
+// Where none waits, the opening queues one for each open run (the work hold's
+// tellAcceptancesAtTheOpening, through tellOwner), whether or not a turn of the owner heard the
+// run before the close: the hold kept the acceptance from the owner, so that is no telling again
+// of a step no turn heard, and it logs a line of its own.
 
 // ownersAcceptance is the owner's acceptance issue stands in on w, the walk of its run: the step
 // of accepting (standingStep), unheld, of an issue in the workflow. Every acceptance a plan this
@@ -254,7 +257,6 @@ const (
 	toldByPass        = "the periodic pass over a silent owner"
 	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
-	toldByTheOpening  = "the work hold's opening"
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 	// ownerBackstopHeldLine is the line of a fire of an owner's backstop under the work hold
 	// (ownerBackstopFired), which wakes no owner.
@@ -350,18 +352,19 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // (ReportExplainsQuiet), is not read here: the release stopped the owner's process, so no
 // background work of its own runs while its pod is released.
 //
-// While the work hold of the issue's tree stands, the backstop queues the owner-step, which waits
-// for the gate's opening (TellsOwnersAcceptance), and wakes no owner: the wake's task tells the
+// While the work hold holds the owner-step, the backstop queues it, and it waits for the gate's
+// opening (TellsOwnersAcceptance), and the backstop wakes no owner: the wake's task tells the
 // owner that its acceptance waits, which no architect is told while the hold stands. One line
-// names the issue (ownerBackstopHeldLine). The hold stands where the record holds the tree's hold
-// (workHoldStands, read against the tree root in this transaction), and under `work` where the
-// root's standing gate stands closed as the tree was last told it (standingGateTold, over the
-// root's gates read in this transaction, as the boot's workHoldBooted reads them) with no hold
-// recorded yet: the boot writes that record as its last step (booted's workHoldBooted), and the
-// daemon's first wake tick can fire a backstop before the boot's fact applies, as on the first boot
-// of a daemon switched to `work` while a gate stood closed. At the opening the outbox delivers the
-// owner-step, and its delivery wakes the released owner (the daemon's deliverNotice and
-// wakeForDelivery). The backstop the boot arms for an owner (armMissedOwnerBackstops) fires
+// names the issue (ownerBackstopHeldLine). The backstop reads the hold as the outbox's fence of
+// that owner-step reads it (the daemon's readNoticeTree and heldForTheOwner): under `work`, the
+// tree's standing gate stands closed on the record (classify.StandingGate, over the root's gates
+// read in this transaction). So it holds the wake while the record holds the tree's hold; before
+// the boot writes that record as its last step (booted's workHoldBooted), where the daemon's
+// first wake tick fires a backstop first, as on the first boot of a daemon switched to `work`
+// while a gate stood closed; and while a version owes Dispatch's digest (dispatch://INFRA-6065
+// R3), which closes the record's gate and records no hold. When the gate opens the outbox
+// delivers the owner-step, and its delivery wakes the released owner (the daemon's deliverNotice
+// and wakeForDelivery). The backstop the boot arms for an owner (armMissedOwnerBackstops) fires
 // through here too.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
@@ -393,24 +396,11 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		return err
 	}
 	if e.holdIsWork() {
-		root := issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil {
-				return err
-			}
-		}
-		held, err := workHoldStands(ctx, tx, e.store, root)
+		gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
 		if err != nil {
 			return err
 		}
-		if !held && root != nil {
-			gates, err := e.store.GatesOf(ctx, tx, root.Tree)
-			if err != nil {
-				return err
-			}
-			held = !e.standingGateTold(gates)
-		}
-		if held {
+		if _, held := classify.StandingGate(e.cfg.Steps, gates); held {
 			e.logOnCommit(ctx, ownerBackstopHeldLine, "issue", issue.Key, "tree", issue.Tree, "role", released.Role)
 			return nil
 		}

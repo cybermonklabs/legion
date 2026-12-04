@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -27,26 +25,22 @@ import (
 var digestFill = dispatch.Actor{Kind: "system", ID: "digest-fill"}
 
 // hashGateFact is the fact the daemon decodes (intake.DecodeDispatchEvent) from the hash-gate
-// event fixture name (hashGateFixture, the wire contract of Dispatch's hash gate) as an event of
-// the rig's root at seq by actor, its artifact the root's spec and its payload changed by change.
+// event fixture name (hashGateEvent, over the wire contract of Dispatch's hash gate) as an event
+// of the rig's root at seq by actor, its artifact the root's spec and its payload changed by
+// change.
 func (r *workHoldRig) hashGateFact(name string, seq int64, actor dispatch.Actor, change func(payload map[string]any)) intake.DispatchArtifact {
 	r.t.Helper()
-	var event struct {
-		Type    string         `json:"type"`
-		Payload map[string]any `json:"payload"`
-	}
-	if err := json.Unmarshal(hashGateFixture(r.t, name), &event); err != nil || event.Type == "" || event.Payload == nil {
-		r.t.Fatalf("the hash-gate fixture %s holds no event's type and payload (%v)", name, err)
-	}
-	event.Payload["artifact_id"] = r.tree.document
-	change(event.Payload)
-	fact, unread, err := intake.DecodeDispatchEvent(r.tree.project, r.tree.key, issueEvent(r.tree.key, seq, event.Type, actor, event.Payload))
+	raw := hashGateEvent(r.t, name, r.tree.key, seq, actor, func(payload map[string]any) {
+		payload["artifact_id"] = r.tree.document
+		change(payload)
+	})
+	fact, unread, err := intake.DecodeDispatchEvent(r.tree.project, r.tree.key, raw)
 	if err != nil || len(unread) != 0 {
-		r.t.Fatalf("decode the %s event of %s = %v, unread %v; want it decoded whole", event.Type, r.tree.key, err, unread)
+		r.t.Fatalf("decode the %s event of %s = %v, unread %v; want it decoded whole", name, r.tree.key, err, unread)
 	}
 	artifact, ok := fact.(intake.DispatchArtifact)
 	if !ok {
-		r.t.Fatalf("the %s event of %s decodes to %#v, want an artifact fact", event.Type, r.tree.key, fact)
+		r.t.Fatalf("the %s event of %s decodes to %#v, want an artifact fact", name, r.tree.key, fact)
 	}
 	return artifact
 }
@@ -90,22 +84,20 @@ func (r *workHoldRig) workHold() *record.WorkHold {
 	return hold
 }
 
-// wantTheFillWindow fails t where the root's gate does not stand in the fill window: closed on the
-// record (record.TreeGate.Standing) and open as told (record.TreeGate.StandingTold).
+// wantTheFillWindow fails t where the root's gate (the outbox's treeGate) does not stand in the
+// fill window: closed on the record (record.TreeGate.Standing) and open as told
+// (record.TreeGate.StandingTold).
 func (r *workHoldRig) wantTheFillWindow() {
 	r.t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	r.inTx(func(tx pgx.Tx) error {
-		var err error
-		gates, err = r.records.GatesOf(r.ctx, tx, r.tree.key)
-		return err
-	})
-	gate := record.TreeGate{Steps: r.tree.steps, Rows: gates}
+	gate, err := r.runner.treeGate(r.ctx, r.tree.key)
+	if err != nil {
+		r.t.Fatalf("read the gate of %s: %v", r.tree.key, err)
+	}
 	_, closed := gate.Standing()
 	_, toldClosed := gate.StandingTold()
 	if !closed || toldClosed {
 		r.t.Fatalf("the gate of %s = %+v reads closed %t on the record and closed %t as told, want closed on the record and open as told: the fill window",
-			r.tree.key, gates, closed, toldClosed)
+			r.tree.key, gate.Rows, closed, toldClosed)
 	}
 }
 
@@ -181,19 +173,11 @@ func TestWorkHoldHoldsAStartThroughTheFillWindowAndStopsNoOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
-			r.live(claim.RoleArchitect)
-			r.inTx(func(tx pgx.Tx) error {
-				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
-			})
-			r.working(claim.RoleTester)
+			r := testerAtWork(t)
 
 			r.owedVersion(4, 10)
 			r.wantTheFillWindow()
-			r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleTester, To: phase.Implementing,
-				Reason: "the empty list is not covered"})
-			endTurn(r.ctx, t, r.machine(claim.RoleTester), r.token(claim.RoleTester))
-			r.drain()
+			r.testerMovesBack()
 			r.wantTheImplementerWaits(phase.Implementing, "the tester's move back in the fill window")
 			r.wantNoOneStopped("in the fill window")
 			r.wantNoCloseTold(4, "in the fill window")

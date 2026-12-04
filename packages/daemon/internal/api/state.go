@@ -1973,9 +1973,9 @@ type WhyState string
 // The five states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped), the work
 // hold holds its tree's work (WhyHeld), it waits in the admission line (WhyWaiting), something
 // holds it where it stands (WhyBlocked), or it stands in neither the line nor the work at all
-// (WhyUnlisted). WhyHeld is an issue whose work is a phase worker's but the merger's in a running
-// tree the work hold holds (`gates.hold: work`, record.WorkHold); its sentence names the version that closed
-// the tree's design gate.
+// (WhyUnlisted). WhyHeld is an issue whose work is a phase worker's but the merger's, or a role's
+// the deployment defines at step, in a running tree the work hold holds (`gates.hold: work`,
+// record.WorkHold); its sentence names the version that closed the tree's design gate.
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyHeld         WhyState = "held"

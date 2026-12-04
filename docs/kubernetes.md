@@ -3526,7 +3526,7 @@ Its migration `20261128211638_step_owner_told` adds `step_starts.owner_told_laun
 It also adds `step_starts.owner_notice_ended_at`, null on every row it finds: the moment the last `owner-step` of each run ended, told or finished undelivered, from which the owner's silence runs.
 Under `gates.hold: work`, every `owner-step` of an acceptance waits while the tree's standing design gate is closed.
 The gate's opening queues one for each open acceptance run that has none waiting.
-A backstop that fires while the work hold stands queues the notice without waking the owner; delivery at the opening wakes the owner if it is still released.
+A backstop that fires under `gates.hold: work` while the tree's standing design gate is closed queues the notice without waking the owner; delivery at the opening wakes the owner if it is still released.
 The rollback statement below also deletes the `owner-step` rows waiting for an opening.
 
 The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `owner-step`.

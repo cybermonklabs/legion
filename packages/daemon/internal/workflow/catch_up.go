@@ -468,9 +468,11 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // where the work hold of the tree stands in the record (workHoldStands, the record a close under
 // `work` writes, read only when some issue waits and gateHoldsWork is false). Then no architect is
 // told to start its own acceptance (the owner's place), and the reason says the rest as ever. The
-// two reads part only where the gate stands closed under `work` before the boot has written the
-// hold's record (workHoldBooted), and the gate's read leaves the clause out there. The queueing
-// (QueueCatchUp) reads no gate and passes false; its delivery composes the reason again.
+// two reads part where the gate stands closed under `work` before the boot has written the hold's
+// record (workHoldBooted), and while a version owes Dispatch's digest, which closes the record's
+// gate and records no hold (workHoldBooted and tellGateMoved read the told standing); the gate's
+// read leaves the clause out in both. The queueing (QueueCatchUp) reads no gate and passes false;
+// its delivery composes the reason again.
 //
 // The reason also names, for each listed issue still in the workflow, in key order, the roots
 // that rest on its approval and are still in the workflow (record.RestingRoots,

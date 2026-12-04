@@ -2313,16 +2313,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
-	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
-	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now in its owners part
-	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
-	// carry one text. A notice records no generation (record.Notice), so the read is held to the
-	// issue's generation as readNoticeTree read it at the start of this delivery, before
-	// ownerStepRuns' own read; a new generation ends the run, so a notice of an earlier generation
-	// is stopped by that run check. A failed read retries the row rather than publish the text the
-	// Reason was composed with.
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2333,12 +2324,41 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
+	}
+	held := r.supervisedClaim(architect)
+	stopped := stoppedWithTree(tree.root.Lingers(), held)
+	// A notice that tells the architect its issue waits in its own acceptance
+	// (workflow.TellsOwnersAcceptance: a phase-finished notice, the notice of a return out of
+	// awaiting_children into accepting, or the owner-step of that acceptance, which the stale check
+	// above let through, from each path that queues one) waits while the tree holds its work,
+	// before any wake of a released architect, as a routine wait: the gate's opening ends it, and
+	// the attempt after the opening reads the issue's step again and publishes the notice, after
+	// the wake below of a released architect. Every later notice of the architect passes it
+	// meanwhile (earlierNoticeFor). A catch-up composed again above leaves out the clause that asks
+	// for that acceptance while the tree holds its work (readNoticeTree, workflow.TreeCatchUp). The
+	// wait reads the notice's kind and phase alone, so it comes before the read of the plan's text
+	// below, which a held owner-step would throw away at each retry. An architect that stopped with
+	// its finished tree is answered below, held or not.
+	if !stopped && tree.heldForTheOwner(issue, payload) {
+		return routineWaiting{err: wait.Errorf("%s's notice row %d (%s of %s) waits for the work hold of %s to end: no architect is told to start its own acceptance while the tree's design gate is closed",
+			architect, row.ID, payload.Kind, row.Issue, tree.root.Key)}
+	}
+	// The Reason of an owner-step that runs is the whole task of the owner's acceptance as the
+	// workflow composed it (workflow's tellOwner), and a later version of the plan can change the
+	// text of its task's block while the row waits, so the Reason takes the text the plan in force
+	// gives now in its owners part (withTextInForce) before Published, and the publish and the copy
+	// noticeAnswered holds again carry one text. A notice records no generation (record.Notice), so
+	// the read is held to the issue's generation as readNoticeTree read it at the start of this
+	// delivery, before ownerStepRuns' own read; a new generation ends the run, so a notice of an
+	// earlier generation is stopped by that run check. A failed read retries the row rather than
+	// publish the text the Reason was composed with.
+	if payload.OwnerStep != nil {
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	if stopped {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
@@ -2348,19 +2368,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return nil
-	}
-	// A notice that tells the architect its issue waits in its own acceptance
-	// (workflow.TellsOwnersAcceptance: a phase-finished notice, the notice of a return out of
-	// awaiting_children into accepting, or the owner-step of that acceptance, which the stale check
-	// above let through, from each path that queues one) waits while the tree holds its work,
-	// before any wake of a released architect, as a routine wait: the gate's opening ends it, and
-	// the attempt after the opening reads the issue's step again and publishes the notice, after
-	// the wake below of a released architect. Every later notice of the architect passes it
-	// meanwhile (earlierNoticeFor). A catch-up composed again above leaves out the clause that asks
-	// for that acceptance while the tree holds its work (readNoticeTree, workflow.TreeCatchUp).
-	if tree.heldForTheOwner(issue, payload) {
-		return routineWaiting{err: wait.Errorf("%s's notice row %d (%s of %s) waits for the work hold of %s to end: no architect is told to start its own acceptance while the tree's design gate is closed",
-			architect, row.ID, payload.Kind, row.Issue, tree.root.Key)}
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -5793,9 +5800,9 @@ func (r *outbox) holdIsWork() bool { return r.gateHold == config.HoldWork }
 
 // gateSnapshot is the design gate of an issue's tree as one read of the record holds it
 // (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
-// (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
-// (root), nil where the record holds no issue of the tree. The read of Dispatch that follows an
-// open gate reads its steps and the root's generation from it (designGateStandsInDispatch).
+// (closed), and, where the rows hold the gate open, the tree's root (root), nil where the record
+// holds no issue of the tree. The read of Dispatch that follows an open gate reads its steps and
+// the root's generation from it (designGateStandsInDispatch).
 type gateSnapshot struct {
 	gates  map[record.DesignStep]record.DesignGate
 	closed bool
@@ -5803,21 +5810,19 @@ type gateSnapshot struct {
 }
 
 // readGateSnapshot reads the design gate of the issue's tree in one read-only transaction, for the
-// fence of a member's first phase (designGateHoldsStart): the gate is the tree root's, so every
-// member of the tree reads the same rows, and it is closed when a step the tree is gated on holds
-// a row no approval has opened (record.TreeGate.Standing, the first such step in the configured
-// order, which is treeGate's rule too). It is read just before the row acts, as every other fence
-// of a row is. withRoot reads the tree's root in the same transaction where the rows hold the gate
-// open, for a caller that reads Dispatch next.
-func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
+// fence of a member's first phase (designGateHoldsStart): the gate treeGateTx reads, closed where
+// it stands (record.TreeGate.Standing, treeGate's rule), and, where it stands open, the tree's
+// root, read in the same transaction for the read of Dispatch that follows. It is read just
+// before the row acts, as every other fence of a row is.
+func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue) (gateSnapshot, error) {
 	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if snapshot.gates, err = r.records.GatesOf(ctx, tx, issue.Tree); err != nil {
+		gate, err := r.treeGateTx(ctx, tx, issue.Tree)
+		if err != nil {
 			return err
 		}
-		_, snapshot.closed = record.TreeGate{Steps: r.gatedSteps, Rows: snapshot.gates}.Standing()
-		if snapshot.closed || !withRoot {
+		snapshot.gates = gate.Rows
+		if _, snapshot.closed = gate.Standing(); snapshot.closed {
 			return nil
 		}
 		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
@@ -5855,8 +5860,9 @@ func (r *outbox) treeGate(ctx context.Context, tree string) (record.TreeGate, er
 }
 
 // treeGateTx is treeGate read through tx, for a row that writes in the same transaction what the
-// gate decides (postHoldStop), and for a close message that reads the tree's work hold record in
-// the same transaction (closeOutrun).
+// gate decides (postHoldStop), for a close message that reads the tree's work hold record in the
+// same transaction (closeOutrun), and for a read that reads more of the record in the same
+// snapshot (readNoticeTree, readGateSnapshot).
 func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record.TreeGate, error) {
 	gates, err := r.records.GatesOf(ctx, tx, tree)
 	return record.TreeGate{Steps: r.gatedSteps, Rows: gates}, err
@@ -6008,7 +6014,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	if !firstPhaseStart(payload, roleRow) {
 		return nil
 	}
-	snapshot, err := r.readGateSnapshot(ctx, issue, true)
+	snapshot, err := r.readGateSnapshot(ctx, issue)
 	if err != nil {
 		return err
 	}

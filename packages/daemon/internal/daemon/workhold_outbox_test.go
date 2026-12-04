@@ -699,9 +699,7 @@ func heldAtTheClose(t *testing.T) *workHoldRig {
 	r.live(claim.RoleArchitect)
 	r.released(claim.RoleTester)
 	r.released(claim.RoleImplementer)
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
-	})
+	r.testerHoldsThePhase()
 	r.close(4)
 	return r
 }
@@ -761,6 +759,59 @@ func (r *workHoldRig) childInDispatch(status string, seq int64) {
 	})
 }
 
+// testerHoldsThePhase writes the tester's phases row of the root at entry 1: the tester holds the
+// root's phase.
+func (r *workHoldRig) testerHoldsThePhase() {
+	r.t.Helper()
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
+	})
+}
+
+// testerAtWork is a tree under `work` whose root stands in testing, its architect live and its
+// tester holding the phase at entry 1 (testerHoldsThePhase), in a turn.
+func testerAtWork(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.testerHoldsThePhase()
+	r.working(claim.RoleTester)
+	return r
+}
+
+// testerMovesBack is the tester's move of the root back to implementing in its turn, which then
+// ends, and the outbox drained of what the move queued: the implementer's start of its phase.
+func (r *workHoldRig) testerMovesBack() {
+	r.t.Helper()
+	r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleTester, To: phase.Implementing,
+		Reason: "the empty list is not covered"})
+	endTurn(r.ctx, r.t, r.machine(claim.RoleTester), r.token(claim.RoleTester))
+	r.drain()
+}
+
+// waitOnTheChild is the admission pass's stop of the root for ownersChild, open at todo
+// (workflow.Engine.StopForChildren), which moves the root into awaiting_children.
+func (r *workHoldRig) waitOnTheChild() {
+	r.t.Helper()
+	stopped := r.issue()
+	r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
+		moved, err := r.engine.StopForChildren(ctx, tx, stopped, []record.OpenChild{{Key: ownersChild, Status: "todo"}}, nil)
+		if err == nil && !moved {
+			err = fmt.Errorf("the admission pass's stop left %s in %s, want it moved into awaiting_children", stopped.Key, stopped.Phase)
+		}
+		return err
+	})
+}
+
+// pullRequestMerged records the root's pull request, number 42 at head1, merged.
+func (r *workHoldRig) pullRequestMerged() {
+	r.t.Helper()
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: r.tree.key, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{}})
+	})
+}
+
 // heldForAFiledChildAtTheClose is heldParentAtTheClose's tree with no issue beneath its root: the
 // root is held before its retro for ownersChild, filed under it in Dispatch and still at todo
 // (childInDispatch), when the close at version 4 has just closed the gate. The root's architect
@@ -796,18 +847,9 @@ func awaitingChildrenAtTheClose(t *testing.T) *workHoldRig {
 	r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
 	r.live(claim.RoleArchitect)
 	r.released(claim.RoleTester)
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
-	})
+	r.testerHoldsThePhase()
 	r.childInDispatch("todo", 1)
-	stopped := r.issue()
-	r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
-		moved, err := r.engine.StopForChildren(ctx, tx, stopped, []record.OpenChild{{Key: ownersChild, Status: "todo"}}, nil)
-		if err == nil && !moved {
-			err = fmt.Errorf("the admission pass's stop left %s in %s, want it moved into awaiting_children", stopped.Key, stopped.Phase)
-		}
-		return err
-	})
+	r.waitOnTheChild()
 	r.close(4)
 	return r
 }
@@ -3747,9 +3789,7 @@ func heldWithAnOperatorsTask(t *testing.T, tree holdTree, testerStopped bool) *w
 	r := newWorkHoldRig(t, tree)
 	if testerStopped {
 		r.released(claim.RoleTester)
-		r.inTx(func(tx pgx.Tx) error {
-			return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
-		})
+		r.testerHoldsThePhase()
 	}
 	token := r.token(claim.RoleImplementer)
 	r.working(claim.RoleImplementer)

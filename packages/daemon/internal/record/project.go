@@ -1200,12 +1200,17 @@ func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 // gate: ok is false whatever rows the root holds. The empty list still holds the tree's work until
 // the spec step is registered, which is classify.FirstClosedStep's answer, not this one.
 //
-// It is the one rule every reader of the standing gate asks, through classify.StandingGate or
-// this method: the root's wait and its resume, the gate's messages and the work hold. The work
-// hold (`gates.hold: work`) holds the tree's work but the merge while this gate stands closed,
-// and each of its readers asks it under that word alone (the workflow's and the outbox's
-// holdIsWork), so the close, the opening, the boot and the outbox's fences hold the tree by the
-// same row.
+// It is the rule of every reader of the standing gate as the record holds it, through
+// classify.StandingGate or this method: the root's wait and its resume, the gate sentence of a
+// sent task (workflow's gateAtSend), and, under the work hold (`gates.hold: work`, which holds the
+// tree's work but the merge while this gate stands closed, and which each reader asks under that
+// word alone, the workflow's and the outbox's holdIsWork), the outbox's fences (its
+// startWaitsForTheHold, readNoticeTree and readGateSnapshot) and the backstop of a released owner
+// (workflow's ownerBackstopFired), which reads the gate as the fence of its owner-step does. Every
+// reader that tells the tree's standing, or closes, opens or reconciles the hold by it, reads
+// StandingTold instead: the gate's messages and the hold's close and opening (workflow's
+// standingGateTold), the boot (workflow's workHoldBooted), and the outbox's close message and the
+// hold's stop (closeOutrun, postHoldStop). The two differ only while a row owes Dispatch's digest.
 func (g TreeGate) Standing() (DesignGate, bool) {
 	return g.standingBy(GateOpen)
 }

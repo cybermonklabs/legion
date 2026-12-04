@@ -134,10 +134,11 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // Such a start names the member's phase only so that it finishes once the member has left that
 // phase. It carries no task of the phase and no entry. It reaches only a claim that was already
 // given the phase's current entry, and it finishes without acting at a claim that failed or
-// retired, or that a suspension that holds (the operator's or the controller's) is
-// over (the daemon's newsOnlyRefusal), and wherever the record owes nothing when it runs. So every
-// rule that asks whether a queued start will bring a role its phase's work reads the role's queued
-// rows through this: the ready worker's task (queuedRowCovers), a promotion's start and the report
+// retired, that a suspension that holds (the operator's or the controller's) is over, or that the
+// work hold stopped (the daemon's newsOnlyRefusal), and wherever the record owes nothing when it
+// runs. So every rule that asks whether a queued start will bring a role its phase's work reads
+// the role's queued rows through this: the ready worker's task (queuedRowCovers), a promotion's
+// start and the report
 // of the claims nothing will wake (StartFor), the silence repair (unpromptedPhaseWorker), the
 // second stall arm's next move for a root architect's claim (ArchitectRelaunchOf), the root's wait
 // on its architect's work and the sweep's reading of a root architect's start on its way (owed,

@@ -556,14 +556,14 @@ While the gate is closed, the daemon tells no architect to start its own accepta
 The notice that asks the architect to accept waits, and a catch-up lists the issue without asking for its acceptance.
 That includes the `awaiting-children` notice of an issue that comes back to `accepting` once no child under it is open, which asks for the architect's `sign_off`.
 Every `owner-step` notice for an acceptance waits too.
-When the gate opens, the daemon delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
-A released architect's backstop queues the notice without waking the architect while the hold stands.
-The log reads `wake: the backstop of an owner's released pod wakes no one while the work hold stands`; delivery at the opening wakes the architect if it is still released.
+When the gate opens, the daemon sends the notice that the issue waits in `accepting` where none waits, and delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
+A released architect's backstop queues the notice without waking the architect while the gate is closed, and while a new version owes its digest.
+The log reads `wake: the backstop of an owner's released pod wakes no one while the work hold stands`; delivery when the gate opens wakes the architect if it is still released.
 Every other notice to the architect goes, the `awaiting-children` notice of a move into the wait among them.
 The daemon records an architect's sign-off or move back, and the start that it makes waits for the opening.
 
 - `legion state --json` shows `why.state` `held` on each issue at a phase worker's phase but
-  `merging`, and `why.reason` names the version that closed the gate: `Its phase is <phase>, and the
+  `merging`, or at `step`, and `why.reason` names the version that closed the gate: `Its phase is <phase>, and the
   work hold holds the work of its tree <root> until every gated step stands open again: version <n>
   of its <step> document (<id>) closed the design gate.`
 - `legion claims list` shows each stopped claim as `suspended:hold`. The claim keeps its session, its
@@ -1514,6 +1514,8 @@ So a notice that reached no turn, or that the listener refused, opens a silence 
 An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 Under `gates.hold: work`, those notices wait for the design gate to open ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
+When the gate opens, the daemon also queues one `owner-step` for each open acceptance run that has none waiting, whether or not the architect heard the step before the gate closed.
+That is no telling again, and its line reads `workflow: the work hold's end tells the owner of an acceptance its owner-step`, with the issue and the run.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.

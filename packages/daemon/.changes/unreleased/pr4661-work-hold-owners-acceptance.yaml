@@ -3,15 +3,21 @@ custom:
   Issue: pr4661
 body: |-
   Under `gates.hold: work`, the daemon tells no architect to start its own acceptance while the
-  tree's design gate is closed. The notice that an issue waits in `accepting` for that acceptance
-  (in the default steps, the reviewer's approval) waits. Every later notice to the architect
-  goes. A catch-up names no issue that waits for
-  that acceptance, a catch-up composed before the gate closed included. When the gate opens, the
-  daemon sends that notice for each issue that stands in `accepting`, also to an architect that
-  got it before the gate closed; an issue whose notice of its acceptance still waits gets that
-  notice and no second. The daemon records an architect's sign-off or move back while the gate is
-  closed, and the start that it makes waits for the opening, as every phase start of the tree but
-  the merger's does. Under `work`, the architect's close message ends `Your own work goes on, and
-  a step that you report starts nothing until every gated step stands open again.` Under `start`,
-  nothing of this changes. Under `work`, the daemon answers that a worker the hold holds owes
-  nothing, so it gets no end-of-turn reminder.
+  tree's design gate is closed, or while a new version of a gated document owes Dispatch's
+  digest. The notice that an issue waits in `accepting` for that acceptance (in the default
+  steps, the reviewer's `phase-finished`), the `awaiting-children` notice of a return to
+  `accepting`, and every `owner-step` of that acceptance wait. Every later notice to the
+  architect goes. A catch-up lists the issue in `accepting` but does not ask for its acceptance,
+  a catch-up composed before the gate closed included. The backstop of a released architect's
+  pod queues the `owner-step` without waking the architect, and the log reads `wake: the
+  backstop of an owner's released pod wakes no one while the work hold stands`. When the gate
+  opens, the daemon sends the `phase-finished` notice for each issue in `accepting` that has no
+  notice of its acceptance waiting, also to an architect that got it before the gate closed,
+  delivers each waiting `owner-step`, and queues one `owner-step` for each open acceptance run
+  that has none waiting; a delivery wakes the architect if it is still released. The daemon
+  records an architect's sign-off or move back while the gate is closed, and the start that it
+  makes waits for the opening, as every phase start of the tree but the merger's does. Under
+  `work`, the architect's close message ends `Your own work goes on, and a step that you report
+  starts nothing until every gated step stands open again.` Under `start`, nothing of this
+  changes. Under `work`, the daemon answers that a worker the hold holds owes nothing, so it gets
+  no end-of-turn reminder.

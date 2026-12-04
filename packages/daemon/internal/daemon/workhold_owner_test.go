@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -153,14 +152,18 @@ func (r *workHoldRig) architectReady() {
 	r.apply("ready", intake.ClaimReady{Issue: r.tree.key, Role: claim.RoleArchitect, Launch: r.machine(claim.RoleArchitect).Claim().Generation})
 }
 
-// architectRestarts stops the root's architect, as the daemon stops it, and launches it again
-// while the gate stays closed, its agent ready once more: the hold holds no start of an architect.
-// Its ready's catch-up is what a relaunched architect reads of its tree (claimReady).
+// architectRestarts is architectRestartsIn the session the root's architect ran in (live's
+// "ses-architect"), which its new launch resumes.
 func (r *workHoldRig) architectRestarts() {
 	r.t.Helper()
 	r.architectRestartsIn("ses-architect")
 }
 
+// architectRestartsIn stops the root's architect, as the daemon stops it, and launches it again
+// while the gate stays closed, its agent ready once more in session: the hold holds no start of an
+// architect. Where session is not the one the architect ran in, the operator's forget drops that
+// earlier session first, as the operator forgets a session, so the ready is of a fresh session.
+// Its ready's catch-up is what a relaunched architect reads of its tree (claimReady).
 func (r *workHoldRig) architectRestartsIn(session string) {
 	r.t.Helper()
 	token := r.token(claim.RoleArchitect)
@@ -184,6 +187,7 @@ func (r *workHoldRig) noticesTo(role claim.Role) []record.Notice {
 	return r.noticesToClaim(r.token(role))
 }
 
+// noticesToClaim is every notice the outbox published to the topic of the claim token, in order.
 func (r *workHoldRig) noticesToClaim(token claim.Token) []record.Notice {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(token)
@@ -339,18 +343,10 @@ func (r *workHoldRig) wantTheImplementerStarted(says string) {
 func TestWorkHoldHoldsTheStartsOfAMoveBackAndARestartUntilTheOpening(t *testing.T) {
 	t.Parallel()
 	t.Run("a move back", func(t *testing.T) {
-		r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
-		r.live(claim.RoleArchitect)
-		r.inTx(func(tx pgx.Tx) error {
-			return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester), Entry: 1})
-		})
-		r.working(claim.RoleTester)
+		r := testerAtWork(t)
 		r.close(4)
 		r.drain()
-		r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleTester, To: phase.Implementing,
-			Reason: "the empty list is not covered"})
-		endTurn(r.ctx, t, r.machine(claim.RoleTester), r.token(claim.RoleTester))
-		r.drain()
+		r.testerMovesBack()
 		r.wantHeld(claim.RoleTester, 1, "after its turn")
 		r.wantTheImplementerWaits(phase.Implementing, "the tester's move back")
 
@@ -579,9 +575,11 @@ func specStated(t *testing.T, what string, catchUp record.Notice) record.CatchUp
 // The delivery composes the catch-up again from the record (readNoticeTree, workflow.TreeCatchUp)
 // by one rule: it leaves the clause out while the hold's record stands (workHoldStands) or while
 // the live standing gate, which the delivery reads in the same transaction, stands closed under
-// `work` (TreeCatchUp's gateHoldsWork, treeSnapshot.holdsWork). The two reads part only where the
-// gate stands closed under `work` with no hold record yet, which the third case builds: there the
-// live gate alone holds the clause back.
+// `work` (TreeCatchUp's gateHoldsWork, treeSnapshot.holdsWork). The two reads part where the gate
+// stands closed under `work` with no hold record yet, which the third case builds, and while a
+// version owes Dispatch's digest, which closes the record's gate and records no hold
+// (workHoldBooted and tellGateMoved read the told standing): there the live gate alone holds the
+// clause back.
 func TestWorkHoldCatchUpAsksNoAcceptanceWhileTheHoldStands(t *testing.T) {
 	t.Parallel()
 	t.Run("built at the architect's ready while the hold stands", func(t *testing.T) {
@@ -703,14 +701,7 @@ func TestWorkHoldHoldsTheReturnFromChildrenIntoTheOwnersAcceptanceUntilTheOpenin
 	r.close(4)
 	r.drain()
 
-	accepting := r.issue()
-	r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
-		moved, err := r.engine.StopForChildren(ctx, tx, accepting, []record.OpenChild{{Key: ownersChild, Status: "todo"}}, nil)
-		if err == nil && !moved {
-			err = fmt.Errorf("the admission pass's stop left %s in %s, want it moved into awaiting_children", accepting.Key, accepting.Phase)
-		}
-		return err
-	})
+	r.waitOnTheChild()
 	r.drain()
 	entered := noticesAmong(r.noticesTo(claim.RoleArchitect), workflow.AwaitingChildrenNoticeKind)
 	if len(entered) != 1 || entered[0].Phase != phase.Accepting ||
@@ -721,10 +712,7 @@ func TestWorkHoldHoldsTheReturnFromChildrenIntoTheOwnersAcceptanceUntilTheOpenin
 		t.Fatalf("the outbox holds %d awaiting-children notices after the move into the wait, want none: the gate's close holds no such notice", got)
 	}
 
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: r.tree.key, Repo: "acme/widgets",
-			Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{}})
-	})
+	r.pullRequestMerged()
 	waiting := r.issue()
 	r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
 		return r.engine.ReturnFromChildren(ctx, tx, waiting)
@@ -766,6 +754,8 @@ func TestWorkHoldHoldsTheReturnFromChildrenIntoTheOwnersAcceptanceUntilTheOpenin
 	}
 }
 
+// acceptanceRun is the first run of the root's owner's acceptance as an owner-step names it: the
+// default steps' accepting where steps is nil, and otherwise the last step of the plan of steps.
 func acceptanceRun(steps []string) record.NoticeStep {
 	if steps == nil {
 		return record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
@@ -773,10 +763,15 @@ func acceptanceRun(steps []string) record.NoticeStep {
 	return record.NoticeStep{Task: "a", Kind: "step", Place: len(steps), Starts: 1}
 }
 
+// ownerStepsTo is every owner-step the outbox published to the claim token of owner, in order.
 func (r *workHoldRig) ownerStepsTo(owner claim.Token) []record.Notice {
+	r.t.Helper()
 	return noticesAmong(r.noticesToClaim(owner), record.OwnerStepNotice)
 }
 
+// wantOwnerStepOnce fails the rig's test, naming when, unless issue's architect has received one
+// owner-step more than the before it had received, with the task of acceptance run run, and the
+// outbox holds no owner-step of issue any more.
 func (r *workHoldRig) wantOwnerStepOnce(issue string, before int, run record.NoticeStep, when string) {
 	r.t.Helper()
 	got := r.ownerStepsTo(r.tokenOf(issue, claim.RoleArchitect))
@@ -833,21 +828,11 @@ func TestWorkHoldTellsNoOwnerOfItsStepUntilTheOpening(t *testing.T) {
 		r := newWorkHoldRig(t, legionTree(phase.Accepting, config.HoldWork))
 		r.live(claim.RoleArchitect)
 		r.childInDispatch("todo", 1)
-		accepting := r.issue()
-		r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
-			moved, err := r.engine.StopForChildren(ctx, tx, accepting, []record.OpenChild{{Key: ownersChild, Status: "todo"}}, nil)
-			if err == nil && !moved {
-				return fmt.Errorf("%s did not move from accepting to awaiting_children", accepting.Key)
-			}
-			return err
-		})
+		r.waitOnTheChild()
 		r.drain()
 		r.close(4)
 		r.drain()
-		r.inTx(func(tx pgx.Tx) error {
-			return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: r.tree.key, Repo: "acme/widgets",
-				Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{}})
-		})
+		r.pullRequestMerged()
 		r.childInDispatch("done", 2)
 		r.apply("last child closed", intake.ControllerTick{})
 		check(r, acceptanceRun(nil))
@@ -864,6 +849,7 @@ func owedHoldRoot(t *testing.T) *workHoldRig {
 	return r
 }
 
+// childOwnerSession is the session of the child's own architect that owedHoldChild records.
 const childOwnerSession = "ses-LEGION-209-architect"
 
 // owedHoldChild has a failed owner of a child's still-open acceptance.
@@ -882,6 +868,7 @@ func owedHoldChild(t *testing.T) *workHoldRig {
 	return r
 }
 
+// releaseOwner releases the root's architect, as the idle release of its pod suspends it.
 func (r *workHoldRig) releaseOwner() {
 	r.t.Helper()
 	token := r.token(claim.RoleArchitect)
@@ -891,6 +878,7 @@ func (r *workHoldRig) releaseOwner() {
 	}
 }
 
+// childOwnerReady makes the child's own architect ready in session and applies its ready's fact.
 func (r *workHoldRig) childOwnerReady(session string) {
 	r.t.Helper()
 	owner := r.tokenOf(ownersChild, claim.RoleArchitect)
@@ -927,13 +915,19 @@ func (r *workHoldRig) readmitOwnersTree() {
 // H40: every path below queues the owed acceptance, but the notice waits for the gate. Catch-ups
 // still describe the tree and never ask for acceptance. The backstop may queue a notice, not a
 // wake: a later ordinary notice can wake the owner during the hold, as can the owner-step once
-// the gate opens. That holds of a backstop that fires before the record holds the tree's hold
+// the gate opens. The backstop reads the gate as the outbox's fence of its owner-step reads it
+// (workflow's ownerBackstopFired, the standing on the record), so that holds of two backstops
+// that fire while no hold is recorded. One fires before the record holds the tree's hold
 // (switched): the daemon that closed the gate ran under `start`, which records no hold, and the
 // first wake tick of the daemon that boots under `work` fires the backstop it arms before the
 // boot's fact records the hold (workflow's workHoldBooted), the tree's standing gate closed as
-// told all the while. Its negative control is the backstop's read of the hold record alone
-// (workflow's ownerBackstopFired before the told standing joined it): the backstop then wakes the
-// owner, and the case fails at the check that it queued no start.
+// told all the while. The other fires in Dispatch's fill window (fill): a new version of the spec
+// owes its digest, which closes the gate on the record and leaves it open as told, so no hold is
+// recorded; the owner-step waits until the digest approves the version, and its delivery then
+// wakes the owner once. The switched case's negative control is the backstop's read of the hold
+// record alone (ownerBackstopFired before fcc0a029d), and the fill case's is the backstop's read
+// of the told standing beside the hold record (ownerBackstopFired at 7d0712659cfe): the backstop
+// then wakes the owner, and each case fails at the check that it queued no start.
 func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 	t.Parallel()
 	// bootWakeTick is the daemon's first wake tick after its boot, which arms the backstop of a
@@ -943,6 +937,10 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 			handlers: []intake.Handler{r.engine, r.admission}}
 		w.wakeTick(r.ctx, r.clock.Now(), true)
 	}
+	// backstopFires fires the backstop of the root's released architect, armed due a minute ago.
+	backstopFires := func(r *workHoldRig) {
+		r.apply("backstop", intake.PodBackstopDue{ID: r.armBackstop(claim.RoleArchitect), Issue: r.tree.key, Role: claim.RoleArchitect})
+	}
 	for _, tc := range []struct {
 		name     string
 		child    bool
@@ -951,6 +949,7 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 		backstop bool
 		readmit  bool
 		switched bool
+		fill     bool
 		wantRun  int64
 		act      func(r *workHoldRig)
 	}{
@@ -1010,12 +1009,12 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 			r.apply("owner-silent", intake.WorkerSilent{Issue: r.tree.key, Role: claim.RoleArchitect, Generation: 1,
 				LastStep: r.clock.Now().Add(-2 * time.Minute), Bound: time.Minute})
 		}},
-		{name: "backstop of a released owner", backstop: true, act: func(r *workHoldRig) {
-			r.apply("backstop", intake.PodBackstopDue{ID: r.armBackstop(claim.RoleArchitect), Issue: r.tree.key, Role: claim.RoleArchitect})
-		}},
+		{name: "backstop of a released owner", backstop: true, act: backstopFires},
 		{name: "backstop armed at boot", backstop: true, act: bootWakeTick},
 		{name: "backstop armed at the boot of a daemon switched to work, before the boot records the hold", backstop: true, switched: true,
 			act: bootWakeTick},
+		{name: "backstop of a released owner while a version owes its digest, with no hold recorded", backstop: true, fill: true,
+			act: backstopFires},
 		{name: "catch-up built before the close", catchUp: true, early: true, act: func(r *workHoldRig) {
 			r.architectRestartsIn("ses-architect-again")
 			r.architectReady()
@@ -1053,13 +1052,23 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 			if tc.switched {
 				r.deploy(config.HoldStart)
 			}
-			r.close(4)
+			if tc.fill {
+				r.owedVersion(4, 10)
+			} else {
+				r.close(4)
+			}
 			if !tc.early {
 				r.drain()
 				if tc.switched {
 					r.deploy(config.HoldWork)
 					if hold := r.workHold(); hold != nil {
 						t.Fatalf("the record holds the work hold %+v before the boot's fact, want none: the close under `start` records none", hold)
+					}
+				}
+				if tc.fill {
+					r.wantTheFillWindow()
+					if hold := r.workHold(); hold != nil {
+						t.Fatalf("the record holds the work hold %+v in the fill window, want none: the standing told stays open", hold)
 					}
 				}
 				tc.act(r)
@@ -1116,7 +1125,11 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 				r.releaseOwner()
 				launches = len(launchesOf(r.rt, owner))
 			}
-			r.approve(4, 12)
+			if tc.fill {
+				r.digest(4, 11, true)
+			} else {
+				r.approve(4, 12)
+			}
 			r.drain()
 			if tc.backstop {
 				if got := len(launchesOf(r.rt, owner)); got != launches+1 {
