@@ -16,9 +16,14 @@ import path from "node:path";
 import { issueProject } from "@legion/contracts";
 import {
   DEFAULT_ISSUE_READ_EVENTS,
+  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_AS_OF_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { DISPATCH_PLANS_DEFAULT_COUNT } from "@legion/contracts/dispatch-tools";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { outage } from "@legion/contracts/http-status";
@@ -34,9 +39,10 @@ import {
   parseInstant,
   resolveDispatch,
 } from "./production-dispatch";
-import { parsedJson, ReplayWrites, recordedWriteRefusal } from "./replay-writes";
+import { parsedJson, ReplayWrites, recordedWriteRefusal, type ServedRead } from "./replay-writes";
 import {
   commitId,
+  type DispatchReadLine,
   GhRoute,
   issueKey,
   nonEmpty,
@@ -132,8 +138,8 @@ const CaseWorldFields = z.strictObject({
     })
     .optional(),
   /** `credentials` has the stage scan a planning case for credentials and private keys alone,
-   * by gitleaks' default rules (`scanForCredentials`), after the rule bet-992 (`platformPattern`);
-   * absent runs the public leak check, as for every other case. */
+   * by gitleaks' default rules (`scanForCredentials`); absent runs the public leak check, as for
+   * every other case. Every case is held to the rule bet-992 first (`bet992Refusal`). */
   scan: z.literal("credentials").optional(),
   github: z.array(GhRoute),
   dispatch: z
@@ -264,7 +270,9 @@ const RecordedRead = z.union([
 type RecordedRead = z.infer<typeof RecordedRead>;
 
 /** The Job's trusted step reads `task` to check the case's role and moment against its row;
- * `runStagedCase` hands it to the launcher only when `world.task` is `stored`. */
+ * `runStagedCase` hands it to the launcher only when `world.task` is `stored`. `withheld` names
+ * each document read the stage held out of `dispatch` (`withheldRead`), which the replay answers
+ * as uncaptured and logs as withheld. */
 const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,
@@ -274,6 +282,7 @@ const StagedCase = z.strictObject({
   at: RebuildCase.shape.at,
   task: z.string().min(1),
   dispatch: z.array(RecordedRead),
+  withheld: z.array(ReadPath).default([]),
   world: CaseWorld,
 });
 type StagedCase = z.infer<typeof StagedCase>;
@@ -294,6 +303,14 @@ type Staging = {
  * or not. The capture reads each one it has not read and asks again, until nothing is new. */
 type FollowReads = (answers: readonly RecordedRead[]) => readonly string[];
 
+/** A read Dispatch serves no answer of at the case's time (`notServedAtTheCut`): its path as the
+ * CLI sends it, and the code of Dispatch's refusal. */
+type UncapturedRead = { path: string; code: string };
+
+/** What a capture holds: each answer Dispatch gave at the case's time, and each read it served no
+ * answer of then, both in the order read. */
+export type DispatchCapture = { answers: RecordedRead[]; uncaptured: UncapturedRead[] };
+
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
   dispatch: (
@@ -301,7 +318,7 @@ type RebuildDependencies = {
     paths: readonly string[],
     at: string,
     follow?: FollowReads
-  ) => Promise<RecordedRead[]>;
+  ) => Promise<DispatchCapture>;
   transcript: (sessionPath: string) => Promise<string>;
   /** The public leak check, for a case without `world.scan` (`scanWithLeakGuard`). */
   scan: (file: string) => Promise<ScanResult>;
@@ -312,10 +329,21 @@ type RebuildDependencies = {
   runJobs: (object: string) => Promise<void>;
 };
 
+/** A row of the stage's record, `rebuild.jsonl`, beside the case's id. A read Dispatch serves no
+ * answer of at the case's time is an `uncaptured` row, its reason the code of that refusal; a
+ * document read the stage holds out of the bundle is a `withheld` row (`withheldRead`); a refusal
+ * under the rule bet-992 names the read that refused it (`bet992Refusal`). */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
+  | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
+  | { event: "withheld"; path: string; reason: string }
   | { event: "patch"; result: "refused"; reason: string }
-  | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
+  | {
+      event: "scan";
+      result: ScanResult | "unavailable";
+      rules?: readonly string[];
+      path?: string;
+    }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 async function append(file: string, row: object): Promise<void> {
@@ -579,8 +607,6 @@ export async function rebuild(
   deps: RebuildDependencies
 ): Promise<void> {
   checkRepository(input.issue.repository);
-  // Set exactly when the case opts into the credentials scan, and read before anything is fetched.
-  const platforms = input.world.scan === "credentials" ? await platformPattern(env) : undefined;
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
@@ -597,10 +623,10 @@ export async function rebuild(
     // repository then (RebuildCase requires one).
     const checked = filedPlans(input).has(input.issue.key) ? input.world.owner : input.issue.key;
     const issue = `/api/v1/issues/${checked ?? input.issue.key}`;
-    let dispatch: RecordedRead[];
+    let capture: DispatchCapture;
     let issueBody: string;
     try {
-      dispatch = await deps.dispatch(
+      capture = await deps.dispatch(
         env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at,
@@ -608,7 +634,7 @@ export async function rebuild(
       );
       issueBody = issueBodyOf(
         issue,
-        dispatch.find((read) => read.path === issue)
+        capture.answers.find((read) => read.path === issue)
       );
     } catch (error) {
       await record({
@@ -618,6 +644,12 @@ export async function rebuild(
       });
       throw error;
     }
+    // The bundle holds no answer of such a read, so the run meets it as any read the capture
+    // holds no answer of.
+    for (const read of capture.uncaptured) {
+      await record({ event: "dispatch", result: "uncaptured", path: read.path, reason: read.code });
+    }
+    let dispatch = capture.answers;
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
@@ -633,6 +665,21 @@ export async function rebuild(
       }
       dispatch = [...byPath.values()];
     }
+    // The rule bet-992 (bet992Refusal) comes before the session store is read and before the
+    // scan: a case it refuses is not staged, whatever the scan would answer.
+    const refusal = bet992Refusal(dispatch, input.dispatchReads);
+    if (refusal !== undefined) {
+      await record({ event: "scan", result: "refused", rules: [BET_992], path: refusal.path });
+      throw new Error(
+        `case ${input.id} refused by the rule ${BET_992}: its turn read ${refusal.path}, ${refusal.why}`
+      );
+    }
+    // A document read whose answer is not UTF-8 text stays out of the bundle: the run meets it as
+    // a read the capture holds no answer of, and its record and row name it as withheld.
+    const withheld = dispatch.filter(withheldRead).map((read) => read.path);
+    for (const route of withheld) {
+      await record({ event: "withheld", path: route, reason: NOT_UTF8_TEXT });
+    }
     const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
@@ -643,27 +690,20 @@ export async function rebuild(
       patch: input.patch,
       at: input.at,
       task,
-      dispatch,
+      dispatch: dispatch.filter((read) => !withheldRead(read)),
+      withheld,
       world: input.world,
     };
     const contents = `${JSON.stringify(staged)}\n`;
     const file = path.join(scratch, "case.json");
     await writeFile(file, contents, { mode: 0o600 });
-    // The rule bet-992 (platformPattern) comes before the credentials scan: a case that names a
-    // data platform of BET-992 is not staged, whatever the scan would answer.
-    if (platforms !== undefined && namesAPlatform(staged, platforms)) {
-      await record({ event: "scan", result: "refused", rules: [PLATFORM_RULE] });
-      throw new Error(
-        `case ${input.id} refused by the rule ${PLATFORM_RULE}: its text names a data platform of BET-992`
-      );
-    }
     let scan: ScanResult;
     let rules: readonly string[] | undefined;
     try {
-      if (platforms === undefined) {
-        scan = await deps.scan(file);
-      } else {
+      if (input.world.scan === "credentials") {
         ({ result: scan, rules } = await deps.scanCredentials(file));
+      } else {
+        scan = await deps.scan(file);
       }
     } catch (error) {
       await record({ event: "scan", result: "unavailable" });
@@ -847,40 +887,149 @@ export async function scanForCredentials(file: string, legion: string): Promise<
 /**
  * The rule bet-992: the content of the data platforms that Dispatch issue BET-992 names may stay
  * outside those platforms for at most 7 days, and a staged case lives on in the build bucket's
- * object versions and in its runs' records. So a case whose `world.scan` is `credentials` is not
- * staged when its text names one of those platforms, and its scan row says `rules: ["bet-992"]`.
+ * object versions and in its runs' records. BET-992 keeps the records Legion wrote itself and
+ * deletes raw content: run downloads, saved transcripts and submissions, regrade inputs and kits.
+ * A text that names a platform is none of these, so no case is refused for a name. The stage holds
+ * each case to the rule by what the documents it read hold: a document read whose answer is not
+ * UTF-8 text, as a raw run's archive is, stays out of the bundle (`withheldRead`), and a case is
+ * not staged when the reads of its own turn hold such a read, or a document that holds a pasted
+ * run (`isPastedRun`): its scan row is `rules: ["bet-992"]` with the read's `path`
+ * (`bet992Refusal`).
  */
-const PLATFORM_RULE = "bet-992";
-const PLATFORM_WORDS_FILE = "SKILL_REBUILD_PLATFORM_WORDS_FILE";
+const BET_992 = "bet-992";
 
-/**
- * The pattern of the rule bet-992: each word of the file `SKILL_REBUILD_PLATFORM_WORDS_FILE`
- * names, one a line, matched whole and in any case. The words stay in that file, outside the
- * repository, which must hold none of them; no message here prints one.
- */
-async function platformPattern(env: Environment): Promise<RegExp> {
-  const lines = (await readFile(required(env, PLATFORM_WORDS_FILE), "utf8")).split("\n");
-  const words: string[] = [];
-  for (const [index, line] of lines.entries()) {
-    const word = line.trim();
-    if (word === "") continue;
-    if (!/^[A-Za-z0-9]+$/.test(word)) {
-      throw new Error(
-        `line ${index + 1} of the file ${PLATFORM_WORDS_FILE} names holds no single word of letters and digits`
-      );
-    }
-    words.push(word);
-  }
-  if (words.length === 0) throw new Error(`the file ${PLATFORM_WORDS_FILE} names holds no word`);
-  return new RegExp(`\\b(?:${words.join("|")})\\b`, "i");
+/** Each read of a document's text or of one of its versions: by the document's id, or by its slug
+ * under its issue, its project or an agent's conversation, as the Dispatch API routes them. */
+const DOCUMENT_READ =
+  /^\/api\/v1\/(?:artifacts\/[^/?]+|(?:issues|projects|agents)\/[^/?]+\/artifacts\/[^/?]+)\/(?:text|versions\/[^/?]+)(?:\?|$)/;
+
+/** The reason of a `withheld` row of the stage's record. */
+const NOT_UTF8_TEXT = "not UTF-8 text";
+
+/** Whether the stage holds `read` out of the bundle: a read of a document's text or version whose
+ * answer is not UTF-8 text, which the capture keeps in base64 (`recordedBody`). */
+function withheldRead(read: RecordedRead): boolean {
+  return "bodyBase64" in read && DOCUMENT_READ.test(read.path);
 }
 
-/** Whether a scan line of the bundle (`scanLines`) names a platform of the rule bet-992. */
-function namesAPlatform(bundle: unknown, platforms: RegExp): boolean {
-  for (const line of scanLines(bundle)) {
-    if (platforms.test(line)) return true;
+/**
+ * The read that refuses a case under the rule bet-992, and why, or undefined: the first of
+ * `answers`, in their order, that the case's own turn made (`turnReads`, the case's
+ * `dispatchReads`) and that reads a document whose answer is not UTF-8 text (`withheldRead`), or
+ * whose text is a pasted run (`isPastedRun`): the `markdown` of a document's text or version as
+ * Dispatch answers it in JSON, else the answer itself, a file's bytes.
+ */
+function bet992Refusal(
+  answers: readonly RecordedRead[],
+  turnReads: readonly string[]
+): { path: string; why: string } | undefined {
+  for (const read of answers) {
+    if (!turnReads.includes(read.path) || !DOCUMENT_READ.test(read.path)) continue;
+    if (!("body" in read)) return { path: read.path, why: "a document that is not UTF-8 text" };
+    const parsed = parsedJson(read.body);
+    const text =
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "markdown" in parsed &&
+      typeof parsed.markdown === "string"
+        ? parsed.markdown
+        : read.body;
+    if (isPastedRun(text)) return { path: read.path, why: "a document that holds a pasted run" };
   }
-  return false;
+  return undefined;
+}
+
+/** The roles of a pasted run's message records (`isPastedRun`). */
+const TURN_ROLES: Readonly<Record<string, true>> = {
+  user: true,
+  assistant: true,
+  system: true,
+  tool: true,
+  human: true,
+};
+/** A line of plain-text dialogue that starts a turn of the person's side, and one of the model's. */
+const PERSON_TURN = /^(?:Human|User|H):/;
+const MODEL_TURN = /^(?:Assistant|A):/;
+/** The fence that opens or closes a fenced code block, as CommonMark reads one. */
+const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Whether `text`, a document's text or a version of it, is a pasted run: a transcript in a format
+ * of its own, told by its shape, not a record that quotes a line of one. It is one when
+ * - JSON in it holds at least 3 message records of at least 2 distinct roles, a record being an
+ *   object whose `role` is user, assistant, system, tool or human and that has a `content` or a
+ *   `text` member, at any depth, so that a record an entry holds counts as an Oh My Pi or Claude
+ *   Code session entry holds one (`{"type": "message", "message": {"role": …}}`). The JSON is the
+ *   whole text, or each line of it where the text is JSON Lines, or likewise the body of one
+ *   fenced code block;
+ * - or at least 3 of its lines start with a turn marker (`Human:`, `User:` or `H:` of the person's
+ *   side, `Assistant:` or `A:` of the model's), at least one from each side.
+ * A record that quotes one message or one line of a run holds fewer than 3, and passes.
+ */
+export function isPastedRun(text: string): boolean {
+  const lines = text.split("\n").map((line) => line.trimStart());
+  const person = lines.filter((line) => PERSON_TURN.test(line)).length;
+  const model = lines.filter((line) => MODEL_TURN.test(line)).length;
+  if (person > 0 && model > 0 && person + model >= 3) return true;
+  return [text, ...fencedBodies(lines)].some((source) => {
+    const roles: string[] = [];
+    for (const value of jsonValues(source)) messageRoles(value, roles);
+    return roles.length >= 3 && new Set(roles).size >= 2;
+  });
+}
+
+/** The JSON `source` holds: its one value where it is JSON, else the value of each of its lines
+ * where every line that is not blank is JSON (JSON Lines), else none. */
+function jsonValues(source: string): unknown[] {
+  const whole = parsedJson(source);
+  if (whole !== undefined) return [whole];
+  const values = source
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => parsedJson(line));
+  return values.every((value) => value !== undefined) ? values : [];
+}
+
+/** Pushes onto `roles` the role of each message record `value` holds, at any depth (`isPastedRun`). */
+function messageRoles(value: unknown, roles: string[]): void {
+  if (Array.isArray(value)) {
+    for (const item of value) messageRoles(item, roles);
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  if (
+    "role" in value &&
+    typeof value.role === "string" &&
+    TURN_ROLES[value.role] === true &&
+    ("content" in value || "text" in value)
+  ) {
+    roles.push(value.role);
+  }
+  for (const item of Object.values(value)) messageRoles(item, roles);
+}
+
+/** The body of each fenced code block of a text's `lines`, its leading spaces cut: between a fence
+ * and the next fence of the same character at least as long, or the text's end. */
+function fencedBodies(lines: readonly string[]): string[] {
+  const bodies: string[] = [];
+  let fence: string | undefined;
+  let body: string[] = [];
+  for (const line of lines) {
+    const marker = CODE_FENCE.exec(line)?.[1];
+    if (fence === undefined) {
+      if (marker !== undefined) [fence, body] = [marker, []];
+    } else if (
+      marker !== undefined &&
+      marker[0] === fence[0] &&
+      marker.length >= fence.length &&
+      line.trim() === marker
+    ) {
+      bodies.push(body.join("\n"));
+      fence = undefined;
+    } else body.push(line);
+  }
+  if (fence !== undefined) bodies.push(body.join("\n"));
+  return bodies;
 }
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
@@ -949,6 +1098,37 @@ function withQueryMember(route: string, name: string, value: string): string {
 }
 
 /**
+ * The code of Dispatch's 503 for a search whose statement ran past its bound, so it found nothing
+ * (`apicode.SearchTimeout`, packages/envoy/internal/dispatch/api/apicode/codes.go). Asked again,
+ * the same search runs past its bound again. packages/contracts holds no constant of it.
+ */
+export const SEARCH_TIMEOUT = "SEARCH_TIMEOUT";
+
+/**
+ * Dispatch's refusals of a read it serves no answer of at a cut, each code by the status it is
+ * answered with: an `as_of` on a route that keeps no history, or a filter such a read cannot
+ * evaluate at a cut (400 AS_OF_NOT_SERVED); a token that carries a cut on such a route (403
+ * AS_OF_TOKEN_NOT_SERVED); and a search whose statement ran past its bound (503 SEARCH_TIMEOUT).
+ */
+const NOT_SERVED_AT_A_CUT: ReadonlyMap<number, string> = new Map([
+  [400, DISPATCH_AS_OF_NOT_SERVED],
+  [403, DISPATCH_AS_OF_TOKEN_NOT_SERVED],
+  [503, SEARCH_TIMEOUT],
+]);
+
+/** The code of an answer of Dispatch's (`{error, code}`), as far as this module reads it. */
+const RefusalCode = z.looseObject({ code: z.string() });
+
+/** The code of `response` when it is one of NOT_SERVED_AT_A_CUT, by its status and the code its
+ * body names, which reads the body; undefined for any other answer, whose body it leaves unread. */
+async function notServedAtTheCut(response: Response): Promise<string | undefined> {
+  const code = NOT_SERVED_AT_A_CUT.get(response.status);
+  if (code === undefined) return undefined;
+  const refusal = RefusalCode.safeParse(parsedJson(await response.text()));
+  return refusal.success && refusal.data.code === code ? code : undefined;
+}
+
+/**
  * Each path read at production Dispatch at the case's time `at`, then each path `follow` names from
  * the answers held, until it names none unread. By default the reads go on the broker's read-only
  * token cut at `at`, which is the one input naming the cut; with `SKILL_REBUILD_AS_OF=query`
@@ -957,6 +1137,11 @@ function withQueryMember(route: string, name: string, value: string): string {
  * 2xx or a 304 only (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must
  * name the cut; a 404 is kept because a path can be absent at the cut, an outage is recorded as
  * unavailable, and any other status is refused.
+ *
+ * A read Dispatch serves no answer of at the cut, by the code of its refusal
+ * (`notServedAtTheCut`), is not captured: the capture names it among the `uncaptured`, with that
+ * code, and goes on. A route that keeps no history refuses it in both modes, and a search whose
+ * statement runs past its bound found nothing to capture.
  *
  * A plans read (`PLANS_ROUTE`) holds no history and is refused any cut, so it reads the present in
  * both modes, with `until=<at>` set in its query, which keeps the issues closed before the case's
@@ -968,7 +1153,7 @@ export async function captureDispatch(
   paths: readonly string[],
   at: string,
   follow?: FollowReads
-): Promise<RecordedRead[]> {
+): Promise<DispatchCapture> {
   const cut = parseInstant(at);
   if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
   const query = captureMode(env) === "query";
@@ -990,7 +1175,7 @@ export async function captureDispatch(
   const atCut = await resolve(at);
   // The broker's token with no cut is traded only for a plans read, at the first one.
   let present: DispatchCredentials | undefined;
-  const capture = async (route: string): Promise<RecordedRead> => {
+  const capture = async (route: string): Promise<RecordedRead | UncapturedRead> => {
     const plans = PLANS_ROUTE.test(route);
     if (plans && !query) present ??= await resolve(undefined);
     const { url, credential } = plans && present !== undefined ? present : atCut;
@@ -1005,6 +1190,9 @@ export async function captureDispatch(
       `${url}${sent}`
     );
     const { status } = response;
+    // The plans read reads the present, which Dispatch serves.
+    const notServed = plans ? undefined : await notServedAtTheCut(response);
+    if (notServed !== undefined) return { path: route, code: notServed };
     if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
     const answered = (status >= 200 && status < 300) || status === 304;
     if (!answered && status !== 404) {
@@ -1032,15 +1220,21 @@ export async function captureDispatch(
     });
   };
   const answers: RecordedRead[] = [];
-  for (const route of paths) answers.push(await capture(route));
-  if (follow === undefined) return answers;
+  const uncaptured: UncapturedRead[] = [];
+  const take = async (route: string) => {
+    const read = await capture(route);
+    if ("code" in read) uncaptured.push(read);
+    else answers.push(read);
+  };
+  for (const route of paths) await take(route);
+  if (follow === undefined) return { answers, uncaptured };
   const read = new Set(paths);
   for (;;) {
     const next = [...new Set(follow(answers))].filter((route) => !read.has(route));
-    if (next.length === 0) return answers;
+    if (next.length === 0) return { answers, uncaptured };
     for (const route of next) {
       read.add(route);
-      answers.push(await capture(route));
+      await take(route);
     }
   }
 }
@@ -1153,9 +1347,17 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
-/** What the Dispatch stand-in replays: the bundle's reads and the case's cut, and, for a case whose
+/** What the Dispatch stand-in replays: the bundle's reads and the case's cut, the run's own session
+ * (runStagedCase), whose reads of itself it answers (`ownSessionRead`), and, for a case whose
  * `world.writes` is `answered`, the run's answered writes (replay-writes.ts). */
-type DispatchReplay = { reads: readonly RecordedRead[]; at: string; writes?: ReplayWrites };
+type DispatchReplay = {
+  reads: readonly RecordedRead[];
+  /** The document reads the stage held out of `reads` (StagedCase's `withheld`). */
+  withheld: readonly string[];
+  at: string;
+  session: string;
+  writes?: ReplayWrites;
+};
 
 /**
  * Dispatch's two round trips, by path (packages/envoy/internal/dispatch/api/markdown_round_trip.go),
@@ -1174,6 +1376,96 @@ const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<
     .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
 };
 
+/** `nanos`, nanoseconds since the epoch, as Go's encoding/json writes a time.Time in UTC: RFC 3339
+ * with the fraction's trailing zeros left out, the form Dispatch answers each time in. */
+function goTime(nanos: bigint): string {
+  const fraction = (nanos % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
+  const second = new Date(Number(nanos / 1_000_000_000n) * 1000).toISOString().slice(0, 19);
+  return `${second}${fraction === "" ? "" : `.${fraction}`}Z`;
+}
+
+/** How far back an answers read with no `since` reads from the time it answers at, and the largest
+ * `max_chars` it takes (sessionAnswersWindow and sessionAnswersMaxChars,
+ * packages/envoy/internal/dispatch/api/session_answers.go). */
+const SESSION_ANSWERS_WINDOW_NS = 72n * 3_600n * 1_000_000_000n;
+const SESSION_ANSWERS_MAX_CHARS = 100_000;
+
+/**
+ * The answer Dispatch gives a read the plugins of the run's own session `session` make of it at
+ * start (runStagedCase), as for a session that has asked nothing and been answered nothing, at
+ * `now`, the time Dispatch answers at; undefined for every other read, one naming another session
+ * among them:
+ * - `GET /api/v1/asks/open?author_session=<session>[&since=<time>]`, the open asks it wrote
+ *   (listOpenAsks and openAsksResponse, packages/envoy/internal/dispatch/api/asks.go): none, its
+ *   `as_of` the time it answers at;
+ * - `GET /api/v1/agents/<session>/answers[?since=<time>][&max_chars=<n>]`, what people wrote to it
+ *   (listSessionAnswers, api/session_answers.go, and model.SessionAnswersResponse): no item, its
+ *   `since` the window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where the
+ *   read names none.
+ * A read with a query member the route does not read, or one it refuses the form of, is not
+ * answered here; the stand-in makes none of the routes' refusals of a `since` out of their bounds.
+ */
+function ownSessionRead(
+  session: string,
+  pathname: string,
+  query: URLSearchParams,
+  now: bigint
+): ServedRead | undefined {
+  const keys = [...query.keys()];
+  const sinces = query.getAll("since");
+  const since = sinces[0] === undefined ? undefined : parseInstant(sinces[0]);
+  if (sinces.length > 1 || (sinces.length === 1 && since === undefined)) return undefined;
+  let body: object;
+  if (pathname === "/api/v1/asks/open") {
+    const authors = query.getAll("author_session");
+    if (
+      keys.some((key) => key !== "author_session" && key !== "since") ||
+      authors.length !== 1 ||
+      authors[0]?.trim() !== session
+    )
+      return undefined;
+    body = {
+      session_id: session,
+      as_of: goTime(now),
+      opened_since: false,
+      count: 0,
+      waiting_on_human: 0,
+      waiting_on_agent: 0,
+      asks: [],
+    };
+  } else if (pathname === `/api/v1/agents/${encodeURIComponent(session)}/answers`) {
+    // max_chars, where named, is one integer as strconv.Atoi reads it (parseQueryInt), in bounds.
+    const maxChars = query.getAll("max_chars");
+    const limit = /^[+-]?\d+$/.test(maxChars[0] ?? "1") ? Number(maxChars[0] ?? 1) : Number.NaN;
+    if (
+      keys.some((key) => key !== "since" && key !== "max_chars") ||
+      maxChars.length > 1 ||
+      !(limit >= 1 && limit <= SESSION_ANSWERS_MAX_CHARS)
+    )
+      return undefined;
+    body = {
+      session_id: session,
+      since: goTime(since ?? now - SESSION_ANSWERS_WINDOW_NS),
+      total: 0,
+      items: [],
+    };
+  } else return undefined;
+  return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+/** A read the run itself answers: from its answered writes, else of its own session
+ * (`ownSessionRead`), with where it came from, as `dispatch-reads.jsonl` names it. */
+function servedByTheRun(
+  replay: DispatchReplay,
+  asked: URL,
+  now: bigint
+): (ServedRead & { from: NonNullable<DispatchReadLine["from"]> }) | undefined {
+  const written = replay.writes?.read(asked.pathname, asked.searchParams);
+  if (written !== undefined) return { ...written, from: "writes" };
+  const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
+  return own === undefined ? undefined : { ...own, from: "session" };
+}
+
 /**
  * A loopback stand-in of `service` that sends nothing anywhere. Each write is kept in
  * `<service>-writes.jsonl` and answered 403 REBUILD_WRITE_RECORDED, but the Dispatch stand-in's
@@ -1182,9 +1474,18 @@ const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<
  * still answered 403) and `status`, the HTTP status the stand-in answered it with: a refusal
  * Dispatch makes (409 PRECONDITION_FAILED, 400) is answered, and stores nothing. The Dispatch
  * stand-in keeps each read in `dispatch-reads.jsonl`, a read the run's writes answer with
- * `from: "writes"`.
+ * `from: "writes"`, a read of the run's own session it answers (`ownSessionRead`) with
+ * `from: "session"`, and a read of a document the stage withheld, which it answers 404
+ * REBUILD_NOT_CAPTURED as any read the capture holds no answer of, with `withheld: true`. A read
+ * at no cut is answered at the case's cut run on by the time the run has taken, as the answered
+ * writes' made-up times are.
  */
 async function serviceStandIn(directory: string, service: string, replay?: DispatchReplay) {
+  const cut = replay === undefined ? undefined : parseInstant(replay.at);
+  if (replay !== undefined && cut === undefined) {
+    throw new Error("the case's time is not an RFC 3339 instant");
+  }
+  const started = performance.now();
   const log = path.join(directory, `${service}-writes.jsonl`);
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
   // Only the Dispatch stand-in keeps a record of its reads.
@@ -1197,7 +1498,11 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const route = `${pathname}${search}`;
-      const recordRead = async (status: number, captured: boolean, from?: "writes") => {
+      const recordRead = async (
+        status: number,
+        captured: boolean,
+        marks: Pick<DispatchReadLine, "from" | "withheld"> = {}
+      ) => {
         if (replay === undefined) return;
         await append(readLog, {
           at: new Date().toISOString(),
@@ -1205,7 +1510,7 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           path: route,
           status,
           captured,
-          ...(from === undefined ? {} : { from }),
+          ...marks,
         });
       };
       if (request.method === "GET" || request.method === "HEAD") {
@@ -1219,14 +1524,19 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           asOf.values.length === 1 &&
           named !== undefined &&
           parseInstant(named) === parseInstant(replay.at);
-        // A read of what the run wrote is answered from its writes, at the cut as at no cut.
+        // A read of what the run wrote is answered from its writes, and a read of the run's own
+        // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
         const asked = new URL(atCut ? asOf.route : route, request.url);
         const served =
-          atCut || asOf.values.length === 0
-            ? replay?.writes?.read(asked.pathname, asked.searchParams)
-            : undefined;
+          replay === undefined || cut === undefined || !(atCut || asOf.values.length === 0)
+            ? undefined
+            : servedByTheRun(
+                replay,
+                asked,
+                atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
+              );
         if (served !== undefined && replay !== undefined) {
-          await recordRead(served.status, true, "writes");
+          await recordRead(served.status, true, { from: served.from });
           const answered = served.status >= 200 && served.status < 300;
           return new Response(request.method === "HEAD" ? null : served.body, {
             status: served.status,
@@ -1238,7 +1548,8 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
         }
         const answer = byPath.get(atCut ? asOf.route : route);
         if (!answer) {
-          await recordRead(404, false);
+          const withheld = replay?.withheld.includes(atCut ? asOf.route : route) === true;
+          await recordRead(404, false, withheld ? { withheld } : {});
           return Response.json(
             {
               error: `no captured ${service} read for this route`,
@@ -1322,7 +1633,10 @@ function shellWord(value: string): string {
 
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
  * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
- * its own scratch, outside the run's record, that holds it and goes with the scratch. */
+ * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
+ * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
+ * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
+ * session's reads of itself (`ownSessionRead`). */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -1364,9 +1678,12 @@ export async function runStagedCase(
     await mkdir(home);
     await mkdir(bin);
     const { writes, filed, spareKeys } = staged.world;
+    const session = randomUUID();
     const dispatch = await start("dispatch", {
       reads: staged.dispatch,
+      withheld: staged.withheld,
       at: staged.at,
+      session,
       ...(writes === "answered"
         ? { writes: new ReplayWrites(staged.dispatch, { at: staged.at, filed, spareKeys }) }
         : {}),
@@ -1411,6 +1728,7 @@ export async function runStagedCase(
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_ALLOW_PROTOCOL: "file",
       SKILL_SCENARIO_RUN: directory,
+      SKILL_REBUILD_SESSION_ID: session,
       ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
     });
   } finally {

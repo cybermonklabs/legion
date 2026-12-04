@@ -1,13 +1,16 @@
 kind: Added
 body: |-
     `legion leak-check credentials <kind>` checks the text on its standard input with gitleaks' own
-    default rule set and nothing else: no shared public leak check, no private-name rule file and
-    no visibility read. A customer's name, a private name or private code passes it. A credential or
-    a private key does not. It exits 0 when no rule matches, 3 when one does, and 2 when it cannot
-    scan, as `legion leak-check text` does. A refusal prints on standard error the line and the id
-    of each rule that matched, never the matched text or its line. The rebuild tool's stage
-    (`packages/pi-legion/scripts/skill-scenarios/rebuild.ts`) runs it for a planning case that sets
-    `world.scan: "credentials"`.
+    default rule set and one allowlist, and nothing else: no shared public leak check, no
+    private-name rule file and no visibility read. A customer's name, a private name or private code
+    passes it. A credential or a private key does not. The allowlist clears a Dispatch document
+    token, `sha256:` and 64 lowercase hexadecimal digits, which gitleaks' rule `generic-api-key`
+    matches after the word `token`: it allows a match that ends in `sha256:` and exactly those 64
+    digits, and any other secret on the same line is still refused. It exits 0 when no rule
+    matches, 3 when one does, and 2 when it cannot scan, as `legion leak-check text` does. A refusal
+    prints on standard error the line and the id of each rule that matched, never the matched text
+    or its line. The rebuild tool's stage (`packages/pi-legion/scripts/skill-scenarios/rebuild.ts`)
+    runs it for a planning case that sets `world.scan: "credentials"`.
 time: 2026-12-04T07:15:56Z
 custom:
     Issue: pr0000

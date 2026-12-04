@@ -9,6 +9,7 @@ import (
 
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
+	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
 // CredentialRules is gitleaks' own default rule set: the gitleaks.toml that the linked release of
@@ -16,13 +17,42 @@ import (
 // names others. Those rules detect credentials and private keys and nothing else: no private name,
 // no customer, none of the deployment's rules and no shared check. Nobody here writes or keeps a
 // list of credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the set holds.
+// .github/scripts/check-gitleaks-version.sh holds, decides what the set holds. The one value it
+// allows that a default rule matches is a Dispatch document token (documentTokenAllowlist).
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
 // cannot exempt one of its own lines.
 func CredentialRules() (*RuleSet, error) {
-	return LoadRules([]byte(config.DefaultConfig))
+	rules, err := LoadRules([]byte(config.DefaultConfig))
+	if err != nil {
+		return nil, err
+	}
+	allowlist := documentTokenAllowlist()
+	if err := allowlist.Validate(); err != nil {
+		return nil, fmt.Errorf("the document token's allowlist: %w", err)
+	}
+	rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, allowlist)
+	return rules, nil
+}
+
+// documentTokenAllowlist allows a Dispatch document token, `sha256:` and 64 lowercase hexadecimal
+// digits, the token a document's version, text and blocks carry, which a rebuilt case's captured
+// Dispatch text holds wherever it read a document. gitleaks' rule generic-api-key matches it after
+// the word token ("token sha256:<64 digits>"): it reads `sha256` as the end of the key's name and
+// the colon as its assignment, so the secret it finds is the 64 digits alone, without the prefix.
+// So the allowlist reads the rule's whole match (regexTarget "match"), not that secret: the match
+// must end in `sha256:`, exactly 64 lowercase hexadecimal digits and at most the one character
+// the rule ends a secret on, which leaves the secret those 64 digits after `sha256:` and nothing
+// else. Any other secret, on the same line as such a token or not, is matched as before. It is a
+// global allowlist, so it holds for every rule, and every default rule stays. Each call makes a
+// new one, since Validate writes into it.
+func documentTokenAllowlist() *config.Allowlist {
+	return &config.Allowlist{
+		Description: "a Dispatch document token: sha256: and 64 lowercase hexadecimal digits",
+		RegexTarget: "match",
+		Regexes:     []*regexp.Regexp{regexp.MustCompile(`sha256:[0-9a-f]{64}(?:[\x60'"\s;]|\\[nr])?$`)},
+	}
 }
 
 // CredentialFinding is one match of a rule in a text: the id of the gitleaks rule that matched
@@ -58,8 +88,9 @@ func (r *RuleSet) Credentials(ctx context.Context, text string) ([]CredentialFin
 	return slices.Compact(found), nil
 }
 
-// CheckCredentials is the check of text, a write of what, by gitleaks' default rules alone
-// (CredentialRules): no shared check, no private-name rule, no visibility read and no read of any
+// CheckCredentials is the check of text, a write of what, by gitleaks' default rules alone, with
+// the one allowlist of a Dispatch document token (CredentialRules): no shared check, no
+// private-name rule, no visibility read and no read of any
 // environment. `legion leak-check credentials` runs it over a text that may stay inside the
 // company but must hold no secret, such as a rebuilt case a build bucket holds for its runs.
 //

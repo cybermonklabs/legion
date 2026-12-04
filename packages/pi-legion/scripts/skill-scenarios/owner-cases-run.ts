@@ -60,13 +60,15 @@ class Refusal extends Error {}
 class SessionFailed extends Error {}
 
 /** The variables the owner's session takes the replay's values from: the replay's Dispatch, the
- * directory of its gh stand-in, its run directory, the case's checkout and the stored task's file. */
+ * directory of its gh stand-in, its run directory, the case's checkout, the stored task's file and
+ * the session the owner runs under, whose reads of itself the replay's Dispatch answers. */
 const REPLAY_VARIABLES = {
   dispatch: "SKILL_SCENARIOS_REPLAY_DISPATCH_URL",
   bin: "SKILL_SCENARIOS_REPLAY_BIN",
   run: "SKILL_SCENARIOS_REPLAY_RUN",
   checkout: "SKILL_SCENARIOS_REPLAY_CHECKOUT",
   task: "SKILL_SCENARIOS_REPLAY_TASK_FILE",
+  session: "SKILL_SCENARIOS_REPLAY_SESSION_ID",
 } as const;
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
@@ -156,6 +158,7 @@ async function ownerSession(
       [REPLAY_VARIABLES.run]: replay.SKILL_SCENARIO_RUN,
       [REPLAY_VARIABLES.checkout]: cwd,
       [REPLAY_VARIABLES.task]: replay.SKILL_REBUILD_TASK_FILE,
+      [REPLAY_VARIABLES.session]: replay.SKILL_REBUILD_SESSION_ID,
     },
     stdin: "ignore",
     stdout: "inherit",

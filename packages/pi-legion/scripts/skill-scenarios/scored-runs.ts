@@ -1065,8 +1065,9 @@ function ownerCasesJudgeInput(input: {
  * judge-input.md; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
  * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
  * clauses, changing none: the paths of the reads the case's records did not answer
- * (`uncaptured`), the gh calls no route matched (`noRoute`), and the writes the replay refused
- * (`refusedWrites`). Writes score.json and judge-input.md, and answers the score. A record missing
+ * (`uncaptured`), of the reads of documents the stage withheld from them (`withheld`), the gh calls
+ * no route matched (`noRoute`), and the writes the replay refused (`refusedWrites`). Writes
+ * score.json and judge-input.md, and answers the score. A record missing
  * or malformed is thrown, which score.ts makes the run's rig error. `dir` is the run's link in the
  * map, or its own directory; what it reads there:
  *   case.json                 the run's case, arm and family (OwnerCasesRun), held to its name
@@ -1178,7 +1179,10 @@ export function ownerCases(dir: string, run: string, label: string): Score {
     clauses,
     reported: [],
     reach: reachOf(dir, run),
-    uncaptured: [...new Set(reads.filter((read) => !read.captured).map((read) => read.path))],
+    uncaptured: [
+      ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
+    ],
+    withheld: [...new Set(reads.filter((read) => read.withheld).map((read) => read.path))],
     noRoute: existsSync(noRouteLog)
       ? readFileSync(noRouteLog, "utf8")
           .split("\n")
@@ -1308,13 +1312,14 @@ function ownerCasesCells(runsDir: string): CellLine[] {
 /**
  * The line `score.ts arms` prints for each arm: its runs that hold a row.json, its scored runs and
  * its rig errors, then each item's cell (armCellLine) with its rule, then how many of the runs its
- * cells count met a read the case's records did not answer, with those paths, and how many met a
- * write the replay refused, with those routes (method and path):
+ * cells count met a read the case's records did not answer, with those paths, how many met a read
+ * of a document the stage withheld from them, with those paths, and how many met a write the
+ * replay refused, with those routes (method and path):
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <passes> of <scored>[
  *   (<p> pending)], passes at <k> of <count>, verdict <v>; control <item> <passes> of <scored>[
  *   (<p> pending)], holds when fewer than <k> of <count> pass, verdict <v>; …; uncaptured reads met
- *   by <m> of <c> counted runs[: <path>, …]; refused writes met by <w> of <c> counted runs[:
- *   <method> <path>, …]`
+ *   by <m> of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[:
+ *   <path>, …]; refused writes met by <w> of <c> counted runs[: <method> <path>, …]`
  */
 export function ownerCasesArmLines(runsDir: string): string[] {
   const rows = ownerCasesRows(runsDir);
@@ -1340,9 +1345,10 @@ export function ownerCasesArmLines(runsDir: string): string[] {
     });
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const uncaptured = met(counted, (row) => row.uncaptured ?? []);
+    const withheld = met(counted, (row) => row.withheld ?? []);
     const refused = met(counted, (row) =>
       (row.refusedWrites ?? []).map((write) => `${write.method} ${write.path}`)
     );
-    return `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${each.join("; ")}; uncaptured reads ${uncaptured}; refused writes ${refused}`;
+    return `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${each.join("; ")}; uncaptured reads ${uncaptured}; withheld reads ${withheld}; refused writes ${refused}`;
   });
 }

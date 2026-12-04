@@ -6,7 +6,7 @@
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
-A planning case with `world.scan` needs a `legion` that has the credentials form and a platform words file instead (see `world.scan` below).
+A planning case with `world.scan` needs a `legion` that has the credentials form instead (see `world.scan` below).
 The tool sends only `GET` requests to Dispatch, and reads each at the case's time (`at`, at most six fractional digits) in one of two modes:
 
 - By default, set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`. The tool trades a read-only Dispatch token cut at `at`.
@@ -14,6 +14,11 @@ The tool sends only `GET` requests to Dispatch, and reads each at the case's tim
 
 In both modes every 2xx or 304 answer must name the cut in `Dispatch-As-Of`, except the plans read below.
 It refuses a case if the issue returns 404, but keeps a 404 for any other read. It records outages as `unavailable` and refuses other unsuccessful statuses.
+A read that Dispatch serves no answer of at the cut is not captured and does not refuse the case: a route that keeps no history answers `400 AS_OF_NOT_SERVED` to an `as_of` and `403 AS_OF_TOKEN_NOT_SERVED` to the broker's cut token, and a search whose statement ran past its bound answers `503 SEARCH_TIMEOUT`.
+The tool decides by the answer's `code`, so a 4xx with any other code still refuses the case, and a 5xx with any other code is still an outage.
+The bundle holds no answer for such a read, so the run meets it as it meets any read the capture holds no answer for.
+`rebuild.jsonl` gets one row for each such read, its path as the CLI sends it and the code as its reason, for example `{"event": "dispatch", "result": "uncaptured", "path": "/api/v1/projects/INFRA/legion/board", "reason": "AS_OF_NOT_SERVED"}`.
+The plans read keeps its own handling (below).
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.
@@ -107,19 +112,24 @@ Optional `world.scan: "credentials"`, which only a planning case can carry, chan
 The default scan is the shared public leak check, which refuses customers' names, private names and private code as well as credentials.
 The bundle goes only to the build bucket, which other builds of the company read, so for such a case the stage refuses credentials and private keys alone.
 It runs `legion leak-check credentials "rebuilt case"` over the same lines as the default scan.
-That form runs gitleaks' own default rule set and nothing else, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
+That form runs gitleaks' own default rule set with one allowlist, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
+The allowlist clears a Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, which a case's captured documents hold and which the rule `generic-api-key` matches after the word `token`.
+That rule takes the 64 digits alone as the secret, so the allowlist reads the rule's whole match and allows it only where the match ends in `sha256:` and exactly those 64 digits; any other secret on the same line is still refused.
 Its refusal lists the line and the id of each rule that matched, never the text, and the scan's row in `rebuild.jsonl` keeps those ids as `rules`, for example `{"event": "scan", "result": "refused", "rules": ["github-pat"]}`.
 The stage runs the `legion` that `SKILL_REBUILD_LEGION` names, else the first `legion` on `PATH`.
 A `legion` released before this form does not have it and exits 2, so in the pod build one from this checkout and name it: `(cd packages/daemon && go build -o "$TMPDIR/legion" ./cmd/legion)`, then set `SKILL_REBUILD_LEGION="$TMPDIR/legion"`.
 This scan runs no shared check, so it needs no `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
 
-Before that scan, the stage holds such a case to the rule `bet-992`.
-Dispatch issue BET-992 names data platforms whose content may stay outside them for at most 7 days, and a staged case can outlive that in the bucket and in its runs' records.
-Set `SKILL_REBUILD_PLATFORM_WORDS_FILE` to a file that holds those platforms' names, one word of letters and digits on each line.
-The repository holds none of those names, so the file comes from the deployment.
-For a case with `world.scan`, the stage refuses to start when the variable is unset, the file holds no word, or a line holds anything but one such word.
-A case whose bundle text names one of the platforms as a whole word, in any case, is not staged: the scan's row is `{"event": "scan", "result": "refused", "rules": ["bet-992"]}` and nothing is uploaded.
-The stage reads the same text as the scan: each key and string, and the decoded JSON and base64 inside them.
+Before that scan, the stage holds every case to the rule `bet-992`.
+Dispatch issue BET-992 names data platforms whose raw content (run downloads, saved transcripts and submissions, regrade inputs and kits) may stay outside them for at most 7 days, and a staged case can outlive that in the bucket and in its runs' records.
+A name or prose that names a platform is no such content, so the stage refuses no case for a word.
+A read of a document's text or version whose answer is not UTF-8 text, as a raw run's archive is, is not put in the bundle.
+The bundle names its path in `withheld`, the run's read of it answers `404 REBUILD_NOT_CAPTURED` with `withheld: true` on its row in `dispatch-reads.jsonl`, and `rebuild.jsonl` gets a row for it, for example `{"event": "withheld", "path": "/api/v1/artifacts/<id>/versions/1", "reason": "not UTF-8 text"}`.
+A case is not staged when a read of its own turn (`dispatchReads`) is such a version, or a document's text or version that holds a pasted run; its scan row names the read, for example `{"event": "scan", "result": "refused", "rules": ["bet-992"], "path": "/api/v1/artifacts/<id>/versions/1"}`, and nothing is uploaded.
+The stage tells a pasted run by its shape, in the document's `markdown`, or in a file's text (`isPastedRun`).
+JSON (the whole text, each line of a JSON Lines text, or the body of a fenced code block) is one when it holds at least 3 message records, objects whose `role` is `user`, `assistant`, `system`, `tool` or `human` and that have a `content` or `text` member, of at least 2 roles; a record nested in a session entry counts.
+Plain-text dialogue is one when at least 3 of its lines start with `Human:`, `User:`, `H:`, `Assistant:` or `A:`, at least one from each side.
+A record that quotes one message or one line of a run holds fewer than 3, and passes.
 
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
@@ -131,7 +141,7 @@ bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records
 
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
-It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with the rule `bet-992` and then `legion leak-check credentials` (above).
+It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text; a refusal under `world.scan` also records the ids of the rules that matched.
@@ -156,6 +166,10 @@ Use the Job's isolated agent launcher and restrict agent egress to the model rou
 The stand-ins log Dispatch, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, the rig's `gh` stand-in logs CLI calls to `calls.jsonl`, and `remote.git`'s hook logs each pushed ref to `pushes.log` without sending it anywhere.
 Writes reach no upstream service, and only a case's answered writes (above) change what a later read returns.
 The Dispatch stand-in makes `dispatch-reads.jsonl` empty (mode 0600) when it starts, and logs each `GET` and `HEAD` to it as `{at, method, path, status, captured}`, with the path as sent; `captured` is false exactly for a read it answered 404 `REBUILD_NOT_CAPTURED`.
+`rebuild.ts run` gives its launcher the run's session id in `SKILL_REBUILD_SESSION_ID`, a fresh lowercase UUID, for the launcher to start its agent under (Oh My Pi's `--session-id`).
+The Dispatch stand-in answers the reads that session's plugins make of it at start as Dispatch answers a session that has asked nothing and been answered nothing: `GET /api/v1/asks/open?author_session=<id>` with no ask and `GET /api/v1/agents/<id>/answers` with no item, at the cut as at no cut.
+It logs each such read with `captured: true` and `from: "session"`, so the scorer does not count it as uncaptured.
+The same read naming any other session stays uncaptured.
 A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.
 It answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), with the given text, or the file's bytes as UTF-8, as the markdown Dispatch would store, so `dispatch artifact` goes on to its upload; it logs each to `dispatch-reads.jsonl` and not as a write.
 It makes none of the round trips' refusals, and answers a text Dispatch would store spelled differently with the text unchanged.
@@ -178,12 +192,13 @@ Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
 `case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.
+The rig starts the owner's Oh My Pi under the replay's session id, so the replay answers its plugins' reads of the session's own open asks and answers.
 `score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` and `row.json`.
 A plan is an upload of a document that holds a `plan_task` block to a planned issue, which the replay answered with a 2xx; an upload it refused (`answered: false`) or answered with another status (a 409 or a 400) is no plan.
 In a case whose writes are not answered, each write is kept with no `answered` field, and an upload that holds a plan still counts as a plan.
 The program decides `read`, `review-step`, `families` and `answer-families`.
-The row also lists the reads the capture did not answer (`uncaptured`), the `gh` calls no route matched (`noRoute`) and the writes the replay refused (`refusedWrites`), and none of them changes a verdict.
-`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes against its rule, and the runs that met an uncaptured read or a refused write, with their paths.
+The row also lists the reads the capture did not answer (`uncaptured`), the reads of documents the stage withheld (`withheld`), the `gh` calls no route matched (`noRoute`) and the writes the replay refused (`refusedWrites`), and none of them changes a verdict.
+`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes against its rule, and the runs that met an uncaptured read, a withheld read or a refused write, with their paths.
 
 Two blind panels judge the other items from `judge-input.md` with `rubrics/owner-cases.md`, and write `judgment-1.json` and `judgment-2.json` in the run's own directory.
 An item they judge takes a verdict only when both panels agree; until then it is `pending`.

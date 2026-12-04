@@ -139,12 +139,15 @@ export type RefusedWrite = z.infer<typeof RefusedWrite>;
 /** What a run of a replayed case met that the case's records did not answer, reported beside its
  * clauses and changing none (owner-cases, scored-runs.ts ownerCases): `uncaptured`, the path of
  * each Dispatch read the replay stand-in answered `REBUILD_NOT_CAPTURED` (the `captured: false`
- * rows of `case/dispatch-reads.jsonl`), each once in the order first read; `noRoute`, each line of
- * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
+ * rows of `case/dispatch-reads.jsonl` but the withheld), each once in the order first read;
+ * `withheld`, likewise the path of each read of a document the stage held out of the records
+ * (the `withheld: true` rows), its answer not UTF-8 text; `noRoute`, each line of the gh
+ * stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
  * `case/dispatch-writes.jsonl`), in log order. */
 const replayRecords = {
   uncaptured: z.array(nonEmpty).optional(),
+  withheld: z.array(nonEmpty).optional(),
   noRoute: z.array(nonEmpty).optional(),
   refusedWrites: z.array(RefusedWrite).optional(),
 };
@@ -196,7 +199,7 @@ export const ScoredRow = z
       });
     }
     const replay = REPLAY_SCENARIOS.includes(row.scenario);
-    for (const field of ["uncaptured", "noRoute", "refusedWrites"] as const)
+    for (const field of ["uncaptured", "withheld", "noRoute", "refusedWrites"] as const)
       if (replay !== (row[field] !== undefined))
         context.addIssue({
           code: "custom",
@@ -674,8 +677,13 @@ export const ROUND_TRIP_PATHS = [
 ] as const;
 /** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, or one of
  * Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records held an
- * answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and `from: "writes"` for a
- * read the run's own answered writes served (replay-writes.ts). `path` holds the query, as the
+ * answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in took
+ * an answer the records do not hold from: `from: "writes"` for a read the run's own answered
+ * writes served (replay-writes.ts), and `from: "session"` for a read of the run's own session,
+ * which the stand-in answers as Dispatch answers a session that has asked nothing and been
+ * answered nothing (rebuild.ts ownSessionRead). `withheld: true` marks a read of a document the
+ * stage held out of the case's records, its answer not UTF-8 text (rebuild.ts withheldRead),
+ * which the stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the
  * request sent it. */
 export const DispatchReadLine = z
   .strictObject({
@@ -684,7 +692,8 @@ export const DispatchReadLine = z
     path: absolutePath,
     status: httpStatus,
     captured: z.boolean(),
-    from: z.literal("writes").optional(),
+    from: z.enum(["writes", "session"]).optional(),
+    withheld: z.literal(true).optional(),
   })
   .refine(
     (line) =>

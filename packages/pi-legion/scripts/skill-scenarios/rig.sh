@@ -2971,15 +2971,15 @@ run_owner_cases() {
 
 # cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
 # which owner-cases-run.ts starts inside the case's replay, with the replay's values in
-# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT and _TASK_FILE. Its run directory is
-# the one the map names NAME.
+# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT, _TASK_FILE and _SESSION_ID. Its run
+# directory is the one the map names NAME.
 cmd_owner_cases_session() {
   [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
   local variable
   load_label "$2"
   R=$(readlink -f -- "$maps/runs/$1") && [ -d "$R" ] && [ "${R%/*}" = "$work/runs" ] ||
     fail "the map names no run directory $1"
-  for variable in SKILL_SCENARIOS_REPLAY_DISPATCH_URL SKILL_SCENARIOS_REPLAY_BIN SKILL_SCENARIOS_REPLAY_RUN SKILL_SCENARIOS_REPLAY_CHECKOUT; do
+  for variable in SKILL_SCENARIOS_REPLAY_DISPATCH_URL SKILL_SCENARIOS_REPLAY_BIN SKILL_SCENARIOS_REPLAY_RUN SKILL_SCENARIOS_REPLAY_CHECKOUT SKILL_SCENARIOS_REPLAY_SESSION_ID; do
     [ -n "${!variable:-}" ] ||
       fail "$variable is unset: the owner's session runs inside its case's replay, which owner-cases-run.ts starts"
   done
@@ -3014,6 +3014,8 @@ route_run_model() {
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
 #     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
 #     directory, where the replay's gh stand-in keeps its record;
+#   - the session: Oh My Pi runs under the replay's session id (rpc_session), whose reads of
+#     itself the replay's Dispatch answers;
 #   - the turns, in the case's checkout: task.txt, the stored task, then for an arm asked the
 #     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
 owner_cases_session() {
@@ -3054,7 +3056,7 @@ owner_cases_session() {
     bun "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
     thens=("$R/questions.txt")
   fi
-  rpc_cwd=$checkout
+  rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
   launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
 }
 

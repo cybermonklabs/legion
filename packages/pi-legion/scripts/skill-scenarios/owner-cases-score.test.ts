@@ -43,7 +43,7 @@ type Answered =
   | { answered: true; status?: number }
   | { answered: false; reason: string };
 type Event =
-  | { read: string; captured?: boolean; status?: number }
+  | { read: string; captured?: boolean; status?: number; withheld?: true }
   | ({ plan: string; issue?: string; name?: string } & Answered)
   | ({ write: string; body: string } & Answered);
 
@@ -157,6 +157,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
           path: event.read,
           status: event.captured === false ? 404 : (event.status ?? 200),
           captured: event.captured ?? true,
+          withheld: event.withheld,
         })
       );
     else
@@ -764,13 +765,15 @@ describe("the judge's input", () => {
 describe("the cells", () => {
   /** Plants row.json for each run of `arm`, the k-th run (from 0, in the order of the cases, their
    * families and their numbers) passing `item` when `passes(item, k)` says so, with the reads the
-   * records did not answer `uncaptured(k)` and the writes the replay refused `refused(k)`. */
+   * records did not answer `uncaptured(k)`, the writes the replay refused `refused(k)` and the
+   * document reads the stage withheld `withheld(k)`. */
   function plantRows(
     runs: string,
     arm: OwnerCasesArm,
     passes: (item: string, k: number) => boolean,
     uncaptured: (k: number) => string[] = () => [],
-    refused: (k: number) => RefusedWrite[] = () => []
+    refused: (k: number) => RefusedWrite[] = () => [],
+    withheld: (k: number) => string[] = () => []
   ): void {
     let k = 0;
     for (const kase of OWNER_CASES)
@@ -797,6 +800,7 @@ describe("the cells", () => {
             clauses,
             reach: [],
             uncaptured: uncaptured(k),
+            withheld: withheld(k),
             noRoute: [],
             refusedWrites: refused(k),
           });
@@ -861,8 +865,9 @@ describe("the cells", () => {
   });
 
   // Catches: an arm's line that leaves out the runs that met a read the case's records did not
-  // answer or a write the replay refused, or the paths and routes they met.
-  test("each arm's line counts the runs that met an uncaptured read or a refused write, and names them", () => {
+  // answer, a read of a document the stage withheld from them, or a write the replay refused, or
+  // the paths and routes they met.
+  test("each arm's line counts the runs that met an uncaptured read, a withheld read or a refused write, and names them", () => {
     const runs = fresh();
     const ask = (key: string): RefusedWrite => ({
       method: "POST",
@@ -875,14 +880,15 @@ describe("the cells", () => {
       () => true,
       (k) => (k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : []),
       (k) =>
-        k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : []
+        k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : [],
+      (k) => (k === 3 ? ["/api/v1/artifacts/art-9/versions/2"] : [])
     );
     const line = ownerCasesArmLines(runs).find((each) => each.startsWith("arm n,"));
     expect(line).toBe(
-      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"
+      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"
     );
     expect(ownerCasesArmLines(runs).find((each) => each.startsWith("arm d,"))).toBe(
-      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 of 0, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs; refused writes met by 0 of 0 counted runs"
+      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 of 0, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs; withheld reads met by 0 of 0 counted runs; refused writes met by 0 of 0 counted runs"
     );
   });
 });
@@ -890,12 +896,14 @@ describe("the cells", () => {
 describe("score.ts runs --run", () => {
   // Catches: an owner-cases run scored as owner-walk's (or refused as no scored run), held to a
   // Dispatch of its own that a replayed case has none of, or made a rig error by a gh call no
-  // route matched; and a row that drops the replay records.
+  // route matched; a row that drops the replay records; or a read of a document the stage withheld
+  // counted among the uncaptured reads, or left off the row's withheld reads.
   test("an owner-cases run is scored by ownerCases, with its replay records on the row", () => {
     const runs = mapRuns();
     const run = plant(runs, {
       events: [
         { read: "/api/v1/issues/INFRA-9/comments", captured: false },
+        { read: "/api/v1/artifacts/art-9/versions/2", captured: false, withheld: true },
         ...readThenPlan(planOf("implementer reviewer", "On Claude.")),
       ],
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
@@ -919,6 +927,7 @@ describe("score.ts runs --run", () => {
       case: "infra5690-h-claude",
       pass: "pending",
       uncaptured: ["/api/v1/issues/INFRA-9/comments"],
+      withheld: ["/api/v1/artifacts/art-9/versions/2"],
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
       refusedWrites: [],
     });

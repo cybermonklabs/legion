@@ -140,10 +140,11 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 }
 
 // runLeakCheckCredentials is the credentials half: the whole of standard input is the text, and
-// kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set and
-// nothing else (leakguard.CheckCredentials): no shared check, no private-name rule file, no
-// visibility read, so a customer's name, a private name or private code passes it, and a
-// credential or a private key does not. Its caller is the rebuild tool's stage
+// kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set with
+// the one allowlist of a Dispatch document token, and nothing else (leakguard.CheckCredentials):
+// no shared check, no private-name rule file, no visibility read, so a customer's name, a private
+// name or private code passes it, and a credential or a private key does not. Its caller is the
+// rebuild tool's stage
 // (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that opts in: the
 // case goes to a build bucket that other builds of the company read and that must hold no secret,
 // not to a public place. A refusal names the line and the id of each rule that matched and never

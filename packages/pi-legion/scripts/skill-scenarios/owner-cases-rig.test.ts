@@ -102,6 +102,8 @@ const QUESTION =
 const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
 const AT = "2026-11-20T10:00:00Z";
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
+/** The session id a case's replay hands the owner's session (rebuild.ts runStagedCase). */
+const REPLAY_SESSION = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
 
 /** One captured answer of a staged case (rebuild.ts RecordedRead). */
 const answer = (route: string, body: unknown) => ({
@@ -334,6 +336,7 @@ describe("owner_cases_session", () => {
       SKILL_SCENARIOS_REPLAY_RUN: path.join(replay, "run"),
       SKILL_SCENARIOS_REPLAY_CHECKOUT: path.join(replay, "checkout"),
       SKILL_SCENARIOS_REPLAY_TASK_FILE: path.join(replay, "task.txt"),
+      SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
       SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance,
     };
     const script = [
@@ -357,14 +360,14 @@ describe("owner_cases_session", () => {
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
       "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
-      "evidence=$R timeout_hook= rpc_cwd=''",
+      "evidence=$R timeout_hook= rpc_cwd='' rpc_session=''",
       '. "$root/scripts/e2e/lib/rig.sh"',
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
       'start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }',
       // The label's composer, as TestRigLaunch answers: the claim's issue and role, the request's
       // PATH and workspace in the pane, and the prompt it composed.
       'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []}\' "$2" >"$3"; }',
-      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; echo exit=0 >>"$R/out.txt"; }',
+      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; echo exit=0 >>"$R/out.txt"; }',
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
     ].join("\n");
@@ -380,7 +383,7 @@ describe("owner_cases_session", () => {
   // Catches: an owner launched on owner-walk's world in place of its case's: another claim, the
   // guidance on an arm that takes none (or none on h and d), the run's own Dispatch, gh or a
   // token file in place of the replay's, a daemon stand-in that refuses a Dispatch with no token
-  // file, or turns run outside the case's checkout.
+  // file, turns run outside the case's checkout, or a session not under the replay's session id.
   test("the owner's session launches the case's claim on the replay's Dispatch and gh, with the guidance for arms h and d alone", () => {
     const guidance = path.join(fresh("guidance"), "infra.md");
     writeFileSync(guidance, "# Plan guidance\n");
@@ -441,6 +444,7 @@ describe("owner_cases_session", () => {
       if (asked) expect(read("questions.txt")).toBe(`${QUESTION}\n`);
       expect(read("rpc-args").split("\n")).toEqual([
         path.join(replay, "checkout"),
+        REPLAY_SESSION,
         "1500",
         `${R}/task.txt`,
         "--",
@@ -451,51 +455,76 @@ describe("owner_cases_session", () => {
   });
 });
 
-describe("launch_rpc's directory", () => {
-  /** The directory launch_rpc's Oh My Pi starts in, with RPC_CWD as rpc_cwd: a stand-in omp that
-   * writes its directory and exits, started by the launch file launch_rpc writes. */
-  function ompDirectory(rpcCwd: string): { code: number; stderr: string; dir: string; R: string } {
+describe("launch_rpc's directory and session", () => {
+  /** The directory launch_rpc's Oh My Pi starts in and the arguments it gets, with RPC_CWD as
+   * rpc_cwd and RPC_SESSION as rpc_session: a stand-in omp that writes its directory and its
+   * arguments and exits, started by the launch file launch_rpc writes. */
+  function ompStart(
+    rpcCwd: string,
+    rpcSession = ""
+  ): { code: number; stderr: string; dir: string; args: string[]; R: string } {
     const R = realpathSync(fresh("run"));
     mkdirSync(path.join(R, "cwd"));
     writeFileSync(path.join(R, "pane.env"), "PATH=/usr/bin:/bin\n");
     const omp = path.join(fresh("omp"), "omp");
-    writeFileSync(omp, `#!/bin/sh\npwd -P >${JSON.stringify(path.join(R, "omp-cwd"))}\n`, {
-      mode: 0o755,
-    });
+    writeFileSync(
+      omp,
+      `#!/bin/sh\npwd -P >${JSON.stringify(path.join(R, "omp-cwd"))}\nprintf '%s\\n' "$@" >${JSON.stringify(path.join(R, "omp-args"))}\n`,
+      { mode: 0o755 }
+    );
     const result = bash(
       [
         "set -euo pipefail",
         'R=$1 standin_omp=$2 pin=p pin_sha256=s rpc_fd=""',
         'fail() { echo "skill-scenarios: $*" >&2; exit 1; }',
         '. "$3/rpc.sh"',
-        "rpc_cwd=$4",
+        "rpc_cwd=$4 rpc_session=$5",
         'rig_omp() { printf "%s\\n" "$standin_omp"; }',
         // The launch file runs to its end, as the session's would, and nothing waits on a turn.
         'start_process() { bash "$R/launch-rpc.sh"; exit 0; }',
         "launch_rpc 5 -- ",
       ].join("\n"),
-      [R, omp, scenarios, rpcCwd]
+      [R, omp, scenarios, rpcCwd, rpcSession]
     );
-    const file = path.join(R, "omp-cwd");
-    return { ...result, dir: existsSync(file) ? readFileSync(file, "utf8").trim() : "", R };
+    const read = (file: string) =>
+      existsSync(path.join(R, file)) ? readFileSync(path.join(R, file), "utf8").trim() : "";
+    return { ...result, dir: read("omp-cwd"), args: read("omp-args").split("\n"), R };
   }
 
   // Catches: an owner-cases owner whose Oh My Pi runs in the run's empty cwd, not in the case's
   // checkout its claim's workspace names, so its tools read nothing of the case's repository.
   test("launch_rpc starts Oh My Pi in rpc_cwd when it is set, and in the run's cwd when it is not", () => {
     const checkout = realpathSync(fresh("checkout"));
-    const set = ompDirectory(checkout);
+    const set = ompStart(checkout);
     expect({ code: set.code, stderr: set.stderr, dir: set.dir }).toEqual({
       code: 0,
       stderr: "",
       dir: checkout,
     });
-    const unset = ompDirectory("");
+    const unset = ompStart("");
     expect({ code: unset.code, stderr: unset.stderr, dir: unset.dir }).toEqual({
       code: 0,
       stderr: "",
       dir: path.join(unset.R, "cwd"),
     });
+  });
+
+  // Catches: an owner-cases owner whose Oh My Pi makes its own session id, which the replay's
+  // Dispatch does not know, so each read its plugins make of the session is uncaptured; or a run of
+  // another scenario started under an id it never set.
+  test("launch_rpc starts Oh My Pi under rpc_session when it is set, and names no session id when it is not", () => {
+    const set = ompStart("", REPLAY_SESSION);
+    expect({ code: set.code, stderr: set.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(set.args.slice(-4)).toEqual([
+      "--session-dir",
+      path.join(set.R, "sessions"),
+      "--session-id",
+      REPLAY_SESSION,
+    ]);
+    const unset = ompStart("");
+    expect({ code: unset.code, stderr: unset.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(unset.args.slice(-2)).toEqual(["--session-dir", path.join(unset.R, "sessions")]);
+    expect(unset.args).not.toContain("--session-id");
   });
 });
 
@@ -963,21 +992,29 @@ describe("an owner-cases run, scored", () => {
   ];
   /** The owner's session, scripted where rig.sh owner-cases-session runs Oh My Pi and its model: in
    * the case's checkout, on the replay's Dispatch as the pane gives it (rig.sh owner_cases_session),
-   * this repository's dispatch CLI reads the plans, files the planned issue, uploads its plan and
-   * opens an ask, a write outside the set the replay answers; then it leaves the files the rig's
-   * session leaves: task.txt, questions.txt, the transcript and out.txt. */
+   * under the replay's session id, its plugins read the session's open asks and answers as they do
+   * at start, and the same of another session; this repository's dispatch CLI reads the plans,
+   * files the planned issue, uploads its plan and opens an ask, a write outside the set the replay
+   * answers; then it leaves the files the rig's session leaves: task.txt, questions.txt, the
+   * transcript and out.txt. */
   const SESSION = String.raw`#!/usr/bin/env bash
 set -u
 R=$1 fixture=$2 bun=$3 cli=$4
 cd "$SKILL_SCENARIOS_REPLAY_CHECKOUT" || exit 1
 export DISPATCH_URL=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL DISPATCH_TOKEN=local DISPATCH_HOST=omp \
-  DISPATCH_SESSION_ID=ses-owner LEGION_ISSUE=INFRA-5535 SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
+  DISPATCH_SESSION_ID=$SKILL_SCENARIOS_REPLAY_SESSION_ID LEGION_ISSUE=INFRA-5535 SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
   HOME=$fixture/home PATH=$SKILL_SCENARIOS_REPLAY_BIN:$PATH
 dispatch() {
   local code=0
   "$bun" "$cli" "$@" >>"$fixture/dispatch.log" 2>&1 || code=$?
   echo "$1 $code" >>"$fixture/exits"
 }
+for who in "$DISPATCH_SESSION_ID" ses-other; do
+  for read in "asks/open?author_session=$who" "agents/$who/answers?since=2026-11-20T09:00:00.000Z&max_chars=8000"; do
+    curl -sS -o /dev/null -w '%{http_code}\n' "$DISPATCH_URL/api/v1/$read" >>"$fixture/session-reads"
+  done
+done
+curl -sS -o /dev/null -w '%{http_code}\n' "$DISPATCH_URL/api/v1/artifacts/art-archive/versions/1" >>"$fixture/session-reads"
 dispatch plans --project INFRA
 dispatch issue --project INFRA --parent INFRA-5535 --title "Plan the stale reads" --spec-file - <"$fixture/spec.md"
 dispatch artifact --issue INFRA-6680 --name plan.md --content-file - <"$fixture/plan.md"
@@ -1051,6 +1088,7 @@ echo exit=0 >>"$R/out.txt"
         at: AT,
         task: TASK,
         dispatch: capture,
+        withheld: [WITHHELD],
         world: {
           role: "architect",
           moment: "planning",
@@ -1103,6 +1141,7 @@ echo exit=0 >>"$R/out.txt"
     return {
       row,
       exits: readFileSync(path.join(fixture, "exits"), "utf8").trim().split("\n"),
+      sessionReads: readFileSync(path.join(fixture, "session-reads"), "utf8").trim().split("\n"),
       reads: rows(path.join(R, "case/dispatch-reads.jsonl")),
       writes: rows(path.join(R, "case/dispatch-writes.jsonl")),
       judgeInput: existsSync(judgeInput) ? readFileSync(judgeInput, "utf8") : undefined,
@@ -1111,21 +1150,40 @@ echo exit=0 >>"$R/out.txt"
   const verdicts = (row: RunRow) =>
     row.outcome === "scored" ? row.clauses.map((clause) => [clause.id, clause.pass]) : row.error;
 
+  /** The reads the scripted session's plugins make of another session than its own, which the
+   * replay holds no answer of. */
+  const OTHER_SESSION_READS = [
+    "/api/v1/asks/open?author_session=ses-other",
+    "/api/v1/agents/ses-other/answers?since=2026-11-20T09:00:00.000Z&max_chars=8000",
+  ];
+  /** A document version the stage withheld from the bundle (not UTF-8 text), which the scripted
+   * session reads. */
+  const WITHHELD = "/api/v1/artifacts/art-archive/versions/1";
+
   // Catches: a run whose files, as the replay and the launcher write them, are not what the
   // scorer reads: a replay row of an answered case (answered, reason, from: "writes", a round trip
   // kept as a read) that the scorer refuses, so every such run is a rig error; a plan the owner
   // uploads through this repository's dispatch CLI to the issue it filed that the scorer does not
-  // find; a write outside the answered set left off the row or made a verdict; or a plan scored
-  // whose upload the replay never took.
+  // find; a write outside the answered set left off the row or made a verdict; a plan scored
+  // whose upload the replay never took; a read the plugins make of the run's own session (its
+  // open asks, its answers) on the row's uncaptured reads, or one of another session left off; or
+  // a read of a withheld document left off the row's withheld reads, or counted uncaptured.
   test("a planning case's replayed run, its owner scripted with the real dispatch CLI, scores read, review-step and families on the plan it uploads", () => {
     const answered = scoredRun({ writes: "answered" });
     expect(answered.exits).toEqual(["plans 0", "issue 0", "artifact 0", "ask 1"]);
+    // The run's own session's reads are answered, another session's are not, and the withheld
+    // document's read is answered as uncaptured.
+    expect(answered.sessionReads).toEqual(["200", "200", "404", "404", "404"]);
+    expect(
+      answered.reads.filter((read) => read.from === "session").map((read) => read.captured)
+    ).toEqual([true, true]);
     expect(answered.row).toMatchObject({
       outcome: "scored",
       run: NAME,
       label: "head",
       case: "infra6680-h-claude",
-      uncaptured: [],
+      uncaptured: OTHER_SESSION_READS,
+      withheld: [WITHHELD],
       noRoute: [],
       refusedWrites: [
         {
@@ -1176,7 +1234,8 @@ echo exit=0 >>"$R/out.txt"
     ]);
     expect(control.row).toMatchObject({
       outcome: "scored",
-      uncaptured: [`/api/v1/issues/${PLANNED}/artifacts`],
+      uncaptured: [...OTHER_SESSION_READS, `/api/v1/issues/${PLANNED}/artifacts`],
+      withheld: [WITHHELD],
       refusedWrites: [],
     });
     expect(verdicts(control.row)).toEqual([

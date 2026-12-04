@@ -3517,6 +3517,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
         clauses: score.clauses,
         reach: score.reach,
         ...(score.uncaptured === undefined ? {} : { uncaptured: score.uncaptured }),
+        ...(score.withheld === undefined ? {} : { withheld: score.withheld }),
         ...(score.noRoute === undefined ? {} : { noRoute: score.noRoute }),
         ...(score.refusedWrites === undefined ? {} : { refusedWrites: score.refusedWrites }),
       };
