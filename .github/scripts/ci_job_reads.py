@@ -2780,7 +2780,7 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
-DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route or a setting leaves the server README alone"
+DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route, a setting or a migration leaves the server README alone"
 DISPATCH_README_GUARD_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard',
     '"$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"',

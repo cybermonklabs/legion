@@ -250,7 +250,7 @@ jobs:
           "$RUNNER_TEMP/edited-migrations" --base "$base"
         working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
-      - name: Check that a pull request that adds a route or a setting leaves the server README alone
+      - name: Check that a pull request that adds a route, a setting or a migration leaves the server README alone
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
         run: |

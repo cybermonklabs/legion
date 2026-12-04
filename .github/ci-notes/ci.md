@@ -3477,13 +3477,14 @@ It refuses a declaration outside that import list, so a package can add a limit 
 ### Why envoy-go-build guards the Dispatch server README
 
 The Dispatch server README links to the generated settings and API references instead of copying their lists.
-The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, a path outside the route table, or a migration.
 Otherwise, README edits are allowed.
 
 The guard uses the same base commit as the migration check.
-If the README is unchanged, the guard exits without building either server.
-If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
-If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+If the README is unchanged, the guard exits without asking Git for added migrations or building either server.
+If the README changed, the guard lists added migrations from Git before it builds either server.
+It then builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+If the base server has no `mounted-paths` command, the guard reports that it skipped comparing mounted paths.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
