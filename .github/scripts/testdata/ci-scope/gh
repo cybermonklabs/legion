@@ -9,6 +9,10 @@
 #   CI_SCOPE_GH_LOG         when set, append one line of arguments (`$*`) per call to this file
 #   CI_SCOPE_GH_EXPECT_HEAD when set, require the list call's `head` parameter to equal this value
 #
+# The open-pulls list is answered only to a call with --paginate, whole, as gh 2.98.0 prints every
+# page of a REST list (one JSON array, the README's recorded shape); a call without it reads the
+# first page alone, so it exits 2 here.
+#
 # Also answers `gh api rate_limit` with remaining budget so `.github/scripts/gh-read.sh#gh_wait_reset`
 # reads a simulated 404 as the command's own refusal rather than a spent rate limit.
 set -euo pipefail
@@ -28,6 +32,7 @@ shift
 filter=''
 endpoint=''
 head_field=''
+paginate=''
 while [ $# -gt 0 ]; do
   case "$1" in
     -X|--method|-H|--header)
@@ -52,7 +57,10 @@ while [ $# -gt 0 ]; do
         head_field=${kv#head=}
       fi
       shift ;;
-    --paginate|-i|--include|--silent|--slurp)
+    --paginate)
+      paginate=yes
+      shift ;;
+    -i|--include|--silent|--slurp)
       shift ;;
     --)
       shift
@@ -86,6 +94,10 @@ case "$endpoint" in
   rate_limit|/rate_limit)
     printf '%s\n' '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' | serve_json ;;
   repos/*/*/pulls|repos/*/*/pulls\?*)
+    if [ -z "$paginate" ]; then
+      echo "stand-in gh: a read of the open-pulls list without --paginate reads its first page alone: api $endpoint" >&2
+      exit 2
+    fi
     if [ -n "${CI_SCOPE_GH_EXPECT_HEAD:-}" ]; then
       got_head=$head_field
       if [ -z "$got_head" ] && [[ $endpoint == *\?* ]]; then

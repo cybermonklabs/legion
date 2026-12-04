@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: ""
+      dispatch-job:
+        description: ci.yaml's workflow_dispatch input job, which its browser-image job passes on a dispatch, so the build of a run that names a job keys its group on that run alone; empty for every other caller
+        type: string
+        required: false
+        default: ""
     outputs:
       digest:
         description: The digest of the image this run leaves in the package (sha256:…), which is what this run's build pushed, or the digest .github/ci-images.yaml's row names when this run pushed nothing
@@ -80,8 +85,10 @@ jobs:
     # newest head's build, and ci.yaml's ci-ok then fails, or is never posted, for that run.
     # `gh run rerun` of the newest head's run restores it, so re-run an older head's run only
     # after the newest head's build has completed. The job has no draft or closed `if:`: `.github/workflows/ci.yaml#changes` skips a draft, and ci.yaml has no `closed` trigger.
+    # A run of ci.yaml that names a job (dispatch-job) keys on its own run id, as ci.yaml's own
+    # group does for it, so no other dispatch at its commit waits on, cancels or replaces its build.
     concurrency:
-      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
+      group: browser-image-${{ inputs.dispatch-job && format('dispatch-job-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would

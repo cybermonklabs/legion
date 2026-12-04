@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# The changes job's scope step (.github/workflows/ci.yaml#changes): what a scheduled run and a
+# workflow_dispatch select, written as outputs of the step, one for each output of changes that it
+# turns on. On every other event (a pull request, a merge group, an approval's call) it writes
+# nothing, and those runs select through the paths filter alone.
+#
+# A flag is an output of changes whose expression opens with its own scope output's term,
+# `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads the schedule step:
+# `${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || `), and
+# reads its own filter, `steps.filter.outputs.<name>`. They are read off ci.yaml here, so no list of
+# outputs is written twice. It writes:
+#   - a scheduled run, and a dispatch of exactly refs/heads/main (the ref step's IS_MAIN): every flag
+#     `true`, matched_filters=all and every_job=true. On main a request's inputs are not read, and a
+#     notice says so;
+#   - the release comparison (two-builds-previous, and no job, off main): the two-build job's flags,
+#     dispatch_two_builds and dispatch_two_builds_go, and two_builds_alone=true; two-builds-previous
+#     on main exits 1, since that comparison runs the two-build job alone;
+#   - any other dispatch is a request of the one job its `job` input names. Accepted: the flags the
+#     `if:` of each job of the request's closure tests (ci-job-graph.jq says what the closure is),
+#     every step gate (a flag a job reads by name outside its `if:`, as lint passes go_notices to
+#     its called workflow), every flag no job's `if:` tests, matched_filters=all, requested_jobs (the
+#     closure as a JSON list) and a notice naming the job, the closure and the four values. Refused:
+#     requested_jobs=[], refusal=<reason> and a notice with the reason, and no flag; the step still
+#     succeeds. The flags and the jobs that test them are read off every job of ci.yaml, a job that
+#     CI_OK_EXEMPT names among them, never off ci-ok's classes, which leave each exempt job out.
+#
+# A request is refused when: it names no job, or both job and two-builds-previous; the job is no job
+# of ci.yaml, or ci-job-graph.jq#dispatch_reason rules it or a member of its closure out;
+# pull-request is not a positive integer, head-sha not 40 lower-case hexadecimal characters, or issue
+# not a Dispatch issue key (packages/envoy/internal/dispatch/api/server.go#issueKeyShape); check is
+# any id, taken whole; head-sha differs from the run's commit or the checked-out one; the read of the
+# branch's open pull requests fails; the branch is the head of an open pull request of this
+# repository and a request does not name all four of pull-request, head-sha, issue and check; the
+# pull request it names, read directly, is not open, is of another branch or repository, or has
+# another head, or cannot be read; or it names a pull request on a ref that is the head of none.
+# The list is read with --paginate, since GitHub's `head` filter selects by owner and branch, so a
+# fork of the same owner can fill a first page with pull requests of the same branch name, and only
+# entries whose head repository is this one count. No pull request is read on any other run.
+#
+# Every input reaches this script through the step's `env:`, never as an expression in its `run:`,
+# and every one that goes into a notice has `%`, CR and LF escaped, as GitHub's workflow commands
+# are; every output is written in the delimiter form, which keeps any value whole. A refusal exits
+# 0. Any other failure fails the step, and so changes, on which a dispatch starts no work job: a
+# fault of the selector is never a refusal, so the script has no ERR trap.
+#
+# Its environment: the step's JOB, PULL_REQUEST, HEAD_SHA, ISSUE, CHECK and TWO_BUILDS_PREVIOUS (the
+# workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
+# (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
+# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads .github/workflows/ci.yaml
+# and .github/wait-in-place-producers.yaml under its working directory.
+#
+# Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
+# Its tests are in ci-scope.test.sh.
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/gh-read.sh
+source "$script_dir/gh-read.sh"
+
+case $GITHUB_EVENT_NAME in
+  schedule | workflow_dispatch) ;;
+  *) exit 0 ;;
+esac
+
+# put <name> <value>: one output of the step, in the delimiter form.
+put() {
+  local delimiter
+  delimiter=ghadelimiter_$(< /proc/sys/kernel/random/uuid)
+  if [[ $2 == *"$delimiter"* ]]; then
+    echo "ci-scope.sh: the value of $1 holds its delimiter $delimiter" >&2
+    exit 1
+  fi
+  printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >> "$GITHUB_OUTPUT"
+}
+
+# escaped <text>: the text with `%`, CR and LF escaped, as the message of a workflow command.
+escaped() {
+  local text=${1//%/%25}
+  text=${text//$'\r'/%0D}
+  printf '%s' "${text//$'\n'/%0A}"
+}
+
+# refuse <reason>: the request is refused, and the step ends here, successfully.
+refuse() {
+  put requested_jobs '[]'
+  put refusal "$1"
+  echo "::notice title=ci request::refused: $(escaped "$1")"
+  exit 0
+}
+
+# The values a request names, as the notices print them.
+values() {
+  printf 'pull-request=%s head-sha=%s issue=%s check=%s' "$(escaped "$PULL_REQUEST")" "$(escaped "$HEAD_SHA")" \
+    "$(escaped "$ISSUE")" "$(escaped "$CHECK")"
+}
+
+workflow=$(yq -o=json '.' .github/workflows/ci.yaml)
+# shellcheck disable=SC2016 # jq's own variables.
+reads='
+def flags: .jobs.changes.outputs // {} | to_entries | map(.key as $name | (.value | tostring) as $text
+  | select(($text | startswith("${{ steps.scope.outputs.\($name) && '\''true'\'' || ")
+      or startswith("${{ (steps.scope.outputs.\($name) || steps.schedule.outputs.every_job) && '\''true'\'' || "))
+    and ($text | test("steps\\.filter\\.outputs\\.\($name)(?![A-Za-z0-9_-])")))
+  | $name);
+def read_flags: [tostring | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string]
+  | map(select(IN($flags[]))) | unique;
+'
+flags=$(jq -c --argjson flags '[]' "$reads flags" <<<"$workflow")
+
+if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && [ "$IS_MAIN" = true ]; then
+  echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main" >&2
+  exit 1
+fi
+
+if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$IS_MAIN" = true ]; then
+  every=$(jq -r '.[]' <<<"$flags")
+  if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$JOB$PULL_REQUEST$HEAD_SHA$ISSUE$CHECK" ]; then
+    echo "::notice title=ci request::a dispatch of refs/heads/main runs every job, so this request is not read: job=$(escaped "$JOB") $(values)"
+  fi
+  for flag in $every; do
+    put "$flag" true
+  done
+  put matched_filters all
+  put every_job true
+  exit 0
+fi
+
+if [ -n "$TWO_BUILDS_PREVIOUS" ] && [ -z "$JOB" ]; then
+  put dispatch_two_builds true
+  put dispatch_two_builds_go true
+  put two_builds_alone true
+  echo "two-builds-previous names $(escaped "$TWO_BUILDS_PREVIOUS"), so this run selects the two-build job alone"
+  exit 0
+fi
+
+[ -n "$JOB" ] || refuse "no job is named: a dispatch of a branch or a tag names one job of ci.yaml in job"
+[ -z "$TWO_BUILDS_PREVIOUS" ] || refuse "job and two-builds-previous are both named: the release comparison names no job"
+if ! jq -e --arg job "$JOB" '.jobs | has($job)' <<<"$workflow" > /dev/null; then
+  refuse "job $JOB is no job of ci.yaml"
+fi
+
+producers=$(yq -o=json '.' .github/wait-in-place-producers.yaml)
+printf -v document '{"workflow": %s, "producers": %s}' "$workflow" "$producers"
+# graph <jq argument>... <program>: the program run over the workflow and the producers file, with
+# ci-job-graph.jq's functions.
+graph() {
+  jq -L "$script_dir" "${@:1:$#-1}" "include \"ci-job-graph\"; ${!#}" <<<"$document"
+}
+requested=$(graph -c --arg job "$JOB" '[$job] + prerequisites($job)')
+# The first member of the closure a request may not name, with ci-job-graph.jq#dispatch_reason's
+# reason: read off its own `if:`, never off ci-ok's classes.
+refused=$(graph -r --arg job "$JOB" '. as $graph | [[$job] + prerequisites($job) | .[] | . as $member
+  | {job: $member, reason: (if $graph.workflow.jobs | has($member) then $graph | dispatch_reason($member) else "it is no job of ci.yaml" end)}
+  | select(.reason)][0] // empty | "\(.job)\t\(.reason)"')
+if [ -n "$refused" ]; then
+  if [ "${refused%%$'\t'*}" = "$JOB" ]; then
+    refuse "job $JOB cannot be requested: ${refused#*$'\t'}"
+  fi
+  refuse "job $JOB needs ${refused%%$'\t'*}, which cannot be requested: ${refused#*$'\t'}"
+fi
+
+[ -z "$PULL_REQUEST" ] || [[ $PULL_REQUEST =~ ^[123456789][0123456789]*$ ]] ||
+  refuse "pull-request '$PULL_REQUEST' is not a positive integer"
+[ -z "$HEAD_SHA" ] || [[ $HEAD_SHA =~ ^[0123456789abcdef]{40}$ ]] ||
+  refuse "head-sha '$HEAD_SHA' is not 40 lower-case hexadecimal characters"
+[ -z "$ISSUE" ] || [[ $ISSUE =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZ][ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]{1,9}-[0123456789]+$ ]] ||
+  refuse "issue '$ISSUE' is not a Dispatch issue key, an upper-case key of 2 to 10 letters and digits, a hyphen and a number"
+
+if [ -n "$HEAD_SHA" ]; then
+  [ "$HEAD_SHA" = "$GITHUB_SHA" ] || refuse "head-sha $HEAD_SHA is not this run's commit $GITHUB_SHA"
+  checkout=$(git rev-parse HEAD)
+  [ "$HEAD_SHA" = "$checkout" ] || refuse "head-sha $HEAD_SHA is not the checked-out commit $checkout"
+fi
+
+# The open pull requests of this repository whose head is this branch, read on every page; none
+# on a tag.
+heads='[]'
+if [[ $GITHUB_REF == refs/heads/* ]]; then
+  branch=${GITHUB_REF#refs/heads/}
+  if ! pulls=$(gh_read gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+    -f head="$GITHUB_REPOSITORY_OWNER:$branch" -f per_page=100); then
+    refuse "the read of the open pull requests whose head is $branch failed"
+  fi
+  heads=$(jq -s -c --arg repository "$GITHUB_REPOSITORY" \
+    '[.[][] | select(.head.repo.full_name == $repository) | .number]' <<<"$pulls")
+fi
+
+if [ "$heads" != '[]' ]; then
+  missing=()
+  for input in pull-request:PULL_REQUEST head-sha:HEAD_SHA issue:ISSUE check:CHECK; do
+    variable=${input#*:}
+    [ -n "${!variable}" ] || missing+=("${input%%:*}")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    names=${missing[0]}
+    for ((at = 1; at < ${#missing[@]}; at++)); do
+      if [ "$at" -eq $((${#missing[@]} - 1)) ]; then names+=" or ${missing[at]}"; else names+=", ${missing[at]}"; fi
+    done
+    refuse "$branch is the head of open pull request $(jq -r 'map("#\(.)") | join(", ")' <<<"$heads"), so a request names pull-request, head-sha, issue and check: this one names no $names"
+  fi
+elif [ -n "$PULL_REQUEST" ]; then
+  refuse "$GITHUB_REF is the head of no open pull request of $GITHUB_REPOSITORY, and the request names pull-request #$PULL_REQUEST"
+fi
+
+if [ -n "$PULL_REQUEST" ]; then
+  if ! pull=$(gh_read gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST"); then
+    refuse "the read of pull request #$PULL_REQUEST failed"
+  fi
+  # Joined by the unit separator, which no field can hold and which `read` does not run together.
+  fields=$(jq -r '[.state, .head.ref, .head.repo.full_name, .head.sha] | map(. // "" | tostring) | join("\u001f")' <<<"$pull")
+  IFS=$'\x1f' read -r state ref repository sha <<<"$fields"
+  [ "$state" = open ] || refuse "pull request #$PULL_REQUEST is $state, not open"
+  [ "$ref" = "$branch" ] || refuse "pull request #$PULL_REQUEST's head branch is $ref, not $branch"
+  [ "$repository" = "$GITHUB_REPOSITORY" ] ||
+    refuse "pull request #$PULL_REQUEST comes from $repository, not $GITHUB_REPOSITORY"
+  [ "$sha" = "$GITHUB_SHA" ] || refuse "pull request #$PULL_REQUEST's head is $sha, not this run's commit $GITHUB_SHA"
+fi
+
+# The flags some job's `if:` tests, read off every job of ci.yaml, those CI_OK_EXEMPT names among
+# them.
+tested=$(jq -c --argjson flags "$flags" "$reads"'[.jobs[] | .if | read_flags] | add // [] | unique' <<<"$workflow")
+# The step gates: each flag a job reads by name outside its `if:`, in its `with:`, `env:` or steps,
+# whether or not some `if:` tests it too.
+gates=$(jq -c --argjson flags "$flags" "$reads"'[.jobs[] | del(.if) | read_flags] | add // [] | unique' <<<"$workflow")
+# The flags the `if:` of each job of the closure tests.
+own=$(jq -c --argjson flags "$flags" --argjson members "$requested" "$reads"'[.jobs[$members[]] | .if | read_flags] | add // [] | unique' <<<"$workflow")
+writes=$(jq -n -r --argjson flags "$flags" --argjson tested "$tested" --argjson gates "$gates" --argjson own "$own" \
+  '$own + $gates + ($flags - $tested) | unique | .[]')
+for flag in $writes; do
+  put "$flag" true
+done
+put matched_filters all
+put requested_jobs "$requested"
+echo "::notice title=ci request::accepted job=$(escaped "$JOB") closure=$(escaped "$requested") $(values)"

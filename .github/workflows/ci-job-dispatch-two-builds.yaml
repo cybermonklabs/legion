@@ -47,6 +47,14 @@ on:
           history.
         type: string
         required: true
+      request:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.requested_jobs`: the closure of an
+          accepted request of this job, or empty on a run that is no request; on a request
+          dispatch-two-builds-same runs too, as on a merge group.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -410,7 +418,7 @@ jobs:
   # event: a called workflow's `github` context is its caller's.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || inputs.request != '') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

@@ -1,0 +1,11 @@
+# The producers each job of .github/workflows/ci.yaml waits for in place, rather than through
+# `needs:`: `<job id>: [<producer job id>, ...]`, every id a job id of ci.yaml. A request of a job
+# starts its producers beside it, as it starts its `needs:` jobs.
+#
+# Readers: .github/scripts/ci-job-graph.jq#prerequisites, which the scope step's selector
+# (.github/scripts/ci-scope.sh) runs for a request's closure, and rule 28 of
+# .github/scripts/check-ci-filters.sh, which holds each entry to the WAIT_IN_PLACE_PRODUCERS its job's
+# wait steps name.
+# Writers: dispatch://INFRA-7843 added it empty, since no job of main waits in place yet;
+# dispatch://INFRA-7838 adds the fallback jobs' entries with their wait steps.
+{}

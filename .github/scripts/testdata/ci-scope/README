@@ -80,6 +80,35 @@ gh api repos/cybermonklabs/legion/pulls/7153 \
   jq '[. | .head.ref = "legion/INFRA-7684"]' "$scratch/pull-7153.json" \
     > .github/scripts/testdata/ci-scope/pulls-page-one.json
   ```
+- `pulls-page-two.json`: derived from `pulls-one.json` (#7154), one array of 101 objects in the
+  shape `gh api --paginate` prints (below): 100 open pull requests of the same head branch from
+  another repository of the same owner (`cybermonklabs/legion-fork`, numbered 9001 to 9100), a full
+  first page, and the captured same-repository #7154 at position 101, as when such a fork fills
+  GitHub's first page of the branch's open pull requests:
+  ```bash
+  jq -c '[range(100) as $i | .[0] | .number = 9001 + $i | .head.repo.full_name = "cybermonklabs/legion-fork"] + .' \
+    .github/scripts/testdata/ci-scope/pulls-one.json \
+    > .github/scripts/testdata/ci-scope/pulls-page-two.json
+  ```
+
+## What `gh api --paginate` prints for a list of several pages
+
+Read on 2026-12-04 with gh 2.98.0, over the open pull requests of `cybermonklabs/legion`, 691 of
+them at 100 to a page:
+
+```bash
+gh api --paginate -X GET repos/cybermonklabs/legion/pulls -f state=open -f per_page=100 | jq -s -c 'map(type), map(length)'
+```
+
+printed
+
+```
+["array"]
+[691]
+```
+
+For a REST list read with no `--jq` or `--template`, gh joins the pages into one JSON array, the
+shape the stand-in prints `pulls-page-two.json` in.
 
 ## Fixture jobs
 
@@ -109,7 +138,8 @@ through a symlink too. It answers only `gh api`:
 
 - `rate_limit` with both budgets at 5000, so `gh-read.sh` reads a refusal as the command's own;
 - the open-pulls list, `repos/<owner>/<repo>/pulls`, from `CI_SCOPE_GH_PULLS` (default `[]`), through
-  the call's own `--jq`, as gh does;
+  the call's own `--jq`, as gh does, and only to a call with `--paginate`, whole, as gh prints every
+  page (above); a call without `--paginate` exits 2, since it would read the first page alone;
 - a direct read, `repos/<owner>/<repo>/pulls/<n>`, from `CI_SCOPE_GH_PULL` (a refused read when it is
   unset);
 - a refused read, for either route, when `CI_SCOPE_GH_PULLS_FAIL` or `CI_SCOPE_GH_PULL_FAIL` is `1`:
