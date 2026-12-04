@@ -3131,7 +3131,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
 	late := w.comment(t, "A late wombat sighting.")
 	processAllPending(t, w.database, w.embedder)
