@@ -1152,6 +1152,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     clockIndex += 1;
     state = stepWindow(state, { input: "open", seq: openedSeq });
     const observedFrom = observer.events.length;
+    const gapsFrom = observer.gaps.length;
     if (classType === null) {
       state = stepWindow(state, { call: "the marker alone", input: "write-returned" });
     } else {
@@ -1180,6 +1181,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         { message: "the observer receives the marker", timeout: 60_000 }
       )
       .toBe(true);
+    // A resume Dispatch replayed nothing of, while the window was open, may have skipped an event
+    // of the window: the window is UNKNOWN for it rather than judged on what the observer kept.
+    for (const gap of observer.gaps.slice(gapsFrom)) {
+      extra.push(
+        `the observer's events view resumed after event ${gap.resumedAfter} with no replay through event ${gap.startedAfter}`
+      );
+    }
     // A measured tab can write its own read state as the class event's frame reaches it, before
     // the marker: an event the reader is the actor of, after the first of the class's type, made
     // while a tab had sent a write in the window, is that tab's work and no second event.
@@ -1276,6 +1284,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     if (typeof calibration === "string") runUnknown(calibration);
     else {
       for (const item of calibration.state.unknowns) runUnknown(item.why, item.page);
+      for (const why of calibration.extra) runUnknown(why);
       const changed = pages.flatMap((page) =>
         [...(calibration.shownBefore.get(page)?.values() ?? [])]
           .filter(
