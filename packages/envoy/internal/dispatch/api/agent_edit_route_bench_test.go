@@ -32,7 +32,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -559,7 +559,7 @@ func runAgentEditRoutePeerChild() int {
 	if serverURL == "" || artifactID == "" || login == "" {
 		return fail("missing environment (%s, %s, %s)", agentEditRoutePeerURLEnv, agentEditRoutePeerRoomEnv, agentEditRoutePeerUserEnv)
 	}
-	var peer *docstest.Peer
+	var peer *docspeer.Peer
 	defer func() {
 		if peer != nil {
 			peer.Close()
@@ -630,11 +630,11 @@ func runAgentEditRoutePeerChild() int {
 // peer's copy is decoded here before the benchmark times anything. It refuses an admission that
 // granted another scope than the row asks for: the fixture's socket presents a schema version the
 // fleet does not admit, so a peer of it is granted readonly.
-func connectAgentEditRoutePeer(serverURL, artifactID, login, scope string) (*docstest.Peer, error) {
+func connectAgentEditRoutePeer(serverURL, artifactID, login, scope string) (*docspeer.Peer, error) {
 	wsURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID
 	ctx, cancel := context.WithTimeout(context.Background(), agentEditRouteWait)
 	defer cancel()
-	peer, err := docstest.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+	peer, err := docspeer.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 	if err != nil {
 		return nil, err
 	}
