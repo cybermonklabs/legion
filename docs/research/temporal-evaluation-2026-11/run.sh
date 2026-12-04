@@ -63,6 +63,9 @@ readonly go_proxy_url='https://proxy.golang.org/'
 # only count its own Actions if nothing else ran in its namespace.
 readonly namespaces=(e1 e2 e3 e4 e5 e6 e7 e8 e9)
 
+# How long to wait for the server to answer, and how long one experiment may take. The
+# slowest experiment on 2026-11-07, experiment 20 aside, was the eleventh, at about 50
+# seconds.
 readonly server_ready_timeout=120
 readonly experiment_timeout=300
 
@@ -107,6 +110,7 @@ tmp_root=${TMPDIR%/}
 	die "TMPDIR is $TMPDIR, which is under /tmp. This run writes about 300 MB, which belongs on the issue's own volume, not on the container disk every agent in the pod shares. Set TMPDIR to a writable directory on that volume and run again."
 [[ -d "$tmp_root" ]] || die "TMPDIR is $TMPDIR, which is not a directory"
 
+# A symbolic link to /tmp is still /tmp.
 tmp_real=$(cd -- "$tmp_root" && pwd -P) ||
 	die "TMPDIR is $TMPDIR, which cannot be entered"
 [[ "$tmp_real" != /tmp && "$tmp_real" != /tmp/* ]] ||

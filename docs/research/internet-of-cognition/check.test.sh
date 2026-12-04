@@ -2213,17 +2213,6 @@ mkdir -p "$WORK/tmp-whole"
 out="$(TMPDIR="$WORK/tmp-whole" gate_run "$HERE/check.sh" --admitted)"
 ending_result "--admitted with its scratch, its record and every tool whole passes" 0 '^all 4 assertions passed$' "$out"
 
-# 97. A case reads whether an assertion failed from the run's record, never from its text
-# (the fourteenth review, the Minor at check.test.sh:102). At f63516e5db case_result and
-# honest_result searched the run's text for a FAIL line of the family, so a line the gate
-# printed that no assertion reported was read as that assertion failing: honest_result
-# failed a run whose every assertion passed, and case_result passed a run that failed
-# another family. The fixture's gate is planted to print a FAIL line of
-# absence-still-empty that no assertion reports. Over it as built, every assertion passes,
-# and honest_result passes; over it with the planted fault of predicate-form, the run fails
-# predicate-form alone, and case_result, asked for absence-still-empty, fails, which the
-# case reads from case_result's own line, made in a subshell so that it is no case of this
-# file.
 PRINTED_FAIL="    printf 'FAIL absence-still-empty: a line the gate printed and no assertion reported, planted by check.test.sh\\\\n'"
 printed_fixture() {
     local dir

@@ -959,6 +959,9 @@ Experiment 1 moved through 42 phases, a number only the recording time in its tr
 EOF
 }
 
+# Two resolved citations of the experiments themselves and three resolved figures, 27,
+# 12 and 92; three refusals, 999999, 0.16 and the header's 42. The 1,294 of the last
+# cell is no figure of experiment 1, so it is neither.
 readonly experiment_figure_fixture_resolved=5
 readonly experiment_figure_fixture_failed=3
 

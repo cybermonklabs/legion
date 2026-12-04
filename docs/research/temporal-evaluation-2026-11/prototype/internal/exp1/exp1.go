@@ -31,6 +31,7 @@ const (
 	TriggerSignal = "trigger"
 )
 
+// The phases, named exactly as packages/daemon/internal/phase names them.
 const (
 	PhaseAdmitted      = "admitted"
 	PhasePlanning      = "planning"

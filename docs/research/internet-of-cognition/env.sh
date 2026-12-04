@@ -524,6 +524,20 @@ ioc_env_unstamp() {
     rm -f "$IOC_ENV_ENTRY_DIR/.ioc-built-from"
 }
 
+# ioc_env_frozen <label> <locks directory>; checks the result of every install into the
+# environment IOC_ENV_FROZEN names <label>. It lists each package installed there, with
+# that environment's own python, and prints one line REFUSED<TAB><what> for each package
+# that fails, naming <label>, the package, its version and the lock: a package installed
+# from an index must be held at that version by the environment's own lock, under <locks
+# directory>; a package installed from a path or a URL must be one the environment's
+# pinned clone declares, by name and version, in a pyproject.toml at the clone's commit,
+# and its direct_url.json must name a path inside that clone. A lock that is missing or
+# carries a requirement with no hash, a dist-info with no name or version, and any error
+# of the check itself are refusals too, each naming what it could not read; when the
+# check ends non-zero with no refusal of its own, which only its crash leaves, it prints
+# one naming that. A line CHECKED<TAB><what> says how many packages it read, and it
+# returns non-zero exactly when it printed a refusal. env.sh reads it through
+# ioc_env_check_frozen, and check.sh after each row that installs into the environment.
 ioc_env_frozen() {
     local python out status
     if ! ioc_env_frozen_entry "$1"; then

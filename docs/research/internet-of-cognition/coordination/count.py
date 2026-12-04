@@ -231,6 +231,8 @@ def quote_matches(p):
         if start < end or p[close] not in "\"\u201d":
             continue
         after = close + 1
+        # the leftmost author marker at or after `after`; one found from an earlier point
+        # still is the leftmost while it starts at or after `after`
         if author is None or author.start() < after:
             author = AUTHOR_MARK.search(p, after)
             if author is None:
