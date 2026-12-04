@@ -13,17 +13,24 @@ body: |-
   (`identity.Cache`, at most 65,536 entries, 5 s TTL cut to a membership confirmation's remaining
   age or a personal token's expiry, never keeping unknown tokens) and drops its own entries at once
   on sign-out, membership end, sign-in under another account, token revoke or token scope change.
+  Concurrent first requests on one credential share one read, so a burst runs each identity
+  statement once and writes a personal token's use once.
   Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
   (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
   `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
   (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
-  spending the source address's rate bucket and writing no frame after the cancel.
+  spending the source address's rate bucket and writing no frame after the cancel. A broker
+  token's check waits for the broker at most one check past the verifier's kept answer: a
+  not-live answer closes the socket `1008`, and no answer by then closes it `4001`, on which the
+  client reopens it.
 
   `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
   (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with
   `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
-  each request's and socket upgrade's credential resolution and access gates by credential kind.
+  each request's and socket upgrade's credential resolution and access gates by credential kind,
+  on the route table, `GET /auth/whoami`, `POST /auth/logout` and the GitHub proxy; a request that
+  resolves no credential and runs no gate is not observed.
 time: 2026-12-02T14:01:38Z
 custom:
   Issue: INFRA-7327
