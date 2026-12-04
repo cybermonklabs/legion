@@ -58,7 +58,7 @@ import {
   type TestInfo,
   test,
 } from "./corpus-test";
-import { blockId, connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { blockId, connectedDot, documentEditor, openVersions, typeAtEnd } from "./editor";
 import {
   awaitEventFeedFlush,
   awaitPreparationQuiet,
@@ -1558,10 +1558,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
 
   // A version named of a document whose live text holds a citation of the large issue that no
   // version holds yet, from the document's Name version (`doc.e2e.ts`'s "Name this version"
-  // dialog and its Version picker, `ProofDocument.tsx`'s `nameVersion`). Naming the version
+  // dialog and its Version list, `ProofDocument.tsx`'s `nameVersion`). Naming the version
   // settles the typed text into blocks that cite the issue. The citation is typed only after the
   // count is read, since the room settles typed text by itself 2 s after the last key
-  // (`docs.DefaultSettle`), and the dialog is filled at once, inside that time.
+  // (`docs.DefaultSettle`), and the dialog is filled at once, inside that time. The Version list
+  // is the shared single pick (`SpecToolbar.tsx`'s `MultiSelect`, main's #3729), whose closed
+  // trigger shows the version on screen and not the list: the named version is read in the
+  // open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers alike.
   "new-version-or-rebuild": {
     prepare: async ({ page, tag }) => {
       const said = `Awaited save ${tag}`;
@@ -1571,9 +1574,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(connectedDot(page)).toHaveText("connected");
       const dialog = page.getByRole("dialog", { name: "Name this version" });
       return {
+        // The list opened to read the named version closes before the next run loads its page.
+        after: async () => {
+          await page.keyboard.press("Escape");
+        },
         drawn: async () => {
           await expect(dialog).toHaveCount(0);
-          await expect(page.getByRole("combobox", { name: "Version" })).toContainText(said);
+          await expect(await openVersions(page)).toContainText(said);
         },
         moves: { alone: false, arms: {} },
         ready: async () => {
