@@ -156,4 +156,42 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	if bytes > editCostAllocBound {
 		t.Errorf("positioning the top-level blocks of a document of %d bytes allocates %d bytes beside the slice the caller gave; want at most %d", len(markdown), bytes, editCostAllocBound)
 	}
+
+	// The same quote and the same bounds over the document a change makes of the 1 MiB one, with
+	// the block the quote stands in substituted: the pass streams every other block and holds
+	// only the block the change brought, which is the caller's own node.
+	substitutedQuote := primitive(t, probe, "SubstitutedQuote", wholeSubstitutedQuote)
+	substitutedBounds := primitive(t, probe, "SubstitutedBlockBounds", wholeSubstitutedBlockBounds)
+	changed := edited(million.Children[found])
+	if changed == nil {
+		t.Fatalf("block %d of the 1 MiB document holds no text to edit", found)
+	}
+	var runs []BlockRun
+	if found > 0 {
+		runs = append(runs, BlockRun{Edit: BlockKept, Blocks: found})
+	}
+	runs = append(runs, BlockRun{Edit: BlockChanged, Blocks: 1})
+	if rest := len(million.Children) - found - 1; rest > 0 {
+		runs = append(runs, BlockRun{Edit: BlockKept, Blocks: rest})
+	}
+	blocks := []*Node{changed}
+	bytes, allocations = allocatedBytes(func() {
+		if _, err := substitutedQuote(doc, fragment, runs, blocks, quote, nil, nil); err != nil {
+			t.Fatalf("locate the quote on the substituted 1 MiB document: %v", err)
+		}
+	})
+	t.Logf("P3 locating a quote of %d bytes on the 1 MiB document with block %d substituted: %d bytes, %.0f allocations", len(quote), found, bytes, allocations)
+	if bytes > editCostAllocBound+candidate {
+		t.Errorf("locating a quote on a document of %d bytes with one block substituted allocates %d bytes in one call; want at most %d, the bound beyond the %d bytes its candidate block's read allocates", len(markdown), bytes, editCostAllocBound+candidate, candidate)
+	}
+	bytes, allocations = allocatedBytes(func() {
+		got, err := substitutedBounds(doc, fragment, runs, blocks, bounds)
+		if err != nil || len(got) != len(million.Children) {
+			t.Fatalf("the bounds of the substituted 1 MiB document's blocks: %d of %d (%v)", len(got), len(million.Children), err)
+		}
+	})
+	t.Logf("P3 positioning the %d top-level blocks of the 1 MiB document with block %d substituted: %d bytes, %.0f allocations", len(million.Children), found, bytes, allocations)
+	if bytes > editCostAllocBound {
+		t.Errorf("positioning the top-level blocks of a document of %d bytes with one block substituted allocates %d bytes beside the slice the caller gave; want at most %d", len(markdown), bytes, editCostAllocBound)
+	}
 }

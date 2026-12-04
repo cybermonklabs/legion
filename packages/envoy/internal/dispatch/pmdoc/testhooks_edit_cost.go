@@ -137,6 +137,72 @@ func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment
 	return found, err
 }
 
+// SubstitutedBlockIndex is P3's block-id locator over the document a change makes
+// (NewSubstitutedFinder): the blocks the change touched as it left them, every other block
+// streamed from the live document.
+func (editCostPrimitives) SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool) {
+	var index int
+	var found bool
+	doc.Transact(func(txn *crdt.Transaction) {
+		index, found = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndex(id, last)
+	})
+	return index, found
+}
+
+// SubstitutedRangeBlocks is P3's map from a located range to the top-level blocks it spans over
+// the document a change makes.
+func (editCostPrimitives) SubstitutedRangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, target Range) (first, last int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		first, last, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndexes(target)
+	})
+	return first, last, err
+}
+
+// SubstitutedBlockBounds is P3's ProseMirror range of every top-level block over the document a
+// change makes.
+func (editCostPrimitives) SubstitutedBlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, dst []Range) (bounds []Range, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		bounds, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockBounds(dst)
+	})
+	return bounds, err
+}
+
+// SubstitutedQuote is P3's quote locator over the document a change makes.
+func (editCostPrimitives) SubstitutedQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).Quote(quote, occurrence, near)
+	})
+	return found, err
+}
+
+// SubstitutedListItem is P3's list-item selector over the document a change makes.
+func (editCostPrimitives) SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).ListItem(quote, occurrence)
+	})
+	return found, err
+}
+
+// SubstitutedHeading is P3's `heading:Title` anchor locator over the document a change makes.
+func (editCostPrimitives) SubstitutedHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).Heading(title, occurrence)
+	})
+	return found, err
+}
+
+// MarkTreeRange is the tree a mark write leaves: the tree the document doc reads as after
+// MarkRange writes mark over r.
+func (editCostPrimitives) MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
+	return MarkTreeRange(doc, r, mark)
+}
+
 // AnchorQuotes is the streamed anchor quotes of P1's pass: what FindMarks answers for keys. A
 // document the pass refuses answers nothing, as a refused read does.
 func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {

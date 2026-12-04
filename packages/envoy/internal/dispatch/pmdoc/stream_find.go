@@ -13,6 +13,11 @@ import (
 // answers what QuoteFinder, FindHeading and a block-id walk answer over the whole tree, range,
 // position and error alike.
 //
+// With a change (NewSubstitutedFinder) it answers over the document that change makes of the live
+// one, which is what a later operation of one edit locates its targets over: it streams the blocks
+// the change kept from the live document and reads the blocks the change brought from their nodes,
+// so it still holds no block of its own.
+//
 // Where an answer needs the whole tree - a quote that matches nothing, whose miss names the
 // nearest blocks; an occurrence out of range; an ambiguity, whose candidates carry the text around
 // each match; and a list item's selector, which the edit route asks for only after a quote missed
@@ -25,6 +30,11 @@ import (
 type LiveFinder struct {
 	txn      *crdt.Transaction
 	fragment *crdt.YXmlFragment
+	// runs and blocks are the change the finder answers over the document with, as
+	// NewSubstitutedFinder takes it, and none where the finder answers over the live document as
+	// it stands.
+	runs   []BlockRun
+	blocks []*Node
 
 	// whole is the document read whole, read at the first answer that needs it, and wholeErr the
 	// refusal that read gave.
@@ -36,9 +46,34 @@ type LiveFinder struct {
 }
 
 // NewLiveFinder is a finder over the document fragment holds, read inside txn. The document must
-// not change while the finder is in use, which is what the transaction holding it gives.
+// not change while the finder is in use, which is what the transaction holding it gives. It is
+// NewSubstitutedFinder of a change that keeps every block.
 func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFinder {
 	return &LiveFinder{txn: txn, fragment: fragment}
+}
+
+// NewSubstitutedFinder is a finder over the document fragment holds with the change runs and
+// blocks describe applied, which is what an operation of an agent edit locates its targets over:
+// the blocks the operations before it touched as they left them, every other block streamed from
+// the live document (INFRA-7453's plan, section 6).
+//
+// runs covers the live document's top-level blocks in order (BlockRun): a BlockKept run streams
+// its blocks from the live document, as NewLiveFinder does; a BlockChanged and a BlockInserted run
+// take their new blocks, in order, from blocks, of which there are as many as those runs cover;
+// and a BlockDeleted run's old blocks are absent. Every method answers what a finder over the
+// document the change makes answers, position, index, occurrence and refusal alike, and reads no
+// block of the live document the change kept; a change its runs do not cover the document with is
+// refused by every answer that walks it.
+//
+// The blocks are the caller's, read while the finder is in use, and the document must not change
+// meanwhile, as NewLiveFinder's must not.
+func NewSubstitutedFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
+	return &LiveFinder{txn: txn, fragment: fragment, runs: runs, blocks: blocks}
+}
+
+// walk is one pass over the document the finder answers over.
+func (f *LiveFinder) walk() *blockWalk {
+	return &blockWalk{txn: f.txn, fragment: f.fragment, runs: f.runs, blocks: f.blocks}
 }
 
 // WholeReads is how many times the finder has read the whole document: at most one, which a write
@@ -53,14 +88,15 @@ func (f *LiveFinder) WholeReads() int {
 // stamp repairs it). It answers false where no node carries the id.
 func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 	found, top, depth, current := -1, 0, 0, 0
-	walk := &liveWalk{txn: f.txn, intoLeaves: true}
-	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
+	walk := f.walk()
+	walk.intoLeaves = true
+	walk.enterElement = func(e elementView, _ int) error {
 		if depth == 0 {
 			current, top = top, top+1
 		}
 		depth++
 		held := ""
-		if value, ok := e.GetAttributeValue(BlockIDAttr); ok {
+		if value, ok := e.attribute(BlockIDAttr); ok {
 			held, _ = value.(string)
 		}
 		if held != id {
@@ -74,7 +110,7 @@ func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 		}
 		return nil
 	}
-	walk.leaveElement = func(*crdt.YXmlElement, int, int) error {
+	walk.leaveElement = func(elementView, int, int) error {
 		depth--
 		return nil
 	}
@@ -86,7 +122,7 @@ func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 		}
 		return nil
 	}
-	if err := walk.fragment(f.fragment); err != nil {
+	if err := walk.run(); err != nil {
 		return 0, false
 	}
 	if found < 0 {
@@ -95,7 +131,7 @@ func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 	return found, true
 }
 
-// BlockIndexes is ValidDocument.BlockIndexes over the live document: the top-level indexes of the
+// BlockIndexes is ValidDocument.BlockIndexes over the document the finder answers over: the
 // blocks holding target.From and target.To, each the first top-level node whose range holds the
 // position, found in one pass of positions that reads no block. It answers ErrTargetNotFound where
 // an endpoint lies in no top-level node, as BlockIndexes does.
@@ -137,17 +173,17 @@ func (f *LiveFinder) BlockBounds(dst []Range) ([]Range, error) {
 // BlockIndex counts them. It reads no block and allocates nothing per node.
 func (f *LiveFinder) topLevel(visit func(pos, end int) bool) error {
 	depth := 0
-	walk := &liveWalk{txn: f.txn}
+	walk := f.walk()
 	at := func(pos, end int) {
 		if depth == 0 && !visit(pos, end) {
 			walk.stop = true
 		}
 	}
-	walk.enterElement = func(*crdt.YXmlElement, int) error {
+	walk.enterElement = func(elementView, int) error {
 		depth++
 		return nil
 	}
-	walk.leaveElement = func(_ *crdt.YXmlElement, pos, end int) error {
+	walk.leaveElement = func(_ elementView, pos, end int) error {
 		depth--
 		at(pos, end)
 		return nil
@@ -156,7 +192,7 @@ func (f *LiveFinder) topLevel(visit func(pos, end int) bool) error {
 		at(pos, end)
 		return nil
 	}
-	return walk.fragment(f.fragment)
+	return walk.run()
 }
 
 // Quote is QuoteFinder.Find of quote over the document: the range of its match, the one the
@@ -270,21 +306,22 @@ func (f *LiveFinder) headingMatches(title string) ([]Candidate, error) {
 			}
 		}
 	}
-	walk := &liveWalk{txn: f.txn, intoLeaves: true}
-	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
-		if depth == 0 && e.NodeName == "heading" {
+	walk := f.walk()
+	walk.intoLeaves = true
+	walk.enterElement = func(e elementView, _ int) error {
+		if depth == 0 && e.name() == "heading" {
 			matching, at, same = true, 0, true
 		}
 		depth++
-		if matching && e.NodeName == "hardbreak" {
+		if matching && e.name() == "hardbreak" {
 			// TextContent reads a hard break as a line feed.
 			feed("\n")
 		}
 		return nil
 	}
-	walk.leaveElement = func(e *crdt.YXmlElement, pos, end int) error {
+	walk.leaveElement = func(e elementView, pos, end int) error {
 		depth--
-		if depth == 0 && e.NodeName == "heading" {
+		if depth == 0 && e.name() == "heading" {
 			if matching && same && at == len(title) {
 				matches = append(matches, Candidate{Range: Range{From: pos, To: end}, Context: title})
 			}
@@ -298,20 +335,37 @@ func (f *LiveFinder) headingMatches(title string) ([]Candidate, error) {
 		}
 		return nil
 	}
-	if err := walk.fragment(f.fragment); err != nil {
+	if err := walk.run(); err != nil {
 		return nil, err
 	}
 	return matches, nil
 }
 
-// wholeDocument is the document read whole, read once for every answer that needs it.
+// wholeDocument is the document read whole, read once for every answer that needs it: the live
+// document with the finder's change applied to its blocks, which is the document the finder
+// answers over.
 func (f *LiveFinder) wholeDocument() (ValidDocument, error) {
 	if !f.read {
 		f.read = true
 		f.reads++
-		f.whole, f.wholeErr = ReadUnshared(f.fragment)
+		f.whole, f.wholeErr = f.readWhole()
 	}
 	return f.whole, f.wholeErr
+}
+
+// readWhole reads the document whole: the live document as it stands where the finder holds no
+// change, and otherwise that read with the change applied to its top-level blocks, validated as a
+// read of a document is.
+func (f *LiveFinder) readWhole() (ValidDocument, error) {
+	whole, err := ReadUnshared(f.fragment)
+	if err != nil || len(f.runs) == 0 {
+		return whole, err
+	}
+	changed, err := substitutedTree(whole.Node(), f.runs, f.blocks)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidateDocument(changed, "a substituted document")
 }
 
 // wholeFinder is the finder over that read, which flattens the document's text once for every
@@ -377,20 +431,20 @@ func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 		stream.take(r, pos, width, unit, held)
 		unit += width
 	}
-	walk := &liveWalk{txn: f.txn}
-	walk.enterElement = func(e *crdt.YXmlElement, pos int) error {
+	walk := f.walk()
+	walk.enterElement = func(e elementView, pos int) error {
 		target.enterElement(e, pos)
 		return nil
 	}
-	walk.leaveElement = func(e *crdt.YXmlElement, pos, end int) error {
+	walk.leaveElement = func(e elementView, pos, end int) error {
 		target.leaveElement(e, pos, end)
 		return nil
 	}
-	walk.openTextNode = func(pos int, attrs crdt.Attributes) error {
+	walk.openTextNode = func(pos int, held inlineMarkup) error {
 		if lastEnd >= 0 && lastEnd != pos {
 			take(' ', lastEnd, 0)
 		}
-		markup, at = markupOfYAttributes(attrs), pos
+		markup, at = held, pos
 		return nil
 	}
 	walk.textChunk = func(chunk string) error {
@@ -414,15 +468,15 @@ func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 		target.closeTextNode(pos, end)
 		return nil
 	}
-	return walk.fragment(f.fragment)
+	return walk.run()
 }
 
 // quoteTarget takes the matches one level of the cascade completes, in document order, and keeps
 // those the finder keeps. The walk brackets each element around them, which a target that reads a
 // match's place needs.
 type quoteTarget interface {
-	enterElement(e *crdt.YXmlElement, pos int)
-	leaveElement(e *crdt.YXmlElement, pos, end int)
+	enterElement(e elementView, pos int)
+	leaveElement(e elementView, pos, end int)
 	closeTextNode(pos, end int)
 	add(match quoteMatch)
 }
@@ -439,10 +493,10 @@ type plainTarget struct {
 	pick *quotePick
 }
 
-func (plainTarget) enterElement(*crdt.YXmlElement, int)      {}
-func (plainTarget) leaveElement(*crdt.YXmlElement, int, int) {}
-func (plainTarget) closeTextNode(int, int)                   {}
-func (t plainTarget) add(match quoteMatch)                   { t.pick.add(match) }
+func (plainTarget) enterElement(elementView, int)      {}
+func (plainTarget) leaveElement(elementView, int, int) {}
+func (plainTarget) closeTextNode(int, int)             {}
+func (t plainTarget) add(match quoteMatch)             { t.pick.add(match) }
 
 // quotePick keeps, of one level's matches, what the finder's choice reads: how many there were,
 // the first, the one the occurrence names and the one nearest near. It keeps nothing for any other
@@ -507,8 +561,8 @@ type headingFilter struct {
 	pending       []quoteMatch
 }
 
-func (h *headingFilter) enterElement(e *crdt.YXmlElement, pos int) {
-	if e.NodeName != "heading" {
+func (h *headingFilter) enterElement(e elementView, pos int) {
+	if e.name() != "heading" {
 		return
 	}
 	h.open, h.from = true, pos+1
@@ -529,8 +583,8 @@ func (h *headingFilter) unit(r rune, unit, width int) {
 	h.lastNonSpace = unit + width - 1
 }
 
-func (h *headingFilter) leaveElement(e *crdt.YXmlElement, _, end int) {
-	if e.NodeName != "heading" {
+func (h *headingFilter) leaveElement(e elementView, _, end int) {
+	if e.name() != "heading" {
 		return
 	}
 	to := end - 1
@@ -584,18 +638,18 @@ type listItemFrame struct {
 	checked  any
 }
 
-func (l *listItemFilter) enterElement(e *crdt.YXmlElement, pos int) {
-	if e.NodeName == "paragraph" && l.names() {
+func (l *listItemFilter) enterElement(e elementView, pos int) {
+	if e.name() == "paragraph" && l.names() {
 		l.open, l.from, l.depth = true, pos+1, len(l.stack)
 	}
-	frame := listItemFrame{name: e.NodeName}
-	if e.NodeName == "list_item" {
-		frame.checked, _ = e.GetAttributeValue("checked")
+	frame := listItemFrame{name: e.name()}
+	if frame.name == "list_item" {
+		frame.checked, _ = e.attribute("checked")
 	}
 	l.stack = append(l.stack, frame)
 }
 
-func (l *listItemFilter) leaveElement(*crdt.YXmlElement, int, int) {
+func (l *listItemFilter) leaveElement(elementView, int, int) {
 	l.stack = l.stack[:len(l.stack)-1]
 	if l.open && len(l.stack) == l.depth {
 		l.open = false

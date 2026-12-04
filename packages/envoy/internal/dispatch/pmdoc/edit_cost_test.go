@@ -670,6 +670,247 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 		})
 }
 
+// substitutedBlocks is the new blocks a change brings, in order: the block of each of its changed
+// and inserted runs, which is what a substituted finder takes beside the runs.
+func substitutedBlocks(change blockChange) []*Node {
+	var blocks []*Node
+	for _, index := range touchedBlocks(change) {
+		blocks = append(blocks, change.next.Children[index])
+	}
+	return blocks
+}
+
+// substitutedChanges is the changes the substituted locators are held over on doc: its first
+// block with text edited, a paragraph inserted in the middle, a bullet list inserted at the end,
+// and its first block deleted where it holds more than one.
+func substitutedChanges(t *testing.T, doc *Node, mint func() string) []blockChange {
+	t.Helper()
+	var changes []blockChange
+	for index, block := range doc.Children {
+		if edited(block) != nil {
+			changes = append(changes, editedAt(t, doc, index))
+			break
+		}
+	}
+	inserted := insertedBlocks(t, doc, mint)
+	changes = append(changes,
+		newBlockChanger(doc, "inserted", "a paragraph inserted in the middle").keep(len(doc.Children)/2).insert(inserted[0]).done(),
+		newBlockChanger(doc, "inserted", "a bullet list inserted at the end").keep(len(doc.Children)).insert(inserted[1]).done())
+	if len(doc.Children) > 1 {
+		changes = append(changes, newBlockChanger(doc, "deleted", "block 0 deleted").remove().done())
+	}
+	return changes
+}
+
+// TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers holds the locators over the document a
+// change makes (INFRA-7453's plan, section 6: a later operation of one edit locates its targets
+// over the blocks the operations before it left and the live document's other blocks): for every
+// shape of the corpus and a change that edits a block, one that inserts a paragraph, one that
+// inserts a list and one that deletes a block, every answer equals the whole tree's over that
+// document read whole - the bounds of every top-level block, the block index of every id for an
+// operation and a precondition, the blocks each located range spans, a quote with each occurrence
+// and near, a list item's selector and a heading anchor.
+func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	blockIndex := primitive(t, probe, "SubstitutedBlockIndex", wholeSubstitutedBlockIndex)
+	findQuote := primitive(t, probe, "SubstitutedQuote", wholeSubstitutedQuote)
+	findListItem := primitive(t, probe, "SubstitutedListItem", wholeSubstitutedListItem)
+	findHeading := primitive(t, probe, "SubstitutedHeading", wholeSubstitutedHeading)
+	rangeBlocks := primitive(t, probe, "SubstitutedRangeBlocks", wholeSubstitutedRangeBlocks)
+	blockBounds := primitive(t, probe, "SubstitutedBlockBounds", wholeSubstitutedBlockBounds)
+	zero, one := 0, 1
+	occurrences := []*int{nil, &zero, &one}
+	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, change blockChange) {
+		t.Helper()
+		runs, blocks := change.runs, substitutedBlocks(change)
+		whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+		if err != nil {
+			t.Fatalf("%s: the document the change makes: %v", name, err)
+		}
+		tree := whole.Node()
+		first, last := topLevelHolders(tree)
+		for id, want := range first {
+			if got, ok := blockIndex(doc, fragment, runs, blocks, id, false); !ok || got != want {
+				t.Errorf("%s: block %q for an operation: %d, %v; want %d", name, id, got, ok, want)
+			}
+			if got, ok := blockIndex(doc, fragment, runs, blocks, id, true); !ok || got != last[id] {
+				t.Errorf("%s: block %q for a precondition: %d, %v; want %d", name, id, got, ok, last[id])
+			}
+		}
+		if got, ok := blockIndex(doc, fragment, runs, blocks, "no-block-holds-this-id", false); ok {
+			t.Errorf("%s: an id no node carries is at block %d", name, got)
+		}
+		gotBounds, err := blockBounds(doc, fragment, runs, blocks, nil)
+		wantBounds, wantErr := wholeSubstitutedBlockBounds(doc, fragment, runs, blocks, nil)
+		if !slices.Equal(gotBounds, wantBounds) || !sameRefusal(err, wantErr) {
+			t.Errorf("%s: the top-level blocks stand at %v (%v); the whole tree positions them at %v (%v)", name, gotBounds, err, wantBounds, wantErr)
+		}
+		// spans holds the blocks a located range spans to the whole tree's answer.
+		spans := func(target Range) {
+			gotFirst, gotLast, err := rangeBlocks(doc, fragment, runs, blocks, target)
+			wantFirst, wantLast, wantErr := wholeSubstitutedRangeBlocks(doc, fragment, runs, blocks, target)
+			if gotFirst != wantFirst || gotLast != wantLast || !sameRefusal(err, wantErr) {
+				t.Errorf("%s: range %+v spans blocks %d to %d (%v); the whole tree answers %d to %d (%v)", name, target, gotFirst, gotLast, err, wantFirst, wantLast, wantErr)
+			}
+		}
+		for _, bounds := range wantBounds {
+			spans(bounds)
+		}
+		spans(Range{From: Size(tree) + 2, To: Size(tree) + 2})
+		finder := NewQuoteFinder(tree)
+		quotes, positions := textblockQuotes(tree, 12)
+		for index, text := range append(quotes, "the", "no text of any document holds this quote") {
+			near := Size(tree) / 2
+			if index < len(quotes) {
+				near = positions[min(index/3, len(positions)-1)]
+			}
+			for _, occurrence := range occurrences {
+				for _, hint := range []*int{nil, &near} {
+					want, wantErr := finder.Find(text, occurrence, hint)
+					got, err := findQuote(doc, fragment, runs, blocks, text, occurrence, hint)
+					if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
+						t.Errorf("%s: quote %q (occurrence %v, near %v): %s; the whole tree answers %s", name, text, deref(occurrence), deref(hint), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+					}
+					if wantErr == nil {
+						spans(want)
+					}
+				}
+			}
+		}
+		for _, heading := range tree.Children {
+			if heading.Type != "heading" {
+				continue
+			}
+			title := TextContent(heading)
+			for _, occurrence := range occurrences {
+				want, wantErr := FindHeading(tree, title, occurrence)
+				got, err := findHeading(doc, fragment, runs, blocks, title, occurrence)
+				if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
+					t.Errorf("%s: heading %q (occurrence %v): %s; the whole tree answers %s", name, title, deref(occurrence), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+				}
+			}
+		}
+		items := collect(tree, func(node *Node) bool { return node.Type == "list_item" })
+		for _, item := range items[:min(len(items), 6)] {
+			words := strings.Fields(TextContent(item))
+			if len(words) == 0 {
+				continue
+			}
+			for _, selector := range []string{"- " + words[0], "1. " + words[0], "5. " + strings.Join(words, " ")} {
+				for _, occurrence := range occurrences {
+					want, wantErr := NewQuoteFinder(tree).FindListItem(selector, occurrence)
+					got, err := findListItem(doc, fragment, runs, blocks, selector, occurrence)
+					if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
+						t.Errorf("%s: list item selector %q (occurrence %v): %s; the whole tree selects %s", name, selector, deref(occurrence), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+					}
+				}
+			}
+		}
+	}
+	mint := countingMint("substituted")
+	changes := 0
+	for _, shape := range editCostCorpus(t) {
+		doc, fragment := yjsDocument(t, shape.tree)
+		tree, err := Read(fragment)
+		if err != nil {
+			t.Fatalf("%s: read: %v", shape.name, err)
+		}
+		for _, change := range substitutedChanges(t, tree, mint) {
+			check(t, shape.name+": "+change.name, doc, fragment, change)
+			changes++
+		}
+	}
+	t.Logf("changes: %d", changes)
+}
+
+// TestMarkTreeRangeEqualsTheReadBackAfterMarkRange holds the tree a mark write leaves: for every
+// shape of the corpus, over each of its first text runs, over part of a run, over a range
+// spanning two runs and over each quote the locator test asks for, a link, a bold mark and a
+// comment anchor written into the tree give the tree the document reads back as after MarkRange
+// writes the same mark over the same range, block ids included; with MarkRange's own refusals,
+// over a code block, over front matter, over a range of no width, over one past the document's
+// text and with a mark the schema does not hold; and it leaves the tree it was given as it was.
+func TestMarkTreeRangeEqualsTheReadBackAfterMarkRange(t *testing.T) {
+	t.Parallel()
+	markTree := primitive(t, editCostProbe(t), "MarkTreeRange", wholeMarkTreeRange)
+	marks := []Mark{
+		{Type: "link", Attrs: Attrs{"href": "https://example.com/marked", "title": nil}},
+		{Type: "strong"},
+		{Type: "proofComment", Attrs: Attrs{"id": "c-tree", "by": "user:edit-cost"}},
+		{Type: "noSuchMarkInTheSchema"},
+	}
+	check := func(t *testing.T, name string, tree *Node, r Range) {
+		t.Helper()
+		for _, mark := range marks {
+			before := readerDump(tree)
+			got, err := markTree(tree, r, mark)
+			want, wantErr := wholeMarkTreeRange(tree, r, mark)
+			switch {
+			case !sameRefusal(err, wantErr):
+				t.Errorf("%s: mark %q over %d-%d refuses %v; the read back after MarkRange refuses %v", name, mark.Type, r.From, r.To, err, wantErr)
+			case wantErr != nil:
+			case !got.EqualWithBlockIDs(want):
+				t.Errorf("%s: mark %q over %d-%d gives\n%s\nthe read back after MarkRange gives\n%s", name, mark.Type, r.From, r.To, readerDump(got), readerDump(want))
+			}
+			// The place a refusal names is the run's own, which its text does not carry.
+			var refused, wanted *MarkNotAllowedError
+			if errors.As(err, &refused) && errors.As(wantErr, &wanted) && *refused != *wanted {
+				t.Errorf("%s: mark %q over %d-%d refuses at %+v; MarkRange refuses at %+v", name, mark.Type, r.From, r.To, *refused, *wanted)
+			}
+			if after := readerDump(tree); after != before {
+				t.Errorf("%s: mark %q over %d-%d left the tree it was given as\n%s\nit was given\n%s", name, mark.Type, r.From, r.To, after, before)
+			}
+		}
+	}
+	ranges := 0
+	for _, shape := range editCostCorpus(t) {
+		_, fragment := yjsDocument(t, shape.tree)
+		tree, err := Read(fragment)
+		if err != nil {
+			t.Fatalf("%s: read: %v", shape.name, err)
+		}
+		runs := markableRuns(tree)
+		for index, run := range runs[:min(len(runs), 6)] {
+			name := fmt.Sprintf("%s: run %d of a %s", shape.name, index, run.textblock)
+			check(t, name, tree, run.r)
+			ranges++
+			if run.r.To-run.r.From > 2 {
+				check(t, name+", its middle", tree, Range{From: run.r.From + 1, To: run.r.To - 1})
+				ranges++
+			}
+			// The two runs follow each other, so a range from the middle of one to the middle of
+			// the next covers both and no run between them.
+			if index+1 < len(runs) && run.r.To <= runs[index+1].r.From {
+				check(t, name+", across the next", tree, Range{From: (run.r.From + run.r.To) / 2, To: (runs[index+1].r.From + runs[index+1].r.To + 1) / 2})
+				ranges++
+			}
+		}
+		quotes, _ := textblockQuotes(tree, 6)
+		for _, quote := range quotes {
+			located, err := FindQuote(tree, quote, nil, nil)
+			if err != nil {
+				continue
+			}
+			check(t, fmt.Sprintf("%s: the quote %q", shape.name, quote), tree, located)
+			ranges++
+		}
+	}
+	t.Logf("ranges: %d", ranges)
+	refused := parsedTree(t, "---\ntitle: t\n---\n\nA paragraph to mark.\n\n```\ncode line\n```\n")
+	_, fragment := yjsDocument(t, refused)
+	tree, err := Read(fragment)
+	if err != nil {
+		t.Fatalf("read the refusal rows' document: %v", err)
+	}
+	for index, run := range markableRuns(tree) {
+		check(t, fmt.Sprintf("the refusal rows: run %d of a %q", index, run.textblock), tree, run.r)
+	}
+	check(t, "a range of no width", tree, Range{From: 3, To: 3})
+	check(t, "a range past the document's text", tree, Range{From: Size(tree) + 2, To: Size(tree) + 6})
+	check(t, "the whole document, front matter first", tree, Range{From: 0, To: Size(tree)})
+}
+
 // deref is *value, or "unset".
 func deref(value *int) string {
 	if value == nil {
