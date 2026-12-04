@@ -2744,7 +2744,9 @@ export const dispatchToolSpecs = [
       "it, newest first. " +
       "Each check prints what Dispatch compared its results with. A before_merge check is " +
       "compared with every open pull request head, or the final head of the last to merge when " +
-      "none is open. An after_merge result counts only at a commit that holds the work's merge " +
+      "none is open, and a pass of it stands only where one stands at each of those heads. " +
+      "With at, it answers for that one commit alone. " +
+      "An after_merge result counts only at a commit that holds the work's merge " +
       "on the compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +

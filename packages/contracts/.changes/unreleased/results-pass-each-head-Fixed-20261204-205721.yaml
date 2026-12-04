@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `dispatch results` tool's description says that a pass of a before_merge check stands only
+  where one stands at each head the check compares with (each open pull request head, or the final
+  head of the last to merge when none is open), and that a read with `at` answers for that one
+  commit alone. Before, it named the heads that the check compares with, but not that a pass must
+  stand at each of them.
+time: 2026-12-04T20:57:21Z
+custom:
+    Issue: results-pass-each-head
