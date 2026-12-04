@@ -444,6 +444,10 @@ An attempt Playwright skipped counts no time, and a file whose every row was ski
 A test runs once in each project that takes it: `chromium` by its file, and `iphone`, `webkit` and `firefox` by a tag in its title (see "Projects" below).
 So a spec that four projects run can cost up to four times its tests.
 
+For fixture setup times, open a row in the Playwright HTML report or trace.
+They show the database reset (`freshDatabase`) and the default context setup, which signs in unless the row opts out.
+The JSON report has row durations but no fixture timings, and there is no separate per-part breakdown.
+
 To measure the lane, read the report of a passed merge-group run of ci.yaml. A run whose change
 did not select the browser lane holds no such report, and `gh run download` then fails. The
 report of a passed run is the one its last attempt uploaded. This prints every spec with a row

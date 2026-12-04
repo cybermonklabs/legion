@@ -289,6 +289,7 @@ placed by an estimate.
 The shard legs add their blob reporter with `--add-reporter=blob`, keeping the configured list, failure and shard reporters.
 The list reporter prints each leg's row count, which reading one compares with the merged count.
 Equal counts mean the merge did not lose reported rows; they do not prove that the shards' selection ran exactly once.
+`packages/dispatch/e2e/__tests__/shard-split.test.ts`, run by `dispatch-ui-harness`, checks that each row in the whole default, pull-request and full selections appears on exactly one leg's listing.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
@@ -481,12 +482,9 @@ to Playwright as the `--shard` denominator
 (`.github/scripts/dispatch-browser-shard-suite.sh#--shard=$shard/$legs`). The step's name reads the
 count the same way, and the split by row time (packages/dispatch/e2e/shard-reporter.ts) reads it
 from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
-disagree with it. A denominator other than the jobs that run would leave the rows the placement
-gives the missing legs on no leg, and the merge job's reading one would name each of them
-(packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
-reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
-than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
-GitHub starts without changing that list.
+disagree with it.
+The shard-split test reads the matrix (`shardLegs`) to list at the job's count and requires its only key to be `shard`, listing 1 to N.
+An `include` or a second key could otherwise change how many jobs GitHub starts without changing that list.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`

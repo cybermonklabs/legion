@@ -106,8 +106,6 @@
         "e2e/read-token-live.ts",
         // e2e/served-addresses.e2e.ts runs it as a process.
         "e2e/served-hosts-proxy.ts",
-        // .github/scripts/dispatch-browser-reading-rows.sh.
-        "e2e/tools/leg-rows.ts",
         // e2e/__tests__/row-map.test.ts runs it as a process.
         "e2e/tools/row-map.ts",
         // web/src/__tests__/act-warnings.test.ts runs each under bun test.

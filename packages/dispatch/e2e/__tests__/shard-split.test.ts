@@ -3,14 +3,14 @@
  *
  *  The second half is what the shard job rests on. Each of its legs computes the placement on its
  *  own machine, and a leg that placed a row differently from the others would run it twice or
- *  leave it to nobody. So each selection is listed whole and then leg by leg through the reporter,
- *  at the leg count the shard job runs (`shardLegs`), and two things are held: every row of the whole listing is on exactly
- *  one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that is on none or on two), and
- *  each leg holds exactly the rows the placement of the whole listing gives it. The first catches
- *  a reporter that drops or doubles a row whichever leg it is placed on; the second is what tells
- *  this split from Playwright's own, whose count split is a partition too. Every row of the real
- *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
- *  here row by row; the fixture config holds the rows the reporter must keep together, which the
+ *  leave it to nobody. The default, pull-request and full selections are listed whole and then
+ *  leg by leg through the reporter at the leg count the shard job runs (`shardLegs`). Each row
+ *  of the whole listing must be on exactly one leg, and each leg must hold exactly the rows the
+ *  placement of the whole listing gives it. The first catches a reporter that drops or doubles
+ *  a row; the second distinguishes this split from Playwright's own count split, which is a
+ *  partition too. Every row of the real config is a unit of its own (`groupOf`,
+ *  e2e/shard-reporter.ts), so its placement is computed here row by row. The fixture config
+ *  holds the rows the reporter must keep together, which the
  *  real config has none of. That computation keys each row by its title in the listing, and the
  *  reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess` places every row as),
  *  so a second fixture config holds the two keys against each other in shapes the real config has
@@ -18,15 +18,11 @@
  *  Its reporter writes each row as `rowOf` builds it, so the keys held there are the ones
  *  `preprocess` places by.
  *
- *  The listings of a selection run one after the other, and the two selections side by side, so
- *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
- *  500 MiB, and this file once started ten at once, four of which a Legion pod's memory guard
- *  killed at 6.8 to 7.1 of its 8 GiB. `bun test` runs the file's tests one at a time, in a random
- *  order drawn from its seed (packages/dispatch/bunfig.toml sets `randomize`), so a fixture's test
- *  may run while both selections are still listing. Each of the two fixture tests therefore waits
- *  for both selections to end, fulfilled or rejected, before it starts a listing of its own, and
- *  its own listings run one after the other. A selection that fails fails its own test and no
- *  fixture's.
+ *  The default and pull-request listings start together, and the full lane starts when the
+ *  pull-request lane ends. At most two listings run at once: each loads the real config in a
+ *  Node process of about 300 to 500 MiB. Bun runs this file's tests one at a time in random
+ *  order, so each fixture test waits for all three selections to settle before it starts its
+ *  own listings. A selection that fails fails its own test, not the fixtures.
  */
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -43,7 +39,7 @@ import {
   tagged,
   titleSeparator,
 } from "../configurations";
-import { legRowFaults } from "../leg-rows";
+import { laneArm, laneProjects, laneValue } from "../reference-lane";
 import {
   dependencyProjects,
   placeUnits,
@@ -305,27 +301,53 @@ async function listedLegs(config: string, selection: readonly string[]) {
  *  whole listing, which a partition of it has none of. */
 function legsOf(listed: { sharded: readonly Listing[]; whole: Listing }) {
   const whole = rowsOfListing(listed.whole);
-  const selection = whole.map(rowKey);
+  const selection = new Set(whole.map(rowKey));
   const legRows = listed.sharded.map((leg) => rowsOfListing(leg));
   const perLeg = legRows.map((rows) => rows.map(rowKey).sort());
-  const faults = legRowFaults(
-    perLeg.map((ran, index) => ({ leg: `shard-${index + 1}`, ran, selection }))
-  );
+  const onLegs = new Map<string, string[]>();
+  for (const [index, rows] of perLeg.entries()) {
+    const leg = `shard-${index + 1}`;
+    for (const row of rows) {
+      const on = onLegs.get(row);
+      if (on) on.push(leg);
+      else onLegs.set(row, [leg]);
+    }
+  }
+  const faults = [...selection].filter((row) => !onLegs.has(row)).map((row) => `${row}: on no leg`);
+  for (const [row, on] of onLegs) {
+    if (!selection.has(row)) faults.push(`${row}: outside the selection, on ${on.join(", ")}`);
+    else if (on.length !== 1) faults.push(`${row}: more than once, on ${on.join(", ")}`);
+  }
   return { faults, legRows, perLeg, whole };
 }
 
-/** Both selections start here, before any test, and run side by side; the fixture tests list
- *  only once both have ended, so the file holds at most two listings at once. */
+const pullRequest = retained(
+  listedLegs("e2e/playwright.config.ts", [
+    ...projectArguments(pullRequestLaneProjects),
+    "--grep",
+    tagged("pr").source,
+  ])
+);
+const listFull = () => {
+  const arm = laneArm("full");
+  const projects = laneProjects(arm);
+  const grep = laneValue(arm, "lane_grep");
+  const files = laneValue(arm, "lane_files");
+  if (projects.length === 0 || grep === undefined || files === undefined) {
+    throw new Error(
+      "the full lane's shard suite arm must declare projects, lane_grep and lane_files"
+    );
+  }
+  const filters = `${grep} ${files}`.trim().split(/\s+/u).filter(Boolean);
+  return listedLegs("e2e/playwright.config.ts", [...projectArguments(projects), ...filters]);
+};
 const selections = {
   "the default selection": retained(listedLegs("e2e/playwright.config.ts", [])),
-  "the pull-request lane": retained(
-    listedLegs("e2e/playwright.config.ts", [
-      ...projectArguments(pullRequestLaneProjects),
-      "--grep",
-      tagged("pr").source,
-    ])
-  ),
+  "the pull-request lane": pullRequest,
+  "the full lane": retained(pullRequest.then(listFull, listFull)),
 };
+const selectionListings = Array.from({ length: legs + 1 }, () => "listing" as const);
+const allSelectionListings = [...selectionListings, ...selectionListings];
 
 for (const [name, listed] of Object.entries(selections)) {
   test(
@@ -356,7 +378,7 @@ for (const [name, listed] of Object.entries(selections)) {
         expect(perLeg[leg - 1], `leg ${leg} of ${name} against its placement`).toEqual(expected);
       }
     },
-    rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
+    rowLimit(...(name === "the full lane" ? allSelectionListings : selectionListings))
   );
 }
 
@@ -371,7 +393,7 @@ const shardSuiteScript = readFileSync(
 // beside the lane's other projects would be refused before it started (`busRunOf`,
 // e2e/configurations.ts). So it is out of the default selection, every default project that
 // would see a bus file ignores it (`busSpecPattern`), and it runs on a leg of its own, the alone
-// job's `chromium-bus`; neither selection the legs above split holds a row of it or of its files,
+// job's `chromium-bus`; none of the selections above holds a row of it or of its files,
 // and no lane of the shard job's script names it.
 test(
   "no leg of the shard job holds a row of the bus project or of a bus file",
@@ -394,8 +416,7 @@ test(
       ).toEqual([]);
     }
   },
-  // Both selections, started together above, each a listing per leg after its whole one.
-  rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
+  rowLimit(...allSelectionListings)
 );
 
 test(
@@ -437,12 +458,7 @@ test(
     const free = legsHolding("parallel", (title) => title.startsWith("free row "));
     expect(free.length).toBeGreaterThan(1);
   },
-  rowLimit(
-    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const),
-    // Then the fixture listed whole and leg by leg, one listing after another.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const)
-  )
+  rowLimit(...allSelectionListings, ...selectionListings)
 );
 
 test(
@@ -479,10 +495,5 @@ test(
       rmSync(output, { force: true, recursive: true });
     }
   },
-  rowLimit(
-    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const),
-    // Then the fixture's one listing.
-    "listing"
-  )
+  rowLimit(...allSelectionListings, "listing")
 );
