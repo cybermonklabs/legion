@@ -1288,11 +1288,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         );
         await composer.getByRole("textbox", { name: "Comment" }).fill(`${said} ${CITATION}.`);
         await summaryRead;
-        // The pill drawn from that summary: the cited issue's key, then its title.
+        // The pill drawn from that summary, named as the stored record names the reference
+        // (`RefLink`): the cited issue's key, then its status's words and its title
+        // (`<key>, <status>, <title>`), or its key and title where it draws no status.
         await expect(
           composer
             .getByRole("region", { exact: true, name: "References" })
-            .getByRole("link", { name: new RegExp(`^${PRIMARY_ISSUE} `) })
+            .getByRole("link", { name: new RegExp(`^${PRIMARY_ISSUE}[, ]`) })
         ).toBeVisible();
         return {
           drawn: () => expect(conversationTurn(page, said)).toBeVisible(),
