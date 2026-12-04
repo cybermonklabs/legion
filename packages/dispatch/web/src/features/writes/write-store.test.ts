@@ -9,6 +9,7 @@ import {
   keyMinted,
   type MemoryFiles,
   memoryFiles,
+  pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
@@ -504,11 +505,7 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
       void statusWrite(old, hang).catch(() => {});
       await settle();
       const oldKey = row(old)?.key ?? "";
-      const entry = tab.kept(oldKey) as { pressedAt: number };
-      tab.storage.setItem(
-        `dispatch.write:${oldKey}`,
-        JSON.stringify({ ...entry, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
-      );
+      pressedLongAgo(tab, oldKey);
       const later = new Writes(signedIn(), tab.page(), memoryFiles());
       later.resume("alice");
       await settle();
@@ -524,17 +521,6 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
     }
   });
 });
-
-/** Moves the press of the write `tab` keeps under `key` back past the five minutes in which a
- *  reload makes it again on its own (`KEPT_SEND_RESUME_MS`), as a page that reloads that late
- *  finds it. */
-function pressedLongAgo(tab: KeptTab, key: string): void {
-  const kept = tab.kept(key) as object;
-  tab.storage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
-  );
-}
 
 /** A reply to an ask, as the reply composer posts it: a `POST`, which goes under its key. */
 const reply: WriteRequest = {

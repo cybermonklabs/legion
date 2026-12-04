@@ -733,6 +733,7 @@ export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answ
 export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
+
 /** `POST /api/v1/artifacts/{id}/reviews`: record the person's approval or change request on a
  *  document (`createArtifactReview`). */
 export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {

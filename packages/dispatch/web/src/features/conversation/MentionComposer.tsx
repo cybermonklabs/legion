@@ -94,7 +94,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
+import { LateStatus } from "../writes/LateStatus";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, notSentSendNote, SEND_KIND_WORDS } from "../writes/write-words";
 import {
@@ -2318,12 +2318,12 @@ export function MentionComposer({
   const heldLate = outgoing.held?.status === "late" ? outgoing.held : undefined;
   const lateStatus =
     heldLate === undefined ? null : (
-      <div className="flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${quietTone}`} role="status">
-          {answers?.late ?? COMPOSER_WORDS.late}
-        </p>
-        <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
-      </div>
+      <LateStatus
+        onStop={outgoing.stop}
+        stopping={heldLate.stopping}
+        text={answers?.late ?? COMPOSER_WORDS.late}
+        tone={quietTone}
+      />
     );
   // The form's own look on every surface but the issue page's: a compact box, the docked one at
   // the screen's foot below `sm`, or the callout every other host draws.

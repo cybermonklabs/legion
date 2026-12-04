@@ -4,11 +4,10 @@ import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, type WriteMethod } from "../../api/client";
+import { keptLongAgo, keyMinted, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { ApiError } from "../../api/client";
 import { KeptWrites } from "./KeptWrites";
 import { SEND_DEADLINE_MS } from "./keyed-write";
-import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
 import { plainWrite, writesOf } from "./write-store";
 
 /** The sign-in page's list of what a lapsed session keeps, over one app's write queue, which the
@@ -32,43 +31,6 @@ async function settle(): Promise<void> {
 /** alice's session lapses: the page draws the sign-in page, and the store keeps her writes. */
 function lapse(client: QueryClient): void {
   act(() => writesOf(client).signedIn(undefined));
-}
-
-/** The words every same-key Retry ends with, of a write that does `made` once it lands. */
-const sameKeyRetry = (made: string) =>
-  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
-
-/** A write of alice's kept in the tab under `key`, pressed longer ago than a page makes one again
- *  on its own: labelled `label`, doing `made` once it lands, its key having carried `carried` -
- *  `null` where no request went out under it - and standing where `state` says it stood when the
- *  page went. The app's store takes it up once alice signs in (`Writes.resume`). */
-function keptInTab(
-  key: string,
-  label: string,
-  made: string,
-  carried: WriteMethod | null,
-  state: KeptState
-): void {
-  window.sessionStorage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({
-      carried,
-      detail: null,
-      key,
-      keyed: true,
-      kind: plainWrite.name,
-      label,
-      login: "alice",
-      made,
-      presentation: "indicator",
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-      request: { body: { body: "Yes" }, method: "POST", path: "/api/v1/asks/ask-1/comments" },
-      sent: carried !== null,
-      state,
-      target: null,
-      version: 1,
-    })
-  );
 }
 
 // A write the reader stopped before their session lapsed may have landed: the sign-in page says
@@ -105,7 +67,7 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const line = within(kept).getByText(
-      `Not confirmed: Approval on Design notes — it may have been made. ${sameKeyRetry("made")}`
+      `Not confirmed: Approval on Design notes — it may have been made. ${sameKeyRetryWords("made")}`
     );
     expect(
       within(line.closest("li") as HTMLElement).getByRole("button", { name: "Discard" })
@@ -122,7 +84,7 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
 test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
-    keptInTab(keyMinted(Date.now()), "Reply on “Ship it?”", "posted", "POST", {
+    keptLongAgo(keyMinted(Date.now()), "Reply on “Ship it?”", "posted", "POST", {
       status: "sending",
     });
     act(() => writesOf(client).resume("alice"));
@@ -130,7 +92,7 @@ test("unknown outcome: a write a reload interrupted after its request went out r
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const line = within(kept).getByText(
-      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetry("posted")}`
+      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetryWords("posted")}`
     );
     expect(
       within(line.closest("li") as HTMLElement).getByRole("button", { name: "Discard" })
@@ -146,11 +108,11 @@ test("unknown outcome: a write a reload interrupted after its request went out r
 test("a refusal by Dispatch and a write no request carried read Not saved on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
-    keptInTab(keyMinted(Date.now() - 1), "Reply on “Ship it?”", "posted", "POST", {
+    keptLongAgo(keyMinted(Date.now() - 1), "Reply on “Ship it?”", "posted", "POST", {
       refusal: { code: "NOT_FOUND", kind: "api", message: "no such ask", status: 404 },
       status: "refused",
     });
-    keptInTab(keyMinted(Date.now()), "Answer to “Ship it?”", "saved", null, { status: "queued" });
+    keptLongAgo(keyMinted(Date.now()), "Answer to “Ship it?”", "saved", null, { status: "queued" });
     act(() => writesOf(client).resume("alice"));
     lapse(client);
 

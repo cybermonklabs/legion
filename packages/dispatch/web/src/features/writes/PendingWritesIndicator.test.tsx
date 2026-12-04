@@ -6,7 +6,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
+import {
+  keptLongAgo,
+  keptTab,
+  keyMinted,
+  sameKeyRetryWords,
+} from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1266,10 +1271,6 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
   }
 });
 
-/** The words every same-key Retry ends with, of a write that does `made` once it lands. */
-const sameKeyRetry = (made: string) =>
-  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
-
 // A write the reader stopped may have landed: its row says that Dispatch has not confirmed it and
 // what it may have been, in the write's own word for what it does once it lands, never that it
 // was not saved, and its Retry asks again under the write's own key.
@@ -1302,7 +1303,7 @@ test("unknown outcome: a stopped write reads Not confirmed with what it may have
     await user.click(within(indicator).getByRole("button", { name: "Stop trying" }));
     await jump(30 * 60_000);
     const line = within(indicator).getByText(
-      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetry("posted")}`
+      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetryWords("posted")}`
     );
     expect(within(indicator).queryByText(/Not saved/)).toBeNull();
 
@@ -1322,36 +1323,17 @@ test("unknown outcome: a stopped write reads Not confirmed with what it may have
 /** Has the store of `client` take up, as the app does once signed in, a write of alice's kept in
  *  the tab, pressed longer ago than a page makes one again on its own, that was still out when the
  *  page went: labelled `label`, doing `made` once it lands, its key having carried `carried` -
- *  `null` where no request went out under it. Answers its key. */
+ *  `null` where no request went out under it (`keptLongAgo`). */
 function resumedInterrupted(
   client: QueryClient,
   label: string,
   made: string,
   carried: WriteMethod | null
-): string {
-  const key = keyMinted(Date.now());
-  window.sessionStorage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({
-      carried,
-      detail: null,
-      key,
-      keyed: true,
-      kind: plainWrite.name,
-      label,
-      login: "alice",
-      made,
-      presentation: "indicator",
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-      request: { body: { body: "Yes" }, method: "POST", path: "/api/v1/asks/ask-1/answer" },
-      sent: carried !== null,
-      state: { status: carried === null ? "queued" : "sending" },
-      target: null,
-      version: 1,
-    })
-  );
+): void {
+  keptLongAgo(keyMinted(Date.now()), label, made, carried, {
+    status: carried === null ? "queued" : "sending",
+  });
   act(() => writesOf(client).resume("alice"));
-  return key;
 }
 
 // A write a reload interrupted after its request went out may have landed as much as one the
@@ -1363,7 +1345,7 @@ test("unknown outcome: a write a reload interrupted after its request went out r
     resumedInterrupted(client, "Approval of spec.md", "recorded", "POST");
     const indicator = await screen.findByTestId("pending-writes");
     const line = within(indicator).getByText(
-      `Not confirmed: Approval of spec.md — it may have been recorded. ${sameKeyRetry("recorded")}`
+      `Not confirmed: Approval of spec.md — it may have been recorded. ${sameKeyRetryWords("recorded")}`
     );
     const row = within(line.closest("li") as HTMLElement);
     expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1382,7 +1364,7 @@ test("nothing went out: a write a reload interrupted before its request went out
     resumedInterrupted(client, "Answer to “Ship it?”", "saved", null);
     const indicator = await screen.findByTestId("pending-writes");
     const line = within(indicator).getByText(
-      `Not saved: Answer to “Ship it?” — this page was closed before it went out. ${sameKeyRetry("saved")}`
+      `Not saved: Answer to “Ship it?” — this page was closed before it went out. ${sameKeyRetryWords("saved")}`
     );
     const row = within(line.closest("li") as HTMLElement);
     expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -18,7 +19,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
@@ -991,17 +991,8 @@ const approvedReview: ArtifactReview = {
   version: 3,
 };
 
-/** Creates a QueryClient signed in as `alice`, matching what the app holds while the chip runs. */
-function signedInClient(): QueryClient {
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  return client;
-}
-
-// Past SEND_DEADLINE_MS, the chip shows S2 with Stop trying and no Retry (and shows the same inside
-// the Request changes dialog when open), leaving that state once the review lands.
+// Past SEND_DEADLINE_MS, the chip shows S2 with Stop trying and no Retry, leaving that state once
+// the review lands. The Request changes dialog's own S2 is the next row's.
 test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending with Stop trying and no Retry, and leaves it when the review lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1255,32 +1246,23 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
     </QueryClientProvider>
   );
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
     expect(originalKey).toBeTruthy();
 
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.subject).toBe(`review:${doc.id}`);
-    expect(parsed.carried).toBe("POST");
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.subject).toBe(`review:${doc.id}`);
+    expect(kept.carried).toBe("POST");
   } finally {
     writesOf(beforeClient).clear();
     before.unmount();
   }
 
   // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   let reviewed = 0;
 
   const renderPage = (showChip: boolean) => (
@@ -1356,33 +1338,24 @@ test("nothing went out: a kept review interrupted before any request went out sa
     </QueryClientProvider>
   );
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     expect(createArtifactReview).not.toHaveBeenCalled();
 
     originalKey = beforeWrites.rows()[0]?.key ?? "";
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.carried).toBeNull();
-    expect(parsed.sent).toBe(false);
-    expect(parsed.subject).toBe(`review:${doc.id}`);
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.carried).toBeNull();
+    expect(kept.sent).toBe(false);
+    expect(kept.subject).toBe(`review:${doc.id}`);
   } finally {
     beforeWrites.clear();
     before.unmount();
   }
 
   // Page 2 (after reload): resume the unsent kept write and draw the document's chip.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   let reviewed = 0;
   const after = render(
     <QueryClientProvider client={afterClient}>

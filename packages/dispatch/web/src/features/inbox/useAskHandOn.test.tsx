@@ -226,43 +226,46 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
     { login: "alice" },
     { login: "bob" },
   ]);
-  const before = signedInClient();
-  const beforeWrites = writesOf(before);
-  // Another tab's sign-out holds alice's writes: the hand-on keeps its request and sends nothing.
-  beforeWrites.holdFor("alice");
-  const first = render(handOnPage(before, ask));
-  let key = "";
-  let kept: Record<string, unknown> = {};
   try {
-    await handTo("bob");
-    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
-    expect(handedOn).not.toHaveBeenCalled();
-    key = beforeWrites.rows()[0]?.key ?? "";
-    kept = keptWriteOf(key);
-    expect(kept.carried).toBeNull();
-    expect(kept.subject).toBe("hand-on:ask-1");
-  } finally {
-    first.unmount();
-    beforeWrites.clear();
-  }
+    const before = signedInClient();
+    const beforeWrites = writesOf(before);
+    // Another tab's sign-out holds alice's writes: the hand-on keeps its request and sends nothing.
+    beforeWrites.holdFor("alice");
+    const first = render(handOnPage(before, ask));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await handTo("bob");
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      expect(handedOn).not.toHaveBeenCalled();
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBeNull();
+      expect(kept.subject).toBe("hand-on:ask-1");
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
 
-  const { client, writes } = reloadWith(key, kept);
-  const second = render(handOnPage(client, ask));
-  try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_HAND_ON);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    const landed = Promise.withResolvers<Ask>();
-    handedOn.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
-    expect(handedOn).toHaveBeenCalledWith("ask-1", { asked_of: "bob" }, keyedAttempt);
-    expect(handedOn.mock.calls[0]?.[2].key).toBe(key);
-    await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const { client, writes } = reloadWith(key, kept);
+    const second = render(handOnPage(client, ask));
+    try {
+      const alert = await screen.findByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(S4_HAND_ON);
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const landed = Promise.withResolvers<Ask>();
+      handedOn.mockImplementation(() => landed.promise);
+      await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
+      expect(handedOn).toHaveBeenCalledWith("ask-1", { asked_of: "bob" }, keyedAttempt);
+      expect(handedOn.mock.calls[0]?.[2].key).toBe(key);
+      await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
   } finally {
-    second.unmount();
-    writes.clear();
     listUsers.mockRestore();
   }
 });
@@ -277,39 +280,42 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
     { login: "alice" },
     { login: "bob" },
   ]);
-  const before = signedInClient();
-  const first = render(handOnPage(before, ask));
-  let key = "";
-  let kept: Record<string, unknown> = {};
   try {
-    await handTo("bob");
-    await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
-    key = handedOn.mock.calls[0]?.[2].key ?? "";
-    kept = keptWriteOf(key);
-    expect(kept.carried).toBe("PUT");
-    expect(kept.subject).toBe("hand-on:ask-1");
-  } finally {
-    first.unmount();
-    writesOf(before).clear();
-  }
+    const before = signedInClient();
+    const first = render(handOnPage(before, ask));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await handTo("bob");
+      await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
+      key = handedOn.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBe("PUT");
+      expect(kept.subject).toBe("hand-on:ask-1");
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
 
-  const { client, writes } = reloadWith(key, kept);
-  const second = render(handOnPage(client, ask));
-  try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_HAND_ON);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    const landed = Promise.withResolvers<Ask>();
-    handedOn.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(2));
-    expect(handedOn.mock.calls[1]?.[1]).toEqual({ asked_of: "bob" });
-    expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
-    await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const { client, writes } = reloadWith(key, kept);
+    const second = render(handOnPage(client, ask));
+    try {
+      const alert = await screen.findByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(S3_HAND_ON);
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const landed = Promise.withResolvers<Ask>();
+      handedOn.mockImplementation(() => landed.promise);
+      await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(2));
+      expect(handedOn.mock.calls[1]?.[1]).toEqual({ asked_of: "bob" });
+      expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
+      await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
   } finally {
-    second.unmount();
-    writes.clear();
     listUsers.mockRestore();
   }
 });

@@ -260,6 +260,7 @@ export function DeclineControl({
 }: {
   ask: Ask;
   marks?: TextMarks;
+  /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;
   /** The palette the control and its dialog draw in (`TONES`): `main`'s, unless the ask body's
    *  host hands the page's. */

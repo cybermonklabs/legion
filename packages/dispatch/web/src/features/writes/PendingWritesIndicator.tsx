@@ -24,6 +24,7 @@ import { conflictWords } from "./conflicts";
 import {
   notConfirmedRowNote,
   notSentRowNote,
+  type RowWrite,
   SendInterruptedError,
   SendStoppedError,
 } from "./keyed-write";
@@ -40,7 +41,7 @@ import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-st
  *  (`notSentRowNote`). Each ends with what its Retry does, by whether the write goes under its key
  *  (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends none, so no Retry of one asks under a
  *  key. Dispatch's refusal, or an error, says it was not saved and why. */
-function refusedLine(write: Pick<Write, "keyed" | "label" | "made">, refusal: Error): string {
+function refusedLine(write: RowWrite, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
   if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
   return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;

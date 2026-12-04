@@ -28,6 +28,7 @@ import {
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
+  UNKEYED_RETRY_NOTE,
 } from "./write-words";
 
 /**
@@ -196,20 +197,16 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
   return error;
 }
 
-/** What a Retry of an unkeyed write (`PUT` or `DELETE`) does, in the reader's words: it sends no
- *  key, so Dispatch keeps nothing under one for it and making it again is the same change. */
-export const UNKEYED_RETRY_NOTE =
-  "A Retry sends the same change again, which is the same however often it is made.";
-
 /**
  * What a Retry of a write `refusal` ended does, in the reader's words: the one account of it a
- * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator and of the sign-in
- * page's kept changes (`notConfirmedRowNote`, `notSentRowNote`) end with. A write that goes under
- * its key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it while Dispatch
- * holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has forgotten it
- * (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends no
- * key, and Dispatch keeps nothing under one for it, so neither promise is true of its Retry: that
- * sends the same change again, which is the same however often it is made.
+ * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator
+ * (`notConfirmedRowNote`, `notSentRowNote`) and of the sign-in page's kept changes
+ * (`notConfirmedRowNote`) end with. A write that goes under its key (`keyed`: a `POST` or a
+ * `PATCH`, `goesUnderKey`) is asked again under it while Dispatch holds it (`sameKeyRetryNote`),
+ * and made as a new write once Dispatch has forgotten it (`expiredRetryNote`), as
+ * `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends no key, and Dispatch keeps
+ * nothing under one for it, so neither promise is true of its Retry: that sends the same change
+ * again, which is the same however often it is made (`UNKEYED_RETRY_NOTE`).
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {

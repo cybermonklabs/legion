@@ -266,7 +266,6 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
       )
     );
 
-    await expect(indicator).toContainText(expiredRetryNote("saved"));
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
     await expect(composer).toContainText(expiredRetryNote("delivered"));

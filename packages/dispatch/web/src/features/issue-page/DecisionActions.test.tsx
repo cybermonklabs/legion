@@ -659,49 +659,52 @@ test("nothing went out: a Change a reload interrupted before its request went ou
   const posted = answerIssueComments();
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
-  const before = signedInClient();
-  before.setQueryData(["decisions", KEY], read);
-  const beforeWrites = writesOf(before);
-  // Another tab's sign-out holds alice's writes: the Change keeps its request and sends nothing.
-  beforeWrites.holdFor("alice");
-  const first = render(changePage(before));
-  let key = "";
-  let kept: Record<string, unknown> = {};
   try {
-    await sendChange("Keep one preset.");
-    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
-    expect(posted).not.toHaveBeenCalled();
-    key = beforeWrites.rows()[0]?.key ?? "";
-    kept = keptWriteOf(key);
-    expect(kept.carried).toBeNull();
-    expect(kept.subject).toBe(`change:${REFERENCE}`);
-  } finally {
-    first.unmount();
-    beforeWrites.clear();
-  }
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const beforeWrites = writesOf(before);
+    // Another tab's sign-out holds alice's writes: the Change keeps its request and sends nothing.
+    beforeWrites.holdFor("alice");
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      expect(posted).not.toHaveBeenCalled();
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBeNull();
+      expect(kept.subject).toBe(`change:${REFERENCE}`);
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
 
-  const { client, writes } = reloadWith(key, kept);
-  client.setQueryData(["decisions", KEY], read);
-  const second = render(changePage(client));
-  try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(
-      "Not sent: this page was closed before your change went out."
-    );
-    expect(within(alert).getByRole("button", { name: "Discard" })).toBeDefined();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    const landed = Promise.withResolvers<Comment>();
-    posted.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    expect(posted.mock.calls[0]?.[0]).toBe(KEY);
-    expect(posted.mock.calls[0]?.[1]).toEqual(CHANGE_INPUT);
-    expect(posted.mock.calls[0]?.[2].key).toBe(key);
-    await act(async () => landed.resolve({} as Comment));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const alert = await screen.findByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(
+        "Not sent: this page was closed before your change went out."
+      );
+      expect(within(alert).getByRole("button", { name: "Discard" })).toBeDefined();
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[0]).toBe(KEY);
+      expect(posted.mock.calls[0]?.[1]).toEqual(CHANGE_INPUT);
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
   } finally {
-    second.unmount();
-    writes.clear();
     decisions.mockRestore();
     documentText.mockRestore();
   }
@@ -715,47 +718,50 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
-  const before = signedInClient();
-  before.setQueryData(["decisions", KEY], read);
-  const first = render(changePage(before));
-  let key = "";
-  let kept: Record<string, unknown> = {};
   try {
-    await sendChange("Keep one preset.");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    key = posted.mock.calls[0]?.[2].key ?? "";
-    kept = keptWriteOf(key);
-    expect(kept.carried).toBe("POST");
-    expect(kept.subject).toBe(`change:${REFERENCE}`);
-  } finally {
-    first.unmount();
-    writesOf(before).clear();
-  }
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBe("POST");
+      expect(kept.subject).toBe(`change:${REFERENCE}`);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
 
-  const { client, writes } = reloadWith(key, kept);
-  client.setQueryData(["decisions", KEY], read);
-  const second = render(changePage(client));
-  try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
-    );
-    expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    const landed = Promise.withResolvers<Comment>();
-    posted.mockImplementation(() => landed.promise);
-    await userEvent
-      .setup()
-      .click(within(alert).getByRole("button", { name: CONTROL_LABELS.send_change }));
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-    expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
-    expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
-    await act(async () => landed.resolve({} as Comment));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(writes.rows()).toEqual([]);
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const alert = await screen.findByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(
+        "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+      );
+      expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await userEvent
+        .setup()
+        .click(within(alert).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
+      expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
   } finally {
-    second.unmount();
-    writes.clear();
     decisions.mockRestore();
     documentText.mockRestore();
   }

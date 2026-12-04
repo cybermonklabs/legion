@@ -19,8 +19,6 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
-import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { capSearchQuery } from "../../lib/query-param";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -62,6 +60,7 @@ import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
@@ -2053,16 +2052,12 @@ export function Inbox({
         </p>
       )}
       {dismissWrite.kept === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-3" data-inbox-dismiss-kept="">
-          <QueryError message={dismissWrite.kept.note} onRetry={dismissWrite.kept.retry} />
-          <RefusableButton
-            look="secondary-compact"
-            onPress={dismissWrite.kept.discard}
-            refusal={null}
-          >
-            Discard
-          </RefusableButton>
-        </div>
+        <KeptWriteNotice
+          data-inbox-dismiss-kept=""
+          message={dismissWrite.kept.note}
+          onDiscard={dismissWrite.kept.discard}
+          onRetry={dismissWrite.kept.retry}
+        />
       )}
       {bulkBar}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the

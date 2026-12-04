@@ -1,11 +1,11 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
@@ -13,7 +13,6 @@ import type { Ask, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import {
@@ -39,15 +38,6 @@ const S3_ANSWER =
   "Dispatch has not confirmed your answer: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
 const S4_ANSWER =
   "Not sent: this page was closed before your answer went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
-
-/** Creates a QueryClient signed in as `alice`, matching what the app holds while the card runs. */
-function signedInClient(): QueryClient {
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  return client;
-}
 
 /** Past SEND_DEADLINE_MS, the card shows S2 with Stop trying and no Retry, and leaves that state
  *  once the answer lands. */
@@ -176,7 +166,7 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
   const beforeClient = signedInClient();
   const before = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, beforeClient);
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(await within(before.view.container).findByRole("radio", { name: "Ship" }));
     await user.click(within(before.view.container).getByRole("button", { name: "Answer" }));
@@ -184,25 +174,16 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
     originalKey = answerAsk.mock.calls[0]?.[2].key ?? "";
     expect(originalKey).toBeTruthy();
 
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.subject).toBe(`answer:${open.id}`);
-    expect(parsed.carried).toBe("POST");
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.subject).toBe(`answer:${open.id}`);
+    expect(kept.carried).toBe("POST");
   } finally {
     writesOf(beforeClient).clear();
     before.view.unmount();
   }
 
   // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
 
   const renderPage = (showCard: boolean) => (
     <MemoryRouter>
@@ -269,7 +250,7 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
   const beforeClient = signedInClient();
   const before = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, beforeClient);
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(await within(before.view.container).findByRole("radio", { name: "Ship" }));
     await user.click(within(before.view.container).getByLabelText("Your answer"));
@@ -277,22 +258,13 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
     await user.click(within(before.view.container).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     originalKey = answerAsk.mock.calls[0]?.[2].key ?? "";
-    const parsed = JSON.parse(
-      window.sessionStorage.getItem(`dispatch.write:${originalKey}`) ?? "{}"
-    ) as Record<string, unknown>;
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
   } finally {
     writesOf(beforeClient).clear();
     before.view.unmount();
   }
 
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const after = renderCard(
     <AskCard
       ask={open}
@@ -343,7 +315,7 @@ test("nothing went out: a kept answer interrupted before any request went out sa
   beforeWrites.holdFor("alice");
   const before = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, beforeClient);
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(await within(before.view.container).findByRole("radio", { name: "Ship" }));
     await user.click(within(before.view.container).getByRole("button", { name: "Answer" }));
@@ -351,26 +323,17 @@ test("nothing went out: a kept answer interrupted before any request went out sa
     expect(answerAsk).not.toHaveBeenCalled();
 
     originalKey = beforeWrites.rows()[0]?.key ?? "";
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.carried).toBeNull();
-    expect(parsed.sent).toBe(false);
-    expect(parsed.subject).toBe(`answer:${open.id}`);
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.carried).toBeNull();
+    expect(kept.sent).toBe(false);
+    expect(kept.subject).toBe(`answer:${open.id}`);
   } finally {
     beforeWrites.clear();
     before.view.unmount();
   }
 
   // Page 2 (after reload): resume the unsent kept write and draw the ask's card.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
 
   const after = renderCard(
     <AskCard

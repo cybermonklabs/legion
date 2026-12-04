@@ -54,9 +54,10 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
-import { type LateWrite, useKeyedWrite } from "../writes/useKeyedWrite";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -72,13 +73,18 @@ import { reviewReadKeys } from "./review-reads";
 
 /** What a late, stopped or kept review says (`stillSendingText`, `stoppedWriteNote`). */
 const REVIEW_WORDS = Object.freeze({
-  discard: "Discard",
   failed: "Could not record your review.",
   late: stillSendingText("review", "made"),
   made: "made",
   request_changes_anew: "Request changes sends a new review.",
   what: "your review",
 } as const);
+
+/** The subject a review of the document `artifactId` is of (`WriteSpec.subject`), which the
+ *  chip drawn with that document's actions takes a kept one up by. */
+function reviewSubject(artifactId: string): string {
+  return `review:${artifactId}`;
+}
 
 /**
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
@@ -339,15 +345,12 @@ function RequestChangesDialog({
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
           {late === undefined || onStop === undefined ? null : (
-            <div className="flex flex-wrap items-center gap-3">
-              <p
-                className={`text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
-                role="status"
-              >
-                {REVIEW_WORDS.late}
-              </p>
-              <StopTrying onStop={onStop} stopping={late.stopping} />
-            </div>
+            <LateStatus
+              onStop={onStop}
+              stopping={late.stopping}
+              text={REVIEW_WORDS.late}
+              tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
+            />
           )}
           {error === null ? null : (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
@@ -512,7 +515,7 @@ export function ApprovalChip({
   const review = useKeyedWrite({
     claimsStopped: ({ artifact: reviewed, input }) =>
       input.state === "approved" && reviewed.id === artifact.id,
-    drawnFor: drawsActions ? `review:${artifact.id}` : undefined,
+    drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
     // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
     // again until its text changes, so the shell's corner offers no Retry for it. Every other
     // refusal stays in the store for the corner (a stopped Approve is claimed while this chip is
@@ -528,7 +531,7 @@ export function ApprovalChip({
     onSettled: () => submitGuard.release(),
     request: ({ artifact: reviewed, input }: DocumentReview) =>
       createArtifactReviewRequest(reviewed.id, input),
-    subject: ({ artifact: reviewed }: DocumentReview) => `review:${reviewed.id}`,
+    subject: ({ artifact: reviewed }: DocumentReview) => reviewSubject(reviewed.id),
     target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
@@ -559,6 +562,7 @@ export function ApprovalChip({
     onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
       setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
+      // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the
       // dialog's submit stay refused, and keep the focus, until the new approval is read, and
@@ -631,6 +635,59 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
+
+  /** What the chip says under its actions of the reader's reviews, the first that holds: a form
+   *  refusal of Approve; an Approve of its own the reader stopped, with Retry of that press; an
+   *  Approve a reload kept, with Retry and Discard; or Dispatch's refusal of that kept one's
+   *  Retry. */
+  const reviewNotice = (): ReactNode => {
+    if (formRefusal !== undefined) {
+      return (
+        <p
+          className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+          role="alert"
+        >
+          {formRefusal.message}
+        </p>
+      );
+    }
+    const stopped =
+      review.variables?.input.state === "approved"
+        ? stoppedNote(review, REVIEW_WORDS.what, REVIEW_WORDS.made)
+        : undefined;
+    if (stopped !== undefined) {
+      return (
+        <div className="basis-full min-w-0">
+          <QueryError
+            message={stopped}
+            onRetry={() => submitGuard.retryLast(review)}
+            retrying={review.isPending}
+          />
+        </div>
+      );
+    }
+    if (review.kept !== undefined) {
+      return (
+        <KeptWriteNotice
+          className="basis-full min-w-0"
+          message={keptNote(review.kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
+          onDiscard={review.kept.discard}
+          onRetry={review.kept.retry}
+        />
+      );
+    }
+    if (keptRefusal === null || keptRefusal.artifactId !== artifact.id) return null;
+    return (
+      <p
+        className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+        role="alert"
+      >
+        {isCapExceeded(keptRefusal.error)
+          ? keptRefusal.error.message
+          : apiErrorMessage(keptRefusal.error, REVIEW_WORDS.failed)}
+      </p>
+    );
+  };
 
   return (
     <div
@@ -724,61 +781,15 @@ export function ApprovalChip({
       ) : null}
       {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
-        <div className="basis-full flex flex-wrap items-center gap-3">
-          <p
-            className={`text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
-            role="status"
-          >
-            {REVIEW_WORDS.late}
-          </p>
-          <StopTrying onStop={review.stop} stopping={review.late.stopping} />
-        </div>
+        <LateStatus
+          className="basis-full"
+          onStop={review.stop}
+          stopping={review.late.stopping}
+          text={REVIEW_WORDS.late}
+          tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
+        />
       ) : null}
-      {drawsActions ? (
-        formRefusal !== undefined ? (
-          <p
-            className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-            role="alert"
-          >
-            {formRefusal.message}
-          </p>
-        ) : review.isError &&
-          review.error instanceof SendStoppedError &&
-          review.variables?.input.state === "approved" ? (
-          <div className="basis-full min-w-0">
-            <QueryError
-              message={stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
-                method: review.method ?? "POST",
-                stopped: review.error,
-              })}
-              onRetry={() => submitGuard.retryLast(review)}
-              retrying={review.isPending}
-            />
-          </div>
-        ) : review.kept !== undefined ? (
-          <div className="basis-full min-w-0 flex flex-wrap items-center gap-3">
-            <QueryError
-              message={stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
-                method: review.kept.method,
-                stopped: review.kept.refusal,
-              })}
-              onRetry={review.kept.retry}
-            />
-            <RefusableButton look="secondary-compact" onPress={review.kept.discard} refusal={null}>
-              {REVIEW_WORDS.discard}
-            </RefusableButton>
-          </div>
-        ) : keptRefusal !== null && keptRefusal.artifactId === artifact.id ? (
-          <p
-            className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-            role="alert"
-          >
-            {isCapExceeded(keptRefusal.error)
-              ? keptRefusal.error.message
-              : apiErrorMessage(keptRefusal.error, REVIEW_WORDS.failed)}
-          </p>
-        ) : null
-      ) : null}
+      {drawsActions ? reviewNotice() : null}
       {reviewsOpen ? (
         <ReviewsDialog
           artifactId={artifact.id}

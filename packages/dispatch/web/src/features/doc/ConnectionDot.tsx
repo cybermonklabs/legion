@@ -10,7 +10,12 @@ import {
 } from "../../theme/classes";
 import { pageQuietText, pageSegmentDoneBg, textMutedOnSurface } from "../../theme/shell-classes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { type ConnectionState, connectionLabel, pendingNotice } from "./connection";
+import {
+  awaitsAcknowledgement,
+  type ConnectionState,
+  connectionLabel,
+  pendingNotice,
+} from "./connection";
 import type { PendingState } from "./pending-sync";
 
 const DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
@@ -42,12 +47,7 @@ export function ConnectionDot({
   const tooltips = useTooltips();
   const page = usePageWords();
   const [acknowledgementLate, setAcknowledgementLate] = useState(false);
-  const waitingForAcknowledgement =
-    connection === "connected" &&
-    pending?.stored === true &&
-    pending.count > 0 &&
-    !pending.readOnly &&
-    pending.rebuiltAt === undefined;
+  const waitingForAcknowledgement = awaitsAcknowledgement(connection, pending);
   // Give the room time to acknowledge a keystroke before the status region announces it.
   // More edits do not restart the wait while the count stays above zero.
   useEffect(() => {

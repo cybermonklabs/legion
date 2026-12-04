@@ -4,13 +4,12 @@ import { type ReactNode, useContext, useState } from "react";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskHandOnLiveContext } from "../inbox/hand-on-live";
 import { askWaitingOnPerson } from "../inbox/list-row";
-import { HAND_ON_STOPPED_WORDS, useAskHandOn } from "../inbox/useAskHandOn";
+import { useAskHandOn } from "../inbox/useAskHandOn";
 import {
   badgeSelectBadge,
   badgeSelectOverlay,
@@ -19,6 +18,7 @@ import {
   badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
@@ -200,12 +200,12 @@ export function AskHandOn({
       ) : null}
       {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
       {write.kept === undefined ? null : (
-        <span className="flex basis-full flex-wrap items-center gap-3">
-          <QueryError message={write.kept.note} onRetry={write.kept.retry} />
-          <RefusableButton look="secondary-compact" onPress={write.kept.discard} refusal={null}>
-            {HAND_ON_STOPPED_WORDS.discard}
-          </RefusableButton>
-        </span>
+        <KeptWriteNotice
+          className="basis-full"
+          message={write.kept.note}
+          onDiscard={write.kept.discard}
+          onRetry={write.kept.retry}
+        />
       )}
     </div>
   );

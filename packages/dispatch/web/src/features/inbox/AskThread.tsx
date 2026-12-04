@@ -33,8 +33,8 @@ import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { askCommentRequest } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
@@ -169,15 +169,19 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
-/** What the reply composer says of its write: Dispatch's refusal, what a reply that ended
- *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`), and the
- *  control that drops one a reload kept. */
+/** What the reply composer says of its write: Dispatch's refusal, and what a reply that ended
+ *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`). */
 const REPLY_WORDS = {
-  discard: "Discard",
   failed: "Could not post your reply.",
   made: "posted",
   what: "your reply",
 } as const;
+
+/** The subject a reply to the ask `askId` is of (`WriteSpec.subject`), which the composer drawn
+ *  for that ask takes a kept one up by. */
+function replySubject(askId: string): string {
+  return `reply:${askId}`;
+}
 
 /**
  * Each colour the unsent box draws inside `NoTooltips`, the new issue page's: its rule the
@@ -291,7 +295,7 @@ export function AskReplyComposer({
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
   // host draws this composer for by then.
   const submit = useKeyedWrite({
-    drawnFor: `reply:${ask.id}`,
+    drawnFor: replySubject(ask.id),
     inline: true,
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
@@ -313,7 +317,7 @@ export function AskReplyComposer({
     // Made from its request alone, so the store keeps it from the press and a reload before it
     // went out still holds it, to say it was not sent.
     request: (press: ReplyPress) => askCommentRequest(press.ask, press.text),
-    subject: (press: ReplyPress) => `reply:${press.ask.id}`,
+    subject: (press: ReplyPress) => replySubject(press.ask.id),
     target: () => undefined,
   });
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
@@ -379,18 +383,11 @@ export function AskReplyComposer({
           retrying={submit.isPending}
         />
       ) : submit.kept === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-3">
-          <QueryError
-            message={stoppedWriteNote(REPLY_WORDS.what, REPLY_WORDS.made, {
-              method: submit.kept.method,
-              stopped: submit.kept.refusal,
-            })}
-            onRetry={submit.kept.retry}
-          />
-          <RefusableButton look="secondary-compact" onPress={submit.kept.discard} refusal={null}>
-            {REPLY_WORDS.discard}
-          </RefusableButton>
-        </div>
+        <KeptWriteNotice
+          message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
+          onDiscard={submit.kept.discard}
+          onRetry={submit.kept.retry}
+        />
       )}
     </form>
   );

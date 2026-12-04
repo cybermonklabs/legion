@@ -7,7 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
+import {
+  keptTab,
+  keyMinted,
+  memoryFiles,
+  pressedLongAgo,
+} from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastCreated,
@@ -17,7 +22,6 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FIRST_BACKOFF_MS, SendExpiredError } from "../writes/keyed-write";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { Writes } from "../writes/write-store";
 import { BroadcastSends } from "./BroadcastSends";
 import {
@@ -376,13 +380,7 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
       );
       await settle();
       expect(tab.kept("key-1")).toMatchObject({ carried: "POST", sent: true });
-      tab.storage.setItem(
-        "dispatch.write:key-1",
-        JSON.stringify({
-          ...(tab.kept("key-1") as object),
-          pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-        })
-      );
+      pressedLongAgo(tab, "key-1");
 
       const after = new Writes(client, tab.page(), memoryFiles());
       after.resume("alice");

@@ -3,14 +3,15 @@ import { useMemo, useState } from "react";
 
 import { api, createCommentRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { CreateCommentInput, Decision, IssueDecisions } from "../../api/types";
+import type { Decision, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
 import {
   anchorQuote,
-  type ChangeAnchor,
+  type ChangeInput,
   changeCommentInput,
+  changeInputOf,
+  changeSubject,
   keptDecisions,
   readChangeAnchor,
 } from "./change-anchor";
@@ -79,22 +80,21 @@ export function useDecisionWrites({
     // a kept Change the card would not show stays in Pending changes.
     drawnFor:
       decision.waiting_review && !decision.replaced && quote !== undefined
-        ? `change:${decision.ref}`
+        ? changeSubject(decision.ref)
         : undefined,
     inline: true,
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
     made: DECISION_ACT_WORDS.stopped.change_done,
-    request: (input: { anchor: ChangeAnchor; body: string }) =>
+    request: (input: ChangeInput) =>
       createCommentRequest(issueKey, changeCommentInput(documentId, input)),
-    subject: () => `change:${decision.ref}`,
+    subject: () => changeSubject(decision.ref),
     target: () => undefined,
   });
   // Whether the send is reading the decisions document's text, which it does before the comment
   // goes out: Send change is off while it does, as it is while the comment is out.
   const [reading, setReading] = useState(false);
-  const writes = useWrites();
   const { kept } = send;
   return {
     change:
@@ -113,12 +113,7 @@ export function useDecisionWrites({
             error: send.error,
             // The words a kept Change carried, read back from the request it was kept as.
             kept:
-              kept === undefined
-                ? undefined
-                : {
-                    ...kept,
-                    body: (writes.requestOf(kept.id)?.body as CreateCommentInput | undefined)?.body,
-                  },
+              kept === undefined ? undefined : { ...kept, body: changeInputOf(kept.body)?.body },
             pending: reading || send.isPending,
             quote,
           },

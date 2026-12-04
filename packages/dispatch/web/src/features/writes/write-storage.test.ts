@@ -287,9 +287,6 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
   expect(refusal.message).toBe(
     "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
   );
-  expect(refusal.message).not.toContain("24 hours");
-  expect(refusal.message).not.toContain("only once");
-  expect(refusal.message).not.toContain("Not sent");
   const words = notConfirmedRowNote(
     { keyed: false, label: "Ask handed to bob", made: "made" },
     refusal as SendStoppedError
@@ -297,7 +294,6 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
   expect(words).toBe(
     "Not confirmed: Ask handed to bob — it may have been made. A Retry sends the same change again, which is the same however often it is made."
   );
-  expect(words).not.toContain("only once");
 });
 
 // A write a reload interrupted after its request went out, read back once Dispatch has forgotten

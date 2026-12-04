@@ -164,11 +164,10 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
 // row (`dismissPick`), so a reload leaves the page no count to say: it says every selected thread.
 test("nothing went out: a Move to Inbox under the narrowing a reload interrupted says Not sent of every selected thread", () => {
   expect(
-    dismissKeptText(
-      inboxDismissBody({ filters: {}, restore: true, through: AS_OF }),
-      "POST",
-      new SendInterruptedError()
-    )
+    dismissKeptText(inboxDismissBody({ filters: {}, restore: true, through: AS_OF }), {
+      method: "POST",
+      refusal: new SendInterruptedError(),
+    })
   ).toBe(
     "Not sent: this page was closed before the move of every selected thread back to the Inbox went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
   );

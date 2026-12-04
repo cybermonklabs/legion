@@ -40,9 +40,10 @@ import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -500,23 +501,15 @@ export function AskBody({
   // takes whether or not it has closed since, so the record below the form offers the same.
   const keptClarification =
     clarification.kept === undefined ? null : (
-      <div className="flex flex-wrap items-center gap-3">
-        <QueryError
-          message={stoppedWriteNote(
-            ASK_FORM_WORDS.stopped.clarification,
-            ASK_FORM_WORDS.stopped.clarification_done,
-            { method: clarification.kept.method, stopped: clarification.kept.refusal }
-          )}
-          onRetry={clarification.kept.retry}
-        />
-        <RefusableButton
-          look="secondary-compact"
-          onPress={clarification.kept.discard}
-          refusal={null}
-        >
-          {ASK_FORM_WORDS.stopped.discard}
-        </RefusableButton>
-      </div>
+      <KeptWriteNotice
+        message={keptNote(
+          clarification.kept,
+          ASK_FORM_WORDS.stopped.clarification,
+          ASK_FORM_WORDS.stopped.clarification_done
+        )}
+        onDiscard={clarification.kept.discard}
+        onRetry={clarification.kept.retry}
+      />
     );
 
   if (completed !== null) {
@@ -562,25 +555,18 @@ export function AskBody({
             }
           />
         ) : mutation.kept === undefined ? null : (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <QueryError
-              message={stoppedWriteNote(
-                ASK_FORM_WORDS.stopped.answer,
-                ASK_FORM_WORDS.stopped.answer_done,
-                {
-                  anew: ASK_FORM_WORDS.stopped.closed,
-                  stopped: mutation.kept.refusal,
-                }
-              )}
-            />
-            <RefusableButton
-              look="secondary-compact"
-              onPress={mutation.kept.discard}
-              refusal={null}
-            >
-              {ASK_FORM_WORDS.stopped.discard}
-            </RefusableButton>
-          </div>
+          <KeptWriteNotice
+            className="mt-3"
+            message={stoppedWriteNote(
+              ASK_FORM_WORDS.stopped.answer,
+              ASK_FORM_WORDS.stopped.answer_done,
+              {
+                anew: ASK_FORM_WORDS.stopped.closed,
+                stopped: mutation.kept.refusal,
+              }
+            )}
+            onDiscard={mutation.kept.discard}
+          />
         )}
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
       </>
@@ -755,16 +741,13 @@ export function AskBody({
         )}
         {answerArea}
         {mutation.late === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-3">
-            <p
-              className={`text-sm ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
-              role="status"
-              {...marks?.pageChrome}
-            >
-              {ASK_FORM_WORDS.stopped.answer_late}
-            </p>
-            <StopTrying onStop={mutation.stop} stopping={mutation.late.stopping} />
-          </div>
+          <LateStatus
+            marks={marks?.pageChrome}
+            onStop={mutation.stop}
+            stopping={mutation.late.stopping}
+            text={ASK_FORM_WORDS.stopped.answer_late}
+            tone={tooltips ? textSecondaryOnSurface : ON_PAGE.muted}
+          />
         )}
         {answerFailure !== null ? (
           <QueryError
@@ -773,26 +756,15 @@ export function AskBody({
             retrying={mutation.isPending}
           />
         ) : mutation.kept === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-3">
-            <QueryError
-              message={stoppedWriteNote(
-                ASK_FORM_WORDS.stopped.answer,
-                ASK_FORM_WORDS.stopped.answer_done,
-                {
-                  method: mutation.kept.method,
-                  stopped: mutation.kept.refusal,
-                }
-              )}
-              onRetry={mutation.kept.retry}
-            />
-            <RefusableButton
-              look="secondary-compact"
-              onPress={mutation.kept.discard}
-              refusal={null}
-            >
-              {ASK_FORM_WORDS.stopped.discard}
-            </RefusableButton>
-          </div>
+          <KeptWriteNotice
+            message={keptNote(
+              mutation.kept,
+              ASK_FORM_WORDS.stopped.answer,
+              ASK_FORM_WORDS.stopped.answer_done
+            )}
+            onDiscard={mutation.kept.discard}
+            onRetry={mutation.kept.retry}
+          />
         )}
         {clarification.isError ? (
           <QueryError

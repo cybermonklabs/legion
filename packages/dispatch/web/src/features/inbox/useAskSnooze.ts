@@ -6,8 +6,8 @@ import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
-import { refusedByDispatch, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
+import { keptNote, livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 
 export interface AskSnoozeWrite {
@@ -52,6 +52,12 @@ const SNOOZE_STOPPED_WORDS = {
   unsnooze: "the un-snooze",
 } as const;
 
+/** The subject a snooze of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
+ *  for that ask takes a kept one up by. */
+function snoozeSubject(askId: string): string {
+  return `snooze:${askId}`;
+}
+
 /**
  * The one way the SPA writes a row's snooze. The new moment lands on every inbox cache at once,
  * so the row drops into `Later` (or climbs back out) on the click, rolls back if the server
@@ -76,7 +82,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
   // asked while the snooze is out waits until Dispatch has taken it (its answer or the viewer's
   // snooze event): Dispatch can answer it before, with the row's moment from before the press.
   const mutation = useKeyedWrite({
-    drawnFor: `snooze:${askId}`,
+    drawnFor: snoozeSubject(askId),
     holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
@@ -104,7 +110,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
       press.until === null
         ? askUnsnoozeRequest(press.askId)
         : askSnoozeRequest(press.askId, press.until),
-    subject: (press) => `snooze:${press.askId}`,
+    subject: (press) => snoozeSubject(press.askId),
     target: () => undefined,
   });
   const { kept } = mutation;
@@ -126,12 +132,12 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
         : {
             discard: kept.discard,
             // A kept write is read back as its request, whose method says which way it went.
-            note: stoppedWriteNote(
+            note: keptNote(
+              kept,
               kept.method === "DELETE"
                 ? SNOOZE_STOPPED_WORDS.unsnooze
                 : SNOOZE_STOPPED_WORDS.snooze,
-              SNOOZE_STOPPED_WORDS.made,
-              { method: kept.method, stopped: kept.refusal }
+              SNOOZE_STOPPED_WORDS.made
             ),
             retry: kept.retry,
           },
@@ -210,7 +216,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               inline: true,
               kind: plainWrite,
               label: "Ask snoozed",
-              made: "saved",
+              made: SNOOZE_STOPPED_WORDS.made,
               presentation: "indicator",
               request,
               target: `ask-snooze:${id}`,

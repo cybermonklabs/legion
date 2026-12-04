@@ -14,6 +14,23 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
+/** Whether the document is connected and the edits this browser keeps for it wait on nothing but
+ *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
+ *  notice says so of them only once that wait is late (`pendingNotice`'s
+ *  `acknowledgementLate`), which its host times from when this begins to hold (`ConnectionDot`). */
+export function awaitsAcknowledgement(
+  connection: ConnectionState,
+  pending: PendingState | undefined
+): boolean {
+  return (
+    connection === "connected" &&
+    pending?.stored === true &&
+    pending.count > 0 &&
+    !pending.readOnly &&
+    pending.rebuiltAt === undefined
+  );
+}
+
 export function pendingNotice(
   connection: ConnectionState,
   pending: PendingState | undefined,
@@ -34,10 +51,8 @@ export function pendingNotice(
     return "Edits typed now will not survive a reload.";
   }
   if (
-    pending.count > 0 &&
-    (connection === "offline" ||
-      connection === "connecting" ||
-      (connection === "connected" && acknowledgementLate))
+    (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
+    (awaitsAcknowledgement(connection, pending) && acknowledgementLate)
   ) {
     return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }

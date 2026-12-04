@@ -29,9 +29,9 @@ import { storedReading } from "./stored-reading";
  * `issue-page/decision-review.ts` reads `decisionsDocumentId`, `decisionWords` and `flat` to find
  * the Changes a person asked. Keep and Change are written by the same rules on both pages
  * (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the row a Keep settles
- * (`keptDecisions`), the comment a Change is (`changeCommentInput`) and the anchor it is sent with
- * (`readChangeAnchor`). This module, as every file under `features/decision-card/`, imports no
- * file under `features/issue-page/` (R22).
+ * (`keptDecisions`), the comment a Change is (`changeCommentInput`), the anchor it is sent with
+ * (`readChangeAnchor`) and the subject a reload keeps it under (`changeSubject`). This module, as
+ * every file under `features/decision-card/`, imports no file under `features/issue-page/` (R22).
  */
 
 /**
@@ -197,14 +197,24 @@ export function readChangeAnchor(
     );
 }
 
+/** One press of a Change: the decision's words it is anchored on, and the reader's own. */
+export interface ChangeInput {
+  readonly anchor: ChangeAnchor;
+  readonly body: string;
+}
+
+/** The subject a Change of the decision at `ref` (`Decision.ref`) is of (`WriteSpec.subject`):
+ *  the decision card and the issue page's controls each name it so, so either takes up the
+ *  Change a reload kept of the other's (`useKeyedWrite`'s `drawnFor`). */
+export function changeSubject(ref: string): string {
+  return `change:${ref}`;
+}
+
 /** The comment a Change is: the issue's own, anchored to the decision's words (`anchor`) in the
  *  decisions document `documentId`. A comment on an issue's document is the issue's own write:
  *  the artifact route refuses it, naming the issue route (`send-request.ts` follows the same rule
  *  for a thread's replies). */
-export function changeCommentInput(
-  documentId: string,
-  input: { readonly anchor: ChangeAnchor; readonly body: string }
-): CreateCommentInput {
+export function changeCommentInput(documentId: string, input: ChangeInput): CreateCommentInput {
   return {
     anchor: {
       artifact: documentId,
@@ -213,6 +223,15 @@ export function changeCommentInput(
     },
     body: input.body,
   };
+}
+
+/** The press a Change's kept request body (`changeCommentInput`) was made of, which its Send
+ *  posts again as a new comment; `undefined` for a body that is no Change's. */
+export function changeInputOf(body: unknown): ChangeInput | undefined {
+  const input = body as CreateCommentInput | undefined;
+  const quote = input?.anchor?.quote;
+  if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
+  return { anchor: { occurrence: input.anchor?.occurrence, quote }, body: input.body };
 }
 
 /** The decisions read `view` once a Keep of the text whose sum is `textSha` has landed (`kept`).

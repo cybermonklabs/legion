@@ -5,15 +5,9 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import {
-  keySpent,
-  SendExpiredError,
-  SendInterruptedError,
-  SendStoppedError,
-  UNKEYED_RETRY_NOTE,
-} from "./keyed-write";
+import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
-import { DEFAULT_MADE, notConfirmedText } from "./write-words";
+import { DEFAULT_MADE, notConfirmedText, UNKEYED_RETRY_NOTE } from "./write-words";
 
 /**
  * Where every write to Dispatch waits out a reload (`write-store.ts`). Every `POST` and `PATCH`
@@ -168,20 +162,20 @@ const keptRequestShape = shape.either(
   shape.record({ body: shape.unknown, method: shape.oneOf(...WRITE_METHODS), path: shape.string })
 ) satisfies Shape<KeptRequest>;
 
-/** An entry as it is read back: a kept write, whose `carried`, `keyed` and `made` can be missing,
- *  and the format's version. The version stands still while a field is only added: the release
- *  before this one writes `carried` and `keyed` and no `made`, the one before that `carried`
- *  alone, and the one before that none of them, so an entry of theirs holds every other field
- *  this shape names and still loads here, and an entry this one writes holds every field those
- *  releases read, and so still loads there. Every entry this release writes holds all three
- *  fields; a missing one is an entry of an older shape, and `load` is the one place that converts
- *  it, so this shape is the only one that has any of them absent and nothing downstream of `load`
- *  reads one. */
-type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made" | "subject"> & {
+/** An entry as it is read back: a kept write, whose `carried`, `keyed`, `made` and `subject` can
+ *  be missing, and the format's version. The version stands still while a field is only added:
+ *  the release before this one writes `carried` and `keyed` and no `made` or `subject`, the one
+ *  before that `carried` alone, and the one before that none of them, so an entry of theirs holds
+ *  every other field this shape names and still loads here, and an entry this one writes holds
+ *  every field those releases read, and so still loads there. Every entry this release writes
+ *  holds `carried`, `keyed` and `made`, and `subject` only where its press named one
+ *  (`KeptWrite.subject`); a missing one of the first three is an entry of an older shape, and
+ *  `load` is the one place that converts it, so this shape is the only one that has any of them
+ *  absent and nothing downstream of `load` reads one. */
+type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
   readonly made?: string;
-  readonly subject?: string | null;
   readonly version: typeof FORMAT_VERSION;
 };
 
@@ -200,7 +194,7 @@ const keptEntryShape = shape.record({
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
   state: keptStateShape,
-  subject: shape.optional(shape.nullable(shape.string)),
+  subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
@@ -388,9 +382,8 @@ export class WriteStorage {
         ...write,
         carried,
         keyed: keyed ?? (method === null || goesUnderKey(method)),
-        // An older release said `saved` of every write, which is what it is read as here.
         made: made ?? DEFAULT_MADE,
-        ...(subject == null ? {} : { subject }),
+        ...(subject === undefined ? {} : { subject }),
       });
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);

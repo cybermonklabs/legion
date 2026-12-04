@@ -38,7 +38,8 @@ import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
+import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { DISCARD_LABEL } from "../writes/write-words";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -580,10 +581,7 @@ function DecisionActs({
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
-              message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                method: change.kept.method,
-                stopped: change.kept.refusal,
-              })}
+              message={keptNote(change.kept, stopped.change, stopped.change_done)}
               onRetry={change.kept.retry}
             />
           ) : (
@@ -619,7 +617,7 @@ function DecisionActs({
             type="button"
             {...marks?.pageChrome}
           >
-            {stopped.discard}
+            {DISCARD_LABEL}
           </button>
         </div>
       )}

@@ -1,11 +1,10 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
+import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -25,8 +24,9 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
@@ -45,7 +45,6 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   /** After one document's name and version in the phone item, read out and in its title:
    *  "Verification v2 awaits you". */
   awaits_you: "awaits you",
-  discard: "Discard",
   documents: "Documents of this request",
   /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
   edited:
@@ -152,17 +151,29 @@ interface ApprovePress extends AskPress {
   readonly names: string;
 }
 
-function approvalFailureMessage(error: Error, method?: WriteMethod): string {
-  if (error instanceof SendStoppedError) {
-    return stoppedWriteNote(APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made, {
-      method: method ?? "POST",
-      stopped: error,
-    });
-  }
+/** What the column says of Dispatch's refusal of an Approve, or of an error. */
+function approvalFailureMessage(error: Error): string {
   if (error instanceof ApiError) {
     return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
   }
   return APPROVAL_REQUEST_WORDS.failed;
+}
+
+/** The subject an Approve of the request `askId` is of (`WriteSpec.subject`), which the column
+ *  drawn for that request takes a kept one up by. */
+function approvalSubject(askId: string): string {
+  return `approval:${askId}`;
+}
+
+/** Reads again each document of the request `approval`, once Dispatch refused an Approve of it
+ *  `ASK_EDITED`: a document has a version the column did not draw. */
+function invalidateRequestDocuments(
+  queryClient: QueryClient,
+  approval: AskApproval | undefined
+): void {
+  for (const { artifact_id } of approvalDocuments(approval)) {
+    void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+  }
 }
 
 /** Refresh the ask owner's reads and each reviewed document's reads once per key.
@@ -235,11 +246,11 @@ export function ApprovalRequestReview({
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
-    drawnFor: `approval:${ask.id}`,
+    drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
-    subject: (press) => `approval:${press.ask.id}`,
+    subject: (press) => approvalSubject(press.ask.id),
     onError: (error, press) => {
       if (isSpecFormRefusal(error)) {
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
@@ -247,9 +258,7 @@ export function ApprovalRequestReview({
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         // The Inbox read holds the request at its new revision and versions, and each document
         // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
-        for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
-        }
+        invalidateRequestDocuments(queryClient, press.ask.approval);
       }
     },
     onKeptError: (error) => {
@@ -258,9 +267,7 @@ export function ApprovalRequestReview({
         return;
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        for (const { artifact_id } of approvalDocuments(ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
-        }
+        invalidateRequestDocuments(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
     },
@@ -285,6 +292,12 @@ export function ApprovalRequestReview({
   const keptError =
     keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
   const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal) ?? keptError;
+  // An Approve of the column's own the reader stopped may have been recorded, and Retry makes
+  // that very press again under its key. Every other refusal is Dispatch's, or an error.
+  const ownStop =
+    ownRefusal === undefined
+      ? undefined
+      : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   return (
     <>
       <ul
@@ -328,40 +341,33 @@ export function ApprovalRequestReview({
         </button>
       ) : null}
       {approve.late === undefined ? null : (
-        <div className="basis-full flex flex-wrap items-center gap-3">
-          <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
-            {APPROVAL_REQUEST_WORDS.late}
-          </p>
-          <StopTrying onStop={approve.stop} stopping={approve.late.stopping} />
-        </div>
+        <LateStatus
+          className="basis-full"
+          onStop={approve.stop}
+          stopping={approve.late.stopping}
+          text={APPROVAL_REQUEST_WORDS.late}
+          tone={textSecondaryOnCanvas}
+        />
       )}
-      {refusal !== undefined ? (
-        refusal instanceof SendStoppedError ? (
-          <div className="basis-full min-w-0">
-            <QueryError
-              message={approvalFailureMessage(refusal, approve.method)}
-              onRetry={() => submitGuard.retryLast(approve)}
-              retrying={approve.isPending}
-            />
-          </div>
-        ) : (
-          <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
-            {approvalFailureMessage(refusal)}
-          </p>
-        )
-      ) : approve.kept === undefined ? null : (
-        <div className="basis-full min-w-0 flex flex-wrap items-center gap-3">
+      {ownStop !== undefined ? (
+        <div className="basis-full min-w-0">
           <QueryError
-            message={stoppedWriteNote(APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made, {
-              method: approve.kept.method,
-              stopped: approve.kept.refusal,
-            })}
-            onRetry={approve.kept.retry}
+            message={ownStop}
+            onRetry={() => submitGuard.retryLast(approve)}
+            retrying={approve.isPending}
           />
-          <RefusableButton look="secondary-compact" onPress={approve.kept.discard} refusal={null}>
-            {APPROVAL_REQUEST_WORDS.discard}
-          </RefusableButton>
         </div>
+      ) : refusal !== undefined ? (
+        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
+          {approvalFailureMessage(refusal)}
+        </p>
+      ) : approve.kept === undefined ? null : (
+        <KeptWriteNotice
+          className="basis-full min-w-0"
+          message={keptNote(approve.kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)}
+          onDiscard={approve.kept.discard}
+          onRetry={approve.kept.retry}
+        />
       )}
     </>
   );

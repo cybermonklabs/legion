@@ -42,14 +42,16 @@ installAskCardApiMocks();
 // one does not keep pace with. So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
+/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
+ *  stop. */
+const dropped = (path: string) => new NetworkError(path, new TypeError("Failed to fetch"));
+
 // A hand-on is a `PUT` of whom the ask waits on. One the reader stopped may have been made, so
 // the card neither says it failed nor shows the stopped write's own words, which are a
 // composer's and speak of a message: it says what its Retry does with the hand-on.
 test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
-  const handAskTo = answerAskHandOns().mockRejectedValue(
-    new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError("Failed to fetch"))
-  );
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -83,17 +85,13 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
   }
 });
 
-/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
- *  stop. */
-const dropped = (path: string) => new NetworkError(path, new TypeError("Failed to fetch"));
-
-/** An open question on its card over the held clock, its answer write `answerAsk`: the reader
- *  picks Ship and presses Answer. */
+/** An open question on its card over the held clock, its answer write answered by `answer`: the
+ *  reader picks Ship and presses Answer. Answers the route the write goes to, with the card. */
 async function answerOpenQuestion(
-  answerAsk: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>
+  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>
 ) {
   const open = answeredAsk({ answer: null, state: "open" });
-  answerAskAnswers().mockImplementation(answerAsk);
+  const answerAsk = answerAskAnswers().mockImplementation(answer);
   const rendered = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -106,7 +104,7 @@ async function answerOpenQuestion(
   );
   await user.click(await card.findByRole("radio", { name: "Ship" }));
   await user.click(card.getByRole("button", { name: "Answer" }));
-  return { ...rendered, card, open };
+  return { ...rendered, answerAsk, card, open };
 }
 
 // An answer the reader stopped may have been saved: the card says so, and that its Retry asks
@@ -297,10 +295,9 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 // the ask the card shows, it would answer that ask with the first one's answer, or be refused
 // `422 KEY_REUSED` where the first had reached Dispatch, since the key covers the path.
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
-  const answerAsk = answerAskAnswers().mockImplementation(() =>
+  const { answerAsk, open, queryClient, rerender, view } = await answerOpenQuestion(() =>
     Promise.reject<Ask>(dropped("/api/v1/asks/ask-1/answer"))
   );
-  const { open, queryClient, rerender, view } = await answerOpenQuestion(answerAsk);
   try {
     await stopTheLateWrite(queryClient);
     const stoppedKey = answerAsk.mock.calls[0]?.[2].key;

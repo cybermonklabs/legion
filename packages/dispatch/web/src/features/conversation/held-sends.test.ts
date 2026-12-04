@@ -10,7 +10,13 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
+import {
+  type KeptTab,
+  keptTab,
+  keyMinted,
+  pressedLongAgo,
+  UnloadTarget,
+} from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
@@ -24,7 +30,6 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { carriedIdsOf } from "./block-spans";
 import { type HeldSend, type HeldSends, heldSends, stoppable } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
@@ -84,16 +89,6 @@ const editPatch = {
   ],
   body: editBody,
 };
-
-/** Puts the write `key` back far enough that the page it comes back to does not make it again on
- *  its own: it shows refused, with Retry and Discard. */
-function pressedLongAgo(tab: KeptTab, key: string): void {
-  const kept = tab.kept(key) as object;
-  tab.storage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
-  );
-}
 
 /** Retries the refused send `store` holds under `mutationKey` through the one body every surface
  *  that offers a Retry goes through (`HeldSends.retry`), so these rows exercise what the session
@@ -954,10 +949,7 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
     const { held } = heldOf();
     try {
       held.send(agentKey, agentSend);
-      for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
-        jest.advanceTimersByTime(500);
-        await settle();
-      }
+      await pastTheDeadline();
       expect(held.stop(agentKey)).toBe(true);
       await settle();
       jest.advanceTimersByTime(60_000);
@@ -968,6 +960,13 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
       jest.advanceTimersByTime(30 * 60_000);
       await settle();
       expect(createAgentMessage).toHaveBeenCalledTimes(calls);
+
+      createAgentMessage.mockResolvedValue(sentMessage);
+      retryHeld(held, agentKey);
+      await settle();
+      expect(createAgentMessage).toHaveBeenCalledTimes(calls + 1);
+      expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(agentSend.sendKey);
+      expect(held.get(agentKey)).toBeUndefined();
     } finally {
       createAgentMessage.mockRestore();
     }
@@ -1171,6 +1170,11 @@ test("nothing went out: a message a reload interrupted while it waited its turn 
         turn.unmount();
       }
       expect(keys).toEqual(["send-1"]);
+      // The send ahead of it went out, so it comes back not confirmed, never not sent.
+      const ahead = held.get(agentKey);
+      const aheadRefusal = ahead?.status === "refused" ? ahead.refusal : undefined;
+      expect(aheadRefusal).toBeInstanceOf(SendStoppedError);
+      expect(aheadRefusal).not.toBeInstanceOf(SendInterruptedError);
     } finally {
       createAgentMessage.mockRestore();
       tab.close();
@@ -1304,10 +1308,7 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
     try {
       const first = heldOf(tab);
       first.held.send(agentKey, { ...agentSend, sendKey });
-      for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
-        jest.advanceTimersByTime(500);
-        await settle();
-      }
+      await pastTheDeadline();
       expect(first.held.stop(agentKey)).toBe(true);
       await settle();
       first.held.send(aheadKey, {

@@ -34,6 +34,11 @@ export function expiredRetryNote(made: string): string {
   return `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. It can be ${made} a second time if the first try was.`;
 }
 
+/** What a Retry of an unkeyed write (`PUT` or `DELETE`) does, in the reader's words: it sends no
+ *  key, so Dispatch keeps nothing under one for it and making it again is the same change. */
+export const UNKEYED_RETRY_NOTE =
+  "A Retry sends the same change again, which is the same however often it is made.";
+
 /** What a write does once it lands, in the reader's words, where its spec names no word of its own
  *  (`WriteSpec.made`): the word every write said before writes named their own, so an entry an
  *  older release kept, which names none, is read back as this one (`WriteStorage.load`). */
@@ -115,3 +120,7 @@ export const STOPPING_REASON = "The attempt already sent is still out.";
 /** The control's words: before the reader stops the write, and once they have. */
 export const STOP_TRYING_LABEL = "Stop trying";
 export const STOPPING_LABEL = "Stopping…";
+
+/** The words of the control that drops a write a surface took up after it ended without
+ *  Dispatch's verdict (`KeptWriteNotice`). */
+export const DISCARD_LABEL = "Discard";

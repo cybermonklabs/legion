@@ -4,8 +4,7 @@ import { askHandOnRequest } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { keptNote, livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { invalidateOwnerReads } from "./owner-reads";
 
 export interface AskHandOnWrite {
@@ -33,12 +32,17 @@ export interface AskHandOnWrite {
 }
 
 /** What a hand-on that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
- *  what it is, what it does once it lands, and the control that drops one a reload kept. */
+ *  what it is, and what it does once it lands. */
 export const HAND_ON_STOPPED_WORDS = {
-  discard: "Discard",
   made: "made",
   what: "the hand-on of this question",
 } as const;
+
+/** The subject a hand-on of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
+ *  for that ask takes a kept one up by. */
+function handOnSubject(askId: string): string {
+  return `hand-on:${askId}`;
+}
 
 /**
  * The one way the SPA hands an ask to a person. The new person lands on every inbox cache at
@@ -73,7 +77,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   const mutation = useKeyedWrite({
-    drawnFor: `hand-on:${ask.id}`,
+    drawnFor: handOnSubject(ask.id),
     holds: (press: { ask: Ask; askedOf: string }) => ({
       endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
       keys: [inboxKey],
@@ -123,7 +127,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
-    subject: (press) => `hand-on:${press.ask.id}`,
+    subject: (press) => handOnSubject(press.ask.id),
     target: () => undefined,
   });
   const { kept } = mutation;
@@ -139,10 +143,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
         ? undefined
         : {
             discard: kept.discard,
-            note: stoppedWriteNote(HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made, {
-              method: kept.method,
-              stopped: kept.refusal,
-            }),
+            note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
             retry: kept.retry,
           },
     liveAskId: livePress(mutation)?.ask.id,

@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
@@ -58,12 +58,12 @@ export function SnoozeControl({
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <div className="flex basis-full flex-wrap items-center gap-3">
-      <QueryError message={write.kept.note} onRetry={write.kept.retry} />
-      <RefusableButton look="secondary-compact" onPress={write.kept.discard} refusal={null}>
-        Discard
-      </RefusableButton>
-    </div>
+    <KeptWriteNotice
+      className="basis-full"
+      message={write.kept.note}
+      onDiscard={write.kept.discard}
+      onRetry={write.kept.retry}
+    />
   );
   // Which band the row sits in is the optimistic update's answer and is right either way -
   // a snooze in flight already shows the return time it is saving. What the row cannot say is

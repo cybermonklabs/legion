@@ -59,7 +59,7 @@ export function resetOutstandingAnswers(): void {
 type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
 
 /** What every press of an answer or a decline carries: the ask it is of. `retry()` runs the
- *  newest render's `write` and callbacks with the press's own values (`useKeyedWrite`), and a
+ *  newest render's `request` and callbacks with the press's own values (`useKeyedWrite`), and a
  *  host may draw one card for one ask after another, so the ask a write is sent to, the row it
  *  takes out of the Inbox and the ask it holds are the press's, whichever ask the card shows. */
 export interface AskPress {

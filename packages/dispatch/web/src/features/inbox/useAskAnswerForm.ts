@@ -273,6 +273,18 @@ function answerFailure(answer: {
   return { message: "Could not save your answer.", retryable: true };
 }
 
+/** The subject an answer to the ask `askId` is of (`WriteSpec.subject`), which the form drawn
+ *  for that ask takes a kept one up by. */
+function answerSubject(askId: string): string {
+  return `answer:${askId}`;
+}
+
+/** The subject a question back on the ask `askId` is of (`WriteSpec.subject`), which the form
+ *  drawn for that ask takes a kept one up by. */
+function clarificationSubject(askId: string): string {
+  return `clarification:${askId}`;
+}
+
 export function useAskAnswerForm({
   ask,
   getAskThread,
@@ -364,16 +376,16 @@ export function useAskAnswerForm({
   // the shell's indicator shows the answer only while it is out. The row's removal from the
   // Inbox, its restore on a refusal and the hold that keeps the question where the reader
   // pressed it are the decline's too, and are written once beside the hold itself. Each press
-  // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the
-  // press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
+  // carries the ask it answers: `retry()` runs the newest render's `request` and callbacks with
+  // the press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
   // reads that ask again.
   const mutation = useOutstandingAnswerWrite({
-    drawnFor: `answer:${ask.id}`,
+    drawnFor: answerSubject(ask.id),
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
-    made: "saved",
+    made: ASK_FORM_WORDS.stopped.answer_done,
     onKeptError: (error) => {
       setKeptRefusal({ askId: ask.id, error });
     },
@@ -390,7 +402,7 @@ export function useAskAnswerForm({
       invalidateOwnerReads(queryClient, ask);
     },
     request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
-    subject: (press: AnswerPress) => `answer:${press.ask.id}`,
+    subject: (press: AnswerPress) => answerSubject(press.ask.id),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
@@ -471,7 +483,7 @@ export function useAskAnswerForm({
   // (`clarification:<ask id>`), so a card drawn for the ask after a reload takes up one the
   // reload ended without Dispatch's verdict (`kept`), with Retry under its own key.
   const clarification = useKeyedWrite({
-    drawnFor: `clarification:${ask.id}`,
+    drawnFor: clarificationSubject(ask.id),
     inline: true,
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
@@ -499,7 +511,7 @@ export function useAskAnswerForm({
     // delivered it; the words are frozen with the press. It is made from its request alone, so
     // the store keeps it from the press and a reload before it went out still holds it.
     request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),
-    subject: (press: ClarificationPress) => `clarification:${press.ask.id}`,
+    subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
     target: () => undefined,
   });
 

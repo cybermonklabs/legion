@@ -3826,10 +3826,10 @@ test("a stopped send the reader comes back to a day later says its key has run o
 });
 
 // A comment a reload interrupted before any request of it went out never reached Dispatch: the
-// stubbed route never tells the page a request went out (`WriteBounds.sent`) and never answers.
-// Pressed longer ago than a page makes it again on its own, the page the reload loads draws it
-// refused, and a comment's composer says the comment was not sent and what its Retry does, in a
-// comment's words and never a message's, with Retry and Discard draft.
+// spy on `api.createComment` never tells the page a request went out (`WriteBounds.sent`) and
+// never answers. Pressed longer ago than a page makes it again on its own, the page the reload
+// loads draws it refused, and a comment's composer says the comment was not sent and what its
+// Retry does, in a comment's words and never a message's, with Retry and Discard draft.
 test("nothing went out: a comment a reload interrupted before its request went out says the comment was not sent", async () => {
   const createComment = spyOn(api, "createComment").mockImplementation(
     () => new Promise<Comment>(() => {})

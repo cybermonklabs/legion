@@ -21,6 +21,7 @@ import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { stillSendingText } from "../writes/write-words";
+
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
  *  answer the reader could not send, and the session's copy handles. */
 export const ASK_CARD_WORDS = Object.freeze({
@@ -137,7 +138,6 @@ export const ASK_FORM_WORDS = Object.freeze({
     closed: "The question has closed, and the record above shows how.",
     clarification: "your clarification",
     clarification_done: "sent",
-    discard: "Discard",
   } as const),
   your_answer: "Your answer",
 } as const);

@@ -11,13 +11,7 @@ import {
 } from "react";
 
 import { api, createCommentRequest } from "../../api/client";
-import type {
-  Artifact,
-  CreateCommentInput,
-  Decision,
-  DisplayTree,
-  IssueDecisions,
-} from "../../api/types";
+import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
   focusBorder,
@@ -39,8 +33,10 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
-  type ChangeAnchor,
+  type ChangeInput,
   changeCommentInput,
+  changeInputOf,
+  changeSubject,
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
@@ -51,8 +47,8 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { type KeptSurfaceWrite, useKeyedWrite } from "../writes/useKeyedWrite";
+import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -104,6 +100,12 @@ const TONES = {
   },
 } as const;
 
+/** The class of a small control on a decision's line, in `tones`: the Retry, Send change and
+ *  Discard of a kept Change, and the Change form's Send change and Cancel. */
+function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
+  return `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
+}
+
 /**
  * Moves the focus off `control` onto its decision's own row, where `control` holds it, before a
  * write disables or removes `control`. A focused control that is disabled drops the focus to the
@@ -118,28 +120,13 @@ function keepFocusOnRow(control: HTMLElement): void {
   control.closest<HTMLElement>("[data-node-row]")?.focus({ preventScroll: true });
 }
 
-/** One press of a Change: the decision's words it is anchored on, and the reader's own. */
-interface ChangeInput {
-  readonly anchor: ChangeAnchor;
-  readonly body: string;
-}
-
-/** The press a Change's kept request (`changeCommentInput`) was made of, which its Send posts
- *  again as a new comment; `undefined` for a request that is no Change's. */
-function changeInputOf(body: unknown): ChangeInput | undefined {
-  const input = body as CreateCommentInput | undefined;
-  const quote = input?.anchor?.quote;
-  if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
-  return { anchor: { occurrence: input.anchor?.occurrence, quote }, body: input.body };
-}
-
 /**
  * The Change of `decision` as one write, which the composer presses (`ChangeComposer`) and the
  * decision's controls take up after a reload that ended it without Dispatch's verdict
  * (`DecisionControls`): a comment of the issue, anchored to the decision's own words, made from
  * its request alone so the store keeps it from the press, and named for the decision
- * (`change:<decision address>`), as the decision card's Change is (`useDecisionWrites`). `name`
- * is the heading as plain words (`useDecisionHeadingWords`): a write's label holds no markup, the
+ * (`changeSubject`), as the decision card's Change is (`useDecisionWrites`). `name` is the
+ * heading as plain words (`useDecisionHeadingWords`): a write's label holds no markup, the
  * reading list's `decision-heading-words`.
  */
 function changeWrite(decision: Decision, documentId: string, issueKey: string, name: string) {
@@ -150,7 +137,7 @@ function changeWrite(decision: Decision, documentId: string, issueKey: string, n
     made: DECISION_ACT_WORDS.stopped.change_done,
     request: (input: ChangeInput) =>
       createCommentRequest(issueKey, changeCommentInput(documentId, input)),
-    subject: () => `change:${decision.ref}`,
+    subject: () => changeSubject(decision.ref),
     target: () => undefined,
   };
 }
@@ -288,23 +275,22 @@ function DecisionControls({
   // a kept one, which is a new comment under a key of its own, since a Change's Retry is.
   const resend = useKeyedWrite({
     ...changeWrite(decision, documentId, issueKey, name),
-    drawnFor: quote === undefined ? undefined : `change:${decision.ref}`,
+    drawnFor: quote === undefined ? undefined : changeSubject(decision.ref),
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
     },
   });
-  const writes = useWrites();
   const kept = resend.kept;
   // What a kept Change carried, read back from the request it was kept as, which its Send posts
   // again; none where that request is not a Change's.
-  const keptInput = kept === undefined ? undefined : changeInputOf(writes.requestOf(kept.id)?.body);
+  const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
   /** Posts the words of a Change that ended without Dispatch's verdict as a new comment, and lets
    *  go of the one kept, which the new press stands for. */
-  const sendAgain = (input: ChangeInput, keptId?: number) => {
-    if (keptId !== undefined) writes.discard(keptId);
+  const sendAgain = (input: ChangeInput, keptChange?: KeptSurfaceWrite) => {
+    keptChange?.discard();
     resend.mutate(input);
   };
-  const lineButton = `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
+  const lineButton = lineButtonOf(tones);
   return (
     <>
       {reads}
@@ -365,7 +351,7 @@ function DecisionControls({
           ) : keptInput === undefined ? null : (
             <button
               className={lineButton}
-              onClick={() => sendAgain(keptInput, kept.id)}
+              onClick={() => sendAgain(keptInput, kept)}
               type="button"
               {...pageChrome}
             >
@@ -373,7 +359,7 @@ function DecisionControls({
             </button>
           )}
           <button className={lineButton} onClick={kept.discard} type="button" {...pageChrome}>
-            {DECISION_ACT_WORDS.stopped.discard}
+            {DISCARD_LABEL}
           </button>
         </div>
       ) : resend.error === null ? null : (
@@ -562,19 +548,14 @@ function ChangeComposer({
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
         <button
-          className={`rounded border px-1 text-xs ${tones.rule} ${tones.muted}`}
+          className={lineButtonOf(tones)}
           disabled={send.isPending || reading || body.trim() === ""}
           type="submit"
           {...pageChrome}
         >
           {CONTROL_LABELS.send_change}
         </button>
-        <button
-          className={`rounded border px-1 text-xs ${tones.rule} ${tones.muted}`}
-          onClick={onDone}
-          type="button"
-          {...pageChrome}
-        >
+        <button className={lineButtonOf(tones)} onClick={onDone} type="button" {...pageChrome}>
           {CONTROL_LABELS.cancel}
         </button>
       </p>

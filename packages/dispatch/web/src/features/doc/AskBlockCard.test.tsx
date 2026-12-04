@@ -167,9 +167,11 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 }
 
 // The block reaches the API only through the shared card; each test says what the server answers.
-// Every test file shares one process and one `api`, so these spies are put back once the file is
-// done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
-// same method hands back this spy with those calls already counted.
+// Its writes are routes set before each test (`answerAskAnswers`, `answerIssueComments`,
+// `answerArtifactComments`), which the preload lets go after each one. Its read is a spy on
+// `api.getAsk`, and every test file shares one process and one `api`, so that spy is put back once
+// the file is done: one left on `api.getAsk` answers every later file's card, and a later `spyOn`
+// of the same method hands back this spy with those calls already counted.
 let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
 /** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */

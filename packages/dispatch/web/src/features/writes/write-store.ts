@@ -107,6 +107,11 @@ export interface WriteBase<D = unknown> {
   /** Whether an attempt of it has ended without Dispatch's verdict - a connection that failed, an
    *  attempt gone silent, a 5xx - so it is being tried again, not still on its first try. */
   readonly retried: boolean;
+  /** Whether a reload took it up (`Writes.resume`) rather than a press of this page making it. A
+   *  surface drawn for its subject reads it to tell a landing of the kept write from another
+   *  surface's own press of the same subject (`useKeyedWrite`, `onKeptSuccess`). Never kept: what
+   *  a reload takes up is resumed by that reload. */
+  readonly resumed: boolean;
   /** Whether its person's sign-out in another tab of this browser is out, which holds it - no
    *  attempt of it starts - until that tab says how it ended or stops saying it is out
    *  (`Writes.holdFor`). */
@@ -127,8 +132,8 @@ export function isLive(write: Write): boolean {
 /** `write` apart from where it stands, for a new state to be put on. */
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { made, pressedAt, pressedKey, retried, sent, signingOutElsewhere, target } = write;
-  const { subject, uploaded } = write;
+  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
+  const { subject, target, uploaded } = write;
   return {
     detail,
     id,
@@ -143,6 +148,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     presentation,
     pressedAt,
     pressedKey,
+    resumed,
     retried,
     sent,
     signingOutElsewhere,
@@ -661,6 +667,7 @@ export class Writes {
         presentation: spec.presentation,
         pressedAt: Date.now(),
         pressedKey: key,
+        resumed: false,
         retried: false,
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
@@ -884,6 +891,7 @@ export class Writes {
         pressedAt: Date.now(),
         pressedKey: key,
         refusal,
+        resumed: false,
         retried: false,
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
@@ -1180,6 +1188,7 @@ export class Writes {
         presentation: kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
+        resumed: true,
         retried: false,
         sent: kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),

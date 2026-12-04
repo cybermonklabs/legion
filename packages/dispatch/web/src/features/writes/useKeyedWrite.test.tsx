@@ -7,6 +7,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import {
@@ -794,7 +795,6 @@ test("a write that holds its query lets a read asked while it is out go at its d
 // false }` past it, `{ stopping: true }` once `stop()` is called, and undefined again once stopped.
 test("late and stop follow the newest press's row", async () => {
   jest.useFakeTimers();
-  const tab = keptTab();
   const inFlight = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => inFlight.promise);
   const { hook } = renderAnswerWrite();
@@ -824,7 +824,6 @@ test("late and stop follow the newest press's row", async () => {
   } finally {
     hook.unmount();
     answerAsk.mockRestore();
-    tab.close();
     realClock();
   }
 });
@@ -834,17 +833,9 @@ test("late and stop follow the newest press's row", async () => {
 // change, and retries under the original key with `onKeptSuccess` firing when it lands.
 test("a surface claims a kept stopped write of its subject, hands it back on unmount, and retries under its key", async () => {
   jest.useFakeTimers();
-  const tab = keptTab();
-  const client = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const writes = writesOf(client);
+  const writes = writesOf(signedInClient());
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
-  );
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
 
   try {
@@ -862,22 +853,11 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
       .catch(() => {});
     await settle();
     const originalKey = writes.rows()[0]?.key ?? "";
-    const saved = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(saved).not.toBeNull();
-    const aged = JSON.stringify({
-      ...(JSON.parse(saved ?? "{}") as Record<string, unknown>),
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    const kept = keptWriteOf(originalKey);
     writes.clear();
-    window.sessionStorage.setItem(`dispatch.write:${originalKey}`, aged);
 
     // Resume on a fresh client (simulating reload).
-    const afterClient = new DispatchQueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    });
-    afterClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    const afterWrites = writesOf(afterClient);
-    afterWrites.resume("alice");
+    const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
     const afterWrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={afterClient}>{children}</QueryClientProvider>
     );
@@ -952,10 +932,7 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
       afterWrites.clear();
     }
   } finally {
-    // Keep `wrapper` referenced by TypeScript if unused above.
-    void wrapper;
     writes.clear();
-    tab.close();
     realClock();
   }
 });
@@ -965,7 +942,6 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
 // it on unmount or when a newer press starts, and settles it when retried under its own key.
 test("claimsStopped claims the hook's own stopped press, unclaims on unmount or newer press, and settles on retry", async () => {
   jest.useFakeTimers();
-  const tab = keptTab();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1070,30 +1046,24 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
     hook.unmount();
     writes.clear();
     answerAsk.mockRestore();
-    tab.close();
     realClock();
   }
 });
 
-// When a surface calls `kept.retry()` for subject A and `drawnFor` switches to subject B while
-// A's retry is still in flight, subject B must not show A's late state or receive A's
-// `onKeptSuccess` / `onKeptError` callbacks when A settles.
+// When a surface calls `kept.retry()` for subject A and `drawnFor` switches to subject B, or to no
+// subject at all, while A's retry is still in flight, the surface must not show A's late state for
+// B or receive A's `onKeptSuccess` / `onKeptError` callbacks when A settles.
 test("switching drawnFor while a kept retry is in flight hides the earlier subject's late state and drops its callbacks", async () => {
   jest.useFakeTimers();
-  const tab = keptTab();
-  const seedClient = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  seedClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const seedWrites = writesOf(seedClient);
+  const seedWrites = writesOf(signedInClient());
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
 
   try {
-    // Seed two kept writes (for ask-1 and ask-3) that went out before a reload and aged past
-    // KEPT_SEND_RESUME_MS so they resume as refused `SendStoppedError` writes.
-    for (const askId of ["ask-1", "ask-3"]) {
+    // Seed four kept writes (for ask-1, ask-3, ask-4 and ask-5) that went out before a reload and
+    // aged past KEPT_SEND_RESUME_MS so they resume as refused `SendStoppedError` writes.
+    for (const askId of ["ask-1", "ask-3", "ask-4", "ask-5"]) {
       void seedWrites
         .run({
           detail: null,
@@ -1108,27 +1078,23 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
     }
     await settle();
     const keys = seedWrites.rows().map((row) => row.key);
-    expect(keys).toHaveLength(2);
-    const agedEntries = keys.map((key) => {
-      const saved = window.sessionStorage.getItem(`dispatch.write:${key}`);
-      expect(saved).not.toBeNull();
-      return [
-        key,
-        JSON.stringify({
-          ...(JSON.parse(saved ?? "{}") as Record<string, unknown>),
-          pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-        }),
-      ] as const;
-    });
+    expect(keys).toHaveLength(4);
+    const agedEntries = keys.map(
+      (key) =>
+        [
+          key,
+          JSON.stringify({
+            ...keptWriteOf(key),
+            pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
+          }),
+        ] as const
+    );
     seedWrites.clear();
     for (const [key, value] of agedEntries) {
       window.sessionStorage.setItem(`dispatch.write:${key}`, value);
     }
 
-    const afterClient = new DispatchQueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    });
-    afterClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const afterClient = signedInClient();
     const afterWrites = writesOf(afterClient);
     afterWrites.resume("alice");
     const afterWrapper = ({ children }: { children: ReactNode }) => (
@@ -1203,6 +1169,38 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       });
       await tick(0);
       expect(keptErrors).toEqual([]);
+
+      // Case 3: kept retry of ask-4, then the host draws the surface for no subject before ask-4
+      // lands.
+      hook.rerender({ drawnFor: "answer:ask-4" });
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      const thirdRetry = Promise.withResolvers<unknown>();
+      answerAsk.mockImplementationOnce(() => thirdRetry.promise as never);
+      act(() => hook.result.current.kept?.retry());
+      await tick(0);
+      hook.rerender({ drawnFor: undefined });
+      await tick(0);
+      await act(async () => {
+        thirdRetry.resolve({ id: "ask-4", state: "answered" });
+      });
+      await tick(0);
+      expect(keptSuccesses).toEqual([]);
+
+      // Case 4: kept retry of ask-5, then the host draws the surface for no subject before
+      // Dispatch refuses ask-5.
+      hook.rerender({ drawnFor: "answer:ask-5" });
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      const fourthRetry = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => fourthRetry.promise);
+      act(() => hook.result.current.kept?.retry());
+      await tick(0);
+      hook.rerender({ drawnFor: undefined });
+      await tick(0);
+      await act(async () => {
+        fourthRetry.reject(verdict);
+      });
+      await tick(0);
+      expect(keptErrors).toEqual([]);
     } finally {
       hook.unmount();
       afterWrites.clear();
@@ -1210,7 +1208,115 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
   } finally {
     seedWrites.clear();
     answerAsk.mockRestore();
-    tab.close();
+    realClock();
+  }
+});
+
+/** An answer's write as a surface drawn for `answer:ask-1` makes it, from its request alone. */
+const ANSWER_OF_ASK_1 = {
+  drawnFor: "answer:ask-1",
+  inline: true,
+  label: () => "Answer to “Ship?”",
+  made: "saved",
+  request: () => answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+  subject: () => "answer:ask-1",
+  target: () => undefined,
+} as const;
+
+// Two surfaces drawn for one subject, as two cards of one ask are: the one that presses answers
+// its own landing (`onSuccess`), and the other is told only of a kept write's (`onKeptSuccess`),
+// so it does not act a second time on the outcome of a press it did not make.
+test("a surface is not told of another surface's own press of its subject as a kept write that landed", async () => {
+  const client = signedInClient();
+  const answerAsk = answerAskAnswers().mockResolvedValue({
+    id: "ask-1",
+    state: "answered",
+  } as never);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const landed: unknown[] = [];
+  const told: unknown[] = [];
+  const pressing = renderHook(
+    () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onSuccess: (data) => landed.push(data) }),
+    { wrapper }
+  );
+  const other = renderHook(
+    () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onKeptSuccess: (data) => told.push(data) }),
+    { wrapper }
+  );
+
+  try {
+    act(() => pressing.result.current.mutate());
+    await waitFor(() => expect(landed).toEqual([{ id: "ask-1", state: "answered" }]));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([]);
+  } finally {
+    pressing.unmount();
+    other.unmount();
+    writesOf(client).clear();
+  }
+});
+
+// A write a reload took up within KEPT_SEND_RESUME_MS of its press is made again on its own, and
+// the surface drawn for its subject is told when it lands (`onKeptSuccess`), as it is of a kept
+// write it retried itself.
+test("a surface is told of a kept write of its subject that a reload made again on its own and that landed", async () => {
+  jest.useFakeTimers();
+  const writes = writesOf(signedInClient());
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+
+  try {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "Answer to “Ship?”",
+        made: "saved",
+        presentation: "indicator",
+        request: answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+        subject: "answer:ask-1",
+      })
+      .catch(() => {});
+    await settle();
+    const key = writes.rows()[0]?.key ?? "";
+    const kept = keptWriteOf(key);
+    writes.clear();
+
+    // Page 2, a moment after the press: the reload sends the write again on its own.
+    const resent = Promise.withResolvers<unknown>();
+    answerAsk.mockImplementationOnce(() => resent.promise as never);
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+    const afterClient = signedInClient();
+    const afterWrites = writesOf(afterClient);
+    afterWrites.resume("alice");
+    const told: unknown[] = [];
+    const surface = renderHook(
+      () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onKeptSuccess: (data) => told.push(data) }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={afterClient}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+
+    try {
+      await tick(0);
+      expect(answerAsk).toHaveBeenCalledTimes(2);
+      expect(answerAsk.mock.calls[1]?.[2].key).toBe(key);
+      await act(async () => {
+        resent.resolve({ id: "ask-1", state: "answered" });
+      });
+      await tick(0);
+      expect(told).toEqual([{ id: "ask-1", state: "answered" }]);
+    } finally {
+      surface.unmount();
+      afterWrites.clear();
+    }
+  } finally {
+    writes.clear();
     realClock();
   }
 });
@@ -1220,7 +1326,6 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
 // actually starts.
 test("claimsStopped keeps the stopped write in the store and sessionStorage when request throws on retry", async () => {
   jest.useFakeTimers();
-  const tab = keptTab();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1280,7 +1385,6 @@ test("claimsStopped keeps the stopped write in the store and sessionStorage when
     hook.unmount();
     writes.clear();
     answerAsk.mockRestore();
-    tab.close();
     realClock();
   }
 });

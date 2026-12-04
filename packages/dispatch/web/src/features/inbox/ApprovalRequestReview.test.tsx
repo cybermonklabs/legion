@@ -1,14 +1,14 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 
@@ -84,15 +84,6 @@ const waitingDocuments = [
     state: "awaiting" as const,
   },
 ];
-
-/** Creates a QueryClient signed in as `alice`, matching what the Inbox holds while drawn. */
-function signedInClient(): QueryClient {
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  return client;
-}
 
 // Past SEND_DEADLINE_MS, the Inbox's Approve shows S2 with Stop trying and no Retry, and leaves
 // that state once the approval lands.
@@ -231,32 +222,23 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
     </QueryClientProvider>
   );
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     originalKey = answerAsk.mock.calls[0]?.[2].key ?? "";
     expect(originalKey).toBeTruthy();
 
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.subject).toBe(`approval:${ask.id}`);
-    expect(parsed.carried).toBe("POST");
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.subject).toBe(`approval:${ask.id}`);
+    expect(kept.carried).toBe("POST");
   } finally {
     writesOf(beforeClient).clear();
     before.unmount();
   }
 
   // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const answered: string[] = [];
 
   const renderPage = (showReview: boolean) => (
@@ -339,33 +321,24 @@ test("nothing went out: a kept approval interrupted before any request went out 
     </QueryClientProvider>
   );
   let originalKey = "";
-  let storedEntry = "";
+  let kept: Record<string, unknown> = {};
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     expect(answerAsk).not.toHaveBeenCalled();
 
     originalKey = beforeWrites.rows()[0]?.key ?? "";
-    const raw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
-    expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw ?? "{}") as Record<string, unknown>;
-    expect(parsed.carried).toBeNull();
-    expect(parsed.sent).toBe(false);
-    expect(parsed.subject).toBe(`approval:${ask.id}`);
-    storedEntry = JSON.stringify({
-      ...parsed,
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
-    });
+    kept = keptWriteOf(originalKey);
+    expect(kept.carried).toBeNull();
+    expect(kept.sent).toBe(false);
+    expect(kept.subject).toBe(`approval:${ask.id}`);
   } finally {
     beforeWrites.clear();
     before.unmount();
   }
 
   // Page 2 (after reload): resume the unsent kept write and draw the request review.
-  window.sessionStorage.setItem(`dispatch.write:${originalKey}`, storedEntry);
-  const afterClient = signedInClient();
-  const afterWrites = writesOf(afterClient);
-  afterWrites.resume("alice");
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const answered: string[] = [];
   const after = render(
     <QueryClientProvider client={afterClient}>
