@@ -1,3 +1,6 @@
+dynamic func IsProjectsDefaultRepository sites=1 writes=
 place func Insert sites=1 writes=spec_check_results
+place func IsProjectsDefaultRepository sites=1 writes=
 place func ReadOf sites=1 writes=
+place func Results sites=1 writes=
 place func claimRead sites=1 writes=spec_check_run_reads

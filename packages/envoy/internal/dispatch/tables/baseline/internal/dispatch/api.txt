@@ -53,7 +53,6 @@ dynamic func server.dismissInboxAgentThreads sites=1 writes=
 dynamic func server.dismissInboxThreads sites=1 writes=
 dynamic func server.getProjectDocumentSummary sites=1 writes=
 dynamic func server.idsReadAtTheCut sites=1 writes=
-dynamic func server.isProjectsDefaultRepository sites=1 writes=
 dynamic func server.issueCoverage sites=1 writes=
 dynamic func server.issueRootMessages sites=1 writes=
 dynamic func server.listArtifactAsksV2 sites=1 writes=
@@ -599,7 +598,6 @@ place func server.insertMessageDeliveryAttempt sites=1 writes=message_deliveries
 place func server.insertRelatedChecks sites=2 writes=related_checks
 place func server.insertSearchRecord sites=1 writes=search_records
 place func server.insertSessionReply sites=1 writes=messages
-place func server.isProjectsDefaultRepository sites=1 writes=
 place func server.issueCollaboratorsOf sites=1 writes=
 place func server.issueCoverage sites=1 writes=
 place func server.issueEventSequence sites=1 writes=
@@ -629,7 +627,6 @@ place func server.listProjectDefaultAssignees sites=1 writes=
 place func server.listProjectSpecSources sites=2 writes=
 place func server.listProjects sites=1 writes=
 place func server.listProjectsV2 sites=1 writes=
-place func server.listSpecCheckResults sites=1 writes=
 place func server.liveDashboardEntries sites=1 writes=
 place func server.loadAnchorArtifact sites=2 writes=
 place func server.loadArtifactByRefKey sites=1 writes=
