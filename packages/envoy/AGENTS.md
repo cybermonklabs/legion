@@ -41,6 +41,9 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer stores that answer for 24 hours.
 
+- Each Dispatch package belongs to one module note, `.dispatch/architecture/dispatch-<module>.md` at the repository root:
+  `go run ./cmd/dispatch-modules write` makes the lint's rules and `internal/dispatch/tables/lint-packages.txt` from the notes, and the lint's exclusions from `cmd/dispatch-modules/baseline.txt`, so change a note or the baseline and run it rather than edit the generated sections of `.golangci-boundaries.yml` (`.github/ci-notes/ci.md` at the repository root, "Dispatch reaches Envoy through public packages").
+
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
   a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
 
