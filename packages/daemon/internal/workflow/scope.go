@@ -105,6 +105,20 @@ func taskWorker(issue record.Issue, stored *record.StoredPlan, role claim.Role) 
 	return token, err == nil, err
 }
 
+// taskStepWorker is the claim of the worker on role's step of task of stored, the plan of issue's
+// run, for a reader that holds workers, the issue's phases rows: the agent the plan names for that
+// step where claims go by task (taskWorker, on the copy of issue read for task), else the claim
+// the role's row now names (stepWorkers.of), as every reader of a step's worker reads it
+// (Engine.stepWorker). Its readers are the boot's resume (suspendedPhaseOwners), the silence
+// repair (phaseWorkerRecord) and the hold of a sent worker (holdSentWorker).
+func taskStepWorker(issue record.Issue, stored *record.StoredPlan, task string, role claim.Role, workers stepWorkers) (claim.Token, error) {
+	issue.ViewTask = task
+	if token, ok, err := taskWorker(issue, stored, role); err != nil || ok {
+		return token, err
+	}
+	return workers.of(role)
+}
+
 // heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
 // owner reads which of its tasks is held only where the plan holds a choice of them
 // (textNamesTask), so a plan of one task, and a run with no plan rows, say none.

@@ -108,8 +108,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
+	// The suspended owner of each running step at the boot, the claim of the agent the plan names
+	// for its task's step on a plan of several tasks, else the claim the role's phases row names.
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
+		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting",
+		"TestAStepThatWaitsIsNoRunningStep", "TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
 	// stands (settlementReach, ownSteps).
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{

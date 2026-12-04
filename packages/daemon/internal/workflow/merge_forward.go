@@ -355,17 +355,16 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // never held (heldWorker), and a pull request that is not open holds nobody
 // (record.OpenMergeForward). token is the claim of the worker the caller sends where it read one,
 // the ready's (claimReady, readyWorks); "" reads the worker of role's step of the task issue is a
-// copy of (taskWorker, else the claim the role's phases row names), for admission's send of an
-// owed entry (SendOwedEntry) and the silence repair's (repairSilence). workers is the issue's
-// phases rows where the caller read them (the ready's, claimReady), nil for none, which the hold
-// then reads where it needs them: the worker of "", the task the agent of token holds (agentTask)
-// and the hold (holdStartedWorker) each take that one read. The pull request is that of the task
-// whose step the agent of token holds (agentTask, on stored, the plan of issue's run: the plan of
-// the scope of the task its caller sends, and claimReady's one read), not that of the task that
-// merges, read as its row alone among each task's (record.Store.TaskPullRequestRows), since
-// nothing here writes it back. The hold is read on the scope of that task (scopeOrStanding,
-// noPlanScope for a run with no plan rows), so it reaches the claim of that task's step of role
-// (holdStartedWorker).
+// copy of (taskStepWorker), for admission's send of an owed entry (SendOwedEntry) and the silence
+// repair's (repairSilence). workers is the issue's phases rows where the caller read them (the
+// ready's, claimReady), nil for none, which the hold then reads where it needs them: the worker of
+// "", the task the agent of token holds (agentTask) and the hold (holdStartedWorker) each take that
+// one read. The pull request is that of the task whose step the agent of token holds (agentTask, on
+// stored, the plan of issue's run: the plan of the scope of the task its caller sends, and
+// claimReady's one read), not that of the task that merges, read as its row alone among each task's
+// (record.Store.TaskPullRequestRows), since nothing here writes it back. The hold is read on the
+// scope of that task (scopeOrStanding, noPlanScope for a run with no plan rows), so it reaches the
+// claim of that task's step of role (holdStartedWorker).
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) error {
 	if !record.InWorkflow(issue) {
@@ -384,12 +383,8 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 			}
 			workers = &read
 		}
-		var named bool
 		var err error
-		if token, named, err = taskWorker(issue, stored, role); err == nil && !named {
-			token, err = workers.of(role)
-		}
-		if err != nil {
+		if token, err = taskStepWorker(issue, stored, issue.ViewTask, role, *workers); err != nil {
 			return err
 		}
 	}
