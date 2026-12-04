@@ -1,16 +1,20 @@
-import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { drawnSize } from "../../__tests__/control-size";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
-import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
+import {
+  endWindowScroll,
+  installResizeObserver,
+  WINDOW_SCROLL_END_MS,
+} from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -22,6 +26,7 @@ import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
 import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
+import { setPeriodForTests } from "../../lib/periods";
 import { newSendKey } from "../../lib/send-key";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
@@ -29,7 +34,12 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -112,6 +122,19 @@ function Route(): ReactNode {
     </>
   );
 }
+
+beforeEach(() => {
+  // Real-clock rows do not read the write store's transition to "late". Some hold a
+  // write's answer, so its deadline can outlive the row even after the store is cleared.
+  setPeriodForTests("sendDeadline", 60 * 60_000);
+});
+
+/** Rows that advance past the write deadline use its ordinary duration on the fake clock. */
+function clockIssueWrites(): void {
+  setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
+  jest.useFakeTimers();
+}
+
 const restores: (() => void)[] = [];
 afterEach(() => {
   // Last in, first out: a stub laid over another comes off first, so a row that draws the List
@@ -975,12 +998,15 @@ test("ancestor reads have one retry policy rather than multiplying inner and out
   const { client } = table([issue("CORE-1")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   client.setDefaultOptions({ queries: { retry: 2, retryDelay: 1 } });
-  act(() => {
-    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
-      issue("CORE-1", { parent: "CORE-9" }),
-    ]);
+  await onFakeClock(async () => {
+    act(() => {
+      client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+        issue("CORE-1", { parent: "CORE-9" }),
+      ]);
+    });
+    await tick(2, 1);
+    await screen.findByText(/Could not load 1 ancestor;/);
   });
-  await screen.findByText(/Could not load 1 ancestor;/);
   expect(get.mock.calls.length).toBe(3);
 });
 
@@ -2917,6 +2943,7 @@ test("a browser that refuses storage still renders the table and runs an action"
 // The box is measured when its contents change height. A scroll alone must read no layout: the
 // virtualizer commits on every visible range, and a measurement there is a reflow per row.
 test("a scroll alone does no layout reads for the table's own box", async () => {
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   table([issue("CORE-1"), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const box = screen.getByTestId("issues-table-scroll");
@@ -2930,12 +2957,14 @@ test("a scroll alone does no layout reads for the table's own box", async () => 
     return new DOMRect(0, 0, 1000, 600);
   });
   restores.push(() => rect.mockRestore());
-  act(() => {
-    box.dispatchEvent(new Event("scroll", { bubbles: false }));
-    window.dispatchEvent(new Event("scroll"));
+  await onFakeClock(async () => {
+    act(() => {
+      box.dispatchEvent(new Event("scroll", { bubbles: false }));
+      window.dispatchEvent(new Event("scroll"));
+    });
+    // The scroll ends on the table's own timer; its end reads no layout either.
+    await endWindowScroll();
   });
-  // The scroll ends on the table's own timer, inside `act`; its end reads no layout either.
-  await endWindowScroll();
   expect(measured.filter((name) => name === "issues-table-scroll" || name === "THEAD")).toEqual([]);
 });
 
@@ -3899,7 +3928,7 @@ test("offline, a row's Start next whose write landed is free again at the reques
   const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   const startNext = within(row).getByRole("button", { name: "Start next" });
   const reads = listing.mock.calls.length;
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
@@ -3967,7 +3996,7 @@ test("offline, Take out of epic whose list read never settles hands the focus to
   await userEvent.setup().click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
   const bar = () => screen.queryByRole("toolbar", { name: "Selected issues" });
   const takeOut = within(bar() as HTMLElement).getByRole("button", { name: "Take out of epic" });
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
@@ -4025,7 +4054,7 @@ test("offline, Take out of epic under the Epic filter whose list read outlives i
   await userEvent.setup().click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
   const bar = () => screen.queryByRole("toolbar", { name: "Selected issues" });
   const takeOut = within(bar() as HTMLElement).getByRole("button", { name: "Take out of epic" });
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
@@ -4093,6 +4122,7 @@ function scrollListBoxTo(box: HTMLElement, top: number): void {
 // (`DataTableModel.focusRow`), a wheel of the reader's own cancels it before the row is drawn,
 // so drawing the row later never pulls the focus back to it.
 test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
+  setPeriodForTests("scrollEndReset", 60_000);
   sizeVirtualRows();
   const user = userEvent.setup();
   const rows = Array.from({ length: 50 }, (_, index) => issue(`CORE-${index + 1}`));
@@ -4178,7 +4208,7 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
 
   const bar = () => screen.queryByRole("toolbar", { name: "Selected issues" });
   const takeOut = within(bar() as HTMLElement).getByRole("button", { name: "Take out of epic" });
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
@@ -4382,16 +4412,18 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  act(() => {
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    const focused = document.activeElement;
-    if (focus !== null) focus.focus();
-    else if (focused instanceof HTMLElement) focused.blur();
-  });
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
+  await onFakeClock(async () => {
+    act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const focused = document.activeElement;
+      if (focus !== null) focus.focus();
+      else if (focused instanceof HTMLElement) focused.blur();
+    });
+    await tick(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
   });
 }
 
@@ -4798,10 +4830,12 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     [
       "a press held 100 ms is read a task after its pointerup, and its click",
       async (_user, held) => {
-        act(() => {
-          listMark(held.last).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        await onFakeClock(async () => {
+          act(() => {
+            listMark(held.last).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          });
+          await tick(100);
         });
-        await act(() => Bun.sleep(100));
       },
       async () => {
         act(() => {
@@ -7177,7 +7211,7 @@ async function queuedWithBar(count: number) {
  *  and the bar has gone. */
 async function startNextInSteps(count: number, stepMs: number): Promise<string> {
   const { answer } = await queuedWithBar(count);
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     await userOnFakeClock().keyboard("{Enter}");
     for (let step = 0; step < count; step++) {
@@ -7216,7 +7250,7 @@ async function startNextOfOneSlowWrite(
   meanwhile: (client: QueryClient) => void = () => undefined
 ): Promise<{ readonly after: boolean; readonly before: boolean; readonly landed: string }> {
   const { answer, client } = await queuedWithBar(1);
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     await userOnFakeClock().keyboard("{Enter}");
     await tick(50_000);
@@ -7292,7 +7326,7 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
   const row = await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
   const startNext = within(row).getByRole("button", { name: "Start next" });
   const mark = screen.getByRole("checkbox", { name: "Select CORE-1" });
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     act(() => startNext.focus());
     await userOnFakeClock().keyboard("{Enter}");
@@ -7369,7 +7403,7 @@ test("a Finish whose writes sent again outlast the bound together, each sent wit
   const interrupted = await screen.findByRole("region", { name: "Interrupted table action" });
   act(() => within(interrupted).getByRole("button", { name: "Finish" }).focus());
   const sentBefore = send.mock.calls.length;
-  jest.useFakeTimers();
+  clockIssueWrites();
   try {
     await userOnFakeClock().keyboard("{Enter}");
     await tick(70_000);

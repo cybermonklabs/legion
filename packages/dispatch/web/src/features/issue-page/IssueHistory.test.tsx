@@ -45,6 +45,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
@@ -82,7 +83,12 @@ const KEY = "CORE-1";
 // `setSystemTime` holds `Date` alone; the timers the cases wait on (React Query's, `waitFor`'s,
 // the animation frames) run on the real clock as before.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
-beforeEach(() => setSystemTime(NOON));
+beforeEach(() => {
+  setSystemTime(NOON);
+  // History rows do not need the Steps tab's background refresh timer.
+  setPeriodForTests("minRefetchInterval", 60_000);
+  setPeriodForTests("catchUpReads", [60_000]);
+});
 afterEach(() => setSystemTime());
 
 // The history reads the issue's runs, each an entry, through the Steps tab's catch-up while
@@ -748,7 +754,13 @@ function drawHistory(
     </MemoryRouter>,
     container === undefined ? {} : { container }
   );
-  return { queryClient, unmount };
+  return {
+    queryClient,
+    unmount: () => {
+      unmount();
+      queryClient.clear();
+    },
+  };
 }
 
 /** Where a case that draws the history under the page's writer (`drawHistory`) holds it. */
@@ -4633,6 +4645,8 @@ describe("the history is the issue's one timeline", () => {
   // once its line goes, never to the page. The catch-up's next read, 2 s after the first, is
   // refused too, and the runs the read before it drew stay drawn with no failure said over them.
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
+    setPeriodForTests("minRefetchInterval", 1_000);
+    setPeriodForTests("catchUpReads", [2_000]);
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const user = userOnFakeClock();
@@ -5006,6 +5020,7 @@ describe("the history is the issue's one timeline", () => {
       const drawn = drawHistory(undefined);
       unmount = drawn.unmount;
       await waitFor(() => expect(drawnIds()).toEqual(["handoff:first", "event:1"]));
+      setPeriodForTests("minRefetchInterval", 1_000);
       expect(handoffsRead()).toHaveBeenCalledTimes(1);
 
       // The handoff is recorded two seconds on: the held `Date` never lets the refresh

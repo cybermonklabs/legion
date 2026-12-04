@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
@@ -43,6 +43,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -305,6 +306,12 @@ function withScrollY(run: () => Promise<void>): () => Promise<void> {
 function stubScrollIntoView() {
   return spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
 }
+
+beforeEach(() => {
+  // These rows read conversation actions, not background draft persistence or pills.
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
+});
 
 afterEach(() => {
   jest.useRealTimers();

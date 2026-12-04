@@ -20,7 +20,7 @@ import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/t
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
-import { realClock, tick } from "./fake-clock";
+import { jump, onFakeClock, realClock, tick } from "./fake-clock";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -523,30 +523,34 @@ test("ended frames with no events_start back off and cost one refresh once the f
 
 // The page's queries are read when it loads, and a first handshake that failed leaves the feed
 // covering none of what followed; `online` resets the backoff and reopens at once.
-const firstOpenAfterFailure = [
-  ["the backoff timer", () => {}],
-  ["an online event", () => window.dispatchEvent(new Event("online"))],
-] as const;
+const firstOpenAfterFailure = ["the backoff timer", "an online event"] as const;
 
 test.each(firstOpenAfterFailure)(
   "the open after a first handshake that failed refreshes everything (%s)",
-  async (_reopen, reopen) => {
-    const random = spyOn(Math, "random").mockReturnValue(0);
-    const queryClient = newClient();
-    const wholeCache = countWholeCacheRefreshes(queryClient);
-    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-    try {
-      // What a network change does to a handshake: it fails before the socket opens.
-      act(() => sockets.latest().fail());
-      act(() => reopen());
-      await waitFor(() => expect(sockets.sockets).toHaveLength(2));
-      openFeed();
-      await waitFor(() => expect(wholeCache.count()).toBe(1));
-    } finally {
-      hook.unmount();
-      random.mockRestore();
-      wholeCache.restore();
-    }
+  async (reopen) => {
+    await onFakeClock(async () => {
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      const queryClient = newClient();
+      const wholeCache = countWholeCacheRefreshes(queryClient);
+      const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+      try {
+        // What a network change does to a handshake: it fails before the socket opens.
+        act(() => sockets.latest().fail());
+        if (reopen === "an online event") {
+          act(() => window.dispatchEvent(new Event("online")));
+        } else {
+          await jump(0);
+        }
+        expect(sockets.sockets).toHaveLength(2);
+        openFeed();
+        await jump(WHOLE_CACHE_REFRESH_MS);
+        expect(wholeCache.count()).toBe(1);
+      } finally {
+        hook.unmount();
+        random.mockRestore();
+        wholeCache.restore();
+      }
+    });
   }
 );
 

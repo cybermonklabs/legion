@@ -1,15 +1,16 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { jump, realClock } from "../../__tests__/fake-clock";
+import { installFakeLiveSockets, RESTART_RECONNECT_MS } from "../../__tests__/live-socket-harness";
 import { api, isRetryableQueryError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type { CredentialPendingResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
@@ -108,6 +109,7 @@ test("a Dispatch with no broker is asked once per load, even when that answer be
 
 test("with no broker, a focus, a stream refresh and a return to the Inbox neither ask again nor hide the empty state", async () => {
   const queryClient = productionQueryClient();
+  jest.useFakeTimers();
   const view = render(shell(queryClient, <Inbox />));
   try {
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
@@ -121,6 +123,7 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
       await Promise.resolve();
     });
     act(() => refreshQueries(queryClient));
+    await jump(MIN_REFETCH_INTERVAL_MS);
     // The refresh refetches the inbox list; once that has landed, any credential refetch it
     // started would already be on the wire.
     await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
@@ -141,6 +144,8 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
+    queryClient.clear();
+    realClock();
   }
 });
 
@@ -156,6 +161,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
   const relisted = Promise.withResolvers<CredentialPendingResponse>();
   getCredentialPending.mockReturnValueOnce(relisted.promise);
   const queryClient = productionQueryClient();
+  jest.useFakeTimers();
   const view = render(
     shell(
       queryClient,
@@ -183,7 +189,8 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     // attempt's spread, and once Dispatch starts the feed on it, saying its replay does not cover
     // the gap, the page refreshes for the gap.
     act(() => sockets.latest().restart());
-    await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+    await jump(RESTART_RECONNECT_MS);
+    expect(sockets.sockets).toHaveLength(2);
     act(() => sockets.latest().open());
     act(() => {
       const socket = sockets.latest();
@@ -194,9 +201,8 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
         replay_complete: false,
       });
     });
-    // The gap's refresh goes through the scheduler, which fetches a read at most once a second
-    // (`api/query-refresh.ts`), and the page loaded the Inbox well under a second ago; each wait
-    // gives that interval room.
+    // The gap's refresh queues reads behind the scheduler's minimum refetch interval.
+    await jump(MIN_REFETCH_INTERVAL_MS);
     await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
     // The gap's whole-cache refresh refetches the inbox list; the held answer is not asked a
     // third time, and nothing blinks while the second call is out.
@@ -230,5 +236,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     view.unmount();
     liveSocketFor(queryClient).close();
     sockets.restore();
+    queryClient.clear();
+    realClock();
   }
 });

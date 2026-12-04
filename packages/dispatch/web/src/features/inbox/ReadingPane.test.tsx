@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { ChangeDecorations } from "@legion/proof-editor";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect } from "react";
@@ -14,6 +14,7 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -60,6 +61,8 @@ let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
+  // These rows open a settled document, or assert that a selection has not settled yet.
+  jest.useFakeTimers();
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
@@ -74,6 +77,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  if (jest.isFakeTimers()) realClock();
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
@@ -474,7 +479,7 @@ test("a decision block before any heading sits in no section, so no bar is drawn
 
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
+    await act(async () => runtime.sync());
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     await waitFor(() =>
       expect(screen.getByTestId("inbox-pane")).toHaveTextContent("Ship behind a flag?")
@@ -846,7 +851,7 @@ test("on a phone the item of a one-document request shows a chip that opens the 
     expect(chip).not.toHaveAttribute("title");
     expect(item.querySelector("[data-request-awaits]")).toBeNull();
     expectNoApprovalState(mark);
-    await userEvent.setup().click(chip);
+    await userOnFakeClock().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
   } finally {
     view.unmount();
@@ -1033,7 +1038,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
-    await userEvent.setup().click(within(menu).getByRole("button", { name: "Approve" }));
+    await userOnFakeClock().click(within(menu).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       refusal.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }));
@@ -1093,6 +1098,7 @@ test("an approval of two documents answers the ask at the revision shown", async
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
+    realClock();
     await userEvent.setup().click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     // The request's own answer, as Dashboard sends it: one write for both documents, at the
@@ -1166,7 +1172,9 @@ test("an Inbox approval refreshes the project document list and reference card",
   const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    realClock();
+    await userEvent.setup().click(approve);
     await waitFor(() => expect(answered).toEqual([ask.id]));
     // The refresh's reads land before the stubs go, so none reaches the network.
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -1231,7 +1239,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
   });
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userOnFakeClock().click(await screen.findByRole("button", { name: "Approve" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   } finally {
@@ -1245,7 +1253,7 @@ test("a stopped approval says it may have been recorded", async () => {
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userOnFakeClock().click(await screen.findByRole("button", { name: "Approve" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
       "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
@@ -2021,7 +2029,7 @@ test("a question in no document is today's card", async () => {
 });
 
 test("the head's Snooze registers its write, so the list keeps the row the column is on", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const held = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
   const { snoozeLiveness, view } = renderPane({ ask: issueAsk() });
@@ -2042,7 +2050,7 @@ test("the head's Snooze registers its write, so the list keeps the row the colum
 });
 
 test("the column's card registers its hand-on, so the list keeps the row the column is on", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   // Handed to alice on an issue bob holds, so handing it back to bob takes it out of her list.
   const row = issueAsk({
     asked_of: "alice",
@@ -2726,7 +2734,6 @@ test("a document the editor is refused admission to leaves the column on the car
 test("a selection changed twice inside the settle opens the second document alone", async () => {
   // On the fake clock from the first render, so the settle of the first selection is a timer this
   // test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
   const { opened, rerender, runtime, view } = renderPane({
     ask: decisionAsk({ id: "ask-1" }),
     seed: (client) => {
@@ -2749,7 +2756,6 @@ test("a selection changed twice inside the settle opens the second document alon
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(opened).toEqual(["artifact-2"]);
   } finally {
-    realClock();
     view.unmount();
   }
 });
@@ -2951,6 +2957,7 @@ test("an ask's thread shows the ask's own card", async () => {
     })
   );
   try {
+    await tick(0);
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "ask");
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
     expect(getAsk).toHaveBeenCalledWith("ask-a");
@@ -2984,7 +2991,6 @@ test("a comment thread in a document opens that document at its block", async ()
 test("an orphaned anchor falls back to the thread alone, with its quote", async () => {
   // On the fake clock from before the first render, so the settle the pane starts there is a
   // timer this test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
@@ -3004,7 +3010,6 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
-    realClock();
     view.unmount();
     listArtifactComments.mockRestore();
   }
@@ -3082,7 +3087,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
     new ApiError(400, { error: "Dispatch refused this answer." })
   );
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const { rerender, view } = renderThread(
     threadRow({
       issue: { key: "CORE-1", title: "Fix the thing" },
@@ -3198,7 +3203,7 @@ test("the next thread's reply box shows no upload refused in the thread before i
     fireEvent.paste(within(pane).getByRole("textbox", { name: "Reply" }), {
       clipboardData: { files: [shot] },
     });
-    await userEvent.setup().click(await within(pane).findByRole("button", { name: "Retry" }));
+    await userOnFakeClock().click(await within(pane).findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(3));
     expect(uploadArtifact.mock.calls.map(([owner]) => owner)).toEqual([
       { issue: "CORE-1" },
@@ -3226,7 +3231,7 @@ test("text typed and not sent in a thread's reply box waits there for the reader
     },
   });
   try {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     await user.click(await screen.findByRole("textbox", { name: "Reply" }));
     await user.paste("Half a reply");
 
@@ -3316,6 +3321,8 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     )
     .mockResolvedValue({} as never);
   const first = plannerAgentRow();
+  // This thread has no document-settle timer.
+  realClock();
   const { rerender, view } = renderThread(first);
   try {
     const user = userEvent.setup();

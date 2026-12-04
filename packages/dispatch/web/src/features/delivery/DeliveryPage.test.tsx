@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { drawnSize } from "../../__tests__/control-size";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
   optionNames as listOptionNames,
@@ -19,9 +20,11 @@ import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
+  RESTART_RECONNECT_MS,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type {
   DeliveryLiveView,
@@ -33,6 +36,7 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DeliveryPage } from "./DeliveryPage";
 
@@ -236,6 +240,8 @@ let sockets: FakeLiveSockets;
 /** Puts back the measurements `measureList` replaced, for a test that rendered the page. */
 let restoreLayout: (() => void) | undefined;
 beforeEach(() => {
+  // The rows read the source's timestamps and socket state, not its relative-age ticker.
+  setPeriodForTests("sourceFreshnessTick", 60_000);
   sockets = installFakeLiveSockets();
 });
 afterEach(() => {
@@ -386,10 +392,11 @@ test("a reconnect while the timeline is unconfigured keeps the setup form and it
   // Dispatch restarts: the page opens a new socket within the first attempt's spread (its draw
   // pinned to the start of the window here) and subscribes again. Any render of the timeline's
   // body while that waits would unmount the form, so the draft surviving says none happened.
-  const random = spyOn(Math, "random").mockReturnValue(0);
-  act(() => socket.drop(1012));
-  random.mockRestore();
-  await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+  await onFakeClock(async () => {
+    act(() => socket.restart());
+    await jump(RESTART_RECONNECT_MS);
+    expect(sockets.sockets).toHaveLength(2);
+  });
   const again = sockets.latest();
   act(() => again.open());
   expect(again.subscribed("timeline").sub).toBe(sub);
@@ -410,10 +417,11 @@ test("an unconfigured timeline that Dispatch then refuses otherwise shows that f
   serve(socket, errorFrame(sub, NOT_CONFIGURED, notConfiguredMessage));
   await screen.findByRole("heading", { name: "Set up the delivery timeline" });
 
-  const random = spyOn(Math, "random").mockReturnValue(0);
-  act(() => socket.drop(1012));
-  random.mockRestore();
-  await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+  await onFakeClock(async () => {
+    act(() => socket.restart());
+    await jump(RESTART_RECONNECT_MS);
+    expect(sockets.sockets).toHaveLength(2);
+  });
   const again = sockets.latest();
   act(() => again.open());
   serve(again, errorFrame(sub, "INTERNAL", "database unavailable"));
@@ -928,13 +936,21 @@ test("a facet pick leaves the window rolling: it writes no from or to, and subsc
   });
 });
 
-// The search is asked for once the typing rests (`useSettled`): the URL keeps every keystroke, and
-// the page subscribes the text the typing rested on, never a text it passed through on the way.
+const searchDebounceMs = 29;
+
+async function typeDeliverySearch(words: string): Promise<void> {
+  await onFakeClock(async () => {
+    await userOnFakeClock().type(screen.getByLabelText("Search pull requests"), words);
+    await jump(searchDebounceMs);
+  });
+}
+
+// The URL keeps every keystroke, while the subscription sees the settled query once.
 test("the search subscribes the text the typing rested on, once", async () => {
-  const user = userEvent.setup();
+  setPeriodForTests("deliverySearchDebounce", searchDebounceMs);
   renderPage();
   const socket = await answered(emptyTimeline);
-  await user.type(screen.getByLabelText("Search pull requests"), "widget");
+  await typeDeliverySearch("widget");
   expect(currentSearch().get("q")).toBe("widget");
   await subscriptionTo(socket, { kind: "timeline", window: URL_WINDOW, query: "q=widget" });
   expect(
@@ -1808,6 +1824,7 @@ const colouredByAgent: DeliveryTimelineWithMeasures = {
 // or a search's cannot change a count. The list drew none while such a read was out; by the
 // ruling of 2026-11-25 13:0xZ a read a count does not count never hides it, so it keeps them.
 test("while a new facet's or search's read is out in the same window the Own colour list keeps each agent's count", async () => {
+  setPeriodForTests("deliverySearchDebounce", searchDebounceMs);
   const user = userEvent.setup();
   const counted = ["Release crew, 3 PRs", "Reviewer, 2 PRs"];
   renderPage(`${DELIVERY_URL}&colorBy=parentAgent`);
@@ -1833,7 +1850,7 @@ test("while a new facet's or search's read is out in the same window the Own col
 
   serve(socket, snapshotFrame(sub, colouredByAgent));
   expect(await screen.findByText("1 PR in current filter/window")).toBeDefined();
-  await user.type(screen.getByLabelText("Search pull requests"), "widget");
+  await typeDeliverySearch("widget");
   await subscriptionTo(socket, {
     kind: "timeline",
     window: URL_WINDOW,
@@ -1947,6 +1964,7 @@ test("while a new window's read is out the session-groups editor draws no count 
 // (`sessionPRCounts` in Dispatch's `api/delivery.go`), so a facet pick's read or a search's cannot
 // change one: by the ruling of 2026-11-25 13:0xZ such a read never hides them.
 test("while a new facet's or search's read is out in the same window the session-groups editor keeps each session's count", async () => {
+  setPeriodForTests("deliverySearchDebounce", searchDebounceMs);
   const user = userEvent.setup();
   const crewWindow: DeliveryTimelineWithMeasures = {
     ...everyFacet,
@@ -1980,7 +1998,7 @@ test("while a new facet's or search's read is out in the same window the session
 
   serve(socket, snapshotFrame(sub, crewWindow));
   expect(await screen.findByText("1 PR in current filter/window")).toBeDefined();
-  await user.type(screen.getByLabelText("Search pull requests"), "widget");
+  await typeDeliverySearch("widget");
   await subscriptionTo(socket, {
     kind: "timeline",
     window: URL_WINDOW,

@@ -32,6 +32,7 @@ import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
+  RESTART_RECONNECT_MS,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
@@ -44,6 +45,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
+  FIRST_BACKOFF_MS,
   KEYED_SEND_ATTEMPT_MS,
   SEND_DEADLINE_MS,
   SendStoppedError,
@@ -410,21 +412,29 @@ test("the live view shows the session's Dispatch replies to direct messages and 
 // A read mark that fails short of Dispatch's verdict is tried again under its key, so one dropped
 // request does not leave the badge up until the session replies once more.
 test("the live view retries a read mark that failed to save", async () => {
-  const putAgentState = answerAgentStates()
-    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }))
-    .mockImplementation(async (_session, input) => ({
-      cleared_before: input.cleared_before ?? undefined,
-      read_through: input.read_through ?? undefined,
-      unread_replies: 0,
-    }));
-  renderLiveView({
-    agentState: { [SESSION]: { unread_replies: 2 } },
-    messages: conversation,
-    putAgentState,
-  });
+  await onFakeClock(async () => {
+    const putAgentState = answerAgentStates()
+      .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }))
+      .mockImplementation(async (_session, input) => ({
+        cleared_before: input.cleared_before ?? undefined,
+        read_through: input.read_through ?? undefined,
+        unread_replies: 0,
+      }));
+    renderLiveView({
+      agentState: { [SESSION]: { unread_replies: 2 } },
+      messages: conversation,
+      putAgentState,
+    });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
-  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    try {
+      await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
+      await jump(0);
+      await jump(FIRST_BACKOFF_MS);
+      await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 // A session's stored conversation holds every message sent to it: the viewer's direct messages,
@@ -1303,6 +1313,16 @@ test("the live view shows nothing for a session whose client reports no model", 
   expect(within(thread).queryByTestId("agent-message-model")).not.toBeInTheDocument();
 });
 
+/** A restart disconnects immediately; the reconnect timer creates its replacement socket. */
+async function restartSocket(socket: FakeLiveSocket, duringGap: () => void): Promise<void> {
+  await onFakeClock(async () => {
+    act(() => socket.restart());
+    duringGap();
+    await jump(RESTART_RECONNECT_MS);
+    expect(sockets.latest()).not.toBe(socket);
+  });
+}
+
 // The header says what the relay is doing: connecting until the session's first answer arrives on
 // the tab's socket, live from then on, and reconnecting while that socket is lost.
 test("the live view connects, goes live on the session's answer, and reconnects with the socket", async () => {
@@ -1323,9 +1343,7 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   expect(connectionStatus()).toEqual(["Live"]);
 
   // Dispatch restarting (1012) is a gap the page shows until the next socket opens.
-  act(() => first.restart());
-  expect(connectionStatus()).toEqual(["Reconnecting"]);
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await restartSocket(first, () => expect(connectionStatus()).toEqual(["Reconnecting"]));
   const second = sockets.latest();
   act(() => second.open());
   expect(connectionStatus()).toEqual(["Live"]);
@@ -1396,9 +1414,9 @@ test("a missing-scope refusal shows the view unavailable", async () => {
   );
   expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
 
-  act(() => first.restart());
-  expect(connectionStatus()).toEqual(["This session's conversation is unavailable"]);
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await restartSocket(first, () =>
+    expect(connectionStatus()).toEqual(["This session's conversation is unavailable"])
+  );
   const second = sockets.latest();
   act(() => second.open());
   expect(second.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
@@ -1989,12 +2007,11 @@ test("a session the relay says is silent keeps the relay's text in its empty tra
   expect(connectionStatus()).toEqual(["Not answering"]);
 
   const first = sockets.latest();
-  act(() => first.restart());
-  expect(connectionStatus()).toEqual(["Reconnecting"]);
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
-  expect(screen.queryByText(NOTHING_YET_TEXT)).not.toBeInTheDocument();
-
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await restartSocket(first, () => {
+    expect(connectionStatus()).toEqual(["Reconnecting"]);
+    expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
+    expect(screen.queryByText(NOTHING_YET_TEXT)).not.toBeInTheDocument();
+  });
   act(() => sockets.latest().open());
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOT_ANSWERING_EMPTY_TEXT);
@@ -2012,12 +2029,11 @@ test("a session the relay says is silent keeps the line above Dispatch's message
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
 
   const first = sockets.latest();
-  act(() => first.restart());
-  expect(connectionStatus()).toEqual(["Reconnecting"]);
-  expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
-  expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
-
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await restartSocket(first, () => {
+    expect(connectionStatus()).toEqual(["Reconnecting"]);
+    expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
+    expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
+  });
   act(() => sockets.latest().open());
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(NOT_ANSWERING_NOTICE);
@@ -2099,12 +2115,11 @@ test("a session the registry holds as unresponsive shows the turns it still stre
   expect(screen.queryByText(NOT_ANSWERING_NOTICE)).not.toBeInTheDocument();
 
   const first = sockets.latest();
-  act(() => first.restart());
-  expect(connectionStatus()).toEqual(["Reconnecting"]);
-  expect(screen.getByTestId("agent-unresponsive")).toBeTruthy();
-  expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);
-
-  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  await restartSocket(first, () => {
+    expect(connectionStatus()).toEqual(["Reconnecting"]);
+    expect(screen.getByTestId("agent-unresponsive")).toBeTruthy();
+    expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);
+  });
   act(() => sockets.latest().open());
   expect(connectionStatus()).toEqual([]);
   expect(screen.getByTestId("agent-silence-line").textContent).toBe(MISSED_HEARTBEATS_TEXT);

@@ -1,6 +1,7 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 
+import { jump, realClock } from "../../__tests__/fake-clock";
 import {
   bindTheIssuePagesKeys,
   eventOf,
@@ -9,12 +10,9 @@ import {
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
+import { setPeriodForTests } from "../../lib/periods";
+import { framesByHand, type HeldFrames } from "../issue-page/outline-fixtures";
 import { appKeymap } from "../shell/keymap";
-// This watch's own windows are read on the real clock: the correction it makes is made in an
-// animation frame, and the window in which the movement that correction started is still its own
-// is a `setTimeout` it arms itself, with nothing of either exposed for a row to drive
-// (`CORRECTION_SCROLL_MS`, `refocus-when-settled.ts`). So the rows below wait those windows out
-// rather than moving a fake clock across them.
 import { moveTheScroll, placeInView, putTheBoxAt } from "./readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "./readers-scroll";
 import { refocusWhenSettled } from "./refocus-when-settled";
@@ -23,11 +21,15 @@ import { scrollElementToTop } from "./scroll-block";
 /** The observers the rows below fire by hand: happy-dom lays nothing out and watches no size, so
  *  a drawn root grows only when its test says it did. */
 let sizes: ResizeControl;
+let frames: HeldFrames;
 let restoreScroll: (() => void) | undefined;
 
 holdThePagePortForEachRow();
 
 beforeEach(() => {
+  jest.useFakeTimers();
+  setPeriodForTests("correctionScroll", CORRECTION_MS);
+  frames = framesByHand();
   sizes = installResizeObserver();
 });
 
@@ -39,6 +41,8 @@ afterEach(() => {
   // the same happy-dom, where a click on a reference while words are selected navigates
   // nowhere (`useReferenceClick`, `document-references.tsx`).
   document.getSelection()?.removeAllRanges();
+  frames.restore();
+  realClock();
 });
 
 /** A drawn document root of a stated height standing at a stated place in the page, with the
@@ -68,24 +72,22 @@ function drawnRoot(): {
   };
 }
 
-/** Longer than the frame the re-run corrects in, so a row proving no re-run came waits past the
- *  moment one would have; a row proving one came waits for the run itself. */
-const AFTER_THE_QUIET = 300;
+/** The injected window in which movement is still the landing's own. */
+const CORRECTION_MS = 23;
 
-/** Past the window in which the movement a correction started is still the correction's own
- *  (`CORRECTION_SCROLL_MS`), so a row that scrolls after it scrolls as somebody else. A real
- *  wait, as the quiet above is: the window is a `setTimeout` the watch arms itself, with
- *  nothing of it exposed to wait on, and a fake clock would have to drive the animation frame
- *  the correction is made in too. */
-const AFTER_THE_CORRECTION = 400;
+/** Runs the correction frame, delivers its scroll, and then closes its correction window. */
+async function finishCorrection(): Promise<void> {
+  await frames.run();
+  await turn();
+  await jump(CORRECTION_MS);
+}
 
 /** What a browser does with a scroll: it tells the listeners after the write, in its own
  *  later turn rather than inside the line that moved the box, which is what lets the page
  *  record where it left that box before anybody reads the event (`moveTheScroll`). */
-function toldTheListeners(): Promise<void> {
-  return Bun.sleep(0).then(() => {
-    window.dispatchEvent(new Event("scroll"));
-  });
+async function toldTheListeners(): Promise<void> {
+  await turn();
+  window.dispatchEvent(new Event("scroll"));
 }
 
 /** The page's own scroll, as a row that moves it holds it. */
@@ -180,8 +182,9 @@ test("a document that grows under the target focuses it again, once", async () =
   try {
     drawn.grow(300);
     drawn.grow(500);
-    await waitFor(() => expect(focused).toBe(1));
-    await Bun.sleep(AFTER_THE_QUIET);
+    await frames.run();
+    expect(focused).toBe(1);
+    await finishCorrection();
     expect(focused).toBe(1);
   } finally {
     stop();
@@ -196,7 +199,7 @@ test("a document that keeps its height leaves the target where the focus put it"
   try {
     // A resize that reports the same height - the observer's own first call - moves nothing.
     drawn.grow(0);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -211,7 +214,7 @@ test("a reader who moved on after the document grew is not pulled back", async (
   try {
     drawn.grow(300);
     window.dispatchEvent(new Event("wheel"));
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -224,7 +227,7 @@ test("a dropped re-run never runs, however the document grows after it", async (
   refocusWhenSettled(() => (focused += 1), drawn.element)();
 
   drawn.grow(300);
-  await Bun.sleep(AFTER_THE_QUIET);
+  await finishCorrection();
   expect(focused).toBe(0);
 });
 
@@ -234,7 +237,7 @@ test("a caller with no drawn root and no diagram waiting arms nothing", async ()
 
   try {
     expect(sizes.live()).toBe(0);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -251,10 +254,10 @@ test("a scroll the watch did not make ends it", async () => {
     // None of this is a press, a wheel, a touch or a key: a scrollbar drag, a find-in-page
     // jump, an assistive tool, a scroll made over the automation protocol. The page is
     // somewhere else all the same, so where the landing put the reader is not where they are.
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     await page.to(900);
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -273,7 +276,8 @@ test("the frames of a scroll the watch did make leave it watching", async () => 
     // the reader's would end the watch before it had corrected anything.
     for (const top of [120, 480, 900]) await page.to(top);
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
   }
@@ -292,7 +296,7 @@ test("a reader selecting words in the document ends it", async () => {
     // a reader who has selected words is working in the page rather than waiting for a link.
     document.getSelection()?.selectAllChildren(drawn.element);
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -314,10 +318,11 @@ test("the caret the page put in the document before the watch began leaves it wa
   try {
     // A browser reports that caret a task later, once the watch is listening: the page's own
     // selection standing where the page put it, which says nothing of the reader.
-    await Bun.sleep(0);
+    await turn();
     document.dispatchEvent(new Event("selectionchange"));
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
     drawn.element.remove();
@@ -335,7 +340,7 @@ test("a letter typed after the page put its caret moves that caret in its own te
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
 
   try {
-    await Bun.sleep(0);
+    await turn();
     document.dispatchEvent(new Event("selectionchange"));
     // The reader types a letter where the caret stands. Its key moves nothing; the caret it
     // moves does, one place along the same text node, which is a selection change inside the
@@ -344,7 +349,7 @@ test("a letter typed after the page put its caret moves that caret in its own te
     document.getSelection()?.setBaseAndExtent(words, 13, words, 13);
     document.dispatchEvent(new Event("selectionchange"));
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused, "the caret a typed letter moved left the landing correcting").toBe(0);
   } finally {
     stop();
@@ -366,7 +371,8 @@ test("a selection made outside the document leaves the target where the link put
     // says the reader has left the target a link put them on.
     document.getSelection()?.selectAllChildren(elsewhere);
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
     drawn.element.remove();
@@ -385,13 +391,14 @@ test("a scroll the page's own place-keeping made leaves it watching", async () =
     // landing's own scroll has settled (`keepTheReadersPlace`, which scrolls through
     // `moveTheScroll`). That is the page moving what it draws, not the reader moving
     // themselves, and the growth it answers moves this watch's target too.
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     moveTheScroll(drawn.element, 900);
     // The browser tells the listeners after the write, so the event reaches the watch with no
     // correction of its own pending: the record `moveTheScroll` left is all that saves it.
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
   }
@@ -411,11 +418,12 @@ test("a scroll answering a growth above the document leaves it watching", async 
     // already on, which is the page moving what it draws rather than the reader moving
     // themselves (`e2e/mermaid.e2e.ts`, "a past version's highlighted mark lands on its block
     // once a diagram above it draws", where this stop left the mark 10,000 px below the fold).
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     drawn.growAbove(21);
     await page.to(21);
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
   }
@@ -445,13 +453,13 @@ test("a press held across a landing's correction leaves the landing correcting a
     void page.to(1_000 + 300 * landed);
   }, drawn.element);
   try {
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     // A mouse button held down on the page: a click on nothing that takes the focus.
     document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
 
     expect({ landed, scrolling: theReaderIsScrolling(), windows }).toEqual({
       landed: 2,
@@ -476,12 +484,12 @@ test("a press held across a scroll answering a growth above the document leaves 
   let landed = 0;
   const stop = refocusWhenSettled(() => (landed += 1), drawn.element);
   try {
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
     drawn.growAbove(64);
     await page.to(64);
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
 
     expect(landed).toBe(1);
   } finally {
@@ -498,7 +506,7 @@ test("the reading column's own placement leaves the watch watching", async () =>
   try {
     // Past the window in which the movement the arming scroll started is still its own, so the
     // placement's scroll below is read on its own account.
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     // The Inbox's reading column puts the section it was opened at back at the top of the
     // column on every drawing pass, while the document under it is still being drawn
     // (`features/inbox/pane-placement.ts`). That is the page placing what it draws, as much as
@@ -509,9 +517,10 @@ test("the reading column's own placement leaves the watch watching", async () =>
     expect(column.scrollTop).toBe(HEADING_BELOW_PX);
     // The browser tells the listeners after the write, so the event reaches the watch with no
     // correction of its own pending: the record the placement left is all that saves it.
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
     column.remove();
@@ -524,7 +533,7 @@ test("a block the page placed in view leaves the watch watching", async () => {
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
 
   try {
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     // Every page that brought an element into view by the browser's own `scrollIntoView` now
     // goes through the wrapper that measures that move and writes it through the recorded call
     // (`placeInView`, `readers-place.ts`) - a thread opened at its first unread message, a
@@ -532,9 +541,10 @@ test("a block the page placed in view leaves the watch watching", async () => {
     // tells nobody, and this watch would read it as the reader taking the column over.
     placeInView(heading, { block: "start" });
     expect(column.scrollTop).toBe(HEADING_BELOW_PX);
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
     column.remove();
@@ -547,15 +557,16 @@ test("a box the page put at a place of its own leaves the watch watching", async
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
 
   try {
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     // The caller that knows where the box is to stand rather than how far to move it: a list
     // put back at its own start, a transcript written to its end, a panel put back where the
     // reader left it (`putTheBoxAt`, `readers-place.ts`).
     putTheBoxAt(column, HEADING_BELOW_PX);
     expect(column.scrollTop).toBe(HEADING_BELOW_PX);
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await waitFor(() => expect(focused).toBe(1));
+    await frames.run();
+    expect(focused).toBe(1);
   } finally {
     stop();
     column.remove();
@@ -568,15 +579,15 @@ test("a reader scrolling the reading column ends the watch", async () => {
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
 
   try {
-    await Bun.sleep(AFTER_THE_CORRECTION);
+    await jump(CORRECTION_MS);
     // A scrollbar drag in the column, a find-in-page jump, an assistive tool: none of them
     // presses, wheels, touches or types, and none of them is the placement, which is the only
     // thing that writes this box and says so. The reader is somewhere else, and where the
     // landing put them is not where they are.
     column.scrollTop = HEADING_BELOW_PX;
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
     expect(focused).toBe(0);
   } finally {
     stop();
@@ -671,17 +682,16 @@ async function stillPutsThemBack(
       // Long after the put-back's own scroll: a panel lands above the document as the reader
       // acts, and the page's keeper answers it through the one call that says who scrolled
       // (`moveTheScroll`), which the browser reports in a later turn.
-      await Bun.sleep(AFTER_THE_CORRECTION);
+      await jump(CORRECTION_MS);
       await act(drawn.element, page);
       drawn.growAbove(88);
       moveTheScroll(drawn.element, 88);
-      await Bun.sleep(0);
+      await turn();
     } else {
       await act(drawn.element, page);
     }
     drawn.grow(300);
-    const until = Date.now() + AFTER_THE_QUIET;
-    while (focused === 0 && Date.now() < until) await Bun.sleep(10);
+    await frames.run();
     return focused > 0;
   } finally {
     stop();
@@ -692,8 +702,7 @@ async function stillPutsThemBack(
 }
 
 /** What the watch does in each situation after the two acts every key is read against: nothing
- *  at all, and a turn of the wheel. Read once for each and kept, since each reading waits the
- *  watch's own windows out. */
+ *  at all, and a turn of the wheel. Read once for each situation. */
 const references = new Map<string, Promise<boolean>>();
 function reference(situation: Situation, act: "a wheel" | "nothing"): Promise<boolean> {
   const name = `${act} in ${situation}`;
@@ -795,9 +804,9 @@ test("a shortcut that focuses a header control ends a link's landing, though its
   ]);
   try {
     pressOnThePage("p");
-    await Bun.sleep(0);
+    await turn();
     drawn.grow(300);
-    await Bun.sleep(AFTER_THE_QUIET);
+    await finishCorrection();
 
     expect(landed).toBe(0);
   } finally {

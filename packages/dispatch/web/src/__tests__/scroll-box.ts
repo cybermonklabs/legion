@@ -9,6 +9,7 @@
 
 import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
+import { jump } from "./fake-clock";
 
 /** A scroll a page is asked for: of `element`, or of the page itself where null, by the call
  *  `how` names - or by a write of the element's `scrollTop` or `scrollLeft` - with what it is
@@ -102,24 +103,13 @@ export function layOutScrollBox(element: HTMLElement, box: ScrollBox): void {
   });
 }
 
-/** How long a windowed table waits after its box's last scroll event to mark the scroll ended:
- *  `@tanstack/virtual-core`'s `isScrollingResetDelay`, 150 ms by default, which `DataTable`
- *  keeps, as a debounce on the window's own timer. */
-const WINDOW_SCROLL_END_MS = 150;
+/** The reset period scroll-end rows inject before rendering their windowed table. */
+export const WINDOW_SCROLL_END_MS = 37;
 
-/** Waits, inside `act`, past the end a windowed table marks after its box's last scroll event.
- *  That end is a state update of the table's own on a timer, which can fire outside `act` while
- *  the row reads on or before its cleanup, and React reports it: `DataTable.test.tsx`'s
- *  screen-reader row failed so once in a loaded run of 3,553 rows ("update outside act in
- *  Deploys"), and fails so every time with a 300 ms pause after its scroll. A row that scrolls a
- *  windowed table's box calls this right after its last scroll, so the end lands inside `act`
- *  whatever the load: timers fire in the order they are due. */
+/** Advances the fake clock past a windowed table's scroll reset, inside `act`. Install the
+ *  fake clock before dispatching the scroll event that arms the reset. */
 export async function endWindowScroll(): Promise<void> {
-  await act(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, WINDOW_SCROLL_END_MS + 50);
-    return promise;
-  });
+  await jump(WINDOW_SCROLL_END_MS);
 }
 
 /** An element of an open panel, and where it stands in what the panel holds: its top, in px down

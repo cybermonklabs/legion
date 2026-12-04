@@ -11,7 +11,7 @@ import {
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
@@ -27,6 +27,7 @@ import type {
   MessageRead,
   SearchResult,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   pageFailedText,
   pagePathRing,
@@ -237,6 +238,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  // These rows assert which drafts are shown or sent, not the background storage debounce.
+  setPeriodForTests("keepDraft", 60_000);
   reads = {
     asks: [askRecord("ask-1"), answeredAsk(ANSWERED_AT, "Old reason")],
     comments: [
@@ -1302,7 +1305,10 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   expect(targets.textContent).toBe("Planner");
 
   // user-event reads `[[` as one `[`, so `[[[[` types the `[[` door, which lists comments.
-  await user.keyboard("[[[[relay");
+  await onFakeClock(async () => {
+    await userOnFakeClock().keyboard("[[[[relay");
+    await settleRefPickerSearch();
+  });
   const list = await within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
   const row = await within(list).findByRole("option", { name: /The relay drops a reply/ });
   const route = nodeRouteFromHref(hit.href);
@@ -1316,8 +1322,10 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   // A space and an `@` open a door after the `[[` one, and its query lists the planner's session
   // row. The `@` door searches nothing, but the picker's search timers still run on its words:
   // they run out inside act before the rows are read, so neither lands outside a wait.
-  await user.keyboard(" @Plan");
-  await settleRefPickerSearch();
+  await onFakeClock(async () => {
+    await userOnFakeClock().keyboard(" @Plan");
+    await settleRefPickerSearch();
+  });
   expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
@@ -1348,11 +1356,12 @@ test("two sessions that share a title draw words on screen in the box's picker t
   const { client } = renderPage();
   act(() => client.setQueryData(["agents"], twins));
   await user.click(writeField());
-  await user.keyboard("@Plan");
-  // The `@` door searches nothing (`useRefPicker`): its rows are the registry's. The picker's
-  // search timers still run on its words, so they run out inside act before the rows are read:
-  // one landing outside a wait would update the box outside act, which fails the row.
-  await settleRefPickerSearch();
+  // The `@` door's rows come from the registry, not search. Cross the search periods to prove
+  // opening that door does not issue a search.
+  await onFakeClock(async () => {
+    await userOnFakeClock().keyboard("@Plan");
+    await settleRefPickerSearch();
+  });
   expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
@@ -2904,9 +2913,13 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const picker = () =>
     within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
   const opened = async (door: string) => {
-    await user.clear(writeField());
-    await user.paste(door);
-    await picker();
+    await onFakeClock(async () => {
+      const clocked = userOnFakeClock();
+      await clocked.clear(writeField());
+      await clocked.paste(door);
+      await settleRefPickerSearch();
+      await picker();
+    });
   };
   await user.click(writeField());
   await opened("@");

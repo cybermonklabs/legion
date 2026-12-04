@@ -29,7 +29,7 @@ import * as Y from "yjs";
 
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -52,6 +52,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -1929,13 +1930,11 @@ test("a press on a control in the row's editor box keeps the editing, and a pres
     </>
   );
   await drawStatementBlocks(editable);
-  await waitFor(
-    () =>
-      expect(
-        document.activeElement === editable && caretBlock() === "r1",
-        "Enter did not put the caret in the statement"
-      ).toBe(true),
-    { timeout: 10_000 }
+  await waitFor(() =>
+    expect(
+      document.activeElement === editable && caretBlock() === "r1",
+      "Enter did not put the caret in the statement"
+    ).toBe(true)
   );
   const control = view.getByRole("button", { name: inBox });
   const tree = view.container.querySelector<HTMLElement>('[role="tree"]');
@@ -2700,13 +2699,11 @@ async function editStatement(
 ): Promise<HTMLElement> {
   const { editable } = await enterStatement(user, editor);
   await drawStatementBlocks(editable, blocks);
-  await waitFor(
-    () =>
-      expect(
-        document.activeElement === editable && caretBlock() === "r1",
-        "Enter did not put the caret in the statement"
-      ).toBe(true),
-    { timeout: 10_000 }
+  await waitFor(() =>
+    expect(
+      document.activeElement === editable && caretBlock() === "r1",
+      "Enter did not put the caret in the statement"
+    ).toBe(true)
   );
   return editable;
 }
@@ -2720,13 +2717,11 @@ async function caretInStatement(user: UserEvent, after: readonly TreeNode[] = []
     after
   );
   await drawStatementBlocks(entered.editable);
-  await waitFor(
-    () =>
-      expect(
-        document.activeElement === entered.editable && caretBlock() === "r1",
-        "Enter did not put the caret in the statement"
-      ).toBe(true),
-    { timeout: 10_000 }
+  await waitFor(() =>
+    expect(
+      document.activeElement === entered.editable && caretBlock() === "r1",
+      "Enter did not put the caret in the statement"
+    ).toBe(true)
   );
   return entered;
 }
@@ -2755,15 +2750,12 @@ async function enterStatement(
   await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-r1"));
   await user.keyboard("{Enter}");
   let found: HTMLElement | null | undefined;
-  await waitFor(
-    () => {
-      found = rowsFor(view.container, "spec#b-r1")[0]?.querySelector<HTMLElement>(
-        '[contenteditable="true"]'
-      );
-      expect(found, "the row took no editor").toBeTruthy();
-    },
-    { timeout: 10_000 }
-  );
+  await waitFor(() => {
+    found = rowsFor(view.container, "spec#b-r1")[0]?.querySelector<HTMLElement>(
+      '[contenteditable="true"]'
+    );
+    expect(found, "the row took no editor").toBeTruthy();
+  });
   return { editable: found as HTMLElement, view };
 }
 
@@ -4015,43 +4007,55 @@ test("an input method's key has the row's editor read no caret, and a plain Back
   }
 });
 
-// The row has its editor read the caret before a key the editor answers (`confineKey`), and that
-// read is the document's `selectionchange`, which every listener on the page hears. The editor's
-// action bar reads each one on a touch selection as the reader's new selection, which it hides and
-// shows again 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every
-// key, the bar blinked at each Ctrl+C on a touch device with a keyboard. The read is made only
-// where the page's selection is not the editor's own, so Ctrl+C on a selection the editor holds
-// leaves the bar showing. The bar reads a selection as a touch one from the reader's last touch on
-// the editable, which the case makes as the browser reports it, before the selection.
-test("Ctrl+C on a touch selection the row's editor holds leaves its action bar showing", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const { editable, view } = await editLive(user);
+const TOUCH_SELECTION_SETTLE_MS = 37;
+
+/** A touch and its selection arm the action bar's settle window. */
+async function touchSelect(editable: HTMLElement): Promise<void> {
   const words = wordsOf(editable, "r1");
   await act(async () => {
     editable.dispatchEvent(new Event("touchstart", { bubbles: true }));
     editable.dispatchEvent(new Event("touchend", { bubbles: true }));
   });
   await select(words, 2, words, 11);
-  const { $anchor, $head } = view.state.selection;
-  expect(
-    [$anchor.parentOffset, $head.parentOffset],
-    "the editor did not take the reader's selection as its own"
-  ).toEqual([2, 11]);
-  // The bar is drawn beside the editable, and drawn again as the editor's plugins change.
-  const bar = () =>
-    editable.parentElement?.querySelector<HTMLElement>(":scope > .dispatch-action-bar")?.style
-      .display;
-  await waitFor(
-    () => expect(bar(), "the action bar did not show the touch selection").toBe("flex"),
-    {
-      timeout: 2_000,
-    }
-  );
-  // `Mod-c` is the platform's own (`prosemirror-keymap`).
-  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
-  pressIn(editable, "c", { [mod]: true });
-  expect(bar(), "Ctrl+C on the selection the editor holds hid the action bar").toBe("flex");
+}
+
+function actionBarDisplay(editable: HTMLElement): string | undefined {
+  return editable.parentElement?.querySelector<HTMLElement>(":scope > .dispatch-action-bar")?.style
+    .display;
+}
+
+// The row has its editor read the caret before a key the editor answers (`confineKey`), and that
+// read is the document's `selectionchange`, which every listener on the page hears. The editor's
+// action bar reads each one on a touch selection as the reader's new selection, which it hides and
+// shows again after the touch selection settles (`dispatch-action-bar.ts`). Reading it before
+// every key made the bar blink at each Ctrl+C on a touch device with a keyboard. The read is made only
+// where the page's selection is not the editor's own, so Ctrl+C on a selection the editor holds
+// leaves the bar showing. The bar reads a selection as a touch one from the reader's last touch on
+// the editable, which the case makes as the browser reports it, before the selection.
+test("Ctrl+C on a touch selection the row's editor holds leaves its action bar showing", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  setPeriodForTests("touchSelectionSettle", TOUCH_SELECTION_SETTLE_MS);
+  const { editable, view } = await editLive(user);
+  await onFakeClock(async () => {
+    await touchSelect(editable);
+    const { $anchor, $head } = view.state.selection;
+    expect(
+      [$anchor.parentOffset, $head.parentOffset],
+      "the editor did not take the reader's selection as its own"
+    ).toEqual([2, 11]);
+    await jump(TOUCH_SELECTION_SETTLE_MS);
+    expect(actionBarDisplay(editable), "the action bar did not show the touch selection").toBe(
+      "flex"
+    );
+    // `Mod-c` is the platform's own (`prosemirror-keymap`).
+    const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+    pressIn(editable, "c", { [mod]: true });
+    expect(
+      actionBarDisplay(editable),
+      "Ctrl+C on the selection the editor holds hid the action bar"
+    ).toBe("flex");
+  });
 });
 
 // Milkdown's block shortcuts make the block the caret is in another: Ctrl+Alt+1 a heading,
@@ -4365,6 +4369,7 @@ test("Tab from the row's editor stops at a link the node's own block draws, and 
 test("Tab from the row's editor stops at each control of the action bar its selection shows, and the editing stays", async () => {
   setViewport(1440);
   const user = userEvent.setup();
+  setPeriodForTests("touchSelectionSettle", TOUCH_SELECTION_SETTLE_MS);
   const { editable } = await editLive(user, [
     paragraph("r0", "The words above the statement."),
     paragraph("r1", "A statement of the spec."),
@@ -4373,41 +4378,34 @@ test("Tab from the row's editor stops at each control of the action bar its sele
   const outside = controlOutside();
   const row = editable.closest<HTMLElement>("[data-node-row]");
   if (row === null) throw new Error("the statement's row does not hold the editor");
-  const words = wordsOf(editable, "r1");
-  await act(async () => {
-    editable.dispatchEvent(new Event("touchstart", { bubbles: true }));
-    editable.dispatchEvent(new Event("touchend", { bubbles: true }));
-  });
-  await select(words, 2, words, 11);
-  await waitFor(
-    () =>
+  await onFakeClock(async () => {
+    const clockedUser = userOnFakeClock();
+    await touchSelect(editable);
+    await jump(TOUCH_SELECTION_SETTLE_MS);
+    expect(actionBarDisplay(editable), "the action bar did not show the touch selection").toBe(
+      "flex"
+    );
+    for (const name of ["Comment", "Suggest", "Ask"]) {
+      await clockedUser.tab();
+      const focused = document.activeElement;
       expect(
-        editable.parentElement?.querySelector<HTMLElement>(":scope > .dispatch-action-bar")?.style
-          .display,
-        "the action bar did not show the touch selection"
-      ).toBe("flex"),
-    { timeout: 2_000 }
-  );
-  for (const name of ["Comment", "Suggest", "Ask"]) {
-    await user.tab();
-    const focused = document.activeElement;
+        focused?.closest(".dispatch-action-bar") !== null && focused?.textContent === name,
+        `Tab did not stop at the action bar's ${name}`
+      ).toBe(true);
+      expect(
+        row.querySelector('[contenteditable="true"]') === editable,
+        `the editing ended at the action bar's ${name}`
+      ).toBe(true);
+    }
+    await clockedUser.tab();
     expect(
-      focused?.closest(".dispatch-action-bar") !== null && focused?.textContent === name,
-      `Tab did not stop at the action bar's ${name}`
+      document.activeElement === outside.control,
+      "Tab from the action bar did not go to the first tab stop after the editor's box"
     ).toBe(true);
-    expect(
-      row.querySelector('[contenteditable="true"]') === editable,
-      `the editing ended at the action bar's ${name}`
-    ).toBe(true);
-  }
-  await user.tab();
-  expect(
-    document.activeElement === outside.control,
-    "Tab from the action bar did not go to the first tab stop after the editor's box"
-  ).toBe(true);
-  await waitFor(() =>
-    expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
-  );
+    await waitFor(() =>
+      expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
+    );
+  });
 });
 
 // A document draws a button for each block with comments or asks on it, which shows them and puts
@@ -12175,13 +12173,11 @@ async function caretInLiveStatement(
   const { editable, view } = await enterStatement(user, (handlers) => (
     <LiveEditor blocks={blocks} handlers={handlers} room={room} />
   ));
-  await waitFor(
-    () =>
-      expect(
-        document.activeElement === editable && caretBlock() === "r1",
-        "Enter did not put the caret in the statement"
-      ).toBe(true),
-    { timeout: 10_000 }
+  await waitFor(() =>
+    expect(
+      document.activeElement === editable && caretBlock() === "r1",
+      "Enter did not put the caret in the statement"
+    ).toBe(true)
   );
   const { view: editor } = await madeEditor(room, "the row's editor was never made");
   return { editable, editor, room, view };
@@ -12673,19 +12669,15 @@ test("the read that draws the reader's edit of a decision's heading spends the e
   await user.keyboard("j");
   await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
   await user.keyboard("{Enter}");
-  const editable = await waitFor(
-    () => {
-      const found = rowsFor(view.container, "decisions#b-d1")[0]?.querySelector<HTMLElement>(
-        '[contenteditable="true"]'
-      );
-      if (found === null || found === undefined)
-        throw new Error("the decision's row took no editor");
-      expect(found, "Enter did not put the caret in the decision's heading").toHaveFocus();
-      expect(caretBlock(), "Enter did not put the caret in the decision's heading").toBe("d1");
-      return found;
-    },
-    { timeout: 10_000 }
-  );
+  const editable = await waitFor(() => {
+    const found = rowsFor(view.container, "decisions#b-d1")[0]?.querySelector<HTMLElement>(
+      '[contenteditable="true"]'
+    );
+    if (found === null || found === undefined) throw new Error("the decision's row took no editor");
+    expect(found, "Enter did not put the caret in the decision's heading").toHaveFocus();
+    expect(caretBlock(), "Enter did not put the caret in the decision's heading").toBe("d1");
+    return found;
+  });
   const { view: editor } = await madeEditor(room, "the decision's row took no editor");
 
   // The edit keeps the filter's word, `Keep`.

@@ -1,12 +1,13 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -2109,28 +2110,35 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // Nothing ever answers this body. The engine's deadline ends with the body parsed on the page;
-  // this row shortens it through `setParseDeadline`, the seam `resetMermaidDiagrams` is for the
-  // diagram renderer's own limit, so it proves what the deadline ends in without waiting out the
-  // page's own 10 s: nothing in the row runs out on the real clock but that 50 ms. What the wait
-  // below then waits for is the long body's own parse on the page's thread, which is work rather
-  // than a timer, so it waits as every wait of this suite does: inside the budget `setup.ts`
-  // gives it from the row's deadline.
+  const workerDeadlineMs = 50;
+
+  // The worker's ready message is a zero-delay task; wait for it without crossing the deadline.
+  const waitForPostedBody = (worker: InstalledParseWorker) =>
+    onRealTurns(() => worker.requests.length > 0, "the worker to take the body", {
+      each: () => jest.advanceTimersByTime(0),
+    });
+
+  // Nothing answers this body. Cross the worker's deadline, then let the page format it.
   test("ends formatted on the page's own thread when the worker misses its deadline", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(50);
-    const view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
-
+    setParseDeadline(workerDeadlineMs);
+    let view: RenderResult | undefined;
     try {
-      await worker.waitForRequests(1);
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems), {
+      await onFakeClock(async () => {
+        view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
+        await waitForPostedBody(worker);
+        await jump(workerDeadlineMs);
+      });
+      if (view === undefined) throw new Error("the long Markdown body did not mount");
+      const { container } = view;
+      await waitFor(() => expect(topItems(container)).toHaveLength(longItems), {
         interval: 250,
       });
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(fallbackMark(view.container)).toBeNull();
+      await waitFor(() => expect(pendingMark(container)).toBeNull());
+      expect(fallbackMark(container)).toBeNull();
     } finally {
       setParseDeadline();
-      view.unmount();
+      view?.unmount();
     }
   });
 
@@ -2144,18 +2152,23 @@ describe("A long body parsed in the worker", () => {
   // the page parsed nothing.
   test("parses nothing on the page when the deadline passes for a body its reader left", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(50);
+    setParseDeadline(workerDeadlineMs);
     const markdown = longBody("A body left with the worker");
-    const left = render(<MarkdownBody markdown={markdown} />);
     try {
-      await worker.waitForRequests(1);
+      await onFakeClock(async () => {
+        const left = render(<MarkdownBody markdown={markdown} />);
+        try {
+          await waitForPostedBody(worker);
+        } finally {
+          left.unmount();
+        }
+        // Terminating the worker says the deadline passed while the element was gone.
+        await jump(workerDeadlineMs);
+        expect(worker.workers[0]?.terminated).toBe(true);
+      });
     } finally {
-      left.unmount();
+      setParseDeadline();
     }
-    // The deadline fires with the element gone and its place still on the job, and stopping the
-    // worker it was holding is what it does: that, rather than a wait of the test's, is what
-    // says it has passed.
-    await waitFor(() => expect(worker.workers[0]?.terminated).toBe(true));
 
     const back = render(<MarkdownBody markdown={markdown} />);
     try {
@@ -2169,7 +2182,6 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(back.container)).toBeNull());
       expect(fallbackMark(back.container)).toBeNull();
     } finally {
-      setParseDeadline();
       back.unmount();
     }
   });

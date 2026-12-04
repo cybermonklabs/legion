@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import {
   AssistantRuntimeProvider,
   type ThreadMessageLike,
@@ -7,14 +7,16 @@ import {
 import type { AgentStreamCommand } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
@@ -31,6 +33,10 @@ import { AgentThread } from "./AgentThread";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
 });
 
 /**
@@ -114,6 +120,7 @@ afterEach(() => {
   cleanup();
   pane?.restore();
   pane = undefined;
+  realClock();
 });
 
 function Harness({
@@ -215,7 +222,7 @@ function drawnRows(): string[] {
 }
 
 test("each of the three doors opens the picker over the live composer", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "@");
@@ -240,7 +247,7 @@ test("each of the three doors opens the picker over the live composer", async ()
 });
 
 test("this box offers an issue's message as every box does, and asks the search for every kind", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "[[relay");
@@ -251,7 +258,7 @@ test("this box offers an issue's message as every box does, and asks the search 
 });
 
 test("a row's Blocks control lists its blocks, and a block pick is its address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "[[relay");
@@ -275,7 +282,7 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
 });
 
 test("ArrowRight opens the highlighted row's parts, and nothing on a row that holds none", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
   const full = Promise.withResolvers<void>();
   pane?.search.mockImplementation(async (_query, request) => {
@@ -332,7 +339,7 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
 // An input method's arrows move between the segments of the word it is composing, so an
 // ArrowRight of a composition opens no parts, on a row that holds some.
 test("ArrowRight in the middle of a composition opens no parts", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "[[relay");
@@ -358,7 +365,7 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
 // mark it composing, which assistant-ui skips itself; Safari ends the composition before it, so
 // that Enter carries only the IME's key code 229, and assistant-ui would take the row on it.
 test("an input method's Enter, marked composing or Safari's at keyCode 229, takes no row, where a plain Enter does", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "#relay");
@@ -376,7 +383,7 @@ test("an input method's Enter, marked composing or Safari's at keyCode 229, take
 });
 
 test("an agent's row opens its conversation's documents, and a pick is the document's address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "@plan");
@@ -397,7 +404,7 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
 // every other box, since a session's name can be a short form two sessions share; a role's row
 // is named by its role, and carries none.
 test("a session's row has its full id as its title and description, and a role's row has none", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "@plan");
@@ -414,7 +421,7 @@ test("a session's row has its full id as its title and description, and a role's
 // ArrowLeft closes what ArrowRight opened, as it does in every other box: the key is the list's
 // while a row's parts are open, so the caret stays where the reader left it.
 test("ArrowLeft closes the parts ArrowRight opened, and leaves the caret where it was", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "@plan");
@@ -432,7 +439,7 @@ test("ArrowLeft closes the parts ArrowRight opened, and leaves the caret where i
 // An agent's row offers its documents before any read says whether it holds one, so an opened
 // row that lists none says so here as in every other box.
 test("an agent whose conversation holds no file says so when its documents are opened", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
   pane?.listAgentArtifacts.mockResolvedValue([]);
 
@@ -450,7 +457,7 @@ test("an agent whose conversation holds no file says so when its documents are o
 });
 
 test("the `/` door still lists the session's own commands", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread(COMMANDS);
 
   await type(user, input, "/");
@@ -469,7 +476,7 @@ test("the `/` door still lists the session's own commands", async () => {
 });
 
 test("Enter takes the highlighted row while the picker is open, and sends while it is closed", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "See #relay");
@@ -494,7 +501,7 @@ function referenceList(): HTMLElement | null {
 // Escape leaves the trigger the reader typed, and the list stays shut while they write on past
 // it: assistant-ui's close moves only the caret it tracks, which the next keystroke puts back.
 test("Escape keeps the trigger shut while the reader types on, Enter sends, and a later trigger opens", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "see #relay");
@@ -524,7 +531,7 @@ test("Escape keeps the trigger shut while the reader types on, Enter sends, and 
 // A query with a space that nothing answers closes the list, as Escape does, and the list stays
 // shut while the reader writes on: no list flashes open and no search goes out per pause.
 test("a trigger whose answer is empty stays shut while the reader types on", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "see #relay and");
@@ -547,7 +554,7 @@ test("a trigger whose answer is empty stays shut while the reader types on", asy
 });
 
 test("Enter sends the draft while a later query still has no selectable answer", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
   const later = Promise.withResolvers<void>();
   pane?.search.mockImplementation(async (query) => {
@@ -566,7 +573,7 @@ test("Enter sends the draft while a later query still has no selectable answer",
 });
 
 test("Tab keeps the focus in the box and the list says it is loading while a later query has no selectable answer", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
   const later = Promise.withResolvers<void>();
   pane?.search.mockImplementation(async (query) => {
@@ -595,7 +602,7 @@ test("Tab keeps the focus in the box and the list says it is loading while a lat
 });
 
 test("a picked agent is written as the mention that names it", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "@plan");
@@ -613,7 +620,7 @@ test("a picked agent is written as the mention that names it", async () => {
 // The caret moved back into a mention's words opens no list, and Enter keeps its ordinary
 // meaning here, which is Send.
 test("the caret inside a written mention opens no list, and Enter sends the message", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
   const mention = "[@Planner](dispatch://agent/planner-session)";
 
@@ -631,7 +638,7 @@ test("the caret inside a written mention opens no list, and Enter sends the mess
 // writes the address alone: assistant-ui hands the formatter the picked item alone, so this row
 // is what proves the composer tells it where the door stands.
 test("a door opens in a link's address, and an agent picked there is its bare address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const input = renderThread();
 
   await type(user, input, "[the plan](@plan");

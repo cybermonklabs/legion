@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -19,6 +19,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { deletePendingEdits, openPendingEdits } from "./pending-edits";
@@ -260,9 +261,11 @@ test("ProofDocument closes a refused socket and shows the repair a fresh read na
     spyOn(api, "getArtifactText").mockRejectedValue(
       new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
     );
-    act(() => refuse());
-
-    expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
+    await onFakeClock(async () => {
+      act(() => refuse());
+      await jump(0);
+      expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
+    });
     expect(connections).toHaveLength(1);
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
@@ -276,9 +279,11 @@ test("ProofDocument reconnects after a refused socket when the fresh read succee
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    act(() => refuse());
-
-    await waitFor(() => expect(connections).toHaveLength(2));
+    await onFakeClock(async () => {
+      act(() => refuse());
+      await jump(0);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    });
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
     expect(connections[1]?.destroyed).toBe(false);
@@ -482,6 +487,9 @@ test("ProofDocument shows content this build cannot show yet without a replace d
         "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
     })
   );
+  const retryMs = 37;
+  setPeriodForTests("schemaRefusalDelays", [0, retryMs, retryMs]);
+  jest.useFakeTimers();
   const { connections, view } = renderProofDocument();
   try {
     expect(
@@ -489,6 +497,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
         "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
       )
     ).not.toBeNull();
+    await jump(0);
     expect(connections).toHaveLength(0);
     expect(screen.queryByLabelText("Upload artifact")).toBeNull();
     expect(screen.queryByText("Upload markdown to replace and repair this document.")).toBeNull();
@@ -502,6 +511,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       version: 1,
       unsettled: false,
     });
+    await jump(retryMs);
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(
       within(view.container).queryByText(
@@ -511,6 +521,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
   } finally {
     view.unmount();
     getArtifactText.mockRestore();
+    realClock();
   }
 });
 

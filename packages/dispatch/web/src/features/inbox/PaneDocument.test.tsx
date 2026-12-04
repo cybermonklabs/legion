@@ -281,9 +281,11 @@ test("a settled row reads its document once", async () => {
 test("the mark comes into view after the section is placed", async () => {
   const active: string[][] = [];
   const restoreLayout = layOutColumn();
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument(active));
   try {
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
@@ -304,17 +306,20 @@ test("the mark comes into view after the section is placed", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+    realClock();
   }
 });
 
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument([]));
   try {
     const row = screen.getByRole("button", { name: "The selected row" });
     act(() => row.focus());
     expect(document.activeElement).toBe(row);
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes).toContain(MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT));
@@ -322,5 +327,6 @@ test("bringing the mark into view moves no focus", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+    realClock();
   }
 });

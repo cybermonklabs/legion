@@ -7,7 +7,7 @@ import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import * as Y from "yjs";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -171,12 +171,15 @@ test("ProofDocument tears down an editor still building: the parent holds one ed
     const article = within(view.container).getByRole("article");
     expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
 
-    act(() => refuse());
     let lateWrites = 0;
     torn.doc.on("update", () => {
       lateWrites += 1;
     });
-    await waitFor(() => expect(connections).toHaveLength(2));
+    await onFakeClock(async () => {
+      act(() => refuse());
+      await jump(0);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    });
     const next = connections[1];
     if (next === undefined) throw new Error("the document was never admitted again");
     withParagraphs(next.doc, 3);
@@ -649,7 +652,11 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await onFakeClock(async () => {
+      const bounded = bridge.whenSent(0);
+      await jump(0);
+      await bounded;
+    });
   } finally {
     view.unmount();
   }

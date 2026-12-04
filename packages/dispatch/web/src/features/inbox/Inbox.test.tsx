@@ -14,7 +14,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -32,6 +32,7 @@ import type {
   InboxRow,
   Issue,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -3003,6 +3004,9 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
+  const holdMs = 53;
+  setPeriodForTests("motionHold", holdMs);
+  jest.useFakeTimers();
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -3018,6 +3022,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     expect(address()).toBe("/?item=reply:c1");
 
     // Settled, the list draws the thread row, and the address the reader opened selects it.
+    await jump(holdMs);
     await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
     expect(address()).toBe("/?item=reply:c1");
   } finally {
@@ -3028,6 +3033,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+    realClock();
   }
 });
 
@@ -4712,7 +4718,6 @@ const SPEC_DOCUMENT: Artifact = {
 };
 
 test("the answer keys act on the selected decision block, not the first one in the document", async () => {
-  const user = userEvent.setup();
   // Both questions are decision blocks of one document, so the column draws that document and
   // hosts an answerable card for each of them. The selected one is the second card in the DOM.
   const narrow = widenToReadingPane();
@@ -4743,6 +4748,8 @@ test("the answer keys act on the selected decision block, not the first one in t
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
 
   try {
@@ -4796,6 +4803,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     getInbox.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();
+    realClock();
   }
 });
 
@@ -4862,6 +4870,7 @@ test("the first draw of a question's document puts the column at the start of it
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
   const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -4880,6 +4889,7 @@ test("the first draw of a question's document puts the column at the start of it
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
@@ -4895,6 +4905,7 @@ test("a question's document lost and read again leaves the column where the read
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
   const { queryClient, unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -4941,6 +4952,7 @@ test("a question's document lost and read again leaves the column where the read
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
@@ -4949,13 +4961,14 @@ test("opening another question arms a placement of its own", async () => {
   // the row the reader opened changes. The reader's wheel in the column ends the first row's
   // placement first (`pane-placement.ts`), so the column the second row writes is written by
   // the second row's own placement.
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const second = decisionRow("ask-b", "block-b", "Rename the flag?");
   const rows = [first, second];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -4982,6 +4995,7 @@ test("opening another question arms a placement of its own", async () => {
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
@@ -4992,7 +5006,6 @@ test("opening another question arms a placement of its own", async () => {
 // provides. Without it the optimistic `waiting_on_person` drops the row, the column has
 // nothing selected to draw, and the refusal comes back to no card at all.
 test("a refused hand-on from the column's decision block keeps the row, with the reason on that card", async () => {
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   // Handed to alice on an issue bob holds, so handing it back to bob takes it out of her list.
   const mine = inboxIssue("ask-mine", "CORE-1", "Ship behind a flag?", {
@@ -5020,6 +5033,8 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
 
   try {
@@ -5072,6 +5087,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     getInbox.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();
+    realClock();
   }
 });
 
