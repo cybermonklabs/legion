@@ -102,22 +102,26 @@ function sameSizeAndTimes(left: Stats, right: Stats): boolean {
 
 /** A snapshot stays readable during an append, but not after replacement or truncation. */
 async function stillCurrent(
-  file: FileHandle,
   path: string,
-  version: FileVersion,
+  { stamp, signature }: FileVersion,
+  file?: FileHandle,
 ): Promise<boolean> {
-  const { stamp, signature } = version
   const current = await stat(path)
   if (!sameFile(current, stamp)) return false
   if (sameSizeAndTimes(current, stamp)) return true
   if (current.size <= stamp.size) return false
-  const hash = await hashPrefix(file, stamp.size)
-  const after = await stat(path)
-  return (
-    sameFile(after, current) &&
-    sameSizeAndTimes(after, current) &&
-    hash.digest("base64") === signature
-  )
+  const handle = file ?? (await open(path, constants.O_RDONLY | constants.O_NONBLOCK))
+  try {
+    if (file === undefined && !sameFile(await handle.stat(), stamp)) return false
+    const hash = await hashPrefix(handle, stamp.size)
+    if (hash.digest("base64") !== signature) return false
+    const after = await stat(path)
+    // The hash covers the original cutoff, so an append during the hash is also fine.
+    if (!sameFile(after, current)) return false
+    return after.size > current.size || sameSizeAndTimes(after, current)
+  } finally {
+    if (file === undefined) await handle.close()
+  }
 }
 
 function parseRow(line: string): JsonObject | undefined {
@@ -143,7 +147,10 @@ async function refreshIndex<Row>(
     let previous: JsonlIndex<Row> | undefined
     let hash = createHash("sha256")
     if (cached !== undefined && sameFile(stamp, cached.stamp)) {
-      if (sameSizeAndTimes(stamp, cached.stamp)) return cached
+      if (sameSizeAndTimes(stamp, cached.stamp)) {
+        if (await stillCurrent(path, cached, file)) return cached
+        throw new Error("the transcript changed during indexing")
+      }
       if (stamp.size > cached.stamp.size) {
         const prefix = await hashPrefix(file, cached.stamp.size)
         if (prefix.copy().digest("base64") === cached.signature) {
@@ -190,7 +197,7 @@ async function refreshIndex<Row>(
       }
     }
     const signature = hash.digest("base64")
-    if (offset !== stamp.size || !(await stillCurrent(file, path, { stamp, signature }))) {
+    if (offset !== stamp.size || !(await stillCurrent(path, { stamp, signature }, file))) {
       throw new Error("the transcript changed during indexing")
     }
     // Readers take their own message metadata before an await; no reader keeps this map.
@@ -212,7 +219,7 @@ interface IndexedAssistant {
   readonly index: number | undefined
   readonly summarized: boolean
   readonly shows: boolean
-  readonly calls?: readonly (readonly [id: string, name: string])[]
+  readonly calls?: readonly (readonly [id: string, name: string | undefined])[]
 }
 
 interface IndexedAppend {
@@ -221,6 +228,7 @@ interface IndexedAppend {
   readonly isMeta: boolean
   readonly requiresVisibility: boolean
   readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
+  readonly sourceToolAssistantUuid?: string
 }
 
 interface NativeRow extends RowRange {
@@ -323,14 +331,13 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
   const { id, model } = message
   if (typeof id !== "string" || id === "" || model === "<synthetic>") return undefined
   let shows = false
-  let calls: [string, string][] | undefined
+  let calls: [string, string | undefined][] | undefined
   for (const block of contentOf(message["content"])) {
     if (block.type === "tool_use" && typeof block["id"] === "string") {
       shows = true
-      if (typeof block["name"] === "string") {
-        calls ??= []
-        calls.push([block["id"], block["name"]])
-      }
+      const name = block["name"]
+      calls ??= []
+      calls.push([block["id"], typeof name === "string" ? name : undefined])
     } else if (
       block.type === "thinking" ||
       block.type === "redacted_thinking" ||
@@ -412,7 +419,73 @@ function describeNativeRow(
     }
     return []
   })
-  return [uuid, results.length === 0 ? row : { ...row, append: { ...append, results } }]
+  if (results.length === 0) return [uuid, row]
+  const source = data["sourceToolAssistantUUID"]
+  const sourceToolAssistantUuid =
+    typeof source === "string" && source === parentUuid ? source : undefined
+  return [
+    uuid,
+    {
+      ...row,
+      append: {
+        ...append,
+        results,
+        ...(sourceToolAssistantUuid !== undefined && { sourceToolAssistantUuid }),
+      },
+    },
+  ]
+}
+
+function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
+  const chain: NativeRow[] = []
+  const visited = new Set<string>()
+  const seenResults = new Set<string>()
+  let leaf = native.leaf
+  while (leaf !== undefined && !visited.has(leaf)) {
+    const row = native.rows.get(leaf)
+    if (row === undefined) break
+    visited.add(leaf)
+    chain.push(row)
+    for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
+    leaf = row.parent
+  }
+  // Only results the active chain continued from can close a parallel batch.
+  const lastBatchResult = new Map<string, number>()
+  for (const row of chain) {
+    const source = row.append?.sourceToolAssistantUuid
+    if (source === undefined || !visited.has(source)) continue
+    const call = native.rows.get(source)?.assistant
+    if (call === undefined) continue
+    lastBatchResult.set(call.id, Math.max(lastBatchResult.get(call.id) ?? 0, row.start))
+  }
+  if (lastBatchResult.size === 0) return chain.reverse()
+
+  // A result can branch off its own call. Add it only before the active batch's last result.
+  const chainLength = chain.length
+  for (const row of native.rows.values()) {
+    const { append } = row
+    const source = append?.sourceToolAssistantUuid
+    if (append?.results === undefined || source === undefined || !visited.has(source)) continue
+    if (visited.has(row.uuid)) continue
+    const call = native.rows.get(source)
+    if (call === undefined || call.start >= row.start) continue
+    const response = call.assistant
+    if (response?.calls === undefined || row.start >= (lastBatchResult.get(response.id) ?? 0)) {
+      continue
+    }
+    const { calls } = response
+    const results = append.results.filter(({ toolCallId }) => {
+      if (seenResults.has(toolCallId) || !calls.some(([id]) => id === toolCallId)) return false
+      seenResults.add(toolCallId)
+      return true
+    })
+    if (results.length === 0) continue
+    chain.push(
+      results.length === append.results.length ? row : { ...row, append: { ...append, results } },
+    )
+  }
+  if (chain.length === chainLength) return chain.reverse()
+  return chain.sort((left, right) => left.start - right.start)
 }
 
 function transcriptMessages(
@@ -420,17 +493,7 @@ function transcriptMessages(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
   options: TranscriptOptions,
 ): NativeMessage[] {
-  const chain: NativeRow[] = []
-  const visited = new Set<string>()
-  let leaf = native.leaf
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
-    if (row === undefined) break
-    visited.add(leaf)
-    chain.push(row)
-    leaf = row.parent
-  }
-  chain.reverse()
+  const chain = activeRows(native)
   const groups = new Map<string, ResponseGroup>()
   const responses = new Map<string, ResponseGroup>()
   const tools = new Map<string, string>()
@@ -447,7 +510,9 @@ function transcriptMessages(
     group.shows ||= shows
     const identity = identityOf(row.uuid)
     if (group.identity === undefined && identity?.stepId !== undefined) group.identity = identity
-    for (const [call, name] of calls ?? []) tools.set(call, name)
+    for (const [call, name] of calls ?? []) {
+      if (name !== undefined) tools.set(call, name)
+    }
     group.rows.push({ index: index ?? group.rows.length, row, summarized })
   }
 
@@ -667,6 +732,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       const failure = error as NodeJS.ErrnoException
       if (failure.code !== "ENOENT" || identities !== undefined) throw error
     }
+    const annotations = identities
     return {
       dispatchMessageIdOf: (message: unknown) =>
         isObject(message) && typeof message["tag"] === "string"
@@ -678,7 +744,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
           pending.get(uuid) ??
           writing?.get(uuid) ??
           inFlight?.get(uuid) ??
-          identities?.rows.get(uuid),
+          annotations?.rows.get(uuid),
         options,
       ),
       async withMessageBodies(use) {
@@ -686,9 +752,12 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
           const file = await open(source, constants.O_RDONLY | constants.O_NONBLOCK)
           try {
             if (!sameFile(await file.stat(), snapshot.stamp)) return undefined
-            if (!(await stillCurrent(file, source, snapshot))) return undefined
+            if (!(await stillCurrent(source, snapshot, file))) return undefined
             const result = await use(indexedBodies(file, options))
-            return (await stillCurrent(file, source, snapshot)) ? result : undefined
+            if (annotations !== undefined && !(await stillCurrent(index, annotations))) {
+              return undefined
+            }
+            return (await stillCurrent(source, snapshot, file)) ? result : undefined
           } finally {
             await file.close()
           }
