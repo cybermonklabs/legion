@@ -4108,7 +4108,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// roles whose stop it still waits on and how many rows it holds; one line while the project
+// claims whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -4120,7 +4120,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -4140,7 +4140,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -4151,7 +4152,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no role; holds no row",
+      "waits on no claim; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -4169,13 +4170,20 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 
@@ -4241,6 +4249,73 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   // The daemon's own golden, read through the client: three wakes, the first of them the earliest.
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
+});
+
+// What the controller reads of the slots in `read_state` with no field: the slots line
+// the daemon wrote, on the line after the admission cap, and the legend naming it. A summary that
+// leaves the line out, or prints another, gives the controller another reading than the one
+// `legion state` prints and the tick notice carries. The state is the daemon's golden, read
+// through the client.
+test("read_state's summary prints the slots line", async () => {
+  const { admission } = daemonFixture("state.json") as {
+    readonly admission: { readonly cap: number; readonly slots: { readonly line: string } };
+  };
+  const lines = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
+
+  const capLine = lines.indexOf(`admission cap ${admission.cap}`);
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(admission.slots.line);
+  expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
+  // The legend says what each line of the summary is, the slots line among them.
+  expect(lines[0]).toContain("slots");
+});
+
+// The slots line gives the number of P0 holders after the slots in use: every holder is
+// a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
+// summary prints the daemon's line as it wrote it, so the number the controller reads is the
+// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
+// and the reader keeps `p0` rather than dropping a key it does not name.
+test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
+  const line =
+    "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
+  const state = legionState({
+    admission: {
+      cap: 157,
+      p0Holders: 3,
+      p0Bound: { bound: null },
+      active: [],
+      waiting: [],
+      blocked: [],
+      slots: {
+        inUse: 160,
+        cap: 157,
+        p0: 3,
+        working: { count: 100, oldest: "2026-11-20T09:00:00Z" },
+        stopped: { count: 1 },
+        person: { count: 0 },
+        issue: { count: 0 },
+        idle: { count: 59, oldest: "2026-11-20T08:00:00Z" },
+        waitOnlyForSlot: { count: 0 },
+        startedWithoutSlot: { count: 0 },
+        belowFirstWaiting: { count: 0 },
+        line,
+      },
+    },
+  });
+  expect(state.admission?.slots?.p0).toBe(3);
+
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const capLine = lines.indexOf("admission cap 157");
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(line);
+  expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
+  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
+  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
+  expect(state.admission?.p0Holders).toBe(printedP0);
+  expect(state.admission?.slots?.p0).toBe(printedP0);
 });
 
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for

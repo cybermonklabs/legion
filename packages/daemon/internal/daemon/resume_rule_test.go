@@ -63,13 +63,13 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 // launchedClaim creates role's claim on issue of tree, launches it and makes its agent ready.
 func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
-	return launchedClaimAs(t, sup, tree, issue, role, "ses-"+string(role))
+	return launchedClaimAs(t, sup, tree, issue, role, "ses-"+string(role), mustClaimToken(t, issue, role))
 }
 
-// launchedClaimAs is launchedClaim with its agent registering session (readyClaimAs).
-func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string) claim.Token {
+// launchedClaimAs is launchedClaim with its agent registering session (readyClaimAs), for the
+// claim token (a role's own or a keyed agent's).
+func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) claim.Token {
 	t.Helper()
-	token := mustClaimToken(t, issue, role)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")

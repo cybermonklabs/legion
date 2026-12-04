@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -584,6 +585,12 @@ type Notice struct {
 	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
+	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
+	// spent on, the started work that waits without a slot and the holders that rank below the
+	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
+	// controller notice carries it, as Silent is carried: the tick is the turn that posts the
+	// day's report, and the reading is read there from the same function the state reads it from.
+	Slots *SlotsReading `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
@@ -1405,9 +1412,9 @@ type SuperviseRequest struct {
 	// agent's slot and its own claim, beside the role's own. A row that names none stands for
 	// Role's own token (ClaimOf, claim.NewToken), so a row of a role's own claim carries no claim
 	// key, and with no plan that names a key no row carries one. The executor acts on the claim a
-	// row reads back as (ClaimOf). An earlier release decodes a queued row strictly
-	// (DisallowUnknownFields) and refuses one that carries a claim, so a rollback past this field
-	// needs no such row queued.
+	// row reads back as (ClaimOf), and validateOutboxPayload allows it a claim of the row's own
+	// issue alone. An earlier release decodes a queued row strictly (DisallowUnknownFields) and
+	// refuses one that carries a claim, so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1544,8 +1551,8 @@ type SuperviseRequest struct {
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
-	// NeedsSlot marks a start whose phase holds one of the cap's slots (PhaseKeepsSlot) as one
-	// that waits for its issue's admission slot. The cap counts the issues the daemon has
+	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
+	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that
 	// holds a row; everything else the transition writes — the phase, the Dispatch status, the
 	// entry and its task on the role's phases row, the notices — is written in the transition's
@@ -1737,9 +1744,16 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim (ClaimOrOwn). project is the
-// project's token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim (ClaimOrOwn) and the one check of
+// its project, the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses
+// a named claim of another project before any executor path acts on it. project is the project's
+// token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
+	if r.Claim != "" {
+		if p, ok := r.Claim.Project(); !ok || p != project {
+			return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
+		}
+	}
 	return ClaimOrOwn(project, issue, r.Role, r.Claim)
 }
 
@@ -3626,7 +3640,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Launcher && value.Claim != "" {
 			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 	case IssueRelease:
@@ -3672,6 +3686,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Pause != nil {
 			return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
 		}
+		if value.Slots != nil {
+			return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
+		}
 		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
 			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
 		}
@@ -3700,7 +3717,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
 			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		if value.Kind == ParkedDecisionNotice {
@@ -3723,6 +3740,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Kind != TickNotice && len(value.Held) > 0 {
 			return fmt.Errorf("a %s notice carries held issues only when it is a tick", value.Kind)
+		}
+		if value.Kind != TickNotice && value.Slots != nil {
+			return fmt.Errorf("a %s notice carries a slots reading only when it is a tick", value.Kind)
 		}
 		pauseKind := value.Kind == ProjectPausedNotice || value.Kind == ProjectResumedNotice
 		if pauseKind != (value.Pause != nil) {
@@ -3758,7 +3778,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, cmp.Or(value.Issue, issue)); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -3766,13 +3786,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
-		}
-		if value.Claim != "" {
-			project, _ := value.Claim.Project()
-			_, agent, ok := value.Claim.Cut()
-			if want, err := claim.AgentToken(project, issue, agent); !ok || err != nil || want != value.Claim {
-				return fmt.Errorf("a supervise row keyed by %q names the claim %q, which is not of that issue", issue, value.Claim)
-			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
@@ -3943,7 +3956,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a phase-ended message goes to the worker whose phase ended, never to an architect, which its awaiting-children notice tells; %q is neither", value.Role)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		if value.From == "" || value.From == phase.AwaitingChildren || value.To != phase.AwaitingChildren {
@@ -3969,7 +3982,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a hook prompt goes to a phase worker of the issue, never to an architect, whose own wake the daemon writes as a notice; %q is neither", value.Role)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
@@ -3987,7 +4000,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("an update ask goes to a role whose process runs in the issue's pod, the architect among them; %q is no role", value.Role)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		if value.Round == "" {
@@ -4018,7 +4031,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !MergeForwardReaches(value.Step, value.Role) {
 			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer; a %s to %q is none of these", value.Step, value.Role)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		if value.Head == "" || value.Base == "" || value.Phase == "" || value.PullRequest < 1 {
@@ -4488,14 +4501,20 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	}
 }
 
-// namedClaim refuses a claim a row names that is no agent's claim token on an issue
-// (claim.Token.Cut), so such a row is never written. A row that names none passes.
-func namedClaim(named claim.Token) error {
+// namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
+// or is a claim of another issue, so such a row is never written; a row that names none passes. The
+// claim's project is ClaimOf's to check at the executor (SuperviseRequest.ClaimOf).
+func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
 	}
-	if _, _, ok := named.Cut(); !ok {
+	project, _ := named.Project()
+	_, agent, ok := named.Cut()
+	if !ok {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
+		return fmt.Errorf("a supervise row keyed by %q names the claim %q, which is not of that issue", issue, named)
 	}
 	return nil
 }

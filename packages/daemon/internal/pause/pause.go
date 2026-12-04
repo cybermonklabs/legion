@@ -502,7 +502,8 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 }
 
 // StopRow is the `pause_stop` row of one claim the pause asks to stop (decision 4): a supervise row
-// naming the pause, the claim's role, tree and generation, and a reason the stopped claim's log
+// naming the pause, the claim it acts on where that is not its role's own token
+// (record.SuperviseClaimNamed), the role, tree and generation, and a reason the stopped claim's log
 // line carries, keyed as StopKey keys it. The pause's transaction builds its rows with it, and so
 // do the daemon's catch-up after a pause and its boot's pass while paused
 // (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one

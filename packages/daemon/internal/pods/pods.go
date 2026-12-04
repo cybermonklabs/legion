@@ -233,7 +233,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
-// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
 func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
@@ -450,7 +450,7 @@ type IdleView struct {
 	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
 	// records a process, each role that still needs the pod — by a claim that may run without a
 	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
-	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacksRole), the hold reads
+	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
 	// as unused while PauseHeld stays true for the all-heads read.
 	PauseRolesOnly []claim.Role
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule

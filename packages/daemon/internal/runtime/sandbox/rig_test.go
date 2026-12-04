@@ -401,18 +401,18 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
-// failPlan makes every later read of a plan's agents fail with err; nil clears it.
-func (s *fakeStore) failPlan(err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.planErr = err
-}
-
 // planReadCount is how many reads of a plan's agents the store has answered or failed.
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.planReads
+}
+
+// failPlan makes every later read of a plan's agents fail with err; nil clears it.
+func (s *fakeStore) failPlan(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planErr = err
 }
 
 // plan sets the agents of issue's plan in force.
