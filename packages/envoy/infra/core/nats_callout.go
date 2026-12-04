@@ -77,7 +77,7 @@ type AuthCallout struct {
 // CalloutLines, whose change rolls the clustered hub's pods.
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
 	"ping_interval: \"20s\"\n" +
-	"ping_max: 2\n"
+	"ping_max: 10\n"
 
 // privateProjectsTagLines are the lines a callout adds after the ping lines beside
 // PrivateProjects: the server tag natsgrant.PrivateProjectsServerTag. nats-server v2.15.1 reads
@@ -248,7 +248,7 @@ func (a Authorization) calloutParts() (block, tail string) {
 	if a.PrivateProjects {
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users), tail
+	return "  timeout: 1\n" + a.Callout.block(a.Users), tail
 }
 
 // block is the callout's lines of the authorization block, which follow its users: auth_callout
