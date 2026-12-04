@@ -1024,11 +1024,11 @@ func main() {
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
-	// A process that finds the lease held waits for that record. The outbox, the issue maintenance
-	// loops and the HTTP listener do not start until the fix ends. With the setting off it reads
-	// and writes nothing. A stop during the wait is a clean stop, as one during the registry's
-	// admission wait below is; a step that fails ends the boot with no record, and the next boot
-	// plans again from what stands.
+	// A process that finds the lease held waits for that record. The API's HTTP listener and the
+	// background loops started below, including the events outbox, wait for the fix to finish.
+	// With the setting off the fix reads and writes nothing. A stop during the wait is a clean
+	// stop, as one during the registry's admission wait below is; a step that fails ends the boot
+	// with no record, and the next boot plans again from what stands.
 	// Boot pass.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
@@ -1045,8 +1045,8 @@ func main() {
 	// (giveOwnerlessProject), and while one still has none the boot refuses, naming each and both
 	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
 	// lock (restoreDecidedWordings above, the parent status fix just before it), and before the
-	// outbox, the issue maintenance loops and the HTTP listener, so the server serves no project
-	// without an owner.
+	// API's HTTP listener and the background loops started below, including the events outbox.
+	// The server serves no project without an owner.
 	// Boot pass.
 	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
@@ -1765,6 +1765,7 @@ func main() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// Timers that stay: starts the registry prune and startup announcement timers after registration.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:           buildCommit,
 		DashboardBuild:   dashboardBuild.Build,

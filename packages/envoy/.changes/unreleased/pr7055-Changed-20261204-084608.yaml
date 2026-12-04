@@ -12,7 +12,7 @@ body: |-
 
   The Dispatch server README keeps the server's guide index and test commands. The census and
   credential guides are site pages. The code defines the access log's fields, the element
-  weights, the API's refusal codes and the background loop inventory.
+  weights, and the API's refusal codes. Each background loop's start in `cmd/dispatch` states its class.
 time: 2026-12-04T08:46:08Z
 custom:
     Issue: pr7055

@@ -18,5 +18,6 @@ Unlike a lease for a single pass, the hold can span multiple passes or deliverie
 One shared **PostgreSQL listener** per process delivers notifications to document room sync and the woken loops registered with it.
 Features that need their own connection can still use a separate listener.
 
-In [`cmd/dispatch/main.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/main.go), the comment at each loop's start states its class, and the comment block above `leaseCallers` defines the classes.
+In [`cmd/dispatch`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/cmd/dispatch), the comment at each loop's start states its class.
+The comment block above `leaseCallers` in [`main.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/main.go) defines the classes.
 See [`internal/dispatch/duty`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/duty) for scheduling and holds, and [`internal/pglisten`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/pglisten) for the shared listener.

@@ -46,10 +46,8 @@ const rateReadingCaller = "rate_reading"
 // secondary hold this process observed (Client.SecondaryUntil, githubrate.Counter), which
 // follows Retry-After with the fallback and cap in githubrate's secondaryWait.
 //
-// Each pass logs its readings with githubrate.Write. Dispatch writes them as JSON on stderr,
-// separately from the text log. Every process with the App private key reads without a lease.
-// githubrate.Counter describes what the process counts. Both merge-window loops use the API
-// client, which shares that counter with the CI reconcile client.
+// Each pass logs its readings with githubrate.Write. Every process with the App private key
+// reads without a lease. githubrate.Counter describes what the process counts.
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
 	readRates(ctx, client, log, nil, beforeReset)
 }

@@ -328,8 +328,8 @@ var (
 	InvalidKeep         = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	// InvalidKind refuses a mark whose kind the route does not accept, listing the allowed
-	// kinds. The route's decoder takes kind from the path when declared there, otherwise from
-	// the body, at /api/v2 and at the /api/v1 path of a decoded row served in both versions.
+	// kinds. The decoder takes kind from the path when declared there, otherwise from
+	// the body. See apiRoute.decoded.
 	InvalidKind = both("INVALID_KIND", http.StatusBadRequest)
 	// InvalidLimit refuses a query limit that is not one integer within the route's bounds
 	// and names the bound (apiRoute.decoded).
@@ -758,8 +758,7 @@ var (
 	// and declared (every accepted key, including session, sorted). See apiRoute.decoded.
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest)
 	// StateInvalid refuses an absent or unrecognized state in a body keyed by state,
-	// such as PUT to a /state route. The decoder lists the accepted states. This applies
-	// to /api/v2 decoded routes and the /api/v1 path of decoded rows served in both versions.
+	// such as PUT to a /state route. The decoder lists the accepted states. See apiRoute.decoded.
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest)
 )
 

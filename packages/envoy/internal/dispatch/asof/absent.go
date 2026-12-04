@@ -16,6 +16,21 @@ type AbsentField struct {
 }
 
 // Reasons a past-time answer can leave out a field.
+//
+// Letters used in comments:
+// L: reasonLiveness.
+// G: reasonGraph.
+// M: reasonComponents.
+// E: reasonNoEvent, reasonPullRequest, reasonDeliveryState, reasonSessionPublication,
+// reasonReplyBlock, reasonAnchorBlock, reasonNoToken, reasonUntypedBlockID,
+// reasonUndatedBlockIndex, reasonAnchorOrphaned, reasonAnchorBlockID, reasonAskWording and
+// reasonReviewHashFill.
+// P: reasonParts.
+// D: reasonProjectDefault.
+// B: reasonMigrationFill.
+// T: reasonBody.
+// H: reasonGitHub and reasonCurrentDeploy.
+// S: reasonBroadened.
 const (
 	reasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	reasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
