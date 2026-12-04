@@ -10,7 +10,9 @@ stderr="$out/bun.stderr"
 : > "$record"
 : > "$stderr"
 
-sent_signal() { grep -aq "^timeout: sending signal $1 to command" "$stderr"; }
+# GNU timeout prefixes its line with the name it runs under: on the Ubuntu 24.04 runner it writes
+# `/usr/bin/timeout:`, as it was called (run 47384859122), and coreutils 9.7 writes `timeout:`.
+sent_signal() { grep -aqE "^(/usr/bin/)?timeout: sending signal $1 to command" "$stderr"; }
 
 timeout_pid=
 cancelled=
