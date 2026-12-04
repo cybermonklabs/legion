@@ -287,7 +287,7 @@ function generateSequence(seed: number, exercised: Set<string>): string {
     const before = controls(current.actual, connected);
     const requested =
       target === "top" ? before.control : before.gaps.find((gap) => gap.beforeMessageId === target);
-    if (requested === undefined || !("read" in requested) || requested.disabled) {
+    if (requested === undefined || requested.kind === "unavailable" || requested.disabled) {
       throw failure(`no enabled paging control at ${target}`);
     }
     const { read } = requested;
