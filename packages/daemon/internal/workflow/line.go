@@ -68,11 +68,15 @@ type Walk struct {
 	HeldStart record.HeldStart
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
-	// start was delivered, and its agent for a step whose agent does a step of another task
+	// start was delivered, the join of the task's needs for the step of a task that starts (Engine.
+	// moveTask, Engine.start), and its agent for a step whose agent does a step of another task
 	// (Engine.start, waitForAgent). A step that waits stands in no step (standingStep): nothing of
 	// it started. None where the run has no plan rows.
 	Wait      record.StepWait
 	WaitSince *time.Time
+	// JoinAttempt is the attempt of the join the step waits for, or last waited for
+	// (record.PlanTask.JoinAttempt): the task_branch row of that join names it.
+	JoinAttempt int
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -153,7 +157,7 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: line, Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		Version: stored.Version}, nil
+		JoinAttempt: task.JoinAttempt, Version: stored.Version}, nil
 }
 
 // oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
@@ -341,10 +345,13 @@ func orderRank(p phase.Phase) int {
 // a task moved to no act, done or left. The steps are read with no hold, whatever hold the copy
 // carries into the move: each caller clears that hold after the move, or sets one from the phase
 // the move reached, and a hold from that phase reads the same steps. s's walk then stands where the
-// task does, for whatever the caller reads of it after the move. No move writes a wait of the step
-// it moves to: the store's move ends any wait the task had, and the start that follows the move
-// (Engine.start) writes the wait of a step whose agent does a step of another task, so the moved
-// task's step is a running step until that start. A run with no plan rows has no task to move: its
+// task does, for whatever the caller reads of it after the move. A move that starts a task, from
+// waiting or stopped into running, writes that its step waits for the join of its needs
+// (record.Store.WaitForJoin, joinsNeeds): the start that follows the move (Engine.start) queues
+// that join and keeps the wait, and the end of the join (taskJoined) starts the step. Any other
+// move ends the wait the task had, and the start that follows it (Engine.start) writes the wait of
+// a step whose agent does a step of another task, so the moved task's step is a running step until
+// that start. A run with no plan rows has no task to move: its
 // copy's phase is to, as it always was, and its one running step stands at to (record.RunningOf). A
 // move to where the task already stands writes nothing. s's copy and walk are moved together, so no
 // move of a task is written on a bare issue.
@@ -368,10 +375,19 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 	}
 	if place != w.Place || state != w.State {
+		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
 		if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.Wait, w.WaitSince = place, state, record.StepWaitNone, nil
+		if starts && joinsNeeds(*w, issue.Key) {
+			since := e.now()
+			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
+			if err != nil {
+				return err
+			}
+			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+		}
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
 	running, err := e.store.RunningSteps(ctx, tx, unheld(*issue))
@@ -380,6 +396,14 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	issue.Running = running
 	return nil
+}
+
+// joinsNeeds says whether a start of w's task joins the work of tasks first: its branch is not the
+// issue's own, which its first step's work needs made on GitHub, or it needs other tasks, whose
+// work the issue's own branch at the default branch lacks. The one task of a plan of one holds the
+// issue's own branch and needs none, so it never waits for a join.
+func joinsNeeds(w Walk, key string) bool {
+	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // unheld is issue with no hold, standing in its own phase.

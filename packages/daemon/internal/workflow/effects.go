@@ -545,7 +545,16 @@ const testerVerdictLabel = "Tester's verdict"
 // and tells the task this start would have, through this function again. A plan of one task never
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
 // agent's check.
+//
+// A start of a task whose step waits for the join of its task's needs (record.StepWaitJoin, which
+// the move that starts the task wrote, Engine.moveTask) joins them first, before every other check,
+// so a first step of any role waits: it queues the task's task_branch row and keeps what the start
+// would have raised and told (waitForJoin), and the end of the join (taskJoined) starts the step
+// through this function again.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	if s.walk.Wait == record.StepWaitJoin {
+		return e.waitForJoin(ctx, tx, s, role, begun)
+	}
 	if role == "" {
 		return nil
 	}
@@ -574,6 +583,24 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 		return err
 	}
 	return e.started(ctx, tx, s, role, sent, entry, startMarks{roundNamed: true})
+}
+
+// waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
+// waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
+// have raised and told, on the task's row (record.Store.KeepWaitedStart), so the start after the
+// join raises the entry and tells the task this start would have. Nothing of the step starts: no
+// entry is raised, no start is counted or queued and no record of the step is written.
+func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	issue, w := s.issue, s.walk
+	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {
+		return err
+	}
+	if err := e.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, w.Task, begun); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a step waits for the join of its task's needs", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
+		"place", placeWords(w.Place), "role", role, "needs", w.Needs, "attempt", w.JoinAttempt)
+	return nil
 }
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,

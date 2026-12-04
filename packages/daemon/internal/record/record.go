@@ -3959,6 +3959,9 @@ type Store interface {
 	// IssuesWithAgentWaiters is each of keys whose run holds a step that waits for its agent, in
 	// one query for all of keys.
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// IssuesWithJoinWaiters is each of keys whose run holds a running task whose step waits for the
+	// join of its needs, in one query for all of keys.
+	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
 	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
 	// state.

@@ -104,9 +104,10 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // the fact left over ends (runOver): the runs of each issue the fact touched, the released parents
 // among them, of each issue whose run it named an end for (nameEnd) though it wrote no record of
 // that issue, as the end of a retro after a close names one (retroReported), and of each member of
-// a tree whose root the fact wrote and which lingers, or whose linger it closed. Last, each agent
-// the fact freed goes to the step that waited longest for it (handOnAgents). A second settle of one
-// fact settles nothing.
+// a tree whose root the fact wrote and which lingers, or whose linger it closed. Then each agent
+// the fact freed goes to the step that waited longest for it (handOnAgents), and last each step
+// that waits for a join no task_branch row of its issue's generation makes is joined there
+// (joinAgain). A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -119,7 +120,75 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
 		return err
 	}
-	return e.handOnAgents(ctx, tx, record.IssuesWritten(ctx))
+	if err := e.handOnAgents(ctx, tx, record.IssuesWritten(ctx)); err != nil {
+		return err
+	}
+	return e.joinAgain(ctx, tx, record.IssuesWritten(ctx))
+}
+
+// joinAgain is the one place the join of a task's needs is queued again: of keys, each issue the
+// fact wrote, each running task whose step waits for its join (record.StepWaitJoin) and whose join
+// no task_branch row of the issue's generation and the task's attempt makes
+// (record.Store.TaskBranchQueued) goes to Engine.start, which queues it at that generation. Each
+// start of a task queues its join in the transaction that starts it, so such a step is one whose
+// join was queued at a generation the issue has left: admission's re-admission carries a running
+// task, its wait among it, to the next generation, and the row of the generation it left finishes
+// without acting (the outbox's taskBranch), so nothing else would end the wait. The issues that
+// hold such a step are read first, in one query for all of keys (record.Store.IssuesWithJoinWaiters).
+// An issue of a tree that lingers joins nothing, as no move starts anything there.
+func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	waiting, err := e.store.IssuesWithJoinWaiters(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	done := map[string]bool{}
+	for _, key := range keys {
+		if done[key] || !slices.Contains(waiting, key) {
+			continue
+		}
+		done[key] = true
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
+		if err != nil || stored == nil || lingers {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		for _, row := range stored.Tasks {
+			if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
+				continue
+			}
+			queued, err := e.store.TaskBranchQueued(ctx, tx, key, issue.Generation, row.Task, row.JoinAttempt)
+			if err != nil {
+				return err
+			}
+			if queued {
+				continue
+			}
+			s, err := e.scopeOf(ctx, tx, *issue, row.Task)
+			if err != nil {
+				return err
+			}
+			w := s.walk
+			e.logOnCommit(ctx, "workflow: the join of a step's task is queued again at its issue's generation", "issue", key, "tree", issue.Tree,
+				"task", row.Task, "generation", issue.Generation, "attempt", row.JoinAttempt)
+			if err := e.start(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // handOnAgents is the one place an agent a step of another task waits for is handed on, after each

@@ -17,21 +17,21 @@ import (
 // first task of the generation to start, else the first give of the task's slug the generation gave
 // no task, and the issue's own branch again for the one task a later version of a plan of one gives
 // in place of its stopped task). A task whose branch is not the issue's own, or that needs other
-// tasks, gets one task_branch row (record.TaskBranch), which makes its branch on GitHub at the work
-// of its needs; no start waits for that row. The task that holds the issue's own branch and needs
-// none queues nothing: the issue_branch row its first step queues makes that branch (gateOpened).
-// So the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start
-// again of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
-// (AssignTaskBranch).
+// tasks, then waits for the join of its needs (joinsNeeds): the move that starts it writes the wait
+// (Engine.moveTask), and the start queues the task's task_branch row (Engine.start). The task that
+// holds the issue's own branch and needs none waits for nothing: the issue_branch row its first
+// step queues makes that branch (gateOpened). So the one task of a plan of one takes legion/<KEY>
+// and queues no row. Its callers are the two starts of a task at its first step: the start of each
+// ready task (startReady) and the start again of a stopped one (startAtFirstStep). A task the plan
+// does not hold is refused, naming it (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
-// working copy (standingPart) with no read of its own.
+// working copy (standingPart) with no read of its own, and the move that follows reads the branch
+// the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
-	branch, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task)
-	if err != nil {
+	if _, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task); err != nil {
 		return err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -45,10 +45,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
 	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
-	if branch == claim.IssueBranch(issue.Key) && len(row.Needs) == 0 {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
+	return nil
 }
 
 // taskJoined applies the end of a task's join (intake.TaskJoined) in the fact's transaction: where
