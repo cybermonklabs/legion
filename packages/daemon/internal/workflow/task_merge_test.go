@@ -251,6 +251,131 @@ func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 	}
 }
 
+// Removing the last stopped task after another task merged starts verification of that merge.
+// The issue closes on its checks and only after any issue beneath it leaves the workflow.
+// The control takes leaveWhereDone's done path instead of enterVerifying: the root is done
+// before its checks pass, and the root with a child is done while that child still runs.
+func TestAVersionThatRemovesTheLastUndoneTaskEntersTheClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		child   bool
+		beneath bool
+	}{
+		{name: "a root"},
+		{name: "a child", child: true},
+		{name: "an issue beneath still runs", beneath: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			issue, number := stepRoot(t, pool, phase.Implementing), 42
+			if tc.child {
+				issue, number = stepChild(t, pool, heldParentChild, phase.Implementing, nil), 43
+				seedChildPR(t, pool, record.PullRequestOpen)
+			}
+			if tc.beneath {
+				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			}
+			seedMergingPair(t, pool, issue, atMerge, stepPlace(1), false)
+			execSQL(t, pool, `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'a'`, issue.Key, issue.Generation)
+			apply := applyFacts(t, pool, engine)
+			const sha = "merge-a"
+			mustTake(t, "merge a's pull request", apply("merged-a",
+				intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: number, MergeSHA: sha, Base: issue.DefaultBranch}))
+			mustTake(t, "stop b", apply("stop-b", ownersStop(t, issue, "b")))
+			tasks := tasksOf(t, pool, engine, issue.Key)
+			assertTask(t, tasks, "a", record.TaskDone, atMerge)
+			assertTask(t, tasks, "b", record.TaskStopped, stepPlace(1))
+			held := issueOf(t, pool, engine, issue.Key)
+			if !record.HeldFor(held, record.HoldTaskStopped) {
+				t.Fatalf("%s after b stops = %s (hold %+v), want held for the stopped task", issue.Key, held.Phase, held.Hold)
+			}
+			if tc.beneath {
+				// A verifying read cannot open the check while the child runs. Seed the check
+				// of a's earlier merge so it can pass without the child having to leave first.
+				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.openCheck(ctx, tx, held, held.Merge, false)
+				})
+			}
+
+			a := keyed(t, "a", "", []string{"implementer"})
+			a.Merges = true
+			mustTake(t, "give version 2 without stopped task b", apply("version-2", laterVersion(t, issue.Key, issue.Generation, 2, a)))
+			got := issueOf(t, pool, engine, issue.Key)
+			if got.Phase != phase.Verifying || got.Status != "testing" || got.Hold != nil || got.Lingers() {
+				t.Fatalf("%s after version 2 = %s (status %q, hold %+v, lingers %t), want verifying before checks pass and any child leaves",
+					issue.Key, got.Phase, got.Status, got.Hold, got.Lingers())
+			}
+			if got.Merge.Number != number || got.Merge.SHA != sha || got.Merge.Base != issue.DefaultBranch || !reflect.DeepEqual(got.Merge, held.Merge) {
+				t.Fatalf("%s after version 2 has merge snapshot %+v, want a's #%d at %s, unchanged from %+v", issue.Key, got.Merge, number, sha, held.Merge)
+			}
+			if tc.child {
+				if notices := noticesOfKind(t, pool, issue.Key, "child-closed"); len(notices) != 0 {
+					t.Fatalf("child-closed notices before checks pass = %+v, want none", notices)
+				}
+			}
+
+			answer := answerOf(issue.Key, nil, passing("c-after", sha))
+			mustTake(t, "read the close checks", apply("first-read", intake.CloseChecksRead{Issue: issue.Key,
+				Generation: issue.Generation, ReadAt: stepClock.Add(time.Minute), Answer: &answer}))
+			check := productionCheck(t, pool, issue.Key)
+			if check == nil || check.MergeSHA != sha || check.Number != number {
+				t.Fatalf("production check after version 2 = %+v, want a's #%d at %s", check, number, sha)
+			}
+			mustTake(t, "pass a's production check", apply("check-passed",
+				intake.CheckReport{Issue: issue.Key, Look: check.Looks, OpenedAt: check.OpenedAt, Verdict: "pass"}))
+			mustTake(t, "read again after the check passes", apply("second-read", intake.CloseChecksRead{Issue: issue.Key,
+				Generation: issue.Generation, ReadAt: stepClock.Add(2 * time.Minute), Answer: &answer}))
+			if tc.beneath {
+				waiting := issueOf(t, pool, engine, issue.Key)
+				if waiting.Phase != phase.Verifying || waiting.Lingers() {
+					t.Fatalf("%s after checks pass while %s runs = %s (lingers %t), want verifying",
+						issue.Key, heldParentChild, waiting.Phase, waiting.Lingers())
+				}
+				stored, err := storedWaitOf(waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(stored.Beneath) != 1 || stored.Beneath[0].Key != heldParentChild ||
+					stored.Unread != nil || len(stored.Checks) != 0 || len(stored.ProductionHolds()) != 0 {
+					t.Fatalf("wait after checks pass = %+v, want only the issue beneath, %s", stored, heldParentChild)
+				}
+				childLeavesDone(t, pool, engine)
+				mustTake(t, "read after the child leaves", apply("read-after-child", intake.CloseChecksRead{Issue: issue.Key,
+					Generation: issue.Generation, ReadAt: stepClock.Add(3 * time.Minute), Answer: &answer}))
+			}
+
+			ended := issueOf(t, pool, engine, issue.Key)
+			if ended.Phase != phase.Done || ended.Status != record.DoneStatus || ended.Hold != nil || ended.ClosedOnChecksAt == nil {
+				t.Fatalf("%s after its waits clear = %s (status %q, hold %+v, closed on checks at %v), want done on its checks",
+					issue.Key, ended.Phase, ended.Status, ended.Hold, ended.ClosedOnChecksAt)
+			}
+			if writes := statusWrites(t, pool, issue.Key); len(writes) == 0 || writes[len(writes)-1].Status != record.DoneStatus {
+				t.Fatalf("status writes of %s = %+v, want the last of done", issue.Key, writes)
+			}
+			if tc.child {
+				if notices := noticesOfKind(t, pool, issue.Key, "child-closed"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+					t.Fatalf("child-closed notices of %s = %+v, want one for the architect", issue.Key, notices)
+				}
+			} else if rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindLingerClose)); !ended.Lingers() || len(rows) != 1 {
+				t.Fatalf("%s after close lingers %t with %d linger_close rows, want a lingering tree with one row", issue.Key, ended.Lingers(), len(rows))
+			}
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				checks, err := engine.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				if len(checks) != 1 || !checks[0].OpenedAt.Equal(check.OpenedAt) {
+					t.Errorf("production checks of %s = %+v, want only the check of a's merge", issue.Key, checks)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 // When the last merge would close the tree, an admitted child with its own merge under way
 // still keeps the tree open. The control treats all admitted children as unstarted and closes
 // the tree, stopping the work of the child's merger.
