@@ -2,13 +2,14 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // HeldRelations are the relations that the release a deployment replaces reads with so few gaps
@@ -123,13 +124,13 @@ type exclusiveReading struct {
 //
 //   - alter table, alter index, alter view, alter materialized view and alter foreign table, on the
 //     relation and, without only, its partitions and child tables, unless every subcommand takes
-//     a lighter lock (alterTableCmd.lighter). Besides: attach partition on the partition it
-//     attaches and, for a table's partition, on the table's default partition; detach partition
-//     on the partition it detaches, with concurrently too, which takes ACCESS EXCLUSIVE on the
-//     partition in its second transaction, and without concurrently on the default partition;
-//     drop constraint of a foreign key, and drop column of a column a foreign key holds, on the
-//     table the key references; alter column … type on every table a foreign key over the column
-//     connects, which Postgres drops and adds again;
+//     a lighter lock (alterCmdLighter). Besides: attach partition on the partition it attaches and,
+//     for a table's partition, on the table's default partition; detach partition on the partition
+//     it detaches, with concurrently too, which takes ACCESS EXCLUSIVE on the partition in its
+//     second transaction, and without concurrently on the default partition; drop constraint of a
+//     foreign key, and drop column of a column a foreign key holds, on the table the key
+//     references; alter column … type on every table a foreign key over the column connects, which
+//     Postgres drops and adds again;
 //   - create or replace view, of a view that exists;
 //   - a rename of a table, a view, a materialized view or a foreign table, of a column, of a
 //     constraint, of a trigger, of a rule and of a policy, on the relation. A rename of an index
@@ -153,10 +154,10 @@ type exclusiveReading struct {
 // (TestTheCensusReadsAccessExclusiveAsPostgresTakesIt), and so was each of these, which takes
 // none: create index, with or without concurrently; drop index concurrently and reindex
 // concurrently; create trigger, with or without or replace; create or replace function; add
-// constraint … foreign key, validate constraint and the other subcommands alterTableCmd.lighter
-// lists; a lock table in a lighter mode; a plain vacuum; comment; select … for update; and insert
-// (where no statement calls a function outside pg_catalog or runs a function or trigger a pending
-// migration created, replaced or enabled). The kinds in exclusiveFree take none either.
+// constraint … foreign key, validate constraint and the other subcommands alterCmdLighter lists; a
+// lock table in a lighter mode; a plain vacuum; comment; select … for update; and insert (where no
+// statement calls a function outside pg_catalog or runs a function or trigger a pending migration
+// created, replaced or enabled). The kinds in exclusiveFree take none either.
 //
 // A statement of any other kind, a do block, a call and a statement of an extension among them,
 // runs code the census does not read or is of a kind it does not know, and so is a drop with
@@ -338,11 +339,29 @@ func tableObject(kind string, v rangeVar, name string) string {
 	return kind + " " + name + " on " + v.sanitized()
 }
 
-// relationRef is a RangeVar node with its inh, false where the statement writes only before the
-// name, so that Postgres leaves the relation's partitions and child tables out.
-type relationRef struct {
-	rangeVar
-	Inh bool `json:"inh"`
+// hasUnknown reports whether m or any message under it carries unknown bytes, which happens when
+// a newer libpg_query writes a field these generated types do not declare.
+func hasUnknown(m protoreflect.Message) bool {
+	if m == nil || !m.IsValid() {
+		return true
+	}
+	unknown := false
+	walk(m, func(msg protoreflect.Message) {
+		if len(msg.GetUnknown()) > 0 {
+			unknown = true
+		}
+	})
+	return unknown
+}
+
+// readable reports whether n wraps a parse node carrying no unknown bytes on n itself or on any
+// message under it.
+func readable(n *pg_query.Node) bool {
+	if n == nil || len(n.ProtoReflect().GetUnknown()) > 0 {
+		return false
+	}
+	_, m, ok := nodeOf(n)
+	return ok && !hasUnknown(m)
 }
 
 // read answers the reading of one migration, given its statements, nil where it does not parse,
@@ -368,7 +387,7 @@ func (r *exclusiveReader) read(statements []statement, keys []foreignKey) (exclu
 				reading.unread = append(reading.unread, u)
 			}
 		}
-		if s.names.setConfig {
+		if s.names.setConfig || !s.namesOK {
 			r.searchPathOff = true
 		}
 		keys = append(keys, addedForeignKeys(readMigration(s.text).code)...)
@@ -404,139 +423,132 @@ func singleUnread(u string) []string {
 func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exclusiveLock, unread []string, err error) {
 	switch s.node {
 	case "SelectStmt", "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
-		return r.dml(s.node, s.body)
+		return r.dml(s.tree)
 	case "CreateFunctionStmt":
-		u, err := r.recordFunction(s.body)
+		u, err := r.recordFunction(s.tree)
 		return nil, singleUnread(u), err
 	case "VariableSetStmt":
-		r.recordVariableSet(s.body)
+		r.recordVariableSet(s.tree)
 		return nil, nil, nil
 	case "AlterDomainStmt":
-		var alter struct {
-			Subtype string `json:"subtype"`
-		}
-		if json.Unmarshal(s.body, &alter) != nil {
+		alter := s.tree.GetAlterDomainStmt()
+		if alter == nil || !readable(s.tree) {
 			return nil, []string{"an alter domain that the census cannot read"}, nil
 		}
-		if alter.Subtype != alterDomainDefault {
-			u, err := r.checkCalls(s.body)
+		if alter.GetSubtype() != alterDomainDefault {
+			u, err := r.checkCalls(s.tree)
 			return nil, u, err
 		}
 		return nil, nil, nil
 	case "AlterTableStmt":
-		return r.alterTable(s.body)
+		return r.alterTable(s.tree)
 	case "ViewStmt":
-		var view struct {
-			View    rangeVar `json:"view"`
-			Replace bool     `json:"replace"`
-		}
-		if json.Unmarshal(s.body, &view) != nil {
+		view := s.tree.GetViewStmt()
+		if view == nil || !readable(s.tree) {
 			return nil, []string{"a create view that the census cannot read"}, nil
 		}
-		if !view.Replace {
-			r.created = append(r.created, view.View)
+		rel := rangeVarOf(view.GetView())
+		if !view.GetReplace() {
+			r.created = append(r.created, rel)
 			return nil, nil, nil
 		}
-		locks, err = r.lock(view.View, "create or replace view", renamedView)
+		locks, err = r.lock(rel, "create or replace view", renamedView)
 		return locks, nil, err
 	case "CreateStmt":
-		l, u, err := r.createTable(s.body)
+		l, u, err := r.createTable(s.tree)
 		return l, singleUnread(u), err
 	case "CreateTableAsStmt":
-		var create struct {
-			Into struct {
-				Rel      rangeVar `json:"rel"`
-				SkipData bool     `json:"skipData"`
-			} `json:"into"`
-			Query       json.RawMessage `json:"query"`
-			IfNotExists bool            `json:"if_not_exists"`
-		}
-		if json.Unmarshal(s.body, &create) != nil {
+		create := s.tree.GetCreateTableAsStmt()
+		if create == nil || !readable(s.tree) {
 			return nil, []string{"a create table … as that the census cannot read"}, nil
 		}
-		if !create.IfNotExists {
-			r.created = append(r.created, create.Into.Rel)
+		into := create.GetInto()
+		if !create.GetIfNotExists() {
+			r.created = append(r.created, rangeVarOf(into.GetRel()))
 		}
-		if !create.Into.SkipData && create.Query != nil {
-			return r.dml("SelectStmt", create.Query)
+		if !into.GetSkipData() && create.GetQuery() != nil {
+			return r.dml(create.GetQuery())
 		}
 		return nil, nil, nil
 	case "CreateTrigStmt":
 		// Postgres takes SHARE ROW EXCLUSIVE on the table of a create trigger, or replace or not.
-		u, err := r.recordTrigger(s.body)
+		u, err := r.recordTrigger(s.tree)
 		return nil, singleUnread(u), err
 	case "IndexStmt":
-		var index struct {
-			Idxname  string   `json:"idxname"`
-			Relation rangeVar `json:"relation"`
+		index := s.tree.GetIndexStmt()
+		if index != nil && readable(s.tree) && index.GetIdxname() != "" {
+			r.indexes[index.GetIdxname()] = rangeVarOf(index.GetRelation())
 		}
-		if json.Unmarshal(s.body, &index) == nil && index.Idxname != "" {
-			r.indexes[index.Idxname] = index.Relation
-		}
-		u, err := r.checkCalls(s.body)
+		u, err := r.checkCalls(s.tree)
 		return nil, u, err
 	case "RenameStmt":
-		l, u, err := r.rename(s.body)
+		l, u, err := r.rename(s.tree)
 		return l, singleUnread(u), err
 	case "DropStmt":
-		return r.drop(s.body, keys)
+		return r.drop(s.tree, keys)
 	case "TruncateStmt":
-		l, u, err := r.truncate(s.body, keys)
+		l, u, err := r.truncate(s.tree, keys)
 		return l, u, err
 	case "LockStmt":
-		l, u, err := r.lockTable(s.body)
+		l, u, err := r.lockTable(s.tree)
 		return l, singleUnread(u), err
 	case "RuleStmt":
-		r.createsOnTable(s.body, "OBJECT_RULE", "relation", "rulename")
-		l, u, err := r.onRelation(s.body, "relation", "create rule")
+		rule := s.tree.GetRuleStmt()
+		ok := rule != nil && readable(s.tree)
+		if ok && rule.GetRelation() != nil {
+			r.onTable = append(r.onTable, tableObject("OBJECT_RULE", rangeVarOf(rule.GetRelation()), rule.GetRulename()))
+		}
+		l, u, err := r.onRelation(ok, rule.GetRelation(), "create rule")
 		return l, singleUnread(u), err
 	case "CreatePolicyStmt":
-		r.createsOnTable(s.body, "OBJECT_POLICY", "table", "policy_name")
-		l, u, err := r.onRelation(s.body, "table", "create policy")
+		policy := s.tree.GetCreatePolicyStmt()
+		ok := policy != nil && readable(s.tree)
+		if ok && policy.GetTable() != nil {
+			r.onTable = append(r.onTable, tableObject("OBJECT_POLICY", rangeVarOf(policy.GetTable()), policy.GetPolicyName()))
+		}
+		l, u, err := r.onRelation(ok, policy.GetTable(), "create policy")
 		return l, singleUnread(u), err
 	case "AlterPolicyStmt":
-		l, u, err := r.onRelation(s.body, "table", "alter policy")
+		policy := s.tree.GetAlterPolicyStmt()
+		l, u, err := r.onRelation(policy != nil && readable(s.tree), policy.GetTable(), "alter policy")
 		return l, singleUnread(u), err
 	case "ClusterStmt":
-		l, u, err := r.onRelation(s.body, "relation", "cluster")
+		cluster := s.tree.GetClusterStmt()
+		l, u, err := r.onRelation(cluster != nil && readable(s.tree), cluster.GetRelation(), "cluster")
 		return l, singleUnread(u), err
 	case "RefreshMatViewStmt":
-		var refresh struct {
-			Concurrent bool `json:"concurrent"`
-		}
-		if json.Unmarshal(s.body, &refresh) != nil {
+		refresh := s.tree.GetRefreshMatViewStmt()
+		if refresh == nil || !readable(s.tree) {
 			return nil, []string{"a refresh materialized view that the census cannot read"}, nil
 		}
-		if refresh.Concurrent {
+		if refresh.GetConcurrent() {
 			return nil, nil, nil
 		}
-		l, u, err := r.onRelation(s.body, "relation", "refresh materialized view")
+		l, u, err := r.onRelation(true, refresh.GetRelation(), "refresh materialized view")
 		return l, singleUnread(u), err
 	case "ReindexStmt":
-		l, u, err := r.reindex(s.body)
+		l, u, err := r.reindex(s.tree)
 		return l, singleUnread(u), err
 	case "VacuumStmt":
-		l, u, err := r.vacuum(s.body)
+		l, u, err := r.vacuum(s.tree)
 		return l, singleUnread(u), err
 	case "AlterObjectSchemaStmt":
-		var move struct {
-			ObjectType string      `json:"objectType"`
-			Relation   relationRef `json:"relation"`
-		}
-		if json.Unmarshal(s.body, &move) != nil {
+		move := s.tree.GetAlterObjectSchemaStmt()
+		if move == nil || !readable(s.tree) {
 			return nil, []string{"an alter … set schema that the census cannot read"}, nil
 		}
-		prefix, relation := alterPrefixes[move.ObjectType]
+		prefix, relation := alterPrefixes[move.GetObjectType().String()]
 		if !relation {
 			return nil, nil, nil
 		}
-		locks, err = r.lock(move.Relation.rangeVar, prefix+" … set schema", otherForm)
+		locks, err = r.lock(rangeVarOf(move.GetRelation()), prefix+" … set schema", otherForm)
 		return locks, nil, err
 	case "CreateSchemaStmt":
-		var schema struct {
-			Elements json.RawMessage `json:"schemaElts"`
+		schema := s.tree.GetCreateSchemaStmt()
+		if schema == nil || !readable(s.tree) {
+			return nil, []string{"a create schema that the census cannot read"}, nil
 		}
-		if json.Unmarshal(s.body, &schema) != nil || schema.Elements != nil {
+		if len(schema.GetSchemaElts()) > 0 {
 			return nil, []string{"a create schema with statements of its own"}, nil
 		}
 		return nil, nil, nil
@@ -548,31 +560,23 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		return nil, []string{"a statement of an extension, which runs the extension's script,"}, nil
 	}
 	if slices.Contains(exclusiveFree, s.node) {
+		if !readable(s.tree) {
+			return nil, []string{"a statement that the census cannot read (" + s.node + ")"}, nil
+		}
 		return nil, nil, nil
 	}
 	return nil, []string{"a statement of a kind the census does not know (" + s.node + ")"}, nil
 }
 
-// createsOnTable records the trigger, the rule or the policy of kind that a create statement makes
-// (onTable), its table in the node's field and its name in nameField.
-func (r *exclusiveReader) createsOnTable(body json.RawMessage, kind, field, nameField string) {
-	var fields map[string]json.RawMessage
-	var table rangeVar
-	var name string
-	if json.Unmarshal(body, &fields) == nil && json.Unmarshal(fields[field], &table) == nil && json.Unmarshal(fields[nameField], &name) == nil {
-		r.onTable = append(r.onTable, tableObject(kind, table, name))
-	}
-}
-
 // dml checks a SelectStmt, InsertStmt, UpdateStmt, DeleteStmt or MergeStmt for function calls
 // outside pg_catalog (or created/replaced by a pending migration) and writes that fire a trigger
 // created, replaced or enabled by a pending migration.
-func (r *exclusiveReader) dml(node string, body json.RawMessage) ([]exclusiveLock, []string, error) {
-	calls, err := r.checkCalls(body)
+func (r *exclusiveReader) dml(node *pg_query.Node) ([]exclusiveLock, []string, error) {
+	calls, err := r.checkCalls(node)
 	if err != nil {
 		return nil, nil, err
 	}
-	writes, err := r.checkStatementWrites(node, body)
+	writes, err := r.checkStatementWrites(node)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -581,20 +585,16 @@ func (r *exclusiveReader) dml(node string, body json.RawMessage) ([]exclusiveLoc
 
 // recordVariableSet records whether a VariableSetStmt may change search_path or role, so
 // unqualified function calls fail closed afterwards.
-func (r *exclusiveReader) recordVariableSet(body json.RawMessage) {
-	var set struct {
-		Kind    string `json:"kind"`
-		Name    string `json:"name"`
-		IsLocal bool   `json:"is_local"`
-	}
-	if json.Unmarshal(body, &set) != nil || set.Kind == "VAR_RESET_ALL" {
+func (r *exclusiveReader) recordVariableSet(node *pg_query.Node) {
+	set := node.GetVariableSetStmt()
+	if set == nil || !readable(node) || set.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
 		r.searchPathOff = true
 		return
 	}
-	if timeoutSetting(set.Name) {
+	if timeoutSetting(set.GetName()) {
 		return
 	}
-	if set.IsLocal {
+	if set.GetIsLocal() {
 		r.localSearchPathOff = true
 	} else {
 		r.searchPathOff = true
@@ -603,15 +603,14 @@ func (r *exclusiveReader) recordVariableSet(body json.RawMessage) {
 
 // recordFunction records a function created or replaced by a pending migration, and also records
 // any existing enabled trigger in the catalog whose function it replaces.
-func (r *exclusiveReader) recordFunction(body json.RawMessage) (string, error) {
-	var create struct {
-		Funcname nameList `json:"funcname"`
-	}
-	if json.Unmarshal(body, &create) != nil {
+func (r *exclusiveReader) recordFunction(node *pg_query.Node) (string, error) {
+	create := node.GetCreateFunctionStmt()
+	if create == nil || !readable(node) {
 		return "a create function that the census cannot read", nil
 	}
-	function, ok := create.Funcname.rangeVar()
-	if !ok || function.Relname == "" {
+	parts, ok := stringParts(create.GetFuncname())
+	function, named := rangeVarFromParts(parts)
+	if !ok || !named || function.Relname == "" {
 		return "a create function that the census cannot read", nil
 	}
 	schema, name := function.Schemaname, function.Relname
@@ -640,23 +639,26 @@ func (r *exclusiveReader) recordFunction(body json.RawMessage) (string, error) {
 
 // recordTrigger records a trigger created or replaced by a pending migration, both for drop … if
 // exists tracking (onTable) and for refusing writes that fire it (pendingTriggers).
-func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
-	r.createsOnTable(body, "OBJECT_TRIGGER", "relation", "trigname")
-	var trig struct {
-		Relation rangeVar `json:"relation"`
-		Events   int      `json:"events"`
-	}
-	if json.Unmarshal(body, &trig) != nil || trig.Relation.Relname == "" {
+func (r *exclusiveReader) recordTrigger(node *pg_query.Node) (string, error) {
+	trig := node.GetCreateTrigStmt()
+	if trig == nil || !readable(node) {
 		return "a create trigger that the census cannot read", nil
 	}
-	events := trig.Events & triggerAll
+	rel := rangeVarOf(trig.GetRelation())
+	if trig.GetRelation() != nil {
+		r.onTable = append(r.onTable, tableObject("OBJECT_TRIGGER", rel, trig.GetTrigname()))
+	}
+	if rel.Relname == "" {
+		return "a create trigger that the census cannot read", nil
+	}
+	events := int(trig.GetEvents()) & triggerAll
 	if events == 0 {
 		events = triggerAll
 	}
 	var oid uint32
-	display := trig.Relation.keyName()
-	if !slices.Contains(r.created, trig.Relation) {
-		targets, err := r.targets(targetQuery, trig.Relation.sanitized(), false)
+	display := rel.keyName()
+	if !slices.Contains(r.created, rel) {
+		targets, err := r.targets(targetQuery, rel.sanitized(), false)
 		if err != nil {
 			return "", err
 		}
@@ -666,7 +668,7 @@ func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
 	}
 	r.pendingTriggers = append(r.pendingTriggers, pendingTrigger{
 		oid:     oid,
-		keyName: trig.Relation.keyName(),
+		keyName: rel.keyName(),
 		display: display,
 		events:  events,
 	})
@@ -681,15 +683,17 @@ func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
 // reads holds no such copy. Where the table is in a changed tree or a pending migration created
 // it, the census cannot read which triggers the statement enables, and it records one that fires
 // on every event.
-func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype, name string) error {
-	if !inh && (subtype == "AT_EnableTrigAll" || subtype == "AT_EnableTrigUser") {
+func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype pg_query.AlterTableType, name string) error {
+	if !inh && (subtype == pg_query.AlterTableType_AT_EnableTrigAll || subtype == pg_query.AlterTableType_AT_EnableTrigUser) {
 		if err := r.markPendingInh(table); err != nil {
 			return err
 		}
 	}
 	created := slices.Contains(r.created, table)
 	searchOff := r.searchPathOff || r.localSearchPathOff
-	named := subtype == "AT_EnableTrig" || subtype == "AT_EnableAlwaysTrig" || subtype == "AT_EnableReplicaTrig"
+	named := subtype == pg_query.AlterTableType_AT_EnableTrig ||
+		subtype == pg_query.AlterTableType_AT_EnableAlwaysTrig ||
+		subtype == pg_query.AlterTableType_AT_EnableReplicaTrig
 	var triggers []pendingTrigger
 	var oid uint32
 	display := table.keyName()
@@ -747,51 +751,30 @@ func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype
 // calls. A named NOT VALID check constraint records its unread calls in pendingChecks until a
 // later VALIDATE CONSTRAINT; an unnamed NOT VALID check with unread calls is refused immediately
 // because the census cannot know Postgres's generated name.
-func (r *exclusiveReader) checkAddConstraint(table rangeVar, def map[string]json.RawMessage) ([]string, error) {
-	raw, ok := def["Constraint"]
-	if !ok {
+func (r *exclusiveReader) checkAddConstraint(table rangeVar, def *pg_query.Node) ([]string, error) {
+	constraint := def.GetConstraint()
+	if constraint == nil {
 		return nil, nil
 	}
-	var constraint struct {
-		Type           string `json:"contype"`
-		Name           string `json:"conname"`
-		SkipValidation bool   `json:"skip_validation"`
-	}
-	if json.Unmarshal(raw, &constraint) != nil {
-		return []string{"an alter table … add constraint that the census cannot read"}, nil
-	}
-	u, err := r.checkCalls(raw)
+	u, err := r.checkCalls(def)
 	if err != nil {
 		return nil, err
 	}
-	if !constraint.SkipValidation || constraint.Type != "CONSTR_CHECK" {
+	if !constraint.GetSkipValidation() || constraint.GetContype() != pg_query.ConstrType_CONSTR_CHECK {
 		return u, nil
 	}
 	if len(u) == 0 {
 		return nil, nil
 	}
-	if constraint.Name == "" {
+	if constraint.GetConname() == "" {
 		return u, nil
 	}
 	if r.pendingChecks == nil {
 		r.pendingChecks = map[string][]string{}
 	}
-	key := pendingCheckKey(table, constraint.Name)
+	key := pendingCheckKey(table, constraint.GetConname())
 	r.pendingChecks[key] = append(r.pendingChecks[key], u...)
 	return nil, nil
-}
-
-// checkDefCalls checks every node in an AlterTableCmd's Def map for unread function calls.
-func (r *exclusiveReader) checkDefCalls(def map[string]json.RawMessage) ([]string, error) {
-	var unread []string
-	for _, key := range slices.Sorted(maps.Keys(def)) {
-		u, err := r.checkCalls(def[key])
-		if err != nil {
-			return nil, err
-		}
-		unread = append(unread, u...)
-	}
-	return unread, nil
 }
 
 // checkValidateConstraint checks whether validating the constraint named name on table evaluates a
@@ -814,23 +797,33 @@ func (r *exclusiveReader) checkValidateConstraint(table rangeVar, name string) (
 	if !ok || len(stmts) != 1 {
 		return []string{"a check constraint that the census cannot read"}, nil
 	}
-	return r.checkCalls(stmts[0].body)
+	return r.checkCalls(stmts[0].tree)
 }
 
-// checkCalls walks a raw JSON parse subtree and returns an unread description for every FuncCall
+// checkCalls walks a typed parse subtree and returns an unread description for every FuncCall
 // that does not resolve exclusively to pg_catalog functions or that calls a function created or
 // replaced by a pending migration.
-func (r *exclusiveReader) checkCalls(raw json.RawMessage) ([]string, error) {
-	if len(raw) == 0 {
+func (r *exclusiveReader) checkCalls(node *pg_query.Node) ([]string, error) {
+	if node == nil {
 		return nil, nil
 	}
-	var tree any
-	if json.Unmarshal(raw, &tree) != nil {
+	if !readable(node) {
 		return []string{"a statement whose function calls the census cannot read"}, nil
 	}
+	_, m, _ := nodeOf(node)
 	var calls []pgx.Identifier
-	var malformed bool
-	collectFuncCalls(tree, &calls, &malformed)
+	malformed := false
+	walkInKeyOrder(m, func(msg protoreflect.Message) {
+		fc, ok := msg.Interface().(*pg_query.FuncCall)
+		if !ok {
+			return
+		}
+		if id, ok := nonEmptyNames(fc.GetFuncname()); ok {
+			calls = append(calls, id)
+		} else {
+			malformed = true
+		}
+	})
 	var unread []string
 	if malformed {
 		unread = append(unread, "a function call that the census cannot read")
@@ -847,54 +840,62 @@ func (r *exclusiveReader) checkCalls(raw json.RawMessage) ([]string, error) {
 	return unread, nil
 }
 
-// collectFuncCalls appends the identifier of every FuncCall node under tree, walking map keys in
-// sorted order so refusals are deterministic.
-func collectFuncCalls(tree any, calls *[]pgx.Identifier, malformed *bool) {
-	switch node := tree.(type) {
-	case map[string]any:
-		if raw, ok := node["FuncCall"]; ok {
-			fc, ok := raw.(map[string]any)
-			if !ok {
-				*malformed = true
-			} else if id, ok := identifierOf(fc["funcname"]); ok {
-				*calls = append(*calls, id)
-			} else {
-				*malformed = true
-			}
+// walkInKeyOrder visits m and then each message under it, as walk does, but in a fixed order: a
+// message's set message fields by FieldDescriptor.JSONName() in byte order, each list's elements
+// in the list's order, a parent before what is under it. walk meets a message's fields in an order
+// the reflection does not fix, so a refusal that names several calls or writes would list them in
+// an order that could change from one build to the next.
+func walkInKeyOrder(m protoreflect.Message, visit func(protoreflect.Message)) {
+	if m == nil || !m.IsValid() {
+		return
+	}
+	visit(m)
+	var fields []protoreflect.FieldDescriptor
+	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if fd.Kind() == protoreflect.MessageKind {
+			fields = append(fields, fd)
 		}
-		for _, key := range slices.Sorted(maps.Keys(node)) {
-			collectFuncCalls(node[key], calls, malformed)
+		return true
+	})
+	slices.SortFunc(fields, func(a, b protoreflect.FieldDescriptor) int {
+		return strings.Compare(a.JSONName(), b.JSONName())
+	})
+	for _, fd := range fields {
+		if !fd.IsList() {
+			walkInKeyOrder(m.Get(fd).Message(), visit)
+			continue
 		}
-	case []any:
-		for _, item := range node {
-			collectFuncCalls(item, calls, malformed)
+		list := m.Get(fd).List()
+		for i := range list.Len() {
+			walkInKeyOrder(list.Get(i).Message(), visit)
 		}
 	}
 }
 
-// identifierOf decodes a libpg_query List of String nodes from an unmarshaled JSON value.
-func identifierOf(raw any) (pgx.Identifier, bool) {
-	items, ok := raw.([]any)
-	if !ok || len(items) == 0 {
+// nonEmptyNames reads a qualified name from a list of String nodes, failing if the list is empty
+// or any part is not a non-empty String node.
+func nonEmptyNames(parts []*pg_query.Node) (pgx.Identifier, bool) {
+	if len(parts) == 0 {
 		return nil, false
 	}
-	id := make(pgx.Identifier, len(items))
-	for i, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		str, ok := m["String"].(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		sval, ok := str["sval"].(string)
-		if !ok || sval == "" {
-			return nil, false
-		}
-		id[i] = sval
+	id := names(parts)
+	if slices.Contains(id, "") {
+		return nil, false
 	}
 	return id, true
+}
+
+// stringParts reads a list of String nodes, failing if any element is not a String node.
+func stringParts(parts []*pg_query.Node) (pgx.Identifier, bool) {
+	out := make(pgx.Identifier, len(parts))
+	for i, part := range parts {
+		s := part.GetString_()
+		if s == nil {
+			return nil, false
+		}
+		out[i] = s.GetSval()
+	}
+	return out, true
 }
 
 // admittedFunctionCall reports whether a call to id resolves exclusively to pg_catalog functions
@@ -953,24 +954,44 @@ type writeTarget struct {
 
 // checkStatementWrites checks the top-level DML statement and any data-modifying CTEs under it
 // against r.pendingTriggers.
-func (r *exclusiveReader) checkStatementWrites(node string, body json.RawMessage) ([]string, error) {
+func (r *exclusiveReader) checkStatementWrites(node *pg_query.Node) ([]string, error) {
 	if len(r.pendingTriggers) == 0 {
 		return nil, nil
 	}
-	var tree any
-	if json.Unmarshal(body, &tree) != nil {
+	if !readable(node) {
 		return []string{"a write that the census cannot read"}, nil
 	}
+	_, m, _ := nodeOf(node)
 	var targets []writeTarget
-	var malformed bool
-	if node != "SelectStmt" {
-		if m, ok := tree.(map[string]any); ok {
-			collectWriteNode(node, m, &targets, &malformed)
-		} else {
-			malformed = true
+	malformed := false
+	walkInKeyOrder(m, func(msg protoreflect.Message) {
+		var rel *pg_query.RangeVar
+		var events int
+		switch stmt := msg.Interface().(type) {
+		case *pg_query.InsertStmt:
+			rel = stmt.GetRelation()
+			events = triggerInsert
+			if conflict := stmt.GetOnConflictClause(); conflict != nil && conflict.GetAction() != pg_query.OnConflictAction_ONCONFLICT_NOTHING {
+				events |= triggerUpdate
+			}
+		case *pg_query.UpdateStmt:
+			rel = stmt.GetRelation()
+			events = triggerUpdate
+		case *pg_query.DeleteStmt:
+			rel = stmt.GetRelation()
+			events = triggerDelete
+		case *pg_query.MergeStmt:
+			rel = stmt.GetRelation()
+			events = triggerInsert | triggerUpdate | triggerDelete
+		default:
+			return
 		}
-	}
-	collectNestedWrites(tree, &targets, &malformed)
+		if rel == nil || rel.GetRelname() == "" {
+			malformed = true
+			return
+		}
+		targets = append(targets, writeTarget{relation: rangeVarOf(rel), events: events})
+	})
 	return r.checkWriteTargets(targets, malformed)
 }
 
@@ -988,64 +1009,6 @@ func (r *exclusiveReader) checkWriteTargets(targets []writeTarget, malformed boo
 		unread = append(unread, u...)
 	}
 	return unread, nil
-}
-
-// collectNestedWrites walks tree looking for nested InsertStmt, UpdateStmt, DeleteStmt or
-// MergeStmt nodes (for instance inside WITH data-modifying CTEs).
-func collectNestedWrites(tree any, targets *[]writeTarget, malformed *bool) {
-	switch node := tree.(type) {
-	case map[string]any:
-		for _, key := range slices.Sorted(maps.Keys(node)) {
-			switch key {
-			case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
-				if m, ok := node[key].(map[string]any); ok {
-					collectWriteNode(key, m, targets, malformed)
-				} else {
-					*malformed = true
-				}
-			}
-			collectNestedWrites(node[key], targets, malformed)
-		}
-	case []any:
-		for _, item := range node {
-			collectNestedWrites(item, targets, malformed)
-		}
-	}
-}
-
-// collectWriteNode extracts the target relation and trigger events of an InsertStmt, UpdateStmt,
-// DeleteStmt or MergeStmt object.
-func collectWriteNode(kind string, m map[string]any, targets *[]writeTarget, malformed *bool) {
-	relMap, ok := m["relation"].(map[string]any)
-	if !ok {
-		*malformed = true
-		return
-	}
-	relname, ok := relMap["relname"].(string)
-	if !ok || relname == "" {
-		*malformed = true
-		return
-	}
-	schemaname, _ := relMap["schemaname"].(string)
-	catalogname, _ := relMap["catalogname"].(string)
-	rel := rangeVar{Catalogname: catalogname, Schemaname: schemaname, Relname: relname}
-	var events int
-	switch kind {
-	case "InsertStmt":
-		events = triggerInsert
-		if conflict, ok := m["onConflictClause"].(map[string]any); ok {
-			if action, _ := conflict["action"].(string); action != "ONCONFLICT_NOTHING" {
-				events |= triggerUpdate
-			}
-		}
-	case "UpdateStmt":
-		events = triggerUpdate
-	case "DeleteStmt":
-		events = triggerDelete
-	case "MergeStmt":
-		events = triggerInsert | triggerUpdate | triggerDelete
-	}
-	*targets = append(*targets, writeTarget{relation: rel, events: events})
 }
 
 // checkWrite checks whether a write of events to rel can fire any trigger in r.pendingTriggers.
@@ -1099,64 +1062,31 @@ var alterPrefixes = map[string]string{
 	"OBJECT_SEQUENCE":      "alter sequence",
 }
 
-// alterTableCmd is one subcommand of an alter table (AlterTableCmd).
-type alterTableCmd struct {
-	Subtype  string                     `json:"subtype"`
-	Name     string                     `json:"name"`
-	Behavior string                     `json:"behavior"`
-	Def      map[string]json.RawMessage `json:"def"`
-}
-
-// constraintType is the contype of an AT_AddConstraint subcommand's Constraint node, or "" where
-// it cannot be read.
-func (cmd alterTableCmd) constraintType() string {
-	var constraint struct {
-		Type string `json:"contype"`
-	}
-	if json.Unmarshal(cmd.Def["Constraint"], &constraint) != nil {
-		return ""
-	}
-	return constraint.Type
-}
-
-// defElems is a list of DefElem option nodes in a parse tree.
-type defElems []struct {
-	DefElem struct {
-		Defname string `json:"defname"`
-		// Arg is the option's value, nil where the statement gives none. The parser gives an
-		// Integer for a whole number, whose ival the tree leaves out where it is 0, and a String
-		// for a word or a quoted string; any other node leaves both nil.
-		Arg *struct {
-			Integer *struct {
-				Ival int64 `json:"ival"`
-			} `json:"Integer"`
-			String *struct {
-				Sval string `json:"sval"`
-			} `json:"String"`
-		} `json:"arg"`
-	} `json:"DefElem"`
-}
-
-// boolean reads the option of d named name as Postgres's defGetBoolean reads it: true where it has
-// no value, an Integer 0 or 1 as false or true, and a String true, on, false or off, in any case,
-// as that value. Postgres reads a statement's options in turn, each one of the name setting the
-// value, so the last one gives it, and none is false. read is false where an option of the name
-// holds any other value: Postgres refuses it, and the census, which cannot read it, takes the form
-// that takes ACCESS EXCLUSIVE, so a value it cannot read never admits a statement.
-func (d defElems) boolean(name string) (value, read bool) {
-	for _, option := range d {
-		if option.DefElem.Defname != name {
+// defElemBoolean reads the option of options named name as Postgres's defGetBoolean reads it: true
+// where it has no value, an Integer 0 or 1 as false or true, and a String true, on, false or off,
+// in any case, as that value. Postgres reads a statement's options in turn, each one of the name
+// setting the value, so the last one gives it, and none is false. read is false where an option is
+// not a DefElem or an option of the name holds any other value: Postgres refuses it, and the
+// census, which cannot read it, takes the form that takes ACCESS EXCLUSIVE, so a value it cannot
+// read never admits a statement.
+func defElemBoolean(options []*pg_query.Node, name string) (value, read bool) {
+	for _, node := range options {
+		option := node.GetDefElem()
+		if option == nil {
+			return false, false
+		}
+		if option.GetDefname() != name {
 			continue
 		}
-		arg := option.DefElem.Arg
+		arg := option.GetArg()
 		switch {
 		case arg == nil:
 			value = true
-		case arg.Integer != nil && (arg.Integer.Ival == 0 || arg.Integer.Ival == 1):
-			value = arg.Integer.Ival == 1
-		case arg.String != nil && (strings.EqualFold(arg.String.Sval, "true") || strings.EqualFold(arg.String.Sval, "on")):
+		case arg.GetInteger() != nil && (arg.GetInteger().GetIval() == 0 || arg.GetInteger().GetIval() == 1):
+			value = arg.GetInteger().GetIval() == 1
+		case arg.GetString_() != nil && (strings.EqualFold(arg.GetString_().GetSval(), "true") || strings.EqualFold(arg.GetString_().GetSval(), "on")):
 			value = true
-		case arg.String != nil && (strings.EqualFold(arg.String.Sval, "false") || strings.EqualFold(arg.String.Sval, "off")):
+		case arg.GetString_() != nil && (strings.EqualFold(arg.GetString_().GetSval(), "false") || strings.EqualFold(arg.GetString_().GetSval(), "off")):
 			value = false
 		default:
 			return false, false
@@ -1183,8 +1113,8 @@ var shareUpdateExclusiveOptions = []string{
 	"vacuum_index_cleanup", "vacuum_truncate", "deduplicate_items",
 }
 
-// lighter says whether the subcommand takes a lock lighter than ACCESS EXCLUSIVE on the relation
-// the statement alters, as PostgreSQL 18's AlterTableGetLockLevel gives it: SHARE UPDATE
+// alterCmdLighter says whether the subcommand takes a lock lighter than ACCESS EXCLUSIVE on the
+// relation the statement alters, as PostgreSQL 18's AlterTableGetLockLevel gives it: SHARE UPDATE
 // EXCLUSIVE for set statistics, a column's set and reset (…), validate constraint, cluster on, set
 // without cluster, attach partition, detach partition concurrently and its finalize, and a set or
 // reset of storage parameters shareUpdateExclusiveOptions names; SHARE ROW EXCLUSIVE for enable
@@ -1192,29 +1122,39 @@ var shareUpdateExclusiveOptions = []string{
 // subcommand takes ACCESS EXCLUSIVE, the forms Postgres makes for itself as it runs another
 // (AT_AddColumnToView, AT_ReAddConstraint and the like) and a subcommand a later grammar adds
 // among them.
-func (cmd alterTableCmd) lighter() bool {
-	switch cmd.Subtype {
-	case "AT_SetStatistics", "AT_SetOptions", "AT_ResetOptions", "AT_ValidateConstraint", "AT_ClusterOn", "AT_DropCluster",
-		"AT_AttachPartition", "AT_DetachPartitionFinalize",
-		"AT_EnableTrig", "AT_EnableAlwaysTrig", "AT_EnableReplicaTrig", "AT_EnableTrigAll", "AT_EnableTrigUser",
-		"AT_DisableTrig", "AT_DisableTrigAll", "AT_DisableTrigUser":
+func alterCmdLighter(cmd *pg_query.AlterTableCmd) bool {
+	switch cmd.GetSubtype() {
+	case pg_query.AlterTableType_AT_SetStatistics,
+		pg_query.AlterTableType_AT_SetOptions,
+		pg_query.AlterTableType_AT_ResetOptions,
+		pg_query.AlterTableType_AT_ValidateConstraint,
+		pg_query.AlterTableType_AT_ClusterOn,
+		pg_query.AlterTableType_AT_DropCluster,
+		pg_query.AlterTableType_AT_AttachPartition,
+		pg_query.AlterTableType_AT_DetachPartitionFinalize,
+		pg_query.AlterTableType_AT_EnableTrig,
+		pg_query.AlterTableType_AT_EnableAlwaysTrig,
+		pg_query.AlterTableType_AT_EnableReplicaTrig,
+		pg_query.AlterTableType_AT_EnableTrigAll,
+		pg_query.AlterTableType_AT_EnableTrigUser,
+		pg_query.AlterTableType_AT_DisableTrig,
+		pg_query.AlterTableType_AT_DisableTrigAll,
+		pg_query.AlterTableType_AT_DisableTrigUser:
 		return true
-	case "AT_AddConstraint":
-		return cmd.constraintType() == "CONSTR_FOREIGN"
-	case "AT_DetachPartition":
-		var partition struct {
-			Concurrent bool `json:"concurrent"`
-		}
-		return json.Unmarshal(cmd.Def["PartitionCmd"], &partition) == nil && partition.Concurrent
-	case "AT_SetRelOptions", "AT_ResetRelOptions":
-		var options struct {
-			Items defElems `json:"items"`
-		}
-		if json.Unmarshal(cmd.Def["List"], &options) != nil || len(options.Items) == 0 {
+	case pg_query.AlterTableType_AT_AddConstraint:
+		constraint := cmd.GetDef().GetConstraint()
+		return constraint != nil && constraint.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN
+	case pg_query.AlterTableType_AT_DetachPartition:
+		part := cmd.GetDef().GetPartitionCmd()
+		return part != nil && part.GetConcurrent()
+	case pg_query.AlterTableType_AT_SetRelOptions, pg_query.AlterTableType_AT_ResetRelOptions:
+		list := cmd.GetDef().GetList()
+		if list == nil || len(list.GetItems()) == 0 {
 			return false
 		}
-		for _, option := range options.Items {
-			if !slices.Contains(shareUpdateExclusiveOptions, option.DefElem.Defname) {
+		for _, item := range list.GetItems() {
+			option := item.GetDefElem()
+			if option == nil || !slices.Contains(shareUpdateExclusiveOptions, option.GetDefname()) {
 				return false
 			}
 		}
@@ -1278,20 +1218,23 @@ var constraintWords = map[string]string{
 	"CONSTR_NOTNULL":   "not null",
 }
 
-// words names the subcommand for a refusal.
-func (cmd alterTableCmd) words() string {
-	words, ok := alterTableWords[cmd.Subtype]
+// alterCmdWords names the subcommand for a refusal.
+func alterCmdWords(cmd *pg_query.AlterTableCmd) string {
+	subtype := cmd.GetSubtype().String()
+	words, ok := alterTableWords[subtype]
 	if !ok {
-		return cmd.Subtype
+		return subtype
 	}
-	switch cmd.Subtype {
-	case "AT_ColumnDefault":
-		if cmd.Def == nil {
+	switch cmd.GetSubtype() {
+	case pg_query.AlterTableType_AT_ColumnDefault:
+		if cmd.GetDef() == nil {
 			return "alter column … drop default"
 		}
-	case "AT_AddConstraint":
-		if kind := constraintWords[cmd.constraintType()]; kind != "" {
-			return words + " … " + kind
+	case pg_query.AlterTableType_AT_AddConstraint:
+		if constraint := cmd.GetDef().GetConstraint(); constraint != nil {
+			if kind := constraintWords[constraint.GetContype().String()]; kind != "" {
+				return words + " … " + kind
+			}
 		}
 	}
 	return words
@@ -1299,91 +1242,90 @@ func (cmd alterTableCmd) words() string {
 
 // alterTable answers the locks of an alter table, alter index, alter view, alter materialized view
 // or alter foreign table (exclusiveReader says which).
-func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []string, error) {
-	var alter struct {
-		Relation relationRef `json:"relation"`
-		Objtype  string      `json:"objtype"`
-		Cmds     []struct {
-			Command alterTableCmd `json:"AlterTableCmd"`
-		} `json:"cmds"`
-	}
-	if json.Unmarshal(body, &alter) != nil {
+func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []string, error) {
+	alter := node.GetAlterTableStmt()
+	if alter == nil || !readable(node) {
 		return nil, []string{"an alter table that the census cannot read"}, nil
 	}
-	prefix, relation := alterPrefixes[alter.Objtype]
+	prefix, relation := alterPrefixes[alter.GetObjtype().String()]
 	if !relation {
 		return nil, nil, nil
 	}
-	table := alter.Relation.rangeVar
+	rel := alter.GetRelation()
+	table := rangeVarOf(rel)
 	var locks []exclusiveLock
 	var unread []string
 	var words []string
 	addsColumns := true
-	for _, item := range alter.Cmds {
-		cmd := item.Command
-		cmdWords := cmd.words()
-		kind := prefix + " … " + cmdWords
-		if !cmd.lighter() {
-			words = append(words, cmdWords)
-			addsColumns = addsColumns && cmd.Subtype == "AT_AddColumn"
+	for _, item := range alter.GetCmds() {
+		cmd := item.GetAlterTableCmd()
+		if cmd == nil {
+			return nil, []string{"an alter table that the census cannot read"}, nil
 		}
-		cascade := cmd.Behavior == "DROP_CASCADE"
+		cmdWords := alterCmdWords(cmd)
+		kind := prefix + " … " + cmdWords
+		if !alterCmdLighter(cmd) {
+			words = append(words, cmdWords)
+			addsColumns = addsColumns && cmd.GetSubtype() == pg_query.AlterTableType_AT_AddColumn
+		}
+		cascade := cmd.GetBehavior() == pg_query.DropBehavior_DROP_CASCADE
 		if cascade {
 			unread = append(unread, "an alter table … drop with cascade, whose reach the census does not read,")
 		}
 		var targets []exclusiveTarget
 		var err error
-		switch cmd.Subtype {
-		case "AT_AddColumn", "AT_SetExpression":
+		switch cmd.GetSubtype() {
+		case pg_query.AlterTableType_AT_AddColumn, pg_query.AlterTableType_AT_SetExpression:
 			var u []string
-			u, err = r.checkDefCalls(cmd.Def)
+			u, err = r.checkCalls(cmd.GetDef())
 			if err != nil {
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-		case "AT_AddConstraint":
+		case pg_query.AlterTableType_AT_AddConstraint:
 			var u []string
-			u, err = r.checkAddConstraint(table, cmd.Def)
+			u, err = r.checkAddConstraint(table, cmd.GetDef())
 			if err != nil {
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-		case "AT_ValidateConstraint":
+		case pg_query.AlterTableType_AT_ValidateConstraint:
 			var u []string
-			u, err = r.checkValidateConstraint(table, cmd.Name)
+			u, err = r.checkValidateConstraint(table, cmd.GetName())
 			if err != nil {
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-		case "AT_EnableTrig", "AT_EnableAlwaysTrig", "AT_EnableReplicaTrig", "AT_EnableTrigAll", "AT_EnableTrigUser":
-			err = r.recordEnabledTrigger(table, alter.Relation.Inh, cmd.Subtype, cmd.Name)
-		case "AT_AddInherit":
-			var parent rangeVar
-			if json.Unmarshal(cmd.Def["RangeVar"], &parent) == nil {
+		case pg_query.AlterTableType_AT_EnableTrig,
+			pg_query.AlterTableType_AT_EnableAlwaysTrig,
+			pg_query.AlterTableType_AT_EnableReplicaTrig,
+			pg_query.AlterTableType_AT_EnableTrigAll,
+			pg_query.AlterTableType_AT_EnableTrigUser:
+			err = r.recordEnabledTrigger(table, rel.GetInh(), cmd.GetSubtype(), cmd.GetName())
+		case pg_query.AlterTableType_AT_AddInherit:
+			if parent := cmd.GetDef().GetRangeVar(); parent != nil {
 				if err = r.markPendingInh(table); err != nil {
 					return nil, nil, err
 				}
-				if err = r.markPendingInh(parent); err != nil {
+				if err = r.markPendingInh(rangeVarOf(parent)); err != nil {
 					return nil, nil, err
 				}
 			}
-		case "AT_AttachPartition", "AT_DetachPartition":
-			var partition struct {
-				Name       relationRef `json:"name"`
-				Concurrent bool        `json:"concurrent"`
-			}
-			if json.Unmarshal(cmd.Def["PartitionCmd"], &partition) != nil {
+		case pg_query.AlterTableType_AT_AttachPartition, pg_query.AlterTableType_AT_DetachPartition:
+			partition := cmd.GetDef().GetPartitionCmd()
+			if partition == nil {
 				return nil, []string{"an alter table … partition that the census cannot read"}, nil
 			}
-			if partition.Concurrent {
+			if partition.GetConcurrent() {
 				kind += " concurrently"
 			}
-			attach := cmd.Subtype == "AT_AttachPartition"
+			partRel := rangeVarOf(partition.GetName())
+			attach := cmd.GetSubtype() == pg_query.AlterTableType_AT_AttachPartition
 			if attach {
 				if err = r.markPendingInh(table); err != nil {
 					return nil, nil, err
 				}
-				if err = r.markPendingInh(partition.Name.rangeVar); err != nil {
+				if err = r.markPendingInh(partRel); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -1391,7 +1333,7 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 			if attach {
 				how = "attached"
 			}
-			if targets, err = r.named(partition.Name.rangeVar, attach); err != nil {
+			if targets, err = r.named(partRel, attach); err != nil {
 				return nil, nil, err
 			}
 			for i := range targets {
@@ -1399,25 +1341,25 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 					targets[i].how, targets[i].from = how, table.sanitized()
 				}
 			}
-			if alter.Objtype == "OBJECT_TABLE" && !partition.Concurrent {
+			if alter.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE && !partition.GetConcurrent() {
 				defaults, err := r.targets(defaultPartitionQuery, table.sanitized())
 				if err != nil {
 					return nil, nil, err
 				}
 				targets = append(targets, defaults...)
 			}
-		case "AT_DropConstraint":
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), cmd.Name, "", cascade)
-		case "AT_DropColumn":
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.Name, cascade)
-		case "AT_AlterColumnType":
+		case pg_query.AlterTableType_AT_DropConstraint:
+			targets, err = r.targets(keyPartnersQuery, table.sanitized(), cmd.GetName(), "", cascade)
+		case pg_query.AlterTableType_AT_DropColumn:
+			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.GetName(), cascade)
+		case pg_query.AlterTableType_AT_AlterColumnType:
 			var u []string
-			u, err = r.checkDefCalls(cmd.Def)
+			u, err = r.checkCalls(cmd.GetDef())
 			if err != nil {
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.Name, true)
+			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.GetName(), true)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -1429,12 +1371,12 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 	}
 	way := otherForm
 	switch {
-	case alter.Objtype == "OBJECT_TABLE" && addsColumns:
+	case alter.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE && addsColumns:
 		way = ownTable
-	case alter.Objtype == "OBJECT_VIEW":
+	case alter.GetObjtype() == pg_query.ObjectType_OBJECT_VIEW:
 		way = renamedView
 	}
-	targets, err := r.named(table, alter.Relation.Inh)
+	targets, err := r.named(table, rel.GetInh())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1445,45 +1387,41 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 // default partition; none of any other, which locks the tables its foreign keys reference SHARE ROW
 // EXCLUSIVE, the tables it inherits from SHARE UPDATE EXCLUSIVE and the tables it is like ACCESS
 // SHARE.
-func (r *exclusiveReader) createTable(body json.RawMessage) ([]exclusiveLock, string, error) {
-	var create struct {
-		Relation     rangeVar          `json:"relation"`
-		InhRelations []json.RawMessage `json:"inhRelations"`
-		Partbound    json.RawMessage   `json:"partbound"`
-		Partspec     json.RawMessage   `json:"partspec"`
-		IfNotExists  bool              `json:"if_not_exists"`
-	}
-	if json.Unmarshal(body, &create) != nil {
+func (r *exclusiveReader) createTable(node *pg_query.Node) ([]exclusiveLock, string, error) {
+	create := node.GetCreateStmt()
+	if create == nil || !readable(node) {
 		return nil, "a create table that the census cannot read", nil
 	}
-	if !create.IfNotExists {
-		defer func() { r.created = append(r.created, create.Relation) }()
+	rel := rangeVarOf(create.GetRelation())
+	if !create.GetIfNotExists() {
+		defer func() { r.created = append(r.created, rel) }()
 	}
-	if create.Partspec != nil || create.Partbound != nil || len(create.InhRelations) > 0 {
-		if err := r.markPendingInh(create.Relation); err != nil {
+	if create.GetPartspec() != nil || create.GetPartbound() != nil || len(create.GetInhRelations()) > 0 {
+		if err := r.markPendingInh(rel); err != nil {
 			return nil, "", err
 		}
-		for _, raw := range create.InhRelations {
-			if parent, ok := relationOf(raw); ok {
-				if err := r.markPendingInh(parent.rangeVar); err != nil {
+		for _, inh := range create.GetInhRelations() {
+			if parent := inh.GetRangeVar(); parent != nil {
+				if err := r.markPendingInh(rangeVarOf(parent)); err != nil {
 					return nil, "", err
 				}
 			}
 		}
 	}
-	if create.Partbound == nil || len(create.InhRelations) != 1 {
+	if create.GetPartbound() == nil || len(create.GetInhRelations()) != 1 {
 		return nil, "", nil
 	}
-	parent, ok := relationOf(create.InhRelations[0])
-	if !ok {
+	parent := create.GetInhRelations()[0].GetRangeVar()
+	if parent == nil {
 		return nil, "a create table … partition of that the census cannot read", nil
 	}
+	parentRel := rangeVarOf(parent)
 	const kind = "create table … partition of"
-	locks, err := r.lock(parent.rangeVar, kind, otherForm)
+	locks, err := r.lock(parentRel, kind, otherForm)
 	if err != nil {
 		return nil, "", err
 	}
-	defaults, err := r.targets(defaultPartitionQuery, parent.sanitized())
+	defaults, err := r.targets(defaultPartitionQuery, parentRel.sanitized())
 	return append(locks, locksOf(defaults, kind, otherForm)...), "", err
 }
 
@@ -1507,28 +1445,26 @@ var renameWords = map[string]string{
 // index under SHARE UPDATE EXCLUSIVE whether alter index or alter table names it, unless alter
 // index names a relation that is no index, which it renames under ACCESS EXCLUSIVE; alter table
 // renames an index under ACCESS EXCLUSIVE.
-func (r *exclusiveReader) rename(body json.RawMessage) ([]exclusiveLock, string, error) {
-	var rename struct {
-		renameStmt
-		Relation relationRef `json:"relation"`
-	}
-	if json.Unmarshal(body, &rename) != nil {
+func (r *exclusiveReader) rename(node *pg_query.Node) ([]exclusiveLock, string, error) {
+	rename := node.GetRenameStmt()
+	if rename == nil || !readable(node) {
 		return nil, "a rename that the census cannot read", nil
 	}
-	kind, ok := renameWords[rename.RenameType]
+	kind, ok := renameWords[rename.GetRenameType().String()]
 	if !ok {
 		return nil, "", nil
 	}
+	rel := rename.GetRelation()
 	inh := false
-	switch rename.RenameType {
-	case "OBJECT_COLUMN", "OBJECT_TABCONSTRAINT", "OBJECT_TRIGGER":
-		inh = rename.Relation.Inh
+	switch rename.GetRenameType() {
+	case pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_TRIGGER:
+		inh = rel.GetInh()
 	}
-	targets, err := r.named(rename.Relation.rangeVar, inh)
+	targets, err := r.named(rangeVarOf(rel), inh)
 	if err != nil {
 		return nil, "", err
 	}
-	if rename.RenameType == "OBJECT_INDEX" && slices.ContainsFunc(targets, func(t exclusiveTarget) bool { return t.how == "index" }) {
+	if rename.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX && slices.ContainsFunc(targets, func(t exclusiveTarget) bool { return t.how == "index" }) {
 		return nil, "", nil
 	}
 	return locksOf(targets, kind, otherForm), "", nil
@@ -1555,44 +1491,46 @@ var dropWords = map[string]string{
 // PostgreSQL 18.7 showed, so the census reads none where the catalog holds no such object and no
 // earlier pending statement creates one (onTable): the idempotent drop before a create trigger is
 // that form.
-func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, []string, error) {
-	var drop struct {
-		dropStmt
-		Objects    []json.RawMessage `json:"objects"`
-		MissingOK  bool              `json:"missing_ok"`
-		Concurrent bool              `json:"concurrent"`
-	}
-	if json.Unmarshal(body, &drop) != nil {
+func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclusiveLock, []string, error) {
+	drop := node.GetDropStmt()
+	if drop == nil || !readable(node) {
 		return nil, []string{"a drop that the census cannot read"}, nil
 	}
-	cascade := drop.Behavior == "DROP_CASCADE"
+	cascade := drop.GetBehavior() == pg_query.DropBehavior_DROP_CASCADE
 	var unread []string
 	if cascade {
 		unread = append(unread, "a drop with cascade, whose reach the census does not read,")
 	}
-	kind, ok := dropWords[drop.RemoveType]
-	if !ok || drop.Concurrent {
+	removeType := drop.GetRemoveType().String()
+	kind, ok := dropWords[removeType]
+	if !ok || drop.GetConcurrent() {
 		return nil, unread, nil
 	}
-	onTable := drop.RemoveType == "OBJECT_TRIGGER" || drop.RemoveType == "OBJECT_RULE" || drop.RemoveType == "OBJECT_POLICY"
+	onTable := drop.GetRemoveType() == pg_query.ObjectType_OBJECT_TRIGGER ||
+		drop.GetRemoveType() == pg_query.ObjectType_OBJECT_RULE ||
+		drop.GetRemoveType() == pg_query.ObjectType_OBJECT_POLICY
 	var locks []exclusiveLock
-	for _, object := range drop.Objects {
-		name, ok := nameListOf(object)
+	for _, object := range drop.GetObjects() {
+		list := object.GetList()
+		if list == nil {
+			return nil, []string{"a drop that the census cannot read"}, nil
+		}
+		name, ok := stringParts(list.GetItems())
 		var objectName string
 		if onTable {
 			// The object is the table's name and then the trigger's, the rule's or the policy's.
 			ok = ok && len(name) > 1
 			if ok {
-				objectName = name[len(name)-1].String.Sval
+				objectName = name[len(name)-1]
 				name = name[:len(name)-1]
 			}
 		}
-		v, named := name.rangeVar()
+		v, named := rangeVarFromParts(name)
 		if !ok || !named {
 			return nil, []string{"a drop that the census cannot read"}, nil
 		}
-		if onTable && drop.MissingOK && !slices.Contains(r.onTable, tableObject(drop.RemoveType, v, objectName)) {
-			on, err := r.holds(onTableQuery, v.sanitized(), objectName, drop.RemoveType)
+		if onTable && drop.GetMissingOk() && !slices.Contains(r.onTable, tableObject(removeType, v, objectName)) {
+			on, err := r.holds(onTableQuery, v.sanitized(), objectName, removeType)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1605,7 +1543,7 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, kind, otherForm)...)
-		if drop.RemoveType != "OBJECT_TABLE" && drop.RemoveType != "OBJECT_FOREIGN_TABLE" {
+		if drop.GetRemoveType() != pg_query.ObjectType_OBJECT_TABLE && drop.GetRemoveType() != pg_query.ObjectType_OBJECT_FOREIGN_TABLE {
 			continue
 		}
 		plain, err := r.plainName(v)
@@ -1643,29 +1581,27 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 // truncate answers the locks of a truncate (exclusiveReader says which). A truncate … cascade of
 // a table whose name needs quotes is one the census cannot read every lock of, since it does not
 // follow that table's foreign keys (plainName).
-func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, []string, error) {
-	var truncate struct {
-		Relations []json.RawMessage `json:"relations"`
-		Behavior  string            `json:"behavior"`
-	}
-	if json.Unmarshal(body, &truncate) != nil {
+func (r *exclusiveReader) truncate(node *pg_query.Node, keys []foreignKey) ([]exclusiveLock, []string, error) {
+	truncate := node.GetTruncateStmt()
+	if truncate == nil || !readable(node) {
 		return nil, []string{"a truncate that the census cannot read"}, nil
 	}
-	cascade := truncate.Behavior == "DROP_CASCADE"
+	cascade := truncate.GetBehavior() == pg_query.DropBehavior_DROP_CASCADE
 	var locks []exclusiveLock
 	var unread []string
 	emptied := map[string]rowWrite{}
-	for _, raw := range truncate.Relations {
-		relation, ok := relationOf(raw)
-		if !ok {
+	for _, item := range truncate.GetRelations() {
+		rel := item.GetRangeVar()
+		if rel == nil {
 			return nil, []string{"a truncate that the census cannot read"}, nil
 		}
-		u, err := r.checkWrite(relation.rangeVar, triggerTruncate)
+		relation := rangeVarOf(rel)
+		u, err := r.checkWrite(relation, triggerTruncate)
 		if err != nil {
 			return nil, nil, err
 		}
 		unread = append(unread, u...)
-		targets, err := r.named(relation.rangeVar, relation.Inh)
+		targets, err := r.named(relation, rel.GetInh())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1673,7 +1609,7 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 		if !cascade {
 			continue
 		}
-		plain, err := r.plainName(relation.rangeVar)
+		plain, err := r.plainName(relation)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1728,27 +1664,25 @@ const plainNameQuery = `select quote_ident($2::text) = $2::text and ($1::text = 
 const accessExclusiveMode = 8
 
 // lockTable answers the locks of a lock table (exclusiveReader says which).
-func (r *exclusiveReader) lockTable(body json.RawMessage) ([]exclusiveLock, string, error) {
-	var lock struct {
-		Relations []json.RawMessage `json:"relations"`
-		Mode      int               `json:"mode"`
-	}
-	if json.Unmarshal(body, &lock) != nil {
+func (r *exclusiveReader) lockTable(node *pg_query.Node) ([]exclusiveLock, string, error) {
+	lock := node.GetLockStmt()
+	if lock == nil || !readable(node) {
 		return nil, "a lock table that the census cannot read", nil
 	}
-	if lock.Mode != accessExclusiveMode {
+	if lock.GetMode() != accessExclusiveMode {
 		return nil, "", nil
 	}
 	var locks []exclusiveLock
-	for _, raw := range lock.Relations {
-		relation, ok := relationOf(raw)
-		if !ok {
+	for _, item := range lock.GetRelations() {
+		rel := item.GetRangeVar()
+		if rel == nil {
 			return nil, "a lock table that the census cannot read", nil
 		}
-		if slices.Contains(r.created, relation.rangeVar) {
+		relation := rangeVarOf(rel)
+		if slices.Contains(r.created, relation) {
 			continue
 		}
-		targets, err := r.targets(lockTargetsQuery, relation.sanitized(), relation.Inh)
+		targets, err := r.targets(lockTargetsQuery, relation.sanitized(), rel.GetInh())
 		if err != nil {
 			return nil, "", err
 		}
@@ -1759,42 +1693,36 @@ func (r *exclusiveReader) lockTable(body json.RawMessage) ([]exclusiveLock, stri
 
 // onRelation answers the locks of a statement that takes ACCESS EXCLUSIVE on the one relation its
 // field names, of kind.
-func (r *exclusiveReader) onRelation(body json.RawMessage, field, kind string) ([]exclusiveLock, string, error) {
-	var fields map[string]json.RawMessage
-	var relation rangeVar
-	if json.Unmarshal(body, &fields) != nil || fields[field] != nil && json.Unmarshal(fields[field], &relation) != nil {
+func (r *exclusiveReader) onRelation(ok bool, rel *pg_query.RangeVar, kind string) ([]exclusiveLock, string, error) {
+	if !ok {
 		return nil, "a " + kind + " that the census cannot read", nil
 	}
-	if fields[field] == nil {
+	if rel == nil {
 		return nil, "a " + kind + " of every relation it has run on before", nil
 	}
-	locks, err := r.lock(relation, kind, otherForm)
+	locks, err := r.lock(rangeVarOf(rel), kind, otherForm)
 	return locks, "", err
 }
 
 // reindex answers the locks of a reindex (exclusiveReader says which). A reindex of a schema, the
 // system or a database, which Postgres refuses inside a transaction, reindexes every table of it.
-// A concurrently option whose value the census cannot read (defElems.boolean) is read as false.
-func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string, error) {
-	var reindex struct {
-		Kind     string   `json:"kind"`
-		Relation rangeVar `json:"relation"`
-		Params   defElems `json:"params"`
-	}
-	if json.Unmarshal(body, &reindex) != nil {
+// A concurrently option whose value the census cannot read (defElemBoolean) is read as false.
+func (r *exclusiveReader) reindex(node *pg_query.Node) ([]exclusiveLock, string, error) {
+	reindex := node.GetReindexStmt()
+	if reindex == nil || !readable(node) {
 		return nil, "a reindex that the census cannot read", nil
 	}
-	if concurrent, read := reindex.Params.boolean("concurrently"); read && concurrent {
+	if concurrent, read := defElemBoolean(reindex.GetParams(), "concurrently"); read && concurrent {
 		return nil, "", nil
 	}
-	if reindex.Kind != "REINDEX_OBJECT_TABLE" && reindex.Kind != "REINDEX_OBJECT_INDEX" {
+	if reindex.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_TABLE && reindex.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_INDEX {
 		return nil, "a reindex of a schema, the system or a database", nil
 	}
-	targets, err := r.named(reindex.Relation, false)
+	targets, err := r.named(rangeVarOf(reindex.GetRelation()), false)
 	if err != nil {
 		return nil, "", err
 	}
-	if reindex.Kind == "REINDEX_OBJECT_TABLE" {
+	if reindex.GetKind() == pg_query.ReindexObjectType_REINDEX_OBJECT_TABLE {
 		for i := range targets {
 			targets[i].how = "indexes"
 		}
@@ -1805,29 +1733,26 @@ func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string
 // vacuum answers the locks of a vacuum: full takes ACCESS EXCLUSIVE on each relation it names, and
 // on every table without one, which Postgres refuses inside a transaction; any other vacuum, and
 // an analyze, takes SHARE UPDATE EXCLUSIVE. A full option whose value the census cannot read
-// (defElems.boolean) is read as true.
-func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string, error) {
-	var vacuum struct {
-		Options defElems `json:"options"`
-		Rels    []struct {
-			VacuumRelation struct {
-				Relation relationRef `json:"relation"`
-			} `json:"VacuumRelation"`
-		} `json:"rels"`
-		IsVacuum bool `json:"is_vacuumcmd"`
-	}
-	if json.Unmarshal(body, &vacuum) != nil {
+// (defElemBoolean) is read as true.
+func (r *exclusiveReader) vacuum(node *pg_query.Node) ([]exclusiveLock, string, error) {
+	vacuum := node.GetVacuumStmt()
+	if vacuum == nil || !readable(node) {
 		return nil, "a vacuum that the census cannot read", nil
 	}
-	if full, read := vacuum.Options.boolean("full"); !vacuum.IsVacuum || read && !full {
+	if full, read := defElemBoolean(vacuum.GetOptions(), "full"); !vacuum.GetIsVacuumcmd() || read && !full {
 		return nil, "", nil
 	}
-	if len(vacuum.Rels) == 0 {
+	if len(vacuum.GetRels()) == 0 {
 		return nil, "a vacuum full of every table", nil
 	}
 	var locks []exclusiveLock
-	for _, rel := range vacuum.Rels {
-		targets, err := r.named(rel.VacuumRelation.Relation.rangeVar, rel.VacuumRelation.Relation.Inh)
+	for _, item := range vacuum.GetRels() {
+		vr := item.GetVacuumRelation()
+		if vr == nil {
+			return nil, "a vacuum that the census cannot read", nil
+		}
+		rel := vr.GetRelation()
+		targets, err := r.named(rangeVarOf(rel), rel.GetInh())
 		if err != nil {
 			return nil, "", err
 		}
@@ -2047,31 +1972,15 @@ const (
 		where k.conrelid = to_regclass($1) and k.conname = $2 and k.contype = 'c'`
 )
 
-// relationOf reads a RangeVar node, {"RangeVar":{…}}, as a field that can hold any node gives it.
-func relationOf(raw json.RawMessage) (relationRef, bool) {
-	kind, body, ok := nodeOf(raw)
-	var relation relationRef
-	return relation, ok && kind == "RangeVar" && json.Unmarshal(body, &relation) == nil
-}
-
-// nameListOf reads a List node of String nodes, as a drop names each object.
-func nameListOf(raw json.RawMessage) (nameList, bool) {
-	kind, body, ok := nodeOf(raw)
-	var list struct {
-		Items nameList `json:"items"`
-	}
-	return list.Items, ok && kind == "List" && json.Unmarshal(body, &list) == nil
-}
-
-// rangeVar reads a name of one to three parts as the rangeVar a RangeVar node gives it.
-func (n nameList) rangeVar() (rangeVar, bool) {
-	switch len(n) {
+// rangeVarFromParts reads a name of one to three parts as the rangeVar a RangeVar node gives it.
+func rangeVarFromParts(parts pgx.Identifier) (rangeVar, bool) {
+	switch len(parts) {
 	case 1:
-		return rangeVar{Relname: n[0].String.Sval}, true
+		return rangeVar{Relname: parts[0]}, true
 	case 2:
-		return rangeVar{Schemaname: n[0].String.Sval, Relname: n[1].String.Sval}, true
+		return rangeVar{Schemaname: parts[0], Relname: parts[1]}, true
 	case 3:
-		return rangeVar{Catalogname: n[0].String.Sval, Schemaname: n[1].String.Sval, Relname: n[2].String.Sval}, true
+		return rangeVar{Catalogname: parts[0], Schemaname: parts[1], Relname: parts[2]}, true
 	}
 	return rangeVar{}, false
 }

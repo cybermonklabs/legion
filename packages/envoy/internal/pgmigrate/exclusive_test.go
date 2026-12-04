@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -824,19 +826,71 @@ func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, r
 	return heldOwners(relations, taken)
 }
 
-// A refresh materialized view whose parse node the census cannot unmarshal is a statement it cannot
-// read every lock of, as every other kind with such a node is: it answers no lock and says so.
-// libpg_query always writes concurrent as a boolean, so no SQL text builds such a node; the test
-// hands the reader the node itself.
-func TestARefreshMaterializedViewTheCensusCannotReadIsUnread(t *testing.T) {
+// A statement whose parse node carries an unknown field is one the census cannot read every lock
+// of: it answers no lock and says so, naming the statement as unread. The pinned parser writes no
+// unknown field, so no SQL text builds such a node; the test hands the reader the node itself.
+// For a kind that is read without a catalog read, the same node with no unknown field is the
+// control: it is admitted.
+func TestAStatementWhoseNodeTheCensusCannotReadIsUnread(t *testing.T) {
 	t.Parallel()
-	reader := &exclusiveReader{indexes: map[string]rangeVar{}}
-	locks, unread, err := reader.statement(statement{node: "RefreshMatViewStmt", body: json.RawMessage(`{"concurrent": "yes"}`)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(locks) != 0 || !slices.Equal(unread, []string{"a refresh materialized view that the census cannot read"}) {
-		t.Errorf("statement = locks %v, unread %q, want no lock and the refresh named as unread", locks, unread)
+	for _, row := range []struct {
+		kind    string
+		message func() protoreflect.Message
+		wrap    func(protoreflect.Message) *pg_query.Node
+		unread  string
+		control bool
+	}{
+		{
+			kind:    "RefreshMatViewStmt",
+			message: func() protoreflect.Message { return (&pg_query.RefreshMatViewStmt{Concurrent: true}).ProtoReflect() },
+			wrap: func(m protoreflect.Message) *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_RefreshMatViewStmt{RefreshMatViewStmt: m.Interface().(*pg_query.RefreshMatViewStmt)}}
+			},
+			unread: "a refresh materialized view that the census cannot read",
+		},
+		{
+			kind:    "CommentStmt",
+			message: func() protoreflect.Message { return (&pg_query.CommentStmt{Comment: "x"}).ProtoReflect() },
+			wrap: func(m protoreflect.Message) *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_CommentStmt{CommentStmt: m.Interface().(*pg_query.CommentStmt)}}
+			},
+			unread:  "a statement that the census cannot read (CommentStmt)",
+			control: true,
+		},
+		{
+			kind:    "CreateSchemaStmt",
+			message: func() protoreflect.Message { return (&pg_query.CreateSchemaStmt{Schemaname: "s"}).ProtoReflect() },
+			wrap: func(m protoreflect.Message) *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_CreateSchemaStmt{CreateSchemaStmt: m.Interface().(*pg_query.CreateSchemaStmt)}}
+			},
+			unread:  "a create schema that the census cannot read",
+			control: true,
+		},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			t.Parallel()
+			reader := &exclusiveReader{indexes: map[string]rangeVar{}}
+			m := row.message()
+			raw := protowire.AppendTag(nil, maxFieldNumber(m.Descriptor())+1, protowire.VarintType)
+			m.SetUnknown(protowire.AppendVarint(raw, 1))
+			locks, unread, err := reader.statement(statement{node: row.kind, tree: row.wrap(m)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(locks) != 0 || !slices.Equal(unread, []string{row.unread}) {
+				t.Errorf("statement = locks %v, unread %q, want no lock and %q", locks, unread, row.unread)
+			}
+			if !row.control {
+				return
+			}
+			locks, unread, err = reader.statement(statement{node: row.kind, tree: row.wrap(row.message())}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(locks) != 0 || len(unread) != 0 {
+				t.Errorf("control with no unknown field: statement = locks %v, unread %q, want neither", locks, unread)
+			}
+		})
 	}
 }
 
