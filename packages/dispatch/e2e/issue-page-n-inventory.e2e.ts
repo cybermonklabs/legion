@@ -425,8 +425,8 @@ function inventoryViews(
     },
     // The repository's box, which Details draws in place of the repository's text once the text's
     // button is pressed, with its clear control (`RepoControl.tsx`'s `inRow`). A closed issue's
-    // button is refused, so there the view is Details as the views around it leave it, which
-    // draws the clear control disabled beside the wrapped text (`clearWhenClosed`).
+    // button is refused, so there the view is Details as the views around it leave it, with the
+    // wrapped text's button alone, as today's page draws its list's trigger alone.
     async () => {
       await closeOpenControls(page);
       await openDetails(page);
@@ -615,23 +615,29 @@ async function carryEveryElement(
     });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    if (state.startsWith("closed")) await expectClosedClear(page, seeded.key);
+    if (state.startsWith("closed")) await expectClosedRepository(page, seeded.key);
     await writes(page, seeded, specName);
   });
 }
 
 /**
- * A closed issue's own repository, read in Details (R7): today's page draws its Clear control
- * disabled, and Details draws the same one beside the wrapped value, under the recorded name. The
- * name is read exactly, there is one, and it is disabled at the width the state is read at, so a
- * Details that draws none, draws two, or draws it enabled fails here, where the inventory's own
- * read finds a name and not its state.
+ * A closed issue's own repository, read in Details (R7): since cybermonklabs/legion#3729 today's
+ * page draws it as its list's trigger, disabled, and no Clear control, so Details draws the
+ * repository's text button disabled and no Clear either. The text button is read by its name's
+ * end and the Clear by its exact name, so a Details that draws the button enabled, or draws a
+ * Clear beside it, fails here, where the inventory's own read finds a name and not its state.
  */
-async function expectClosedClear(page: Page, key: string): Promise<void> {
+async function expectClosedRepository(page: Page, key: string): Promise<void> {
   await openDetails(page);
-  const clear = page.getByRole("button", { exact: true, name: `Clear the repository of ${key}` });
-  await expect(clear, `Details draws one Clear of ${key}'s repository`).toHaveCount(1);
-  await expect(clear, "the Clear of a closed issue is disabled").toBeDisabled();
+  const text = marginShell(page).getByRole("button", {
+    name: new RegExp(`, Repository of ${key}$`),
+  });
+  await expect(text, `Details draws one button for ${key}'s repository`).toHaveCount(1);
+  await expect(text, "the repository of a closed issue is disabled").toBeDisabled();
+  await expect(
+    page.getByRole("button", { exact: true, name: `Clear the repository of ${key}` }),
+    `Details draws a Clear of ${key}'s repository, which today's page draws none of`
+  ).toHaveCount(0);
   await closeDetails(page);
 }
 
