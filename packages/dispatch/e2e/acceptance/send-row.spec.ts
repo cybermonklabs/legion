@@ -72,20 +72,23 @@ async function observeSend(page: Page, text: string) {
       | undefined;
     let originalTextRemoved = false;
     let movedOffEnd = false;
-    let scrollReadQueued = false;
-    const scrollChannel = new MessageChannel();
-    const scrollTolerance = 2;
-    const bottomGap = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    scrollChannel.port1.onmessage = () => {
-      scrollReadQueued = false;
-      movedOffEnd ||= bottomGap() > scrollTolerance;
+    const endMarker = document.createElement("span");
+    endMarker.style.cssText = "display:block;width:1px;height:0";
+    const rememberEnd = (entries: IntersectionObserverEntry[]) => {
+      movedOffEnd ||= entries.some((entry) => !entry.isIntersecting);
     };
-    const onScroll = () => {
-      if (movedOffEnd || scrollReadQueued || bottomGap() <= scrollTolerance) return;
-      // Read after ResizeObserver has run in this rendering update, not in a later frame.
-      scrollReadQueued = true;
-      scrollChannel.port2.postMessage(null);
-    };
+    let resolveFinalEnd: ((atEnd: boolean) => void) | undefined;
+    const endObserver = new IntersectionObserver(
+      (entries) => {
+        rememberEnd(entries);
+        const first = entries[0];
+        if (first !== undefined && resolveFinalEnd !== undefined) {
+          resolveFinalEnd(first.isIntersecting);
+          resolveFinalEnd = undefined;
+        }
+      },
+      { root: viewport, rootMargin: "0px 0px 2px" }
+    );
     const remember = (records: MutationRecord[]) => {
       for (const record of records) {
         for (const node of record.addedNodes) {
@@ -127,7 +130,9 @@ async function observeSend(page: Page, text: string) {
           ),
           focus: document.activeElement,
         };
-        viewport.addEventListener("scroll", onScroll, { passive: true });
+        // Keep the transcript wrapper as the first child that ResizeObserver watches.
+        viewport.append(endMarker);
+        endObserver.observe(endMarker);
       },
       async check(shouldBeHeld: boolean, dispatchTurn?: string) {
         remember(observer.takeRecords());
@@ -158,17 +163,23 @@ async function observeSend(page: Page, text: string) {
                 wasBefore
           ),
         };
-        // Give ResizeObserver one paint to follow transcript growth, then read the gap once.
-        const { promise, resolve } = Promise.withResolvers<void>();
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        await promise;
-        return { ...sample, stillFollowing: bottomGap() <= scrollTolerance && !movedOffEnd };
+        // Force a fresh rendered sample in the second frame, after ResizeObserver has run.
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            rememberEnd(endObserver.takeRecords());
+            resolveFinalEnd = resolve;
+            endObserver.unobserve(endMarker);
+            endObserver.observe(endMarker);
+          });
+        });
+        const atEnd = await promise;
+        return { ...sample, stillFollowing: atEnd && !movedOffEnd };
       },
       stop() {
         observer.disconnect();
-        viewport.removeEventListener("scroll", onScroll);
-        scrollChannel.port1.close();
-        scrollChannel.port2.close();
+        endObserver.disconnect();
+        endMarker.remove();
       },
     };
   }, text);
@@ -207,9 +218,12 @@ test("a live Send keeps its original row and text from the press to the stored m
 }) => {
   test.setTimeout(180_000);
   const suffix = crypto.randomUUID();
-  // The host timestamps these turns, not the browser. Keep timers advancing normally, but
-  // move the browser's clock ahead so it cannot provide a sensible sort key for a Send.
-  await page.clock.install({ time: Date.now() + 60 * 60_000 });
+  // The host timestamps these turns. Move Date.now() ahead without replacing the browser's
+  // animation frames or timers.
+  await page.addInitScript(() => {
+    const nativeNow = Date.now;
+    Date.now = () => nativeNow() + 60 * 60_000;
+  });
   const tagged = new Set<string>();
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -413,8 +427,9 @@ test("a live Send keeps its original row and text from the press to the stored m
   await press(page, failedText);
   await expect(held.getByText(failedText, { exact: true })).toBeVisible();
   await failed.evaluate((watch) => watch.capture());
-  await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
-  await expect(held.getByRole("status")).toContainText("Still sending");
+  await expect(held.getByRole("status")).toContainText("Still sending", {
+    timeout: SEND_DEADLINE_MS + 1_000,
+  });
   expect(await failed.evaluate((watch) => watch.check(true))).toEqual(unchanged);
   await failed.evaluate((watch) => watch.stop());
   await failed.dispose();
