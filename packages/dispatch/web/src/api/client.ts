@@ -802,7 +802,7 @@ export function agentStateRequest(
 }
 
 /** The same-origin route of one stored version's bytes, addressed by the owner and the artifact's
- *  slug as a picture's stored reference names it, so an `<img>` loads it with the reader's
+ *  slug as a picture's `dispatch://` reference names it, so an `<img>` loads it with the reader's
  *  own cookie. A version never changes, so the server lets the browser keep it. */
 export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
   const number = String(version);
@@ -1538,7 +1538,7 @@ export class DispatchApiClient {
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
    *  registry copy, or named by an event, a message, a delivery, an artifact or an ask it follows
    *  - each with its registry title when listed, one `id=` per session. At most
-   *  `KNOWN_SESSIONS_MAX` ids per call, none longer than an agent
+   *  `KNOWN_SESSIONS_MAX` ids per call, none longer than a `dispatch://agent/<session id>`
    *  reference's target may be (`MAX_REFERENCE_TARGET_BYTES`); `known-sessions.ts` batches a
    *  page's ids into one. */
   getKnownSessions(sessions: readonly string[]) {
@@ -1787,7 +1787,7 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any
    *  message id in it, its root with every reply. Threads reads it for a record that no page it
-   *  holds has; nothing on today's page calls it. */
+   *  holds has (dispatch://INFRA-5704/spec#b-r-addresses); nothing on today's page calls it. */
   getMessageThread(id: string) {
     return this.read("/api/v1/messages/{id}", { id });
   }
@@ -2070,7 +2070,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  /** What many stored references point at, in one read: one member per `ref` in the
+  /** What many `dispatch://` references point at, in one read: one member per `ref` in the
    *  request's order, each `{ref, kind, name, gone}`. A page that names many references can read
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
