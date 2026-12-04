@@ -25,14 +25,7 @@ Never merge just to refresh CI or to pick up the default branch.
 Each merge creates a new head, reruns CI and can void a review.
 Never use `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
-1. Merge the bookmark, never `@`, with the base, in one new commit. `base` is the pull request's base branch, JSON-quoted so jj reads it as a string literal:
-
-   ```bash
-   base=$(gh pr view <n> -R <owner>/<repo> --json baseRefName -q '.baseRefName | @json') && \
-     jj -R "$LEGION_WORKSPACE" new legion/<KEY> "${base}@origin" -m "<message>"
-   ```
-
-   Write `<message>` in the repository's own commit convention (its commit-lint configuration, else its recent commits on the base), such as `chore(<scope>): merge <base> into <branch>`, or `Merge <base> into <branch>` where none shows. `@` after a split is an empty commit with no description, which `jj git push` refuses.
+1. Merge the bookmark, never `@`, with the base, in one new commit, with the block of `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`: it carries the branch across a structural move where the base gained one or the branch is one, and merges with a plain `jj new` where neither holds. `@` after a split is an empty commit with no description, which `jj git push` refuses.
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers. Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`). A `ci_check` check is read again from its CI run at the merge head. The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
