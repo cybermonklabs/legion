@@ -213,11 +213,13 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 }
 
 // pauseProject pauses the project for reason, by `by`, through the pause service, which refuses a
-// blank reason, a configuration that cannot hold a pause and a second pause, each answered here in
-// its code (decision 20). The service logs the pause and tells the controller when the operator
-// paused (decisions 23 and 24). The pause it began is written as answer, the id of the route's own
-// answer: AnswerProjectPause on the controller's route, and answerUnparsed on the operator's,
-// which writeUnparsedAnswer writes its bodies under. Every refusal is AnswerRefusal.
+// blank reason, a configuration that cannot hold a pause, a second pause and a pause while a
+// project release runs (PROJECT_RELEASING), each answered here in its code (decision 20). A
+// refused pause writes nothing and stops no role. The service logs the pause and tells the
+// controller when the operator paused (decisions 23 and 24). The pause it began is written as
+// answer, the id of the route's own answer: AnswerProjectPause on the controller's route, and
+// answerUnparsed on the operator's, which writeUnparsedAnswer writes its bodies under. Every
+// refusal is AnswerRefusal.
 func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "pause")

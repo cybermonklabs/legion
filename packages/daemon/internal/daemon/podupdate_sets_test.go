@@ -329,7 +329,7 @@ func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) 
 		{state: supervise.StateSuspended, by: supervise.SuspendedByExit},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByUnknown},
 		// The project release's stop keeps nothing for the pause: the claim is not released, and a
-		// suspended claim is gone (supervise.Claim.Gone), so the round passes over it as R1 passes
+		// suspended claim is gone (supervise.Claim.Gone), so the round passes over it as it passes
 		// over the daemon's own.
 		{state: supervise.StateSuspended, by: supervise.SuspendedByProjectRelease},
 		// A suspension that holds (the operator's or the controller's) holds the pod for its

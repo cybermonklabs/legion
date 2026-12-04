@@ -36,7 +36,7 @@ import (
 // The cases after them are made as TestWorkspaceWorkReadsTheIssuePodLayout makes its own
 // (workFixture), in a clone that keeps every head visible (git.abandon-unreachable-commits =
 // false), and each first holds its head to be a visible head (requireVisibleHead), so a head read
-// as nothing is one the read left out, not one jj hid. They hold the spec's rule for a head that no
+// as nothing is one the read left out, not one jj hid. They hold the rule for a head that no
 // working copy and no bookmark reaches: it is the issue's work when it has a change and no
 // description, or, until the issue's pull request merges, when its `Omp-Session` trailer names a
 // session the read is given or its `Dispatch` trailer names the issue; any other is another's.
@@ -204,8 +204,8 @@ func unpushedRequest(id string) shimwire.ReadUnpushed {
 
 // podWorkspace is an issue pod's workspace in the layout provisioning makes, and the remote it was
 // cloned from: a bare remote holding the default branch and the issue's branch; the pod's shared
-// clone, made as workspace's feedClone makes one (`git clone --no-checkout`, `jj git init
-// --colocate`, its sparse patterns cleared and its first snapshot abandoned), which leaves the
+// clone, made as workspace's issuePodClone makes one (`jj git init --colocate`, its sparse
+// patterns cleared and its first snapshot abandoned), which leaves the
 // clone's own `default` workspace on an empty working copy no remote holds; and the issue's
 // workspace added to that clone on the issue's branch with no files and then checked out, as
 // Provision adds one. Every command is real git or jj under fixtureenv.Isolated of a home of the
@@ -375,7 +375,7 @@ func readUnpushed(t *testing.T, p *peer, request shimwire.ReadUnpushed) shimwire
 
 // shimAnswer is the shim's next answer of type T, to the request id, and the line it came on. The
 // answer runs jj or git over a real workspace, which in a loaded pod can take longer than the
-// waitLimit peer.next reads a frame within, so this waits for minutes.
+// shared wait peer.next reads a frame within, so this waits for minutes.
 func shimAnswer[T shimwire.Frame](t *testing.T, p *peer, id string) (T, []byte) {
 	t.Helper()
 	if err := p.conn.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {

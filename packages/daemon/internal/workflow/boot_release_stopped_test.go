@@ -592,10 +592,10 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 
 // A claim of a role the deployment defines, which the project release stopped while its step ran,
 // is started by the next boot as the owner of its issue's phase. Every such role runs as the phase
-// step, which no role of Legion's works (phase.RoleFor), so the boot reads the phase's owner as the
-// role of the step that runs there (record.Issue.WorkerAt): the claim level with the entry its
-// step's row names starts with the phase's resume task, and the claim behind that entry is sent
-// the entry's work, as a phase owner of Legion's own role is.
+// step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner from
+// suspendedPhaseOwners (OpenRoleSteps and workersOf, indexed by token): the claim level with the
+// entry its step's row names starts with the phase's resume task, and the claim behind that entry
+// is sent the entry's work, as a phase owner of Legion's own role is.
 func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	const work = "Check the widget against its spec."

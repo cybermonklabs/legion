@@ -329,9 +329,11 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 // claim, and that project's daemon, which may share this database, runs every row the issue's key
 // names, its own idle release's workspace check among them, whose delete here would leave that
 // release's teardown to delete the pod with its workspace unread. The delete of each mark's own
-// rows keeps issue_bundle among its kinds for a mark that names another project's issue, the
-// operator's spawn of it: that mark's check is keyed by that issue, not by a
-// key of the project, so the last statement leaves it and only the mark's delete finishes it.
+// rows keeps issue_bundle among its kinds only for an older mark written before insertOutboxRow
+// refused a row keyed by another project's issue, the operator's spawn of it: that mark's check
+// is keyed by that issue, not by a key of the project, so the last statement leaves it and only
+// the mark's delete finishes it. Since insertOutboxRow refuses a row keyed by another project's
+// issue, no mark written now has such a check.
 func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]TakenOverIdleRelease, error) {
 	rows, err := tx.Query(ctx, `with taken as (delete from issue_releases where project = $1
 		returning issue, first_row, last_row, suspended, kind)
@@ -361,8 +363,8 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 		// The kinds and the op are the release's own rows and nothing else (daemon's
 		// idleReleaseRows, unownedReleaseRows), so a row of the issue another transaction numbered
 		// inside the range — a delivery, a start — is left to run. issue_bundle stays among the
-		// kinds for a mark that names another project's issue, whose check
-		// only this delete finishes; the function's doc says why.
+		// kinds only for an older mark written before insertOutboxRow refused a row keyed by
+		// another project's issue, whose check only this delete finishes; the function's doc says why.
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
 			and (kind in ('issue_bundle', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'release'))`,
 			taken.issue, taken.mark.first, taken.mark.last); err != nil {

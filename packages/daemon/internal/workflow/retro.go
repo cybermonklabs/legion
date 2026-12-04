@@ -318,6 +318,12 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 	return spared
 }
 
+// retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
+// role's step (Engine.workerClaim), is the agent of the issue's open retro after a close: the
+// close or end of another work of the same role — a production check whose role is the
+// implementer, which only a check opened before its role was recorded holds, since
+// `production_check` takes only `off` or `tester` — then stops nothing of it, since the retro's
+// end does (finishRetroAfterClose).
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {

@@ -168,11 +168,12 @@ type Options struct {
 	// ended when the call failed with something that is not that ending. Nil is never.
 	Stopping context.Context
 	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
-	// project now (internal/daemon's projectRelease). While it answers
-	// true an operator's spawn, retry, resume and deliver, and either door's fresh session and
-	// compaction, which start or prompt a role, are refused 409 with ProjectReleaseHeldSentence
-	// (releaseRefused), and nothing of the claim is asked. A role's own calls still record their
-	// facts: the starts those queue wait in the outbox for the boot. Nil holds nothing.
+	// project now (internal/daemon's projectRelease). While it answers true an operator's spawn,
+	// retry, resume and deliver, either door's fresh session and compaction, and the controller's
+	// agent retry, agent resume and pod update, which start or prompt a role, are refused 409
+	// with ProjectReleaseHeldSentence (releaseRefused), and nothing of the claim is asked. A
+	// role's own calls still record their facts: the starts those queue wait in the outbox for
+	// the boot. Nil holds nothing.
 	ProjectReleaseHolds func() bool
 	// ProjectRelease is the daemon's project release (internal/daemon's projectReleaser), which
 	// the operator's `POST` and `GET /legion/v1/operator/project/release` start and read, and to

@@ -62,6 +62,30 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //     the admission line for as long as its blocker stays open or the line is ahead of it. Once
 //     the slot stands the start is due, and it holds the pod as any start does.
 //
+// A pod held for either would stand idle for all that time.
+//
+// A start that waits because the pod was built before its role (pods.StartWaitsForPodSQL, which
+// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
+// waits for, and only its update round or its release lets it start; the view's
+// StartsWaitingForPod lists the roles of such starts (readIdleView). The pod cannot run it, and
+// the release is one of the two things that let it start, so it neither holds the pod nor cancels
+// the release.
+//
+// A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
+// claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
+// have, or whose claim failed, was retired or was suspended for any cause but an idle release
+// (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a resume, the
+// operator's or the controller's, or by the boot's start after a project release, and each brings
+// a pod of its own, so a release under the row loses it nothing: the row waits on and ends
+// undelivered once its hour has passed (a hook prompt with a message on the issue and a
+// phase-ended message with a log line, the daemon's keptRoleMessageEnded), unless a boot start
+// after a project release is coming (bootStartComing). A claim that runs or is starting holds the
+// pod, since its session is in this pod or coming to it, and so does a claim an idle release
+// suspended, since the row's own first attempt wakes it (the daemon's wakeForDelivery). The row's
+// attempts go on either way, about one a minute on its backoff, and the Envoy listener answers
+// each `404` with a WARN request line, a refusal exception and a role wake report. A pod held for
+// such a row would stand idle for all that time.
+//
 // All three reads take this one rule, so the rule that holds a pod and the rules that cancel its
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).

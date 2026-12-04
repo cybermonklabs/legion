@@ -1526,6 +1526,25 @@ def hold_session_client_left_tests():
 hold_session_client_left_tests()
 
 
+# ---------------------------------------------------------------- the supervise package's pure pins
+# The tests of internal/supervise/table_test.go whose subject is the table and its declared
+# constants rather than a claim in motion: TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState,
+# which holds every event of the sealed set to a row or a named ignore in every state,
+# TestNoTwoEventTypesShareAKind, TestStatesIsEveryDeclaredStateOnce and
+# TestSuspendSourcesIsEveryDeclaredSourceOnce. Each reads source and nothing else - sealed() reads
+# the sealed set through `packages/daemon/internal/supervise/table_test.go#sealedSource`, which
+# parses every non-test .go file of the directory, and the type-check of those files reads the
+# source of every package they import too, since
+# `packages/daemon/internal/supervise/table_test.go#readSealedSet` builds the checker with
+# importer.ForCompiler(..., "source", ...), so the whole import closure is read from source: of
+# this repository internal/claim, phase, runtime, wait, treelifecycle and backoff and what those
+# import, which packages/daemon/**/*.go carries, and outside it the standard library and the module
+# cache - and none starts a database, a container, tmux or jj, so they are text-check work: they
+# run in the text-checks job, where they wait behind no fixture, and the daemon-go plain step,
+# which runs their package, skips them by name, so each runs once per run of the router.
+# The file's other tests drive a machine and stay in the plain step. Nothing of the file moves
+# package - every one of them reads unexported identifiers of internal/supervise - which is why
+# these are run by name rather than moved into a package of text checks.
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
 SUPERVISE_TABLE_TESTS = ["TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState",

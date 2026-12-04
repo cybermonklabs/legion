@@ -457,7 +457,11 @@ func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, wa
 // held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
 // the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
 // that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
+// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands. The
+// two refusals between the pause and the project release have one each too: a pause while a release
+// runs (PROJECT_RELEASING), which names the release in its sentence alone, and a release while a
+// pause holds the project (PROJECT_PAUSED, through the release's own route), naming the pause that
+// stands and each pod a pause holds.
 func TestPauseRouteGoldens(t *testing.T) {
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
 	reason := OperatorPauseRequest{Reason: apifixture.Pause(false).Reason}

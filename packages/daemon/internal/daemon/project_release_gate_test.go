@@ -254,8 +254,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		sup := newSupervisor(ctx, outboxTreeStore(t, pool), "legion", t.TempDir(), quietLogger())
-		// The relaunch reads the machines' clock on every pass past the hold, even one with no
-		// launch to reserve a turn for (reserveUnfinishedTurns), and a bare supervisor holds none.
 		sup.deps.Clock = stillClock{}
 		rt := fake.NewRuntime()
 		release := releasedMark(t)

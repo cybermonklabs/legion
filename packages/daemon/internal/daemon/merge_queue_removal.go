@@ -275,7 +275,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
-	// role on every attempt and wait for a session nothing brings back.
+	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
+	// holds is waited for inside wakeForDelivery until it runs, the claim read again at its turn
+	// or parkedWakeBound on, whichever comes first (parkedWait).
 	// A released reviewer still needs this wake: its launch can record the pod that must
 	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
 	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {

@@ -98,7 +98,10 @@ func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
 
 // waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
 // outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
-// handed nothing there, whichever backend runs it and whatever contract its plugin records.
+// handed nothing there, whichever backend runs it and whatever contract its plugin records. What
+// waits stays queued until the reviewer can run in the replacement. note records which pod it
+// waits on so an eligible round can open outside the opening limits. The outbox reports that wait
+// at debug level (wait.Routine). A reviewer that can start clears the record.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil

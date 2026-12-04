@@ -23,9 +23,9 @@ import (
 // description carries nothing a deletion can lose: each working copy left so, and the parent a bare
 // `jj new` leaves (workspace.WorkRevset). Every such working copy is subtracted, not only this
 // workspace's own: a pod's shared clone has a workspace of its own, `default`, whose working copy
-// is an empty commit on the default branch that no remote holds (workspace's feedClone abandons the
-// clone's first snapshot), so a read that subtracted only `@` would count one commit in every pod.
-// A working copy with a change, whichever workspace's, stays in.
+// is an empty commit on the default branch that no remote holds (workspace's issuePodClone abandons
+// the clone's first snapshot), so a read that subtracted only `@` would count one commit in every
+// pod. A working copy with a change, whichever workspace's, stays in.
 const unpushedCandidates = `~::(remote_bookmarks() | tags()) ~ root() ~ (empty() & description(exact:""))`
 
 // unpushedRevset is the commits of the issue's unpushed work as read asks for them, the term
@@ -53,7 +53,7 @@ const unpushedCandidates = `~::(remote_bookmarks() | tags()) ~ root() ~ (empty()
 // description unless the push says --allow-empty-description, so such a commit is the workspace's
 // own, such as the change a role's `jj new <base>` left as a side head.
 //
-// The limits are the spec's. A described commit with no trailer that no working copy and no
+// Limits: a described commit with no trailer that no working copy and no
 // bookmark reaches is not counted. These are counted although they are not the issue's unpushed
 // work: a commit someone pushed with no description, through --allow-empty-description or plain
 // git, that no remote branch holds now; a commit of the issue that a person's rewrite of

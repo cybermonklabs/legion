@@ -8,7 +8,9 @@ import (
 )
 
 // MaxAnswerErrorBytes is the most of a refusal's reason that a one-line answer to the daemon
-// carries. A failed command's reason holds all of jj's standard error (workspace.RunCommand), which
+// carries: the answer to `workspace-work` (AnswerWorkspaceWork) and the shim's answers to
+// `read-unpushed`, `adopt-working-copy` and `start-at-branch`. A failed command's reason holds
+// all of jj's standard error (workspace.RunCommand), which
 // has no bound of its own. Such an answer goes out as one line, and the writer refuses a line over
 // MaxFrameBytes: the outbox then closes the connection and sends that line first again at each
 // reconnect, so the role's stream stays down (ASVS v5.0.0-15.2.2). A cut reason keeps its start,

@@ -211,7 +211,20 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // Dispatch's issues (cybermonklabs/legion#4598, 20261120055717) and marked a launch that had Oh My
 // Pi resume a claim's session by its id (cybermonklabs/legion#4581, 20261120042902), and every
 // other embedded version, the step record's three, 20261119003157, 20261120042902 and
-// 20261120055717 among them, is one main's run applied.
+// 20261120055717 among them, is one main's run applied. Two rewrite claims_suspended_by_check
+// (20261115060739 with the controller's source, and the project release's 20261115073241 after it
+// with that source and its own), one deletes the controller notices of two kinds the daemon no
+// longer writes, and 20261126110259 rewrites outbox_kind_check over the rows main's daemon left,
+// and so do dispatch://INFRA-3931's state events (20261126163320), dispatch://INFRA-5602's run
+// retros (20261126164240), the removal of the merge holds (20261129041016), the controller
+// publication (20261201022639, beside 20261201022640, which adds controllers.publication_revision),
+// the done-by-checks and merged-new-work migrations and then the task copies (20261202072600),
+// whose list, written after every other, is the last word of the check. The stacked merge record
+// and the branch refusals write no such kind list, the outbox kinds write none of the old kind,
+// and the database main migrated holds no migration above migrations.OutboxKinds, which the loop
+// below skips. Main has recorded none of the versions this map names, and the upgrade applies
+// each of them whatever main's newest version is: Store.apply asks each migration whether its own
+// version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
@@ -376,6 +389,8 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 // recorded version stands above its own new migration.
 const todaysMainsNewestMigration = 20261120055717
 
+// thisBranchsClaimSessions is claim_sessions, the migration numbered below the pinned baseline
+// that the database main migrated to that baseline has not recorded.
 const thisBranchsClaimSessions = 20261116144907
 
 // A database main migrated to the pinned baseline, 20261120055717, has recorded every migration

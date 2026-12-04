@@ -492,7 +492,14 @@ func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
 // else. The decision that parks a launch writes the claim launching in that same decision
 // (waitOnMachine). So no reading waits for a write that comes later, such as the let-out that the
 // daemon writes on a goroutine of its own after the park (pause.go). A role that came up in the pod
-// is owed nothing.
+// is owed nothing. A claim suspended by any other source than a release (the daemon's own rule, a
+// root's exit, a project release, an unknown source, the operator or the controller) is gone and
+// not released, and so is a failed or a retired claim. None of them is the pause's, whatever
+// another role of the pod still waits for. A hold that keeps the pod needs no case here: a round
+// waits over such a pod, and no round opens over it (held). A hold the store reads as unused owes
+// no role a launch: the store reads a pod as unused only where no pause owes a role of the issue
+// one. A hold read as unused because only launches that wait on the round's own pod keep it
+// (awaited) can owe one, and this keeps the pod for it until the round's bound.
 func (h podHolds) owes(c supervise.Claim, round string) bool {
 	return h.owedLaunch(c.Role) && !answered(c, round) && (c.Released() || c.Locator == nil && !c.Gone())
 }

@@ -1196,7 +1196,7 @@ func (p *idleRigRoleProcess) ready() error {
 // extension's turn-end report is (its `session_stop` handler): once the process is ready, after
 // every task it is given, and twice more after every turn it takes (prompted). It names the
 // background work the rig's plan says is running (idleRigPlan.Background) and no reminder due.
-// The idle rule reads it before it releases the pod (R1), and holds the pod while it names
+// The idle rule reads it before it releases the pod, and holds the pod while it names
 // background work running.
 func (p *idleRigRoleProcess) reportActivity() error {
 	p.reportMu.Lock()

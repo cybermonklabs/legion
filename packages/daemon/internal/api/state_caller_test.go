@@ -466,6 +466,9 @@ func withoutRepositoryAppsKey(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
+// withoutProjectReleaseKey is a state body with no `projectRelease`, which is what a caller below
+// the project release entry's number (entryNumber(projectReleaseContract)) is served of a state
+// (api's withoutProjectRelease). It serves the table below as withoutQuietKeys does.
 func withoutProjectReleaseKey(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var served map[string]any
@@ -863,7 +866,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		release bool
 		// roles is whether the caller is served the roles a deployment defines
 		// (deploymentRolesContract). No pod's claims place a caller at it (callerKind.reaches), so
-		// the rows served it are the three this daemon serves its own body.
+		// the rows served it are the four this daemon serves its own body.
 		roles bool
 		// seq is whether the caller is served `daemon.stateSeq`, the sequence of the newest state
 		// event the body's snapshot holds (stateSeqContract, the entry that added it), so a caller
@@ -902,25 +905,136 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		{name: "the same pod asking over IPv6", remote: "[::ffff:" + statePodAddr + "]:41000", claims: podClaims(supervise.PodUpdateContract - 1)},
 		// The band from recordFieldsContract to below whyAndLineFieldsContract. What the caller is served
 		// is decided by its own recorded claim contract (podContracts) and never by the declared
-		// constant, which is why these rows name the contracts rather than the declaration.
+		// constant, which is why these rows name the contracts rather than the declaration. Such a pod
+		// stands below whyAndLineFieldsContract, leakCheckCauseContract, phaseEntriesContract,
+		// heldContract, quietTimeContract, mergeWaitContract, assignmentsContract, entryTimesContract,
+		// repositoryAppsContract, shapedAnswersContract, repositoriesLiveContract,
+		// assignmentPlanContract, intakeGiveUpsContract, podHoldContract, priorityContract,
+		// dispatchCredentialContract, repositoryCorrectionContract, gateBasisContract, stateSeqContract,
+		// startWaitsForPodContract, deploymentRolesContract and the project release entry's number
+		// (entryNumber(projectReleaseContract)), the twenty-two bands above it that these rows compare,
+		// so the issues it is served carry no answer, no entry number, no tree quiet time, no
+		// `mergeWait`, no assignments (so no assignment's `plan` either), no entry times, no
+		// architect-stalled arms, no `podHold`, no `priority`, none of the four keys of a repository
+		// correction, no `startWaitsForPod` and no `stepRole`, and stand at no `step`, the state no
+		// `dispatchCredential`, its claim views no leak check's cause and neither of the two keys
+		// contract 193 added, its admission block no held list, its repositories no `apps` and in
+		// contract 152's shape, the state no `intakeGiveUps`, no `daemon.stateSeq`, no claim of a role
+		// of the deployment and no `projectRelease`, and its roots no `treeRuns` and no gated step on
+		// a basis.
 		{name: "a pod at recordFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(recordFieldsContract), rounds: true, wakes: true, stall: true, refresh: true, contract: recordFieldsContract},
+		// The band at whyAndLineFieldsContract: the answers and the line's own fields are served too, and
+		// the leak check's cause, the entry numbers, the held list, the tree quiet time, `mergeWait`, the
+		// assignments, the entry times, the repositories' `apps`, the claim views' keys of contract 193,
+		// the repositories block this daemon writes, each assignment's `plan`, the state's
+		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
+		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
+		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, the roles of
+		// the deployment and the project's release are held back.
 		{name: "a pod at whyAndLineFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(whyAndLineFieldsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, contract: whyAndLineFieldsContract},
+		// The band at leakCheckCauseContract: the cause is served too, and the entry numbers, the held
+		// list, the tree quiet time, `mergeWait`, the assignments, the entry times, the repositories'
+		// `apps`, the claim views' keys of contract 193, the repositories block this daemon writes, each
+		// assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each issue's
+		// `priority`, the state's `dispatchCredential`, the four keys of a repository correction, the
+		// basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`,
+		// the roles of the deployment and the project's release are the twenty bands left above it.
 		{name: "a pod at leakCheckCauseContract", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, contract: leakCheckCauseContract},
+		// The band from phaseEntriesContract to below heldContract: the entry numbers are served too, and
+		// the held list, the tree quiet time, `mergeWait`, the assignments, the entry times, the
+		// repositories' `apps`, the claim views' keys of contract 193, the repositories block this daemon
+		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
+		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
+		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
+		// `startWaitsForPod`, the roles of the deployment and the project's release are the nineteen bands
+		// left above it.
 		{name: "a pod at phaseEntriesContract", remote: statePodAddr + ":41000", claims: podClaims(phaseEntriesContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, contract: phaseEntriesContract},
+		// The band from heldContract to below quietTimeContract: the held list is served too, and the
+		// tree quiet time, `mergeWait`, the assignments, the entry times, the repositories' `apps`, the
+		// claim views' keys of contract 193, the repositories block this daemon writes, each assignment's
+		// `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the
+		// state's `dispatchCredential`, the four keys of a repository correction, the basis keys of
+		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, the roles of
+		// the deployment and the project's release are the eighteen key-carrying bands left above it.
 		{name: "a pod at heldContract", remote: statePodAddr + ":41000", claims: podClaims(heldContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, contract: heldContract},
+		// The band from quietTimeContract to below mergeWaitContract: the tree quiet time is served too,
+		// and `mergeWait`, the assignments, the entry times, the repositories' `apps`, the claim views'
+		// keys of contract 193, the repositories block this daemon writes, each assignment's `plan`, the
+		// state's `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
+		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
+		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, the roles of
+		// the deployment and the project's release are the seventeen bands left above it. 123,
+		// INFRA-3146's contract, moves no shape of the state. The strip of 132 takes a word of the
+		// line's `kind` and no key, so it changes no column of this table; waiting_on_issue_test.go reads
+		// that word.
 		{name: "a pod at quietTimeContract", remote: statePodAddr + ":41000", claims: podClaims(quietTimeContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: quietTimeContract},
+		// The band from mergeWaitContract to below assignmentsContract: `mergeWait` is served too, and
+		// the assignments, the entry times, the repositories' `apps`, the claim views' keys of contract
+		// 193, the repositories block this daemon writes, each assignment's `plan`, the state's
+		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
+		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
+		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, the roles of
+		// the deployment and the project's release are the sixteen bands left above it.
 		{name: "a pod at mergeWaitContract", remote: statePodAddr + ":41000", claims: podClaims(mergeWaitContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: mergeWaitContract},
+		// The band from assignmentsContract to below entryTimesContract: the assignments are served too,
+		// without each assignment's `plan`, and the entry times and the architect-stalled arms, the
+		// repositories' `apps`, the claim views' keys of contract 193, the repositories block this daemon
+		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
+		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
+		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
+		// `startWaitsForPod`, the roles of the deployment and the project's release are the fifteen bands
+		// left above it, at the band's foot and at its top alike.
 		{name: "a pod at assignmentsContract", remote: statePodAddr + ":41000", claims: podClaims(assignmentsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: assignmentsContract, assigned: true},
 		{name: "a pod just below entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: entryTimesContract - 1, assigned: true},
+		// The band from entryTimesContract to below repositoryAppsContract: the entry times and the
+		// architect-stalled arms are served too, and the repositories' `apps`, the claim views' keys of
+		// contract 193, the repositories block this daemon writes, each assignment's `plan`, the state's
+		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
+		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
+		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, the roles of
+		// the deployment and the project's release are the fourteen bands left above it, at the band's foot
+		// and at its top alike.
 		{name: "a pod at entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: entryTimesContract, assigned: true, times: true},
 		{name: "a pod just below repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: repositoryAppsContract - 1, assigned: true, times: true},
+		// The band from repositoryAppsContract to below pauseContract: the repositories' `apps` are
+		// served too, and the claim views' keys of contract 193, the repositories block this daemon
+		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
+		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
+		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
+		// `startWaitsForPod`, the roles of the deployment and the project's release are the thirteen bands
+		// left above it, at the band's foot and at its top alike.
 		{name: "a pod at repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: repositoryAppsContract, assigned: true, times: true, apps: true},
 		{name: "a pod just below pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: pauseContract - 1, assigned: true, times: true, apps: true},
+		// The band from pauseContract to below shapedAnswersContract: the claim views' keys of contract
+		// 193, the repositories block this daemon writes, which is served in contract 152's shape, each
+		// assignment's `plan`, the state's `intakeGiveUps` of contract 228, each issue's `podHold`, each
+		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
+		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
+		// `startWaitsForPod`, the roles of the deployment (served with the step issue at work) and the
+		// project's release are the thirteen bands left above it. The repository caches' row is served
+		// without its `source` here as in every band below, the value cachesSourceContract added. The
+		// populated state holds no pause, so this row reads as the band below it. The pause's band is
+		// read over pausedState, by TestTheStateRouteServesAPodItsPluginContractsPause.
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: pauseContract, assigned: true, times: true, apps: true},
 		// A pod whose claims record shapedAnswersContract, from which every build states its
 		// contract in the header, or a contract above it such as the project release entry's number.
 		// Such a pod is in no pod reading: podContracts leaves out a claim at shapedAnswersContract
-		// or above, for that reason.
+		// or above, for that reason. So the reading falls through to the body this daemon writes,
+		// which carries every key and every value, the repositories block repositoriesLiveContract
+		// writes, each assignment's `plan`, the caches source, `intakeGiveUps`, each issue's
+		// `podHold`, each issue's and waiting member's `priority`, `dispatchCredential`, the four
+		// keys of a repository correction, the basis keys of gateBasisContract, `daemon.stateSeq` of
+		// stateSeqContract, each issue's `startWaitsForPod` of startWaitsForPodContract, the roles
+		// of the deployment and the project's release among them, and the row names DaemonAPIVersion:
+		// a later contract than shapedAnswersContract has landed, so the two are no longer equal, and
+		// a pod reading places no caller at a contract from shapedAnswersContract up, so the bands
+		// above it reach only a caller that states its contract. A caller at 193 is served the state
+		// without `intakeGiveUps`, without `podHold`, without `priority` and without the roles of the
+		// deployment where it states its contract in the header
+		// (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps), a caller below
+		// gateBasisContract without the basis keys (gate_basis_wire_test.go reads one), and a caller
+		// below repositoryCorrectionContract without the four repository keys
+		// (contract_shapes_test.go).
 		{name: "a pod at the first contract whose builds state it", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: DaemonAPIVersion(), assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, release: true, basis: true, credential: true},
 		{name: "a pod at the project release entry's contract", remote: statePodAddr + ":41000", claims: podClaims(entryNumber(projectReleaseContract)), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: DaemonAPIVersion(), assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, release: true, basis: true, credential: true},
 		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: DaemonAPIVersion(), assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, release: true, basis: true, credential: true},
@@ -947,7 +1061,43 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// the baseline part on (withoutLowestContract): the baseline is asked from no pod and is told the
 			// daemon's number as its caller's, where a caller at a contract is told its own
 			// (TestANarrowedBodySaysSo), and the lowest contract reports the snapshot's claims, which are
-			// this row's own.
+			// this row's own. The rest of the body is compared whole, against the baseline without the keys
+			// this row's own contract holds back: a pod at recordFieldsContract is served every claim view
+			// key the decided record added and neither the issues' answers, nor the leak check's cause, nor
+			// the entry numbers, nor the held list, nor the tree quiet time, nor `mergeWait`, nor the
+			// assignments, nor the entry times and the architect-stalled arms, nor the repositories' `apps`,
+			// nor the claim views' keys of contract 193, nor the repositories block this daemon writes, nor
+			// each assignment's `plan`, nor the state's `intakeGiveUps`, nor each issue's `podHold`, nor each
+			// issue's and waiting member's `priority`, nor the state's `dispatchCredential`, nor the four
+			// keys of a repository correction, nor the basis keys of gateBasisContract, nor the daemon
+			// block's `stateSeq`, nor each issue's `startWaitsForPod`, nor the roles of the deployment, nor
+			// the project's release, the twenty-two bands between it and this daemon's own that these rows
+			// compare; a pod at whyAndLineFieldsContract is served the answers and none of the other
+			// twenty-one; a pod at leakCheckCauseContract is served the cause and none of the twenty above
+			// it; a pod at phaseEntriesContract is served the entry numbers and none of the nineteen above
+			// it; a pod at heldContract is served the held list and none of the eighteen above it; a pod at
+			// quietTimeContract is served the measure and none of `mergeWait`, the assignments, the entry
+			// times, the repositories' `apps`, the claim views' keys of contract 193, the repositories block,
+			// each assignment's `plan`, `intakeGiveUps`, `podHold`, `priority`, `dispatchCredential`, the
+			// four repository keys, the basis keys, `daemon.stateSeq`, `startWaitsForPod`, the roles of the
+			// deployment and the project's release; a pod at mergeWaitContract is served `mergeWait` and none
+			// of the other sixteen; a pod at assignmentsContract is served the assignments without their
+			// `plan` and none of the other fifteen; a pod at entryTimesContract is served the entry times and
+			// none of the other fourteen; and a pod at repositoryAppsContract or at pauseContract is served
+			// the repositories' `apps` and none of the claim views' keys of contract 193, the repositories
+			// block, the `plan`, `intakeGiveUps`, `podHold`, `priority`, `dispatchCredential`, the four
+			// repository keys, the basis keys, `daemon.stateSeq`, each issue's `startWaitsForPod`, the roles
+			// of the deployment and the project's release. No pod's claims place a caller at
+			// assignmentPlanContract, podHoldContract, priorityContract, repositoryCorrectionContract,
+			// gateBasisContract, stateSeqContract, startWaitsForPodContract, deploymentRolesContract or the
+			// project release entry's number either, so only the four rows served this daemon's own body are
+			// served each assignment's `plan`, each issue's `podHold` (withoutPodHoldKey), each issue's and
+			// waiting member's `priority`, the four repository keys (withoutCorrectionKeys), the basis keys,
+			// `daemon.stateSeq`, each issue's `startWaitsForPod` (withoutStartWaitsForPodKey), the roles of
+			// the deployment and the project's release (withoutProjectReleaseKey). Every row but the four
+			// served this daemon's own body is served the repositories block in contract 152's shape before
+			// any key of it is taken out (withRepositoriesAt152); those four are served the block
+			// repositoriesLiveContract writes.
 			if tc.rounds && tc.stall {
 				want := full
 				if !tc.answers {
@@ -1034,6 +1184,54 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					}
 				}
 			}
+			// Nothing else of the body differs: it is the full state with the two claim keys gone,
+			// with the three memory keys gone too, since a pod below this contract's own reader
+			// refuses those as well (memory_test.go holds that half), with contract 51's two tree
+			// keys — `admission.trees` and each issue's `tree` — gone (tree_test.go holds that
+			// half), with `wakesWaiting` gone, the key a reader before contract 53 refuses
+			// empty as surely as filled (withoutWakesWaiting), with the gated steps gone, the
+			// field contract 55 added, with contract 56's retired entries under
+			// `strandedClaims` gone (strandedWithoutRetired below), with each claim view's
+			// `step` gone, the record contract 57 added (withoutStallRecord), with the
+			// places in the admission line gone, the field contract 58 added, with the
+			// workers' counts of the moves back gone, the field contract 62 added
+			// (withoutBackwardMoves), with `claimsToRefresh` gone, the count a reader before
+			// contract 73 refuses as surely when it is 0 (withoutClaimsToRefresh), with the
+			// nine keys contract 75 added gone — a claim view's `servingGeneration`,
+			// `updateReasons`, `providerErrorRun`, `pendingTask`, `failure` and `pendingCause`,
+			// and an issue's `heldFrom`, `lingerUntil` and `ancestry` (withoutRecordFields), with
+			// the mark of that same contract gone with them, with each issue's one rendered
+			// answer gone, the `why` contract 85 added beside the line's own fields, which go
+			// with the `waitingLine` key itself for a caller this far back
+			// (withoutWhyAndLineFields), with each claim view's `leakCheckCause` gone, the
+			// sentence contract 87 added (withoutLeakCheckCause), with each issue's `phaseEntry`
+			// and `givenEntry` gone, the two keys contract 94 added (withoutPhaseEntries), with
+			// `admission.held` gone, the list contract 98 added (withoutHeld, held_test.go holds
+			// that half), with the two keys contract 111 added gone, each issue of a live tree's
+			// `treeMovedAt` and `quietHours` (withoutQuietTime), with what each reviewing issue's
+			// round waits on from GitHub gone, the object contract 133 added (withoutMergeWait),
+			// with each issue's `assignments` gone, the experiment answers contract 141 added
+			// (withoutAssignments), with each issue's `entryQueuedAt`, `entryConfirmedAt` and
+			// `architectStalls` gone, the three keys entryTimesContract added (withoutEntryTimes),
+			// with the repositories block in contract 152's shape, the block
+			// repositoriesLiveContract replaced (withoutRepositoriesLive), with `apps` gone from
+			// every entry of `repositories.mapped` and `repositories.refused`, the key
+			// repositoryAppsContract added (withoutRepositoryApps), with the four keys of a
+			// repository correction gone, which a pod below repositoryCorrectionContract is served
+			// without (withoutRepositoryCorrection), with the repository caches' capability row
+			// without its `source`, the value cachesSourceContract added
+			// (withoutUnadmittedCapabilitySources, stripCachesSources above), with every root's
+			// `treeRuns` gone, the key gateBasisContract added beside the gated steps of a root on an
+			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
+			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
+			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
+			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with the
+			// roles of the deployment taken out, an issue at step served as implementing and no claim of
+			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles), and with
+			// the project's newest release gone, the `projectRelease` the project release entry added
+			// (withoutProjectRelease). Every row that reaches here is below all of them, so every one
+			// of them goes whatever the row is; contract 132's strip takes a word of the line's `kind`
+			// and no key, and this fixture stands no member of that kind.
 			var want, got map[string]any
 			if err := json.Unmarshal(withRepositoriesAt152(t, full), &want); err != nil {
 				t.Fatal(err)

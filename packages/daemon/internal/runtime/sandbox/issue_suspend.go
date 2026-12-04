@@ -93,7 +93,11 @@ func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authoriz
 // It answers true once it has deleted or kept the Sandbox it found, and false where it acted on
 // nothing (runtime.IssueReleaser): authorize's false, a Sandbox already gone, and the released
 // kept Sandbox read off the object the API answered (releasedKept), each with authorize's error,
-// if any.
+// if any. hooks, where any are given, run in order once that Sandbox is found and is this end's
+// to act on, after authorize and just before suspendOver, the first write, handed the read of a
+// recorded act that takes no turn again (actState); a hook that fails leaves the daemon's end
+// unrecorded and the Sandbox unwritten. A delete and a release's record on a kept Sandbox are
+// kept for IssueSandbox until the store shows them (noteTaken).
 func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	hooks []func(context.Context, runtime.ActRead) error, keep bool) (bool, error) {
 	act := "suspend"

@@ -346,19 +346,19 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 	}
 }
 
-// askOnce sends one ask to each role of pod running now, on the role's own Envoy topic
+// askOnce sends one ask to each running claim of pod, on that claim's own Envoy topic
 // (record.UpdateAsk under the release's round, which the outbox publishes without the claim-round
-// read while the release runs), and records each asked role on the pod's line before the rows are
-// written, so an answer that comes at once finds it. It answers whether any role was asked: none
-// where no role runs or the deployment has no outbox. Rows that could not be written are answered
-// by their error, and their roles are taken off the line and out of run.asked again, so no role
-// they never reached reads as asked. Rows the outbox writes none of, those of a pod whose issue is
-// another project's (plan.enqueue), are answered as rows that could not be written
+// read while the release runs), and records each asked claim on the pod's line before the rows
+// are written, so an answer that comes at once finds it. It answers whether any claim was asked:
+// none where no claim runs or the deployment has no outbox. Rows that could not be written are
+// answered by their error, and their claims are taken off the line and out of run.asked again, so
+// no claim they never reached reads as asked. Rows the outbox writes none of, those of a pod
+// whose issue is another project's (plan.enqueue), are answered as rows that could not be written
 // (claim.ErrKeyOfAnotherProject), so such a pod is left at the bound rather than deleted with no
-// role asked. A role whose row was written counts as asked once the outbox's publish of it reached
-// a session of the role (reach), or once the role answered; one the ask reached no session of by
-// the bound, and that had not answered, is taken off the line then (atBound). The line it logs for
-// a written ask names the roles of hold (backgroundHold.attributes), the reports that asked a pod
+// claim asked. A claim whose row was written counts as asked once the outbox's publish of it
+// reached its session (reach), or once it answered; one the ask reached no session of by the
+// bound, and that had not answered, is taken off the line then (atBound). The line it logs for a
+// written ask names the roles of hold (backgroundHold.attributes), the reports that asked a pod
 // nothing else asked. Each row carries the text built for its role (supervise.ReleaseTask).
 func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
 	running := runningClaims(r.issueViews(pod.sandbox.Issue))
@@ -461,11 +461,11 @@ func (run *releaseRun) answeredAll(pod *releasePod) bool {
 	return true
 }
 
-// reach records that the ask to token's claim reached a session of its role at now, the hook the
-// outbox calls once its publish of the ask did (releaseAskHook). A reach at or after the bound
-// counts for nothing: it left the role no time to answer, and the pod's line names only the roles
-// the ask reached by the bound (passBound). A claim the release has not asked, or has taken off
-// its pod's line, is passed over.
+// reach records that the ask to token's claim reached its session at now, the hook the outbox
+// calls once its publish of the ask did (releaseAskHook). A reach at or after the bound counts
+// for nothing: it left the claim no time to answer, and the pod's line names only the claims the
+// ask reached by the bound (passBound). A claim the release has not asked, or has taken off its
+// pod's line, is passed over.
 func (run *releaseRun) reach(token claim.Token, now time.Time) {
 	run.mu.Lock()
 	defer run.mu.Unlock()

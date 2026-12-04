@@ -257,7 +257,11 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // they stop, so the check failed while the stop waited out its grace), or a launch whose write
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
-// retire.
+// retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
+// the relaunch waits (retryLaunchAtProbe), as a stop that fails does. A refusal made of routine
+// waits alone — a project release holding every start — waits at the probe interval the same way
+// with no error returned, logged at Info when the wait begins and at Debug after that
+// (launchCheckWaiting).
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		return err

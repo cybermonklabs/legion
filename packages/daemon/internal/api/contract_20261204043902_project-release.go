@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// 20261204043902 project-release: dispatch://INFRA-3583 -- the project release.
+// 20261204043902 project-release: the project release.
 // The shim answers a new frame from the daemon, `read-unpushed` (shimwire.ReadUnpushed: `id`,
 // `issue`, `merged`, `sessions`, `timeoutMs`), with `read-unpushed-result`
 // (shimwire.ReadUnpushedResult: `id`, `ok`, `commits`, `workingCopyChanged`, `error`): how many
@@ -43,17 +43,17 @@ import (
 // repositories block and no `projectRelease`. The release's four enumerated fields on the state are
 // `projectRelease.endedBy`, `projectRelease.result.sandboxes.*.kind`, `….outcome` and
 // `projectRelease.result.claims.*.ended`. Each value arrives with its key in this entry, so its
-// band holds back all four fields without a separate value strip. The role of each asked role of
+// band holds back all four fields without a separate value strip. The role of each asked claim of
 // a Sandbox line (`projectRelease.result.sandboxes.*.asked.*.role`) and of each stopped claim
 // (`projectRelease.result.claims.*.role`) is no enumerated field: the release asks and stops the
 // claims of every role its pods run, a role the deployment defines among them (claim.IsRole), and
 // a stopped claim may be the controller's (`controller`). This entry follows
 // deploymentRolesContract's, whose readers read a claim's role by the role grammar, so no reader of
 // `projectRelease` enumerates either field: `packages/contracts/src/legion-api.ts` reads an asked
-// role as a role of that grammar, and a stopped claim's role as one or `controller`. A claim's
+// claim's role as a role of that grammar, and a stopped claim's role as one or `controller`. A claim's
 // `suspendedBy` on the operator routes takes `project_release`, a claim the release stopped,
 // which the daemon's next boot starts again. No answer of the agent actions of
-// the agent-actions entry (#4065) names it, so their domain stays that entry's, though the actions
+// the agent-actions entry names it, so their domain stays that entry's, though the actions
 // reach such a claim: the controller's stop retires it and its suspension, which outranks the
 // release's, takes it over, answered `retired` or suspended by `controller`; while the release
 // holds, its retry and resume are refused (releaseRefused); and after the boot, until the boot's
@@ -61,8 +61,8 @@ import (
 // an answer does name it: a retry or resume that passed releaseRefused just before a release began
 // can read its answer (answerAgentAction's View()) after the release's suspension landed, which
 // the plugin's parse refuses (`daemon-client.ts`). A stopped claim's `ended` takes each suspension
-// source, `controller` among them. The release's ask to a role rides the role's own topic as an
-// update round's ask does, under the round `release:<id>`, and `POST
+// source, `controller` among them. The release's ask to a claim rides that claim's own topic as
+// an update round's ask does, under the round `release:<id>`, and `POST
 // /legion/v1/claims/ready-for-update` hands an answer naming the running release's round to the
 // release, which records it on its own record and none of the claim's round columns. While a
 // release holds every start, the operator's spawn, retry, resume and deliver, either door's fresh
@@ -110,7 +110,7 @@ func init() {
 // (api.ReleaseOutcome), and releasedSandboxKinds every kind of Sandbox a line names
 // (runtime.ProjectSandboxKind). releaseClaimEnds is every word for how a claim of the stop set
 // ended (api.ReleasedClaimEnd): each claim state but `suspended`, each suspension source, the
-// controller's own (#4065's `controller`) among them, and `unrecorded`. All four record the entry
+// controller's own (`controller`) among them, and `unrecorded`. All four record the entry
 // id, which the registry resolves to the contract `projectRelease` arrived at. Each names its
 // constants rather than reading api.ReleaseOutcomes or api.ReleasedClaimEnds, as failureCauses
 // names its causes, because a word added to one of those later arrives at its own contract and

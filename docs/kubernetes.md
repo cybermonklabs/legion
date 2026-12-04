@@ -12012,7 +12012,7 @@ An earlier daemon's `bundle-workspace` frame reaches this release's shim as an u
 
 ### Releasing a project's pods
 
-`legion project release --operator-token-file <file> [--bound <duration>] [--wait <duration>] [--dry-run] [--json]` empties the daemon's cluster of its project's pods before those pods move to another Kubernetes cluster ([Moving a project's pods to another cluster](#moving-a-projects-pods-to-another-cluster)).
+`legion project release --operator-token-file <file> [--config <legion.yaml>] [--port <port>] [--bound <duration>] [--wait <duration>] [--dry-run] [--json]` empties the daemon's cluster of its project's pods before those pods move to another Kubernetes cluster ([Moving a project's pods to another cluster](#moving-a-projects-pods-to-another-cluster)).
 It asks each role with unpushed work to push it, then stops every role process of the project and deletes every Sandbox of the project in its namespace.
 It saves no workspace, and the daemon itself does not move.
 Run it as the first step of that move.
@@ -12028,9 +12028,10 @@ While the project is paused, and while a pod that a pause stopped is still held 
 A release reads a pod in which no role process runs only through the pod's launcher, which counts fewer of the commits its roles did not push than the release's read through a role (step 2 below), and it asks nobody of such a pod to push; a pod whose roles a pause stopped is such a pod, with the work its roles did not push on its disk, until a role of it runs again.
 The refusal names the pause that stands under `pause`, and under `heldPods` each pod a pause still holds: its issue, the pause that holds it, when the hold began (`heldAt`), and the claims of the pod stored suspended by `released`, the source a pause stops a role by.
 The command prints the refusal and exits 1.
-Resume the project (`legion project resume`), then end each pod's hold by resuming one claim of the pod (`legion claims resume --operator-token-file <file> --claim <token>`): the hold ends at that role's ready.
+Resume the project (`legion project resume`), which ends the hold of every pod that still has a live role.
+For each other held pod, resume one claim of the pod (`legion claims resume --operator-token-file <file> --claim <token>`): the hold ends at that role's ready.
 A worker of an open phase comes back on its own within the idle release's backstop, and its ready ends its pod's hold as well.
-A hold also ends with no role resumed once nothing needs its pod after the resume, when the release of a pod no claim owns deletes the pod or an update round replaces it ([Pausing a project](#pausing-a-project)); a pod that none of these frees stays held until its next wake.
+A hold also ends with no role resumed when a close, a park, a linger, the end of a production check's look, a tree's teardown, a pod replacement, or the release of a pod no claim owns deletes the pod ([Pausing a project](#pausing-a-project)).
 Then run the release again.
 The daemon reads the pause before the release sets its mark, and again in the transaction that records the release, which takes the same lock as the pause's own transaction, so of a pause and a release asked at the same moment one is refused.
 A daemon process that has run a release answers that release, its dry run included, before it reads the pause, as it does with no pause, since that answer starts nothing: a pause is refused while the release runs (below), so a pause that holds the project then was taken once the release had finished, and the command run again prints that release and exits as it does with no pause.
@@ -12066,7 +12067,7 @@ The release does five things, in this order:
 
 2. It reads each issue pod's workspace through the shim of one running role other than the reviewer, each pod on its own and all pods at the same time.
    The read counts the issue's unpushed commits (`unpushedRevset`, `packages/daemon/internal/shim/unpushed.go`).
-   Of the commits that no remote branch and no tag holds, less the root and each commit with no change and no description, it counts each commit under a working copy or a local bookmark, the working copy's own commit among them when it holds a change, and each commit with a change and no description.
+   Of the commits that no remote branch and no tag holds, less the root and each commit with no change and no description, it counts each commit under a working copy or a local bookmark, the working copy's own commit among them when it holds a change or a description, and each commit with a change and no description.
    Until the issue's pull request merges, it also counts each commit whose description has a line `Omp-Session: <session>` naming a session that a claim of the issue holds (`claim_sessions`), or `Dispatch: <KEY>` naming the issue.
    The daemon sends the shim the issue's key, whether the record holds the pull request merged, and those session names; where the issue's claims hold more than 256 of them (`shimwire.MaxReadUnpushedSessions`), or the daemon cannot read them or whether the pull request merged, it makes no read and treats the pod as one whose shim refused the read.
    Any other commit is another issue's: a clone keeps every head visible (`git.abandon-unreachable-commits = false`), so after a fetch it holds the commits of each branch the remote deleted or rewrote.
@@ -12148,14 +12149,17 @@ An issue pod's outcome is `deleted_clean` (its last read found no unpushed commi
 A pod no role process that works in the issue workspace ran in at any read is `deleted_clean` or `deleted_lost` by its launcher's read, whose count is step 2's narrower set, and its line's reason says that its launcher read it.
 A `deleted_read_refused` pod's shim refused the last read, and the line gives the refusal, or no role process that works in the issue workspace ran at the last read after an earlier read reached one: the line then gives what that earlier read found, its count `at an earlier read`, and the reason `no role process that works in the issue workspace ran at the last read`.
 Every other Sandbox is `deleted` or `left`.
+While the release has not ended a Sandbox's line yet, its outcome is `waiting`, and a line still `waiting` when the release finishes, stops short, or is ended by a boot counts as a Sandbox left.
 Until the bound, the line of an asked pod names each role the ask was written to, and when it answered.
 At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
-The line of a claim stored suspended by `project_release` ends `(the next boot starts it)` when the next boot starts it (below), and `legion claims list` shows such a claim `suspended:project_release`.
-A claim of an issue that left the workflow which the next boot leaves stopped ends `project_release (the next boot does not start it)`, and so does a claim of a tree that lingers or waits in the line, which the next boot leaves to the re-admission or the promotion that starts it (below), or one whose root has no record.
-A claim that failed or retired during the release names that state and ends `(the next boot does not start it)`.
+The line of a claim stored suspended by `project_release` carries `(the next boot starts it)` when the next boot starts it (below), and `legion claims list` shows such a claim `suspended:project_release`.
+A claim of an issue that left the workflow which the next boot leaves stopped carries `project_release (the next boot does not start it)`, and so does a claim of a tree that lingers or waits in the line, which the next boot leaves to the re-admission or the promotion that starts it (below), or one whose root has no record.
+A claim that failed or retired during the release names that state and carries `(the next boot does not start it)`.
+When the release recorded a detail for a claim, such as a stop that was not stored suspended in time, the line appends that detail in parentheses after those words.
 When the release could not read the claims, or which of them the next boot starts, at its end, each claim's line says that how the claim stands is not known, and names the error.
 The command exits 0 once the release finished and left no Sandbox of the project.
-It exits 1 when the release left a Sandbox, stopped short, or was ended by a boot before it finished, when the daemon refused, and when `--wait` (by default the bound plus 30 minutes) ended first, which it says.
+It exits 1 when the release left a Sandbox, stopped short, or was ended by a boot before it finished, when the daemon refused, and when `--wait` ended first, which it says.
+By default `--wait` is the release's bound plus 30 minutes once the daemon answers with a release, and `--bound` plus 30 minutes (30 minutes with no `--bound`) before the daemon answers and for a dry run.
 When the wait ends after the daemon answered with the release, between two reads or inside one, the command prints the release as it last read it and says that the release goes on in the daemon.
 When the wait ends before the daemon answered the `POST`, the command says that the release may not have started: a request that ends while the release waits for the sweep, or before its record commits, makes the daemon clear the mark again and run no release (step 1), and a release whose record committed first goes on with its answer lost.
 Run the command again: it starts the release, or reads the one the daemon started.
@@ -12242,7 +12246,7 @@ A release that stopped short, or that a boot ended before it finished, can leave
 ### Moving a project's pods to another cluster
 
 A project's pods move to another Kubernetes cluster while its daemon stays where it runs, beside its database, on the same database: the issue pods, the controller's pod where the daemon runs one, and the repository caches.
-The daemon stays because each boot writes Dispatch's listing of the whole project into that database in one transaction, within the boot's 30-second bound (`bootTimeout`, `packages/daemon/internal/daemon/daemon.go`).
+The daemon stays because each boot writes Dispatch's listing of the whole project into that database in one transaction, within the admission reconcile's 5-minute bound (`admissionReconcileBound`, `packages/daemon/internal/daemon/daemon.go`).
 The daemon's runtime reaches the other cluster through a kubeconfig, and a restart on the configuration that names it starts each claim there.
 Before the release, the other cluster and the daemon need these:
 
@@ -12258,15 +12262,15 @@ Before the release, the other cluster and the daemon need these:
 - **A broker that trusts the other cluster's issuer.**
   The pods of the other cluster enroll with the secrets broker by that cluster's tokens.
   The daemon still logs in to the broker with its own cluster's token.
-  So before the pods move, the broker must trust the other cluster's issuer as well as the issuer of the daemon's cluster.
-  `BROKER_K8S_OIDC_ISSUER` is the broker's setting for the issuers it trusts, and the broker's operate page says how to set it.
+  At this version the broker trusts one issuer (`BROKER_K8S_OIDC_ISSUER` names one issuer).
+  So the broker's change that trusts a second cluster's issuer (`dispatch://INFRA-7751`) must run before the pods move, so the broker trusts the other cluster's issuer as well as the issuer of the daemon's cluster.
   Keep the account the daemon logs in as: the broker holds a pod's grants to the pair of the pod's account and the account its daemon logs in as, so a role's session enrolled in the other cluster takes what the same session held in the first only while both accounts keep their names ([Operator configuration](#operator-configuration)).
   Keep the pods' account too: the broker holds a session name for the account a pod's token proves, by the account's name alone, which names no cluster, so each role's pod in the other cluster enrolls and trades under the session name its pod held in the first, with no `BROKER_SESSION_ACCOUNT_PAIRS`.
   A move that also changes `runtime.kubernetes.pod.service_account` needs that setting first, which pairs accounts and names no cluster (the item on moving the daemon's pods to another ServiceAccount in [Operator configuration](#operator-configuration)).
 
 - **Every service that checks a pod's token accepts the other cluster's tokens.**
   A pod's projected ServiceAccount token is signed by its own cluster's issuer, so each service that checks one must accept the other cluster's issuer before the pods move.
-  The secrets broker checks the one token the runtime projects (`runtime.kubernetes.agent_secrets`), so it must trust the other cluster's issuer (above).
+  The secrets broker checks the enrollment token the runtime projects under `runtime.kubernetes.agent_secrets`, and a second projected token when `runtime.kubernetes.agent_secrets.exchange_audience` is set, so it must trust the other cluster's issuer (above).
   A service that a token of the operator's own projected volume (`runtime.kubernetes.pod.volumes`) is for, such as a model route keyed by a projected token (`deploy/kubernetes/operator-route/`), must accept the other cluster's issuer too.
   So must a cloud's workload identity, where the pods' ServiceAccount is federated to a cloud identity, as the `cloudsql-iam` session store's login is.
   Dispatch's server and the Envoy listener each take one issuer (`DISPATCH_OIDC_ISSUER`, `ENVOY_OIDC_ISSUER`).
@@ -12275,8 +12279,8 @@ Before the release, the other cluster and the daemon need these:
 - **Every address a pod needs, reachable from the other cluster.**
   The pods reach the daemon's worker stream (`advertise_host`, or `bind` with none set, at `worker_stream_port`) and its API (`daemon_url`), the project's services (`envoy_url`, `dispatch_url`, each `nats_urls` entry and `runtime.kubernetes.agent_secrets.url`), and the outside services the roles use, such as GitHub and the model route.
   A Service name of the daemon's cluster (`<service>.<namespace>.svc`) resolves in no other cluster, so `advertise_host` and `daemon_url` name an address the other cluster's pods reach, such as an internal load balancer's.
-  Put the daemon's API on a load balancer that keeps the caller's address: `GET /legion/v1/state` authenticates nobody, and the daemon knows which pod asks by the request's source address alone, to serve each pod the state its plugin's contract reads (`stateFor` and `Options.CallerPod`, `packages/daemon/internal/api/server.go`).
-  A caller whose address the load balancer replaced is served the state as the daemon's own contract writes it.
+  Put the daemon's API on a load balancer that keeps the caller's address: a caller that states no `Legion-Plugin-Contract` header (such as a pod on an older plugin) is placed by the request's source address alone, so the daemon knows which pod asks and serves it the answer its plugin's contract reads (`contractsFor` and `stateFor` in `packages/daemon/internal/api/shaping.go`, and `Options.CallerPod` in `packages/daemon/internal/api/server.go`).
+  Such a caller whose address the load balancer replaced is served the answer as the daemon's own contract writes it.
 
 - **A daemon that reaches the other cluster's pod addresses.**
   The daemon reads each Ready repository cache's `/healthz` every minute at the cache pod's address, `http://<pod IP>:8418`, with no cluster name (`readCacheHealth`, `packages/daemon/internal/runtime/sandbox/repocache.go`), and it asks a running cache pod's `/healthz` before it replaces that pod.
@@ -12578,7 +12582,7 @@ The daemon logs four messages, each with the claim it is about where it has one:
   The release reads each pod's unpushed work through a running role and asks those roles to push it, so a pause that stopped them would have the release read their pods only through their launchers, with a narrower count, and delete them with nobody asked.
   A release runs from its record until it has finished its acts, or until a boot ended it: its record has no `finishedAt` and no `endedAt` (`ProjectRelease.Runs`, `internal/store/project_release.go`).
   The pause's transaction reads the release's record under the same lock as the release's own transaction, so of a pause and a release asked at the same moment one is refused.
-  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot: a finished release reads, asks, stops and deletes nothing more, and every role it stopped is stored suspended by `project_release`, so the pause stops no role then, and the next boot comes up paused, holding the start of each of those claims as a held `start` row until the resume.
+  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot: a finished release reads, asks, stops and deletes nothing more, and every claim it stopped is stored suspended by `project_release` (or by `operator` for a pod it left), so the pause stops no role then, and the next boot comes up paused, holding the start of each `project_release` claim it starts as a held `start` row until the resume (the controller gets no boot start and no pause hold, and a left pod's claims stay held as an operator's suspension).
 
 A caller whose plugin speaks a contract below the one that added the pause is served each of these refusals as the plain failure, its `code` and `error` alone, with no `setting`, `pause` or `lastPause`, and is served the release records' resumes without their `pause`.
 The contract the caller states in its request decides that, or, where it states none, the claims of the pod it asks from, as on the state (`placedByPod`, `internal/api/shaping.go`).
@@ -12804,7 +12808,8 @@ Its moment is when that stop returned, and both runtimes answer that stop only o
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
 Nothing is sent either for a claim that records a session it does not hold, or when the store does not answer whether the claim holds it (`supervise`'s `sessionGone`): another claim's live process can hold the registration under that id, and the delete would take it away.
 Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
-No wake starts again an agent that a project release stopped: only the daemon's next boot starts it.
+No wake starts again an agent that a project release stopped, except a closed tree's root architect while its tree takes a retro's wake (`retroWake`, `internal/workflow/retro.go`): a message to its role queues that wake's start, which a release still running holds until the daemon's next boot, and that boot writes no second start of it.
+Every other agent a project release stopped is started only by the daemon's next boot.
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim is relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake, resume or, for a claim a project release stopped, the next boot's start:

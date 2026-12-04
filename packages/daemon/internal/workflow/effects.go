@@ -1068,7 +1068,7 @@ const (
 // still started, with no task, by a row the same statement writes in its place
 // (record.ReleaseStoppedStart). Where there is no row to take out — the first start, or one the
 // lane has already leased because the slot came — the same statement writes the caller's own
-// row.
+// row, which is what the daemon has always done for back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row the
@@ -1577,6 +1577,13 @@ func resumeText(issue record.Issue, at Standing) string {
 // (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its start decorates it
 // (enter), and the admission pass's hold of a phase whose row holds no task it can keep
 // (entryWork) composes it alone too (resumeText), which the return decorates once.
+//
+// It is exported for the tests of other packages that hold a start's task to the resume task
+// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
+// StartOrOwe is for the rows they queue, so that what those cases expect is the text production
+// composes. Production code outside this package adds no caller. It reads the issue's phases rows
+// itself where a step's reports need them (standingPart); a caller that has read them in this fact
+// hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	return e.resumeTaskFrom(ctx, tx, issue, nil)
 }

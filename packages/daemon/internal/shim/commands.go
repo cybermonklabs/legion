@@ -16,8 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// answer runs one frame's answer in a goroutine of its own, so the connection's reader never waits
-// on the git and jj it starts, and counts it so that Run waits for it before it returns
+// The commands the daemon asks this shim for: the working copy's adoption, answered in a
+// goroutine of its own (answer), the context every such command runs on, which the shim ends at
+// its own end and waits out before Run returns (endCommands, drainCommands), and the start of
+// every command that runs in the role's workspace (openWorkspace, openWorkspaceAt). The workspace
+// read is a command of this kind too and lives in workspace_work.go, the unpushed-work read in
+// unpushed.go, and the start of a next change's working copy at its branch in start_at_branch.go.
+
+// answer runs one frame's answer — the adoption, the workspace reads, the start at the branch —
+// in a goroutine of its own, so the connection's reader never waits on the git and jj it starts,
+// and counts it so that Run waits for it before it returns
 // (drainCommands). Every one of them is dispatched from fromDaemon, which the reader calls one
 // frame at a time, so a command is counted before the frame after it is read. Two counts are kept:
 // commandRuns, which the drain waits on, and commandsInFlight, which says whether there is anything
@@ -119,6 +127,19 @@ type openedWorkspace struct {
 	run func(stdin []byte, args ...string) (string, error)
 }
 
+// openWorkspace is the start of each shim-hosted request that runs in the role's workspace: the
+// read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
+// (runStartAtBranch); readUnpushed opens the workspace through openWorkspaceAt directly. The
+// workspace is the one the shim's environment names in LEGION_WORKSPACE, which the runtime sets
+// on every role, and the jj is the one of PATH, which the pane's or pod's own shell runs, since
+// no runtime pins it on a pane or a pod. env is the environment the request's commands run with:
+// the shim's own (s.cfg.Env) for the read and the start, and for the adoption that environment
+// with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a bound on the shim's
+// command context (s.commands) rather than a context of its own, so the shim's own end ends the
+// request's commands at once and a command that outlives the budget is still reported as a
+// timeout. The caller calls done once its commands have run. verb is what the caller does to the
+// workspace ("read", "adopt", "start"), which both refusals name: "no workspace to <verb>" for a
+// shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH with no jj.
 func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {

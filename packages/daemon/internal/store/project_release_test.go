@@ -114,7 +114,7 @@ func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 // is finished too. Another project's idle release and close check are none of this release's,
 // though a claim of this project names that project's issue (the operator's spawn of it): only that
 // project's daemon runs the issue's rows (claim.KeyOfProject). A release of this project on another
-// project's issue, whose idle release was marked with a row keyed so, is taken over whole, its
+// project's issue, marked before insertOutboxRow refused a row keyed so, is taken over whole, its
 // workspace check with it, though that check's key is not the project's.
 //
 // The stop set: every claim of the project stored in a state whose process is up or coming up,
@@ -172,8 +172,9 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 	markIdleRelease(t, st, "legion", "LEGION-210", releaseKindUnowned, unowned, unowned)
 	// An idle release of OTHER-2 under this project's token (the operator's spawn of another
-	// project's issue): its workspace check and its teardown. The check's key is not the
-	// project's, so only the delete of the mark's own rows finishes it.
+	// project's issue), written before insertOutboxRow refused a row keyed by another project's
+	// issue: its workspace check and its teardown. The check's key is not the project's, so only
+	// the delete of the mark's own rows finishes it.
 	otherCheck := queueReleaseRow(t, st, "OTHER-2", "issue_bundle", `{"tree":"OTHER-2","generation":3,"treeGeneration":1,"role":"architect"}`)
 	otherTeardown := queueReleaseRow(t, st, "OTHER-2", "issue_release", `{"tree":"OTHER-2","generation":3,"treeGeneration":1}`)
 	markIdleRelease(t, st, "legion", "OTHER-2", releaseKindIdle, otherCheck, otherTeardown)

@@ -39,7 +39,8 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 		{"LEGION-208", "tester", "suspended", "daemon"},
 		{"LEGION-208", "reviewer", "suspended", "exit"},
 		{"LEGION-208", "merger", "suspended", "released"},
-		// A list that left out the controller's own suspension would refuse this row and the upgrade with it.
+		// The controller's own suspension, which 20261115060739 took before this migration: a list
+		// here that left it out would refuse this row and the upgrade with it.
 		{"LEGION-210", "architect", "suspended", "controller"},
 	}
 	for _, c := range today {
