@@ -5,7 +5,8 @@
 #   run-series.sh [step flags]
 #
 # Runs six steps with run-step.sh, in order, into $LOADTEST_ROOT/runs/series-<UTC time>/step-<f>x/,
-# then one TABLES.md across them in the series directory:
+# then one TABLES.md across them in the series directory. These rates are set for a 2-vCPU
+# machine, the shape of a Legion issue pod:
 #
 #   step        events/s  sessions  requests/s  live sockets
 #   step-0.25x         1       100          15             1

@@ -24,18 +24,24 @@
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
-#                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
+#                           and the listener, start Dispatch and wait for /healthz. LOG defaults
+#                           to $LOADTEST_ROOT/logs/dispatch.log.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
-#                           stop Dispatch by its pid and start it again as the last reset or seed did
-#                           (same environment, its log appended), wait for /healthz, record the new pid.
+#                           stop Dispatch by its pid. Use stack.json's binary, database, Postgres
+#                           path (pg_direct) and listener path (envoy_rtt). Append to the recorded
+#                           dispatch_log, wait for /healthz and record the new pid.
+#                           Rebuild the environment from the caller's settings. A restart from
+#                           `loadgen run -restart-at` does not carry LOADTEST_DISPATCH_ENV or
+#                           LOADTEST_GOMAXPROCS. The listener's latency proxy keeps running.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, issuer, nats, proxy and postgres
 #                           (or the named ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
-#                           pid, alive, port.
+#                           pid, alive, port. For the seed: migration, build_commit, counts and
+#                           event_extension.
 #   stack.sh build-info     print the Dispatch checkout's commit and whether its tree has uncommitted
 #                           changes ("<commit> <true|false>"; run-step.sh records them in meta.json).
 #   stack.sh loadgen ARGS   run $LOADTEST_ROOT/bin/loadgen under the stack's environment, from the
@@ -76,10 +82,23 @@
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
 #                           made; the 3 most recently used are kept.
 #
+# Replay files under $LOADTEST_ROOT/replay:
+#   bundle.unpacked.json: tar_zst_sha256 and bundle_meta_sha256. replay-get skips unpacking
+#     when the archive hash matches the manifest and the metadata hash matches bundle.meta.json.
+#     It still verifies every bundle file.
+#   seed-restored.json: seed_dump_sha256 (dump hash), migration (highest restored version),
+#     restore_seconds, postgres_version, restored_at (UTC), check_passed (the manifest's seed
+#     check) and dispatch_commit (the build that made the seed).
+#   prepared/<key>.json: key (the binary hash prefix), dispatch_commit and dispatch_binary_sha256
+#     (the build that prepared the template), seed_dump_sha256, migration_before and migration_after
+#     (highest versions before and after preparation), prepare_seconds, backfill_wait_seconds,
+#     quiet_wait_seconds, created_at and last_used_at (UTC).
+#
 # Requires Linux, Go, uv (for Python 3.12 and pgserver 0.1.4), gcc (for the btree_gin extension),
 # jq, curl and flock. CPU pinning also needs taskset. Git records the build commit when installed
-# and is required to build from another commit. The stack does not need Docker. For measurements
-# of seed time and disk space, see dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md.
+# and is required to build from another commit. The stack does not need Docker.
+# For seed times, see dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md.
+# For disk space, see dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
@@ -95,6 +114,20 @@
 # use LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT to change only Dispatch and keep the
 # same listener and generator. `run-step.sh` refuses a build missing a migration in the seed.
 # A newer build can migrate each restored copy forward, including starting a backfill in the step.
+#
+# Compare two Dispatch builds with replay: run three `run-step.sh NAME --replay` steps per build
+# on one machine in one session. Alternate base, head, base, head, base, head. Use the same bundle
+# and flags (including --gomaxprocs and --rng-seed), changing only --dispatch-commit and step names.
+# Compare summary.json's replay.dispatch_cpu_s (Dispatch CPU-seconds in the window). The baseline
+# spread is the highest base value minus the lowest. Check replay.end_state.sha256 for equal work.
+# A different hash can result from different rendered document text or a changed replay plan.
+# For memory, read rss_kib.dispatch from samples.json where in_window is true. Do not use
+# --heap-samples for this comparison.
+#
+# Discard a run with replay.saturated true. Repeat it with the same flags and a new name before
+# the next run. If more than one run saturates, including repeats, repeat all six at a lower --rate.
+# Report the runs in order, their CPU-seconds and spread, the command, replay.inputs and the
+# number of saturated runs and repeats.
 #
 # Environment: LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest); LOADTEST_SRC (default: the
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
@@ -113,7 +146,9 @@
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
 # LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
-# into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# into stack.json (`stack.sh status` prints them). LOADTEST_PROXY_RTT is the Postgres proxy's
+# added round trip (Go duration, default 1ms). The proxy reads it only at startup. A running
+# proxy keeps its current round trip.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -138,6 +173,8 @@
 # DISPATCH_URL, ENVOY_URL, ENVOY_NATS_URL, AWS_*, HOME and XDG_* never reach it, and every process is
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
+# The Postgres server log is in $LOADTEST_ROOT/pg/log. The Postgres proxy log is
+# $LOADTEST_ROOT/logs/proxy.out.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
 # replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
@@ -897,7 +934,9 @@ cmd_setup() {
       die "initdb failed; see $LOGS/initdb.out"
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
-# stack.sh: the root report's settings, plus commit timestamps for delivery from commit and TCP only
+# stack.sh: settings from the outage-load reproduction report of 2026-10-27
+# (dispatch://INFRA-514/artifact/load-reproduction-2026-10-27-md), plus commit timestamps for
+# delivery from commit and TCP only
 # (no socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''

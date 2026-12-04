@@ -67,7 +67,7 @@ packages/envoy/loadtest/stack.sh stop
 ```
 
 Use a seed that both builds can open. A build missing migrations present in the seed is refused. A newer build can start migrations or backfills on each restored copy, which affects the comparison.
-Interleave repeated runs of the two builds on the same machine in one session.
+Interleave five or more runs of each build on the same machine in one session. Compare the two medians, not one run of each build.
 
 To vary load within one window, use the schedule option in `packages/envoy/loadtest/run-step.sh --help`.
 To restart Dispatch during load, use its restart options. To restart the listener, use `packages/envoy/loadtest/restart-step.sh --help`.
@@ -105,6 +105,7 @@ It then resets from that template, replays the selected issues, and writes the s
 The selection keeps all writes for each selected issue within the chosen window.
 The source log contains writes, not reads. Any reads the replay adds are simulated.
 
+For the procedure to compare two Dispatch builds with replay, see `packages/envoy/loadtest/stack.sh --help`.
 If you already have the parts, `packages/envoy/loadtest/stack.sh --help` describes `replay-get --from-dir`.
 After restoring the bundle, inspect the plan without sending load. The following uses the default root if `LOADTEST_ROOT` is unset:
 
@@ -119,7 +120,7 @@ For replay in Kubernetes, prepare the same inputs with the cluster script after 
 ## Cluster copy
 
 Use a dedicated namespace with permissions to create, inspect and delete the copy's resources, including its workloads, Services, Secrets and volumes.
-Check that the namespace quota fits the copy and the storage class can provision its volumes.
+Check that the namespace quota fits the totals in `packages/envoy/loadtest/cluster/cluster.sh --help` and that the storage class can provision the volumes.
 From the worker, provide `kubectl`, `gh`, and read access to the deployment repository. The script's help lists the remaining tools and prebuilt-binary options.
 Supply the Dispatch commit whose image is available, and use the deployment's Postgres major version.
 If the commit lacks the stored-order checker, provide its source commit as described in help.

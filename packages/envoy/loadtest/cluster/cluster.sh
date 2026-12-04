@@ -37,6 +37,14 @@
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, and prints each copy container's requests and limits and the size of the
 #       Postgres data volume.
+#       Budget 47.25 CPUs, 121.31Gi of memory and 14.5Gi of ephemeral storage for the default
+#       16-vCPU Postgres copy. These are the sums of container requests in manifests/, including
+#       the pprof sidecar and the reloader on each of the three NATS pods. The 9 pods count
+#       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
+#       up creates 8 Services. replay-mix adds a ninth, dispatch-pods. The 4 claims request
+#       160Gi on --storage-class by default: three NATS claims at 20Gi each and Postgres at 100Gi.
+#       Changing --pg-volume changes only the Postgres claim. db-size 4 15Gi removes 12 CPUs
+#       and 45Gi from the Postgres requests without changing its claim.
 #       With --database cloudsql, the database is INFRA-7289's scratch copy of production's Cloud
 #       SQL, in namespace dispatch-scratch of cluster dispatch, rather than a Postgres pod:
 #   cluster.sh up ... --database cloudsql --dsn-secret NAME --prod-address IP --instance-prefix P
@@ -197,12 +205,16 @@
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
+#       all packs each load phase as it ends and uploads it when --upload-issue is set. It packs
+#       the replay phase after each replay.
 #       Profiles: quick runs 2 min steps, a 5 min soak and 5 min replays without refinement.
 #       full runs 10 min steps, a 60 min soak and 39 min replays, refining until refine.txt
 #       is empty. For measured timings see
 #       dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md.
-#       A manifest whose seed is null or fails its check skips the replay phases, one
-#       line each. all runs no browser typing; with --browsertype-commit and --keep, the run
+#       A full run takes hours. Start it with setsid and redirect stdout and stderr to a file.
+#       A manifest whose seed is null or fails its check skips all replay phases. If
+#       replay-prepare fails, all reports the reason for skipping both replays and continues.
+#       all runs no browser typing; with --browsertype-commit and --keep, the run
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
@@ -326,9 +338,9 @@
 # reads a person from (manifests/dispatch.yaml's DISPATCH_IDENTITY), since Dispatch admits only
 # a person into a document room (sjawhar/legion#2541). browsertype is given no token of the
 # copy: its peers are the people the header names, and all it holds of the step is the document
-# list under /work/typing, removed when typing stops. (The runner does hold the copy's tokens:
-# loadgen run is given them on its command line.) A
-# replay's documents are the artifacts with the most agent
+# list under /work/typing, removed when typing stops. `loadgen run` reads the runner's credentials
+# from files named by -token-file, -listener-token-file and -pg-file, not from argument values.
+# A replay's documents are the artifacts with the most agent
 # writes (artifact.version events the replay sends) in the bundle's window.jsonl over the
 # sub-window, mapped to the copy's ids through public.loadtest_replay_ids; a load step's are the K
 # documents `loadgen plan-docs` names from seed.json and the step's own loadgen run flags, those
@@ -340,6 +352,9 @@
 # the last stored-order command. Its output goes into
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
+# During replay, typing can change the logged text replay edits look for. -protect guards the
+# generated load's Revision token paragraph, not that replay text. Do not compare a replay
+# with --typing to the outage.
 #
 # Dispatch's identity at the copy's listener: the listener takes a send's role mark from
 # Dispatch's verified principal alone (ENVOY_DISPATCH_PRINCIPAL), and verifies Dispatch's token
@@ -378,7 +393,13 @@
 # ${TMPDIR:-/tmp}/dispatch-loadtest-cluster). state.json (mode 600) records the namespace, build,
 # image digests, Postgres settings, checker and browser binaries' origins, and run credentials.
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
-# and browsertype), seed.json and seed.meta.json, Postgres's settings and version, and logs/.
+# and browsertype), seed.json, and Postgres's settings and version.
+# seed.meta.json records migration (highest version), build_commit (Dispatch commit), created_at
+# (seed start time in UTC) and seed_seconds (elapsed time). counts holds projects, issues,
+# comments, artifacts, artifact_versions, ref_targets, ref_target_versions, ref_sources,
+# artifact_refs and events.
+# logs/ holds heartbeat.log, sampler.log, seed.log, seed-finish.log, replay-restore.log
+# (pg_restore output), and the reset records redeploy-<commit>-reset.json.
 # cgroup.jsonl holds each container's samples every 5 s: at, role, pod, container, usage_usec,
 # throttled_usec, cpu_max, memory_current and inactive_file, or an error with no numbers.
 # phases/<phase> lists steps in starting order; steps/<name>/ holds each step. replay/ holds the

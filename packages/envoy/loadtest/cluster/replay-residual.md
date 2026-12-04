@@ -12,7 +12,7 @@
 - The replay does not send the writes of other projects (2.6% of the window).
 - The replay does not reproduce browser tabs beyond 2 streams.
 - The replay does not reproduce embeddings.
-- The copy runs Dispatch at 9b92ac14, not at the outage's 35efd326. `git log 35efd326..9b92ac14 -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` gives these 29 commits, newest first:
+- The run measured here used Dispatch at `9b92ac14`, not at the outage's `35efd326`. `git log 35efd326..9b92ac14 -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` gives these 29 commits, newest first:
   - `9b92ac14` fix(dispatch): the outbox publishes each batch as one pipelined window on its own connection, and the shared pool holds 64 (#2302)
   - `4bbb2a9c` ci(pr-title): drop the comment triggers and bound runs per pull request (#2247)
   - `7f7edb8d` perf(dispatch): keep one route roster per process for issue reads (#2267)
@@ -51,4 +51,4 @@
 - The copy has no tailnet front door.
 - `meta.json`'s `pg_clock` gives the copy's Postgres round trip, not the round trip of production's proxy path.
 - Each step records the CPU model of the copy's nodes. The worker cannot read production's machine type, because nodes are outside the load-test Role.
-- The database's disk is a 20Gi claim on the run's storage class. Production's Cloud SQL disk is 14.7 GiB of PD_SSD, so the IOPS ceiling differs. Each step and replay records Postgres's write-out counters before and after it (`pg_stat_bgwriter`, and `pg_stat_checkpointer` on Postgres 17 and later) in `pg-stats-before.json` and `pg-stats-after.json`, so a disk-bound step shows in them.
+- The database's disk is a claim on the run's storage class (`up --pg-volume`, default `100Gi`). Production's Cloud SQL disk is 14.7 GiB of PD_SSD, so the IOPS ceiling differs. Each step and replay records Postgres's write-out counters before and after it (`pg_stat_bgwriter`, and `pg_stat_checkpointer` on Postgres 17 and later) in `pg-stats-before.json` and `pg-stats-after.json`, so a disk-bound step shows in them.

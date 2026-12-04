@@ -158,8 +158,10 @@
 # token, the listener token, the Postgres URL with its password and the embedder's api-key. The
 # seed phases that run on this pod -- loop-seed-check, loop-seed-export and seed-finish -- read
 # theirs from the run's directory here (local_secret), and each is removed when the seed ends,
-# as the passfile is removed with the psql call that read it. `down` removes the load machine's,
-# so a deployment that is turned off leaves no token and no password on a disk that outlives it.
+# as the passfile is removed with the psql call that read it. `down` removes the run's directory
+# and credentials from the load machine. It does not remove the machines or their container
+# environment files (<remote_root>/env/<role>.env). Dispatch's file still holds DATABASE_URL
+# with its password, plus DISPATCH_AGENT_TOKEN, ENVOY_TOKEN and DISPATCH_AZURE_EMBED_KEY.
 #
 # Dispatch's identity is DISPATCH_IDENTITY=header:X-Dispatch-User with
 # DISPATCH_IDENTITY_HEADER_TRUSTED=1 and a shared agent token, as stack.sh's start_dispatch sets
@@ -193,6 +195,9 @@
 # "<remote_root>/nats", paths.cert "<remote_root>/stub-embed.pem", paths.stateful_dir
 # "<remote_root's own last element>" (the directory under /mnt/stateful_partition that
 # remote_root is a bind mount of), paths.cgroup "/sys/fs/cgroup/system.slice/docker-%s.scope",
+# pprof_url (the sampler's profiling URL without a step tunnel, default
+# "http://<Dispatch machine host>:<ports.pprof>"), embed_tokens_per_minute (embedding token
+# quota per minute, default 1000000),
 # sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test server), and the
 # whole of load (below).
 #

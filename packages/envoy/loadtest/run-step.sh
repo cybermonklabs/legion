@@ -36,7 +36,8 @@
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
-# refuses a build whose highest migration is older than the seed's. A step of run-series.sh skips
+# refuses a build missing a migration in the seed. If either record lists only its highest
+# migration, the check compares only those highest versions. A step of run-series.sh skips
 # that: the series did it once, before its first step, and passes its build's commit and dirty flag
 # in LOADTEST_SERIES_BUILD, which a run-step.sh that does not hold the series' lock (common.sh)
 # ignores. Every step then resets the stack to the seed (stack.sh reset: database recreated from
@@ -86,10 +87,14 @@
 # before the window, whatever refuses it (a flag, the lock another run holds, a
 # step directory that already holds a step, the CPU checks, the build, the migration check, the
 # quiet-box gate, the reset, the GOMAXPROCS refusal, `loadgen run` ending before the window, a
-# signal), writes <step dir>.not-run.json beside the step directory (common.sh not_run_record): the
-# step's name and directory, the exit status, the refusal's own message and the last 40 lines the
-# step wrote. An attempt removes the record an earlier one left as it starts, and one that opens
-# its window leaves none. A help request, a call without a valid step name or a step killed by
+# signal), writes <step dir>.not-run.json beside the step directory:
+#   name: the step name. step_dir: the step directory.
+#   exit_status: the exit status, or null for a signal.
+#   reason: the refusal message, or an explanation if the step did not report one.
+#   at: the time the record was written (UTC).
+#   last_lines: the last 40 lines the step wrote to stdout and stderr combined.
+# An attempt removes the record an earlier one left as it starts. An attempt that opens its
+# window leaves none. A help request, a call without a valid step name or a step killed by
 # SIGKILL writes no record.
 #
 # The quiet-box gate (common.sh wait_for_quiet_box):
