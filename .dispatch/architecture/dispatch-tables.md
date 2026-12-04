@@ -1,6 +1,6 @@
 ---
-title: Dispatch table records and SQL lint
+title: Dispatch table records and SQL rules
 parent: dispatch-platform
-depends_on: [dispatch-platform, dispatch-store]
-paths: [packages/envoy/internal/dispatch/tables, packages/envoy/sqlcheck/cmd/sqlbaseline]
+depends_on: [dispatch-platform]
+paths: [packages/envoy/internal/dispatch/tables]
 ---
