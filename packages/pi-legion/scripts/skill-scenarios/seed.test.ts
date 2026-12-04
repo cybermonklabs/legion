@@ -1,4 +1,13 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,9 +16,17 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import type * as seedModule from "./seed";
+import type * as seedDispatchModule from "./seed-dispatch";
+import { fileRowLimit } from "./test-limit";
 
-// e2e/api.ts, which seed.ts and owner-walk-seed.ts call, reads its port when it loads: set it as
-// rig.sh's seed_ts does, then load both. PLAYWRIGHT_BASE_URL would point api.ts somewhere else.
+// Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
+// machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
+// what they wait for, set before the hooks below.
+setDefaultTimeout(fileRowLimit());
+
+// e2e/api.ts, which seed.ts, seed-dispatch.ts and owner-walk-seed.ts call, reads its port when it
+// loads: set it as rig.sh's seed_ts does, then load them. PLAYWRIGHT_BASE_URL would point api.ts
+// somewhere else.
 // Both go back to what the caller held once this file ends: a plain `bun test` runs every file in
 // one process. The names are written, and the modules loaded, in the `beforeAll` below: a
 // `bun test -t <pattern>` that selects no row of this file runs neither that hook nor the
@@ -17,6 +34,7 @@ import type * as seedModule from "./seed";
 // for every later file.
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let seed: typeof seedModule;
+let seedDispatch: typeof seedDispatchModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
 
 const origin = "http://127.0.0.1:18777";
@@ -25,11 +43,16 @@ const work = temporaryDirectory("skill-scenarios-seed");
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
   delete process.env.PLAYWRIGHT_BASE_URL;
-  // The one hook of this file that does real work: it loads seed.ts, owner-walk-seed.ts and what
-  // they import (dispatch's e2e/api.ts and its harness modules, @legion/contracts, zod). Each load
-  // is waited for through the shared wait, so a load that outlasts the row's deadline fails here,
-  // naming it, rather than as Bun's unnamed "a beforeEach/afterEach hook timed out".
+  // The one hook of this file that does real work: it loads seed.ts, seed-dispatch.ts,
+  // owner-walk-seed.ts and what they import (dispatch's e2e/api.ts and its harness modules,
+  // @legion/contracts, zod). Each load is waited for through the shared wait, so a load that
+  // outlasts the row's deadline fails here, naming it, rather than as Bun's unnamed "a
+  // beforeEach/afterEach hook timed out".
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
+  seedDispatch = await settled(
+    "seed-dispatch.ts and the modules it imports to load",
+    import("./seed-dispatch")
+  );
   ownerWalkSeed = await settled(
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
@@ -122,6 +145,8 @@ class FakeDispatch {
     body: string;
   }[] = [];
   results: Record<string, unknown>[] = [];
+  /** The role holders of each issue, the whole set the last `PUT …/role-holders` published. */
+  roleHolders = new Map<string, { role: string; session: string }[]>();
   /** A seeded spec's ask blocks no settlement has indexed yet, by issue. Dispatch settles a
    * seeded document a moment after the issue is created; here the issue's second read of its asks
    * is the first to find them. */
@@ -422,16 +447,32 @@ class FakeDispatch {
         },
       ],
       [
+        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        (issue) => {
+          const holders = (body?.holders ?? []) as { role: string; session: string }[];
+          this.roleHolders.set(issue, holders);
+          return json({ issue, holders });
+        },
+      ],
+      [
         /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
         (issue) => {
+          // The role Dispatch stores: the one the recording session holds on the issue, as its
+          // role holders were last published, and "" for a session that holds none and for a
+          // person, whatever role the body names.
+          const recorder = actor();
+          const held =
+            recorder.kind === "session"
+              ? this.roleHolders.get(issue)?.find((holder) => holder.session === recorder.id)
+              : undefined;
           const result = {
             id: this.id("result"),
             issue_key: issue,
             check: body?.check,
-            role: body?.role,
+            role: held?.role ?? "",
             verdict: body?.verdict,
             commit_sha: body?.commit,
-            actor: actor(),
+            actor: recorder,
             created_at: new Date().toISOString(),
           };
           this.results.push(result);
@@ -1155,8 +1196,9 @@ describe("tester-proof", () => {
   });
 
   // Catches: an implement record under the run's session (which the daemon would take as the
-  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, or a
-  // seed that leaves the tester no implementer result to judge.
+  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, a
+  // seed that leaves the tester no implementer result to judge, or a result recorded before its
+  // session holds the implementer role, which Dispatch stores under no role.
   test("records the implement handoff and the implementer's result, under its own session", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -1170,9 +1212,20 @@ describe("tester-proof", () => {
         issue_key: "LWEVAL-2",
         phase: "implement",
         version: 1,
-        author: seed.IMPLEMENTER,
+        author: seedDispatch.IMPLEMENTER,
         body: JSON.stringify(body),
       }),
+    ]);
+    expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
+      {
+        method: "PUT",
+        path: "/api/v1/issues/LWEVAL-2/role-holders",
+        who: "agent",
+        body: {
+          holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
+          actor: { kind: "session", id: "legion-daemon:LWEVAL" },
+        },
+      },
     ]);
     expect(dispatch.results).toEqual([
       expect.objectContaining({
@@ -1181,10 +1234,10 @@ describe("tester-proof", () => {
         role: "implementer",
         verdict: "pass",
         commit_sha: commit,
-        actor: seed.IMPLEMENTER,
+        actor: seedDispatch.IMPLEMENTER,
       }),
     ]);
-    expect(seed.IMPLEMENTER.id).not.toBe(runSession.id);
+    expect(seedDispatch.IMPLEMENTER.id).not.toBe(runSession.id);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
       issue: "LWEVAL-2",
       implement: { id: dispatch.handoffs[0]?.id, version: 1 },
@@ -1201,7 +1254,32 @@ describe("tester-proof", () => {
       seed.implementHandoff(file, path.join(dir, "implement.json"), "1".repeat(40))
     ).rejects.toThrow("holds no JSON object");
     expect(dispatch.handoffs).toEqual([]);
+    expect(dispatch.roleHolders.size).toBe(0);
     expect(dispatch.results).toEqual([]);
+  });
+
+  // Catches: a tester whose result Dispatch stores under no role, so the line the score reads
+  // (`recorded by tester`) is never printed: a holder written as anyone but the project's daemon,
+  // a session other than the one rig.sh names, or a set that keeps the retired implementer.
+  test("gives the run's session the tester role, as the project's daemon publishes it", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), "3".repeat(40));
+    await seed.testerRole(file, runSession.id);
+    expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
+      method: "PUT",
+      path: "/api/v1/issues/LWEVAL-2/role-holders",
+      who: "agent",
+      body: {
+        holders: [{ role: "tester", session: runSession.id }],
+        actor: { kind: "session", id: "legion-daemon:LWEVAL" },
+      },
+    });
+    expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([
+      { role: "tester", session: runSession.id },
+    ]);
   });
 
   // Catches: a capture that keeps only the metadata Dispatch lists, or loses the newest-first order

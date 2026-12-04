@@ -20,7 +20,7 @@ related_issues:
 
 # When the smoke rig is shut down, the E2E line names the surface it would have used, the unit red/green that stands in, the release, and the operator's post-deploy command
 
-> **Corrected 2026-09-14 19:41Z (LEGION-25 spec v21).** The 09-13 order below is superseded
+> **Correction.** The order below is superseded
 > in one respect: a worker may build a throwaway instance of its own — its own cluster, containers,
 > ports, state directory, tmux server, and OMP profile — and must tear it down; the shared dev-box
 > daemon and its state, `~/.omp/profiles/legion`, `~/.config/legion/*`, another issue's rig, and
@@ -34,13 +34,15 @@ related_issues:
 `skills/legion-retro` step 1 says: if the PR's `E2E` line links only a unit suite, the retro's first
 durable learning is that gap. LEGION-109's `E2E` lines link only the unit suite. The surface the
 change is reached through — the installed pi-envoy plugin's delivery pump under a live Envoy
-listener — was not used: on 2026-09-13 at 19:00Z Sami told the operator "Please shutdown the
-goddamn legion smoke. It's pointless and it has led to destructive actions twice now." (relayed
-verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). The
-operator then barred every worker from any smoke rig, scratch or stand-in daemon, throwaway NATS
-container or tmux server, throwaway OMP profile or scratch plugin tree, and
-`scripts/smoke-delivery.sh`, and kept `~/.omp/profiles/legion` / `~/.omp/plugins` to itself. The
-issue does **not** go back to the tester: the gap is real, it is accepted by that order, and the
+listener — was not used: on 2026-09-13 at 19:00Z Sami asked for the smoke rig to be shut down:
+"Please shutdown the goddamn legion smoke. It's pointless and it has led to destructive actions
+twice now." (relayed verbatim in
+https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). An order then barred
+every worker from any smoke rig, scratch or stand-in daemon, throwaway NATS container or tmux
+server, throwaway OMP profile or scratch plugin tree, and `scripts/smoke-delivery.sh`, and
+`~/.omp/profiles/legion` / `~/.omp/plugins` stayed the operator's own. The
+issue does **not** go back to the tester: the gap is real, the bar left no surface that could close
+it, and the
 record has to say so in a way the merge queue and the operator can act on.
 
 ## What the PR carries when the surface is withdrawn
@@ -49,8 +51,8 @@ Both `E2E` paragraphs (implementer's and tester's) and the `Release` paragraph o
 sjawhar/legion#1083 carry five things, and a reviewer verified each against GitHub:
 
 1. **The surface, named, and why it is unreachable pre-merge** — the installed plugin's delivery
-   pump under a live listener, with no pre-merge smoke run (LEGION-109 acceptance 5) after Sami had
-   the smoke rig shut down on 2026-09-13 (https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). Not
+   pump under a live listener, with no pre-merge smoke run (LEGION-109 acceptance 5) after Sami asked
+   on 2026-09-13 for the smoke rig to be shut down (https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). Not
    "n/a", not a unit suite described as the surface.
 2. **The unit proof as red/green, not as a count** — the exact `bun test … -t '…'` selection, the
    recorded call sequences it observed, and that the same selection was **5 fail / 0 pass on the
@@ -75,8 +77,8 @@ reviewer had one text to check against instead of each deciding what "withdrawn"
 
 - It does not make the unit suite a production-like surface. The word "withdrawn" in the `E2E`
   line is what keeps the record honest; do not paraphrase it away into "verified".
-- It does not remove the post-merge duty. The implementer is still sent back after the merge to
-  record the production observation (`Production:` line, PR comment, `dispatch message`).
+- It does not remove the post-merge check: for LEGION-109 the implementer recorded the production
+  observation after the merge (`Production:` line, PR comment, `dispatch message`).
 - It does not apply to an issue that *has* a reachable surface. A daemon change still needs the
   smoke rig or a scratch daemon unless the order covers it; ask the architect which order applies
   before writing "withdrawn".

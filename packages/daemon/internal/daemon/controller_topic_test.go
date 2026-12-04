@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -36,12 +36,13 @@ import (
 // (#4065).
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
-// outbox row of its own (workflow's noticeWithController), once the registered controller session
-// holds the controller's role live. Here the listener refuses the controller's role topic twice
-// first, as a stream outage answers: only the controller's row retries, so the architect's topic
-// is sent the worker-died once however long the controller's topic keeps failing, and every try
-// carries the one key the controller's subscriber dedupes on. The controller reads the notice the
-// architect is sent, without the row's routing.
+// outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
+// registered controller session holds the controller's role live. Here the listener refuses the
+// controller's role topic twice first, as a stream outage answers: only the controller's row
+// retries, so the architect's topic is sent the worker-died once however long the controller's
+// topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
+// The controller's copy carries the failure record in place of the architect's reason, without
+// the row's routing.
 func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
@@ -205,30 +206,46 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
 		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
 	}
-	// The tree architect's own worker-died carries no failure record, so its reason
-	// carries the launch failure's sentence instead, quoted as workflow's
-	// deathReason quotes it (strconv.Quote).
-	if want := (record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning,
-		Reason: strconv.Quote("launch failures ran out: pane launch failed")}); !reflect.DeepEqual(payload, want) {
-		t.Fatalf("the controller's payload = %+v, want the architect's own notice %+v", payload, want)
+	// The controller's copy of the tree architect's own worker-died carries the failure record, as
+	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
+	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
+	// reason is empty.
+	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	if !reflect.DeepEqual(payload, wantController) {
+		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
+			payload, payload.Failure, wantController, wantController.Failure)
 	}
 }
 
 // noticeListener is the Envoy listener's publish route as the outbox uses it: it takes every
 // publish, but for the first refusals of one message on a topic (refuseFirstOf), which it answers
 // 500 as a stream outage does
-// (packages/envoy/cmd/listener/api.go publishHandler). Its role lookup (GET /v1/roles/<role>)
-// names the live holder a test gave a role (holds), and answers every other role as one no claim
-// names, as the listener's 404 does (writeRoleHolderError).
+// (packages/envoy/cmd/listener/api.go publishHandler). A publish it takes on the role topic
+// (notify.RoleTopicPrefix) of a role a test gave a live holder (holds) names that session as the
+// holder it stored the message for, as the listener's 200 does (listenerwire.PublishResponse's
+// holder, which notify.Publisher.Publish answers); every other publish it takes names none. Its
+// role lookup (GET /v1/roles/<role>) names the live holder a test gave a role (holds), and answers
+// every other role as one no claim names, as the listener's 404 does (writeRoleHolderError).
+//
+// refuseUnheld, which refuseUnheldRoles sets, is the real listener's answer to a publish that asks
+// it to keep nothing (keep: false, as notify.Publisher.Publish sends) on the role topic of a role
+// no live session holds: 404 unclaimed (writeRoleHolderError), which the outbox reads as
+// notify.ErrNoHolder. A held message waits on it (the daemon's deliverHeld); a role message
+// (roleMessage) and a notice to an architect whose claim ended (noticeAnswered) end undelivered.
+// Each such publish is recorded among the refused (refusedOn), so a test sees what the daemon
+// tried to send to a role nobody holds. It is off by default, and such a publish is then taken as
+// one delivered to nobody: the rigs that leave it off do not mark the holder of every session they
+// register, so the refusal would hold back messages they wait for.
 type noticeListener struct {
 	mu      sync.Mutex
 	refuse  map[string]int
 	holders map[string]string
 	// refuseOnly is the message the refusals of a topic are kept for (refuseFirstOf): a publish
 	// to the topic with another message is taken.
-	refuseOnly map[string]string
-	accepted   []listenerPublish
-	refused    []listenerPublish
+	refuseOnly   map[string]string
+	refuseUnheld bool
+	accepted     []listenerPublish
+	refused      []listenerPublish
 }
 
 type listenerPublish struct {
@@ -249,6 +266,14 @@ func (l *noticeListener) holds(role, session string) {
 	l.holders[role] = session
 }
 
+// refuseUnheldRoles makes the listener refuse a publish that asks it to keep nothing on the role
+// topic of a role no live session holds, as the real listener does (refuseUnheld).
+func (l *noticeListener) refuseUnheldRoles() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refuseUnheld = true
+}
+
 func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -256,11 +281,10 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
 		holder, held := l.holders[role]
 		if !held {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "role " + role + " is unclaimed", "reason": "unclaimed"})
+			writeUnclaimed(w, "role "+role+" is unclaimed")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": "live",
+		_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive,
 			"last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 		return
 	}
@@ -269,11 +293,15 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 		return
 	}
-	var published listenerPublish
-	if err := json.NewDecoder(r.Body).Decode(&published); err != nil {
+	var request struct {
+		listenerPublish
+		Keep *bool `json:"keep"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	published := request.listenerPublish
 	if l.refuse[published.Topic] > 0 && l.refuseOnly[published.Topic] == published.Message {
 		l.refuse[published.Topic]--
 		l.refused = append(l.refused, published)
@@ -281,8 +309,27 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "nats: no response from stream"})
 		return
 	}
+	role, onRole := strings.CutPrefix(published.Topic, notify.RoleTopicPrefix)
+	holder, held := l.holders[role]
+	if onRole && !held && l.refuseUnheld && request.Keep != nil && !*request.Keep {
+		l.refused = append(l.refused, published)
+		writeUnclaimed(w, "no holder for role "+role)
+		return
+	}
 	l.accepted = append(l.accepted, published)
+	if onRole && held {
+		_ = json.NewEncoder(w).Encode(map[string]string{"holder": holder, "holder_state": notify.StateLive})
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]string{})
+}
+
+// writeUnclaimed is the listener's 404 for a role no live session holds, as its role lookup and
+// its publish route both answer it (writeRoleHolderError): message names the role, and the reason
+// is roleholder.Unclaimed, which notify reads as notify.ErrNoHolder.
+func writeUnclaimed(w http.ResponseWriter, message string) {
+	w.WriteHeader(http.StatusNotFound)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "reason": roleholder.Unclaimed})
 }
 
 // refuseFirstOf makes the listener refuse the next n publishes to topic that carry message.

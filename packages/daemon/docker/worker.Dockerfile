@@ -3,7 +3,7 @@
 # (called from release.yaml beside its publish job, build only, then attested by a second call after
 # publish; from ci.yaml's worker-image job on every head of a pull request that touches a file it
 # builds from; or dispatched post-merge). Never build it on a workstation — no `docker build`,
-# `docker buildx`, or `docker compose build` (Sami, 2026-09-12); the CI runner is not a workstation.
+# `docker buildx`, or `docker compose build`; the CI runner is not a workstation.
 #
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
@@ -33,12 +33,20 @@
 # every image, whatever a deployment's worker_backends names; jj; mise at /usr/local/bin/mise, which
 # resolves the Oh My Pi pin for the scripts a role runs that name it (the runtime stage says which);
 # git at /usr/bin/git (>= 2.42, from the debian:trixie-slim runtime base — jj's
-# git backend requires it); gh; trixie's socat, which carries a connection over `kubectl exec` to a
-# loopback port inside the pod, trixie's unzip, which model-gateway/apply_test.sh of
-# example-org/deployment calls, trixie's busybox, which that repository's broker tests run their
+# git backend requires it); GNU tar at /usr/bin/tar in place of trixie's, which writes outside the
+# extraction folder through a link an earlier archive left (CVE-2025-45582): the tar stage builds
+# it statically on musl from Ubuntu's fixed tar source, with gnulib's openat2, so it refuses that
+# traversal and works where openat2 answers ENOSYS, as a gVisor without openat2 does, and
+# dpkg-divert keeps a later install of Debian's tar package off that path; gh; trixie's socat,
+# which carries a connection over `kubectl exec` to a
+# loopback port inside the pod, trixie's xz-utils, bzip2, pigz and zstd, which a repository's
+# binary-scan tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh
+# of example-org/deployment calls, trixie's busybox, which that repository's broker tests run their
 # scripts under, trixie's tmux, which the skill-scenario rig's panes and the tmux runtime's tests
-# need, and WebKit's host libraries, the Debian 13 list Playwright names for its WebKit, so a role
-# runs the Dispatch browser suite's WebKit projects (the runtime-base stage says why for each);
+# need, trixie's patch, GNU patch, which packages/envoy/scripts/forced-order.sh and approve-check.sh
+# apply their patches with, and WebKit's host libraries, the Debian 13 list Playwright names for its
+# WebKit, so a role runs the Dispatch browser suite's WebKit projects (the runtime-base stage says
+# why for each);
 # what the capability check
 # (packages/daemon/internal/capabilities, which `legion probe-image` runs) requires of the image: the Go
 # toolchain at go.work's version (go and gofmt, /opt/go) with trixie's gcc and libc6-dev, the C
@@ -48,7 +56,8 @@
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
 # the PostgreSQL 18 server with pgvector and /usr/local/bin/legion-testpg, the pod's own test
-# database on a pod-lifetime emptyDir (the runtime-base stage says why);
+# database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
 # and a generic toolchain for the
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
@@ -62,17 +71,25 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Four RUNs of the runtime stage gate the publish, each as the runtime user. The first checks every
-# binary runs on the base, proves jj accepts the image's git with a network-free `jj git clone` of
-# a scratch repository, and links the CodeGraph plugin into the profile, which extracts Oh My Pi's
-# natives from its binary; the second runs every toolchain command, the language servers', Python's
-# and the browser's included; the third prints and checks the marker of the webkit-check stage,
-# which, as the runtime user, downloads the WebKit build of the Playwright packages/dispatch locks
-# into a scratch directory and launches it once, headless, through Playwright's own host
-# validation, so a Playwright whose WebKit needs a library the image lacks fails the build. That
-# download is checked against no hash, so it runs in a stage of its own and only its one-line
-# marker reaches the runtime stage, whose bind mount of it is what makes BuildKit build that
-# stage. The last
+# Five RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
+# tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
+# tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
+# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
+# runs every tar option this repository calls, under ENOSYS. It prints the marker of the
+# tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
+# they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
+# runs GNU tar's test suite and the same checks on the binary before the runtime stage copies it.
+# The second checks every binary runs on the base, proves jj accepts the image's git with a
+# network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
+# profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
+# command, the language servers', Python's and the browser's included; the fourth prints and
+# checks the marker of the webkit-check stage, which, as the runtime user, downloads the WebKit
+# build of the Playwright packages/dispatch locks into a scratch directory and launches it once,
+# headless, through Playwright's own host validation, so a Playwright whose WebKit needs a library
+# the image lacks fails the build. That download is checked against no hash, so it runs in a stage
+# of its own and only its one-line marker reaches the runtime stage, whose bind mount of it is what
+# makes BuildKit build that stage. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -101,7 +118,8 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# Sami's jj fork, at a release built from sjawhar/jj#5 on top of sjawhar/jj#4 and sjawhar/jj#3.
+# A fork of jj, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
+# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -110,9 +128,17 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
 # builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
 # (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
-# A later pin must carry all three, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, or a fresh workspace's import takes about an hour.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261127-111037
+# sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
+# new file once, with its mode, and read and write files across the process's available CPUs with
+# a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
+# symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
+# preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
+# half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
+# disk.
+# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
+# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
+# tree's checkout takes two to five times as long again.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -128,18 +154,18 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read on 2026-11-27 at its 18.18.6-sami.20261127-055727 pin, jj's on 2026-11-27 at
-# its 0.46.0-sami.20261127-111037 pin and gh's on 2026-11-22 at 2.98.0, each as the `digest`
-# GitHub's API gives the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
-# '.assets[]'`), and each equals the sha256 of the archive downloaded from the address the tools
-# stage reads. gh's is also its line in the release's gh_<version>_checksums.txt, and `gh
-# attestation verify <archive> --repo cli/cli` verified that archive against cli/cli's
+# Oh My Pi's was read at its 18.18.6-sami.20261201-121057 pin, jj's at its
+# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
+# each equals the sha256 of the archive downloaded from the address the tools stage reads.
+# gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
+# <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
-ARG JJ_SHA256=bde9d8cf39663db78701c6f74b137d5cbe327089ed93d75264815a3b2a18e752
+ARG OMP_SHA256=d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
+ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -172,11 +198,7 @@ ARG LEAK_CHECK_TAG=leak-check-v33
 # from there again.
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
-# gopls, which the gopls stage builds static from golang.org/x/tools/gopls at this tag (gopls/v<version>).
 ARG GOPLS_VERSION=0.23.0
-# The toolchain stage's pins: each is a release version and the SHA-256 of the linux/amd64 download the
-# stage fetches for it (an archive, or a single binary as kubectl's and yq's are), which the build
-# checks before unpacking or installing anything.
 ARG UV_VERSION=0.13.5
 ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
 # Node 24 LTS.
@@ -263,6 +285,31 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
 # fails the build and gets read by a person instead of being trusted.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+# GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
+# the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
+# of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
+# The stage fetches both from Launchpad's +sourcefiles address, which serves every version Ubuntu
+# published, a superseded one too, where the archive's pool drops it, and checks each against its
+# SHA-256 here before anything reads it. The three lines move together, in one commit, pasting
+# the three that scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed
+# Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
+# holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
+# script=tar-pin` prints them at any time. A commit that moves one line without the others fails
+# the tar stage's `sha256sum --check --strict`.
+ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
+ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
+ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+# musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
+# linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
+# musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
+# and prints both versions. The SHA-256 of musl-<MUSL_VERSION>.tar.gz from
+# https://musl.libc.org/releases/ is taken only after its detached signature,
+# musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
+# 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
+# https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
+# commit.
+ARG MUSL_VERSION=1.2.6
+ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
 # version. The Oh My Pi tool that wraps it is pinned to the version the devbox runs
 # (`omp/plugins/package.json`). Each one installs from a committed lockfile
@@ -381,8 +428,6 @@ COPY packages/pi-shared packages/pi-shared
 COPY packages/pi-envoy packages/pi-envoy
 COPY packages/pi-legion packages/pi-legion
 COPY skills skills
-# Each plugin's prepack (scripts/pi-plugin-prepack.sh) builds its one bundle, stages its skills from
-# skills/ into dist/skills, and writes its dist/THIRD_PARTY_NOTICES with scripts/third-party-notices.ts.
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The contract number pi-legion's manifest declares, which its committed manifest does not:
@@ -871,6 +916,161 @@ RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,t
 COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 
 # ------------------------------------------------------------------------------------------------
+# tar: GNU tar for the runtime stage's /usr/bin/tar, built statically on musl from Ubuntu's tar
+# source package (ARG TAR_VERSION; the note above the ARGs says where its pins come from and how
+# they move). trixie's tar, 1.35+dfsg-3.1, follows a link that one archive extracted and writes
+# outside the extraction folder when a second archive is extracted into it (CVE-2025-45582), and
+# carries no fix for it. Ubuntu's fix opens each folder of a member's path with
+# openat2(RESOLVE_BENEATH). Built on a C library that has an openat2 wrapper, as Ubuntu's own build
+# on glibc 2.43 is, that tar calls the wrapper, and so fails every extraction of a nested member
+# where openat2 answers ENOSYS, as a gVisor without openat2 does. musl has no wrapper, so this
+# build compiles gnulib's openat2, whose fallback does the walk itself when the call answers
+# ENOSYS, and ac_cv_func_openat2=no keeps it so whatever a later musl holds: the build checks
+# config.h and the binary's symbols, not the setting alone. One static binary also runs on any C
+# library, so an image of another base can copy it from this image's digest. What the static build
+# lacks against Debian's tar: SELinux contexts (`--selinux` says "SELinux support is not
+# available", and no caller in this repository passes it), message catalogues (--disable-nls;
+# trixie-slim holds no tar catalogue either), and name lookups through an NSS module other than
+# files (the image's nsswitch.conf names files alone for passwd and group). ACLs and xattrs stay.
+# As root, the stage installs Alpine's toolchain. The packages carry no version pin, as the go-base
+# stage's git carries none (DL3018): Alpine's repository serves only its branch's current version,
+# the base image's digest is the pin, and the next RUN prints `apk info -v`, the versions this build
+# ran with. lzip and zstd are there so that the suite's compress tests of those two programs run,
+# and acl and attr (setfacl, setfattr) so that its ACL and user-xattr tests do. The same RUN makes
+# the user 1000, who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules
+# says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
+# the two libraries the binary links statically, each named with the version apk prints, for the
+# notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
+# release of that version, since Alpine's musl ships none.
+# The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
+# cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
+# must not stay in a layer.
+# Configure uses the options and flags from debian/rules and each hardening flag Ubuntu 26.04's
+# dpkg-buildflags enables on amd64, at Ubuntu's fortify level 3 (through fortify-headers).
+# Omit a flag only if the toolchain rejects it. debian/rules' future=+lfs adds no flag on amd64,
+# where 64-bit off_t is built in. The build uses -static-pie for PIE and also adds
+# -Wl,-z,now, dpkg's bindnow feature, which Ubuntu does not enable by default. The other
+# dpkg-buildflags defaults (-g, LTO, frame pointers, -ffile-prefix-map, -Wdate-time,
+# -Wl,-Bsymbolic-functions and -Werror=implicit-function-declaration) are not hardening features
+# and are not taken. Configure also takes --disable-nls and ac_cv_func_openat2=no.
+# /out/tar.sha256 names /usr/bin/tar, so `sha256sum --check` in the runtime gate checks the
+# image's own file. autoreconf, configure, make and the suite write their output to files;
+# the RUN prints only the last lines of a failed step and the failed tests' part of
+# tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
+# result and every check.
+# A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
+# of any layer before it. A change to openat2-enosys.c or tar-check.sh leaves the build's key
+# unchanged. Because this stage never binds tar-options.sh, a change to that script leaves
+# every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
+# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
+# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
+# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
+# hadolint ignore=DL3018
+RUN apk add --no-cache acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
+      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
+      lzip patch xz zstd \
+    && adduser -D -u 1000 builder \
+    && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
+ARG MUSL_VERSION
+ARG MUSL_SHA256
+RUN set -eu; \
+    apk info -v > /tmp/apk-info; \
+    echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
+    musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
+    acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
+    : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
+    [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
+    scratch="$(mktemp -d)"; \
+    url="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"; \
+    curl -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
+    printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
+    sha256sum --check --strict "$scratch/SHA256SUMS"; \
+    tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
+    cp "$scratch/musl-${MUSL_VERSION}/COPYRIGHT" "/out/licenses/musl-${musl}-COPYRIGHT"; \
+    cp /usr/share/doc/acl/COPYING.LGPL "/out/licenses/libacl-${acl}-COPYING.LGPL"; \
+    rm -rf "$scratch" /tmp/apk-info; \
+    for file in /out/licenses/*; do test -s "$file"; echo "tar: $file, $(wc -c < "$file") bytes"; done
+USER 1000:1000
+ARG TAR_VERSION
+ARG TAR_ORIG_SHA256
+ARG TAR_DEBIAN_SHA256
+RUN set -eu; \
+    bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
+    case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
+    case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
+    orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
+    for file in "$orig" "$debian"; do \
+      url="https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}"; \
+      curl -fsSL --max-time 300 -o "/src/$file" "$url" || { echo "tar: $file did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      echo "tar: $url"; \
+    done; \
+    printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
+    sha256sum --check --strict /src/SHA256SUMS
+RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=/tmp/tar/apply-patches.sh \
+    --mount=type=bind,source=packages/daemon/docker/tar/patches,target=/tmp/tar/patches \
+    set -eu; \
+    work=/tmp/tar-build; logs="$work/logs"; mkdir -p "$work/source" "$logs"; \
+    failed() { echo "tar: $1 failed; the last 100 lines of its output:" >&2; tail -n 100 "$logs/$2" >&2; exit 1; }; \
+    xz -dc "/src/tar_${TAR_VERSION%-*}.orig.tar.xz" > "$work/orig.tar"; \
+    xz -dc "/src/tar_${TAR_VERSION}.debian.tar.xz" > "$work/debian.tar"; \
+    tar -xf "$work/orig.tar" -C "$work/source"; \
+    set -- "$work"/source/*; \
+    [ "$#" -eq 1 ] || { echo "tar: the upstream tarball holds $# top-level entries, not one folder" >&2; exit 1; }; \
+    src=$1; \
+    tar -xf "$work/debian.tar" -C "$src"; \
+    changelog="$(sed -n 1p "$src/debian/changelog")"; echo "tar: debian/changelog: $changelog"; \
+    case "$changelog" in "tar ($TAR_VERSION) "*) ;; *) echo "tar: the first line of debian/changelog does not name ARG TAR_VERSION, $TAR_VERSION" >&2; exit 1 ;; esac; \
+    sh /tmp/tar/apply-patches.sh "$src" /tmp/tar/patches; \
+    env -C "$src" AUTOPOINT=true autoreconf -f -i > "$logs/autoreconf" 2>&1 || failed 'autoreconf -f -i' autoreconf; \
+    cflags='-O2 -Wall -Wno-analyzer-null-argument -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection'; \
+    cppflags='-D_FORTIFY_SOURCE=3'; ldflags='-static-pie -Wl,-z,relro -Wl,-z,now'; \
+    echo "tar: configure with CFLAGS='$cflags' CPPFLAGS='$cppflags' LDFLAGS='$ldflags'"; \
+    echo "tar: the flags of debian/rules: DEB_CFLAGS_MAINT_APPEND -Wall -Wno-analyzer-null-argument;" \
+      "DEB_BUILD_MAINT_OPTIONS future=+lfs, which adds no flag on a 64-bit architecture (dpkg's lfs is built in there)." \
+      "The hardening features Ubuntu 26.04's dpkg-buildflags enables on amd64: stackprotectorstrong -fstack-protector-strong," \
+      "stackclash -fstack-clash-protection, fortify -D_FORTIFY_SOURCE=3 (Ubuntu's level), format -Wformat -Werror=format-security," \
+      "relro -Wl,-z,relro, branch -fcf-protection, pie (built into the compiler; here -static-pie)." \
+      "-Wl,-z,now is dpkg's bindnow feature, which Ubuntu does not enable by default, added beyond them."; \
+    env -C "$src" ./configure --prefix=/usr RSH=/usr/bin/rsh --libexecdir=/usr/sbin --enable-backup-scripts \
+      --with-lzma=xz --disable-silent-rules --disable-nls ac_cv_func_openat2=no \
+      CFLAGS="$cflags" CPPFLAGS="$cppflags" LDFLAGS="$ldflags" > "$logs/configure" 2>&1 || failed configure configure; \
+    grep -E 'HAVE_OPENAT2|USE_ACL|HAVE_SYS_XATTR_H|ENABLE_NLS' "$src/config.h" || true; \
+    grep -qxF '/* #undef HAVE_OPENAT2 */' "$src/config.h" || { echo "tar: config.h defines HAVE_OPENAT2, so tar would call the C library's openat2 and not gnulib's" >&2; exit 1; }; \
+    make -C "$src" -j"$(nproc)" > "$logs/make" 2>&1 || failed make make; \
+    nm "$src/src/tar" > "$logs/nm"; \
+    grep -E ' T openat2$' "$logs/nm" || { echo "tar: nm src/tar lists no ' T openat2', so gnulib's openat2 is not in the binary" >&2; exit 1; }; \
+    echo "tar: the suite, as $(id -un) with $(nproc) jobs"; df -h /; \
+    if make -C "$src" check TESTSUITEFLAGS=-j"$(nproc)" > "$logs/check" 2>&1; then check=0; else check=$?; fi; \
+    df -h /; \
+    grep -E '^(ERROR|[0-9]+ tests|All [0-9]+|[0-9]+ failed)' "$logs/check" || true; \
+    grep -E ': skipped \(' "$src/tests/testsuite.log" || true; \
+    if [ "$check" -ne 0 ]; then \
+      echo "tar: make check exited $check; the last 100 lines of its output:" >&2; tail -n 100 "$logs/check" >&2; \
+      if [ -f "$src/tests/testsuite.log" ]; then \
+        sed -n '/^## Summary of the failures\. ##$/,$p' "$src/tests/testsuite.log" > "$logs/failures"; \
+        echo "tar: the failed tests' part of tests/testsuite.log:" >&2; head -n 3000 "$logs/failures" >&2; \
+      fi; \
+      exit 1; \
+    fi; \
+    strip -o /out/tar "$src/src/tar"; \
+    info="$(file /out/tar)"; echo "$info"; \
+    case "$info" in *"statically linked"* | *"static-pie linked"*) ;; *) echo "tar: file does not call /out/tar a static binary" >&2; exit 1 ;; esac; \
+    digest="$(sha256sum /out/tar)"; printf '%s  /usr/bin/tar\n' "${digest%% *}" > /out/tar.sha256; \
+    echo "tar: /out/tar.sha256: $(cat /out/tar.sha256)"; \
+    cp "$src/COPYING" "/out/licenses/tar-${TAR_VERSION}-COPYING"; test -s "/out/licenses/tar-${TAR_VERSION}-COPYING"; \
+    rm -rf "$work"
+RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
+    gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
+RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    set -eu; \
+    export OPENAT2_ENOSYS=/out/openat2-enosys; \
+    sh /tmp/tar/tar-check.sh --imports /out/tar; \
+    sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
+    /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
+
+# ------------------------------------------------------------------------------------------------
 # runtime-base: debian:trixie-slim for its git (2.47; jj 0.46's git backend needs >= 2.42 — bookworm
 # and bookworm-backports stop at 2.39.5). The dynamically linked binaries copied in below were built
 # or fetched on bookworm; trixie's newer glibc runs them, and the probe RUN below proves it.
@@ -937,7 +1137,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # the wrapper resolves.
 # postgresql-18 and postgresql-18-pgvector (the server and the vector extension): the pod's own test
 # database, which /usr/local/bin/legion-testpg starts under LEGION_TESTPG_DIR
-# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there) and LEGION_TEST_PG_DSN names.
+# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there, or a disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one) and LEGION_TEST_PG_DSN names.
 # Without a server in the image, a role that needs Postgres either unpacks debs onto the issue volume
 # for twenty minutes or points its test at the deployment's sessions database, whose login drops
 # databases on the instance the whole fleet's sessions live in. 18 is the major the deployment's
@@ -974,6 +1175,28 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # unzip: model-gateway/apply_test.sh of example-org/deployment calls `unzip`, and no package
 # runner in the image reaches it. A role cannot install it in the pod either: its /usr/local/bin and
 # /opt are read-only, and apt-get cannot take dpkg's lock.
+# patch: GNU patch. packages/envoy/scripts/forced-order.sh applies its nats-server hooks with
+# `patch --batch --forward --fuzz=0 --no-backup-if-mismatch`, and approve-check.sh makes its two
+# control builds with `patch -s -p1`; each refuses to run when `command -v patch` finds nothing, and
+# the base carries none. No package runner in the image reaches GNU patch, and a role cannot install
+# it in the pod: its /usr/local/bin and /opt are read-only, and apt-get cannot take dpkg's lock. The
+# final step holds it to /usr/bin/patch and the first line of its --version to GNU's.
+# xz-utils, bzip2, pigz and zstd: a repository the workers work reads a tar member through
+# `bzip2 -dc`, `xz --format=xz -dc` or `xz --format=lzma -dc` in its binary-scan tests, and in an
+# issue pod without them 26 of those tests fail and 76 pass, while its CI passes them all. The same
+# tests read a zstd member with `zstd -dc`, and in an issue pod without it 50 of their subtests fail
+# with `No such file or directory: 'zstd'`. Its farm-shipping script stops with `no pigz` when
+# `command -v pigz` finds nothing, and compresses and reads its tarball with pigz, so in a pod
+# without pigz its 12 submit-label tests stop there. No package runner in the image reaches any of
+# the four commands: pigz's PyPI package is a Python binding with no command, and npm has none;
+# PyPI's `zstandard` is likewise a Python binding with no command. The image carries libzstd1, the
+# library, but not the `zstd` command. A role cannot install them in the pod either: its
+# /usr/local/bin and /opt are read-only, and apt-get cannot take dpkg's lock. busybox, below,
+# installs no applet links, so it puts no `xz` or `bzip2` on PATH. xz-utils ships /usr/bin/xz and
+# unxz; `lzma` and `unlzma` are not files of the package: its postinst installs them through the
+# alternatives system (`update-alternatives --install /usr/bin/lzma lzma /usr/bin/xz 20 …`), which
+# runs as root during this build, as nc's does. pigz ships pigz and unpigz. zstd ships /usr/bin/zstd
+# with its unzstd and zstdcat links. The toolchain step prints each one's version.
 # busybox: example-org/deployment's broker/ tests run scripts under `busybox sh`, and without it
 # the suite fails with "busybox is not on PATH". trixie's package (busybox 1:1.37.0-6+b9, read
 # 2026-11-18; the toolchain step prints its version) installs /usr/bin/busybox alone, with no applet
@@ -1041,8 +1264,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
     && apt-get update \
-    && apt-get install -y --no-install-recommends bind9-dnsutils busybox ca-certificates chromium curl gcc git \
-      gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
+    && apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates chromium curl gcc \
+      git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
       libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 libdbus-1-3 libdrm2 \
       libegl1 libenchant-2-2 libepoxy0 libevdev2 libevent-2.1-7t64 libfontconfig1 libfreetype6 libgbm1 \
       libgdk-pixbuf-2.0-0 libgles2 libglib2.0-0t64 libglx0 libgstreamer-gl1.0-0 \
@@ -1050,9 +1273,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libopengl0 \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
-      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client \
+      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget \
+      tmux unzip util-linux wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -1068,9 +1291,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 # debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
 # installed package per line. ${Package}, not ${binary:Package}, which prints name:amd64 for a
 # Multi-Arch: same package, a name with no /usr/share/doc directory. dpkg-query writes to a file
-# first so its failure fails the RUN (dash has no pipefail); only `installed` rows are kept, and
-# LC_ALL=C sort -u makes the order locale-independent. An empty list fails the build in the
-# assemble script's own empty-file check.
+# first so its failure fails the RUN (this RUN does not set pipefail); only `installed` rows are
+# kept, and LC_ALL=C sort -u makes the order locale-independent. An empty list fails the build in
+# the assemble script's own empty-file check.
 FROM runtime-base AS debian-packages
 RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
     && sed -n 's/^installed //p' /tmp/dpkg-packages | LC_ALL=C sort -u > /debian-packages
@@ -1105,9 +1328,15 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # platform/gsutil/third_party carry
 # the license files its archive ships beside them, which for five of them in 594.0.0 is none (attr,
 # cattr and pyparsing under lib/third_party, cachetools and pyglib under platform/bq/third_party,
-# read 2026-11-18). A missing or empty file fails the build. The
-# fetches depend only on the pins they read, so they come first, in a layer a source change
-# reuses; the assembly reads the other stages' outputs after them.
+# read 2026-11-18). /usr/bin/tar, which the tar stage builds from Ubuntu's tar source package, has
+# three sections next after the Debian list: GNU tar's COPYING, after a paragraph that says where
+# its source is (the source package at Launchpad, its two files by name and SHA-256, and the patches
+# and this Dockerfile at the commit the image's org.opencontainers.image.revision label names);
+# libacl's licence; and musl's, which also stands for /usr/local/bin/jj, the jj release's x86_64
+# musl build, whose own sections name no musl. The tar stage's /out/licenses holds the three texts,
+# each named with its version, which the assembly reads back out of the names. A missing or empty
+# file fails the build. The fetches depend only on the pins they read, so they come first, in a
+# layer a source change reuses; the assembly reads the other stages' outputs after them.
 FROM tools AS notices
 ARG BUN_VERSION
 ARG MISE_VERSION
@@ -1176,13 +1405,16 @@ RUN set -eu; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
     curl -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules
-# GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION and azure-cli's lock come in after the fetches, which
-# read none of them; the assembly RUN below is what reads them. BuildKit puts every ARG declared
-# before a RUN into that RUN's environment, and so into its cache key, and a COPY before a RUN
-# changes the layer it runs on, so above the fetches a gcloud or CPython bump or a new lock would
-# rerun the twenty-four reads.
+# GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
+# stage's licences come in after the fetches, which read none of them; the assembly RUN below is
+# what reads them. BuildKit puts every ARG declared before a RUN into that RUN's environment, and
+# so into its cache key, and a COPY before a RUN changes the layer it runs on, so above the
+# fetches a gcloud, CPython or tar bump or a new lock would rerun the twenty-four reads.
 ARG GCLOUD_VERSION
 ARG AZURE_CLI_PYTHON_VERSION
+ARG TAR_VERSION
+ARG TAR_ORIG_SHA256
+ARG TAR_DEBIAN_SHA256
 COPY packages/daemon/docker/azure-cli/requirements.in packages/daemon/docker/azure-cli/requirements.txt /in/azure-cli/
 COPY scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY --from=debian-packages /debian-packages /in/debian-packages
@@ -1190,6 +1422,7 @@ COPY --from=go-notices /out/go-notices /in/go-notices
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
+COPY --from=tar /out/licenses/ /in/tar-licenses/
 COPY --from=toolchain /opt/node/LICENSE /in/node-LICENSE
 COPY --from=toolchain /out/licenses/aws-cli-THIRD_PARTY_LICENSES /in/aws-cli-THIRD_PARTY_LICENSES
 COPY --from=toolchain /out/licenses/google-cloud-sdk-LICENSE /in/google-cloud-sdk-LICENSE
@@ -1207,9 +1440,21 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     distributions="$(sed -n 's/^\([A-Za-z0-9._-]*==[^ ]*\).*/\1/p' /in/azure-cli/requirements.txt)"; \
     : "${distributions:?no name==version pin read from /in/azure-cli/requirements.txt}"; \
     printf 'azure-cli installs these Python distributions under /opt/azure-cli/env, each from its wheel, with the\nlicense file that wheel ships, where it ships one, and the METADATA that names its license, both in its\n*.dist-info directory under /opt/azure-cli/env/lib/%s/site-packages:\n%s\n' "python${AZURE_CLI_PYTHON_VERSION%.*}" "$distributions" > /in/azure-cli-distributions; \
+    set -- /in/tar-licenses/musl-*-COPYRIGHT; \
+    [ "$#" -eq 1 ] || { echo "notices: /in/tar-licenses holds $# musl licences, not one" >&2; exit 1; }; \
+    musl_license=$1; musl_version=${1##*/musl-}; musl_version=${musl_version%-COPYRIGHT}; \
+    set -- /in/tar-licenses/libacl-*-COPYING.LGPL; \
+    [ "$#" -eq 1 ] || { echo "notices: /in/tar-licenses holds $# libacl licences, not one" >&2; exit 1; }; \
+    acl_license=$1; acl_version=${1##*/libacl-}; acl_version=${acl_version%-COPYING.LGPL}; \
+    printf '/usr/bin/tar is GNU tar, which this image builds from the Ubuntu tar source package %s\n(https://launchpad.net/ubuntu/+source/tar/%s) and these two files of it, each checked against its SHA-256:\n\n  tar_%s.orig.tar.xz  %s\n  tar_%s.debian.tar.xz  %s\n\nLaunchpad serves each at https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/%s/<file>. The build\napplies the patches that debian/patches/series of that source lists, in its order, then the patches under\npackages/daemon/docker/tar/patches, and builds tar as the tar stage of packages/daemon/docker/worker.Dockerfile\nsays, linked statically with musl and libacl, whose sections follow this one. The patches and that Dockerfile\nare in https://github.com/cybermonklabs/legion at the commit that the org.opencontainers.image.revision label of\nthis image names. GNU tar is under the GNU General Public License, version 3 or later; the COPYING of that\nsource follows.\n\n' \
+      "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
+    cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. npm packages installed unmodified carry their own license files beside them: the CodeGraph plugin and its dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
+      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. npm packages installed unmodified carry their own license files beside them: the CodeGraph plugin and its dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
+      "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
+      "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
+      "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/agent-secrets" /in/go-notices \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
@@ -1287,16 +1532,72 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     rm -rf "$scratch"
 
 # ------------------------------------------------------------------------------------------------
+# tar-control (build only): the Debian half of the tar checks' negative control, so that the build
+# that passes the runtime stage's tar gate also shows that the gate's checks can fail. Its
+# /usr/bin/tar is Debian's: runtime-base installs trixie's tar package, and no later layer installs
+# a package; only the runtime stage's own layers divert and replace it. As the runtime user, with
+# the tar stage's openat2-enosys and tar-check.sh bound in, the RUN prints `dpkg-query -W tar` and
+# `sha256sum /usr/bin/tar`, then runs tar-check.sh on Debian's tar with openat2 answering
+# (debian-kernel) and under openat2-enosys (debian-enosys). trixie's tar 1.35+dfsg-3.1 passes the
+# tar commands on both paths and writes outside/f in both jail cases, so each run's lines are every
+# case `pass` but jail-rel and jail-abs `escaped`, and the marker says `Debian's tar escapes the jail
+# case: the control can fail`. A base whose Debian tar refuses the traversal passes every case on
+# both paths, and the marker then says `Debian's tar refuses the jail case`, which fails no build:
+# the tar-pin proof reports each day that a stock tar passes. Anything else fails the build: a run
+# that exits 3 (its probe did not answer as its path needs, so it proves nothing), and any other
+# shape. /out holds the two runs' `tar-check:` lines (tar-check) and the marker (marker):
+# nothing that differs from one build to the next, so while Debian's tar and tar-check.sh stay the
+# same the gate's layer, which binds this /out by content, stays cached. That bind mount is what
+# makes BuildKit build this stage at all.
+FROM runtime-base AS tar-control
+RUN install -d -m 0755 -o 1000 -g 1000 /out
+USER 1000:1000
+RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    set -eu; \
+    scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/openat2-enosys; \
+    package="$(dpkg-query -W tar)"; echo "tar-control: dpkg-query -W tar: $package"; \
+    debian_sha="$(sha256sum /usr/bin/tar)"; echo "tar-control: sha256sum /usr/bin/tar: $debian_sha"; \
+    if sh /tmp/tar/tar-check.sh /usr/bin/tar kernel debian-kernel > "$scratch/debian-kernel" 2>&1; then kernel=0; else kernel=$?; fi; \
+    cat "$scratch/debian-kernel"; \
+    if /tmp/tar/openat2-enosys run sh /tmp/tar/tar-check.sh /usr/bin/tar enosys debian-enosys > "$scratch/debian-enosys" 2>&1; then enosys=0; else enosys=$?; fi; \
+    cat "$scratch/debian-enosys"; \
+    for status in "$kernel" "$enosys"; do \
+      [ "$status" != 3 ] || { echo "tar-control: a tar-check.sh run exited 3: its probe did not answer as its path needs, so the control proves nothing" >&2; exit 1; }; \
+    done; \
+    sed -n '/^tar-check: /p' "$scratch/debian-kernel" "$scratch/debian-enosys" > /out/tar-check; \
+    shape() { \
+      for name in create extract create-gzip extract-gzip create-nested list-nested tree-plain tree-gzip; do printf 'tar-check: %s %s pass\n' "$1" "$name"; done; \
+      printf 'tar-check: %s jail-rel %s\ntar-check: %s jail-abs %s\ntar-check: %s %s\n' "$1" "$2" "$1" "$2" "$1" "$3"; \
+    }; \
+    result() { \
+      got="$(sed -n "/^tar-check: $1 /p" /out/tar-check)"; \
+      if [ "$2" = 1 ] && [ "$got" = "$(shape "$1" escaped FAIL)" ]; then echo escapes; \
+      elif [ "$2" = 0 ] && [ "$got" = "$(shape "$1" pass PASS)" ]; then echo refuses; \
+      else echo other; fi; \
+    }; \
+    kernel="$(result debian-kernel "$kernel")"; enosys="$(result debian-enosys "$enosys")"; \
+    case "$kernel $enosys" in \
+      "escapes escapes") echo "Debian's tar escapes the jail case: the control can fail" > /out/marker ;; \
+      "refuses refuses") echo "Debian's tar refuses the jail case" > /out/marker ;; \
+      *) echo "tar-control: Debian's tar gave neither expected shape (debian-kernel: $kernel, debian-enosys: $enosys); its runs are above" >&2; exit 1 ;; \
+    esac; \
+    echo "tar-control: $(cat /out/marker)"; \
+    rm -rf "$scratch"
+
+# ------------------------------------------------------------------------------------------------
 # runtime: the final stage, the image itself, on runtime-base.
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # The toolchain goes in first, on runtime-base. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
-# days to 2026-11-22): the toolchain pins and gopls (at most two each), Bun, jj, gh and mise, the
-# CodeGraph tool's lockfiles (two), Oh My Pi (.omp-pin: nine), legion-testpg (nine), the probe
-# layer, the module cache (go.work's module files: 40), the toolchain step, the Claude Code pin, the
-# WebKit marker, the notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21
-# and 22) and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
+# days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
+# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
+# repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
+# (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
+# files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the notices, then the
+# plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
+# and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
 # and its natives, which an Oh My Pi bump reruns anyway; an Oh My Pi, module or plugin change reruns
 # none of the toolchain. It lands outside HOME, in /opt and /usr/local/bin, so no volume a pod
 # mounts under HOME shadows it, and /usr/local/bin is on the image PATH and on every pod's
@@ -1314,8 +1615,49 @@ COPY --from=toolchain /opt/azure-cli /opt/azure-cli
 COPY --from=toolchain /out/bin/ /usr/local/bin/
 COPY --from=toolchain /out/chromium /opt/chromium
 COPY --from=gopls /out/gopls /usr/local/bin/gopls
-# Pinned Bun: the bun stage's binary, which the plugin stages build and pack with (the copy of
-# oven/bun:${BUN_VERSION}-slim).
+# GNU tar, the tar stage's static build, replaces trixie's at /usr/bin/tar, after the toolchain
+# because its inputs change about as seldom: its pins and patches move with an Ubuntu fix, and its
+# bytes otherwise only with the Alpine packages the tar stage builds it with. First, as root,
+# dpkg-divert records /usr/bin/tar as diverted to /usr/libexec/tar.debian, a path on no PATH, so a
+# later install or upgrade of Debian's tar package writes its binary there and never over this
+# one; --no-rename leaves trixie's binary in place for the COPY to overwrite, so no copy of Debian's
+# tar stays in the image. /bin is a link to /usr/bin in trixie, so the one diversion holds /bin/tar
+# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
+# other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
+# the tar gate's bind mounts below.
+RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
+COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+# This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
+# here yet. The final step checks the image's own PATH. The diversion keeps a later install of
+# Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
+# everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
+# xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
+# It reruns when a layer above it or either check changes. A build that changes a later layer
+# (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
+# tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
+# the same files leaves it cached too. A rerun needs the tar stage's /out, which
+# worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
+# In CI that means building the whole tar stage again, its test suite included.
+USER 1000:1000
+RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
+    --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
+    set -eu; \
+    scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
+    resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
+    found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
+    image="$(sha256sum /usr/bin/tar)"; echo "tar: sha256sum /usr/bin/tar: $image"; \
+    sha256sum --check --strict /tmp/tar/out/tar.sha256; \
+    diversion="$(dpkg-divert --list /usr/bin/tar)"; echo "tar: dpkg-divert --list /usr/bin/tar: $diversion"; \
+    test "$diversion" = 'local diversion of /usr/bin/tar to /usr/libexec/tar.debian'; \
+    sh /tmp/tar/tar-check.sh /usr/bin/tar kernel image-kernel; \
+    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-check.sh /usr/bin/tar enosys image-enosys; \
+    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-options.sh /usr/bin/tar; \
+    cat /tmp/tar/control/tar-check; \
+    marker="$(cat /tmp/tar/control/marker)"; echo "tar-control: $marker"; \
+    rm -rf "$scratch"
+USER root
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
@@ -1332,8 +1674,6 @@ COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 # installs the pin into the role's own MISE_DATA_DIR at its first run, which downloads it from
 # GitHub (mise reads MISE_GITHUB_TOKEN when it is set).
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
-# CodeGraph CLI (@colbymchenry/codegraph): the self-contained per-platform bundle alone (bundled
-# Node runtime + app), never the npm package's own launcher shim — see the plugin-deps stage's comment.
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 # The Oh My Pi plugins' frozen install (the plugin-deps stage's), root's like the plugins below, so no
 # role can change the CodeGraph plugin code the profile's link (step 3 below) resolves to.
@@ -1440,8 +1780,8 @@ WORKDIR /home/legion
 #    the check. From 18.11.0 OMP writes only the variant the CPU selects, so this is the build runner's
 #    (ubuntu-24.04, AVX2), 125 MiB; this layer ships it, so a pod whose node selects the same
 #    variant extracts nothing, while a node that selects the other has each role write that one into
-#    its own home overlay's upper layer, on the pod's role-homes volume, at its first OMP run: up to
-#    six copies in an issue pod. The probes in the final step never wait on it.
+#    its own home overlay's upper layer, on the pod's role-homes volume, at its first OMP run: one
+#    copy for each role of an issue pod. The probes in the final step never wait on it.
 # Any failure fails the build: a broken image never publishes. The pinned omp must list
 # --session-id in its help, which the fork's 18.18.6 builds do from 18.18.6-sami.20261117-074351
 # on: a pin older than that, such as 18.18.6-sami.20261117-013345, fails here. Nothing of Legion's
@@ -1527,7 +1867,17 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # `DiG 9.20.30-1~deb13u1-Debian`, `dig -v 2>&1 >/dev/null` prints nothing), so the step takes it as
 # it comes. `unzip -v` prints its banner and exits 0, while yq is checked with `--version`, not
 # `-v`, which is mikefarah's verbose flag: it emits `level=DEBUG` lines and reads stdin rather than
-# printing a version.
+# printing a version. Read from trixie's sources: `xz --version` prints `xz (XZ Utils) 5.8.1` and
+# `liblzma 5.8.1` on stdout and exits 0; pigz 2.8's `--version` is `puts(VERSION); exit(0)`, so it
+# prints `pigz 2.8` on stdout and exits 0; zstd 1.5.7's `--version`, in programs/zstdcli.c, is
+# `printVersion(); CLEAN_RETURN(0);`, so it exits 0 after printing on stdout, through DISPLAYOUT,
+# `*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***`; and bzip2 1.0.8's `--version` is
+# `{ license(); exit(0); }`, where license() writes its version line and the license text to
+# stderr, so the step keeps stderr in a scratch file and prints its first line alone, as it does
+# busybox's --help below. A pipe would hide bzip2's exit status, because this RUN does not set
+# pipefail. When bzip2 fails, the step prints that file to stderr before it stops: dash writes a
+# missing command's `not found` line to the redirected stderr, where the build log would not show
+# it.
 # tmux answers -V. busybox takes no --version: its --help, whose first line names the version
 # (`BusyBox v1.37.0 (Debian 1:1.37.0-6+b9) multi-call binary.`, measured on trixie's package),
 # exits 0, so the step prints that line alone, as it does pnpx's. `gcloud --version`, `bq version`
@@ -1553,7 +1903,9 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # than at every role's start in every pod. The DSN is the one this image's own launcher serves to
 # every role of an issue pod: a loopback host, no password, and legion_test for both the login and
 # the database — the non-superuser role `ensure` creates, not the cluster's own superuser, and the
-# database `ensure` creates with that role as its owner.
+# database `ensure` creates with that role as its owner. Right after the first `ensure` the step
+# sets session_replication_role to replica as that login: only the SET grant `ensure` gives it
+# lets a non-superuser do that, so a script without the grant fails the build here.
 RUN set -eu; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
@@ -1580,9 +1932,11 @@ RUN set -eu; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     flock --version; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
+    xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
+    psql -X -q "$probe_dsn" -c 'set session_replication_role = replica'; \
     psql -X -q "$probe_dsn" -c 'create database probe'; \
     psql -X -tAq 'postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable' -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
@@ -1649,19 +2003,24 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
 # (packages/daemon/internal/runtime/workerbin).
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
-# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push and runs
-# every other command unchanged with the real git at /usr/bin/git. A commit goes to `legion git`,
-# which adds the commit's Omp-Session and Legion-Role trailers and then runs the real git. A push
-# runs with `-c core.hooksPath=/opt/legion/githooks` in front and the push's `--no-verify` taken
-# out, so git's own pre-push hook runs the leak guard over the update lines git computed and a
-# role can neither edit that hook nor skip it. The `-c` outranks the runtime's
-# core.hooksPath=/dev/null pin, which still holds for every other command (mainEnvironment,
-# packages/daemon/internal/runtime/sandbox/manifest.go): packages/daemon/docker/git.
+# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit, a push and every
+# other command of the reviewer's, and runs every other command unchanged with the real git at
+# /usr/bin/git. A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
+# trailers and then runs the real git. A push runs with `-c core.hooksPath=/opt/legion/githooks`
+# in front and every spelling git reads as `--no-verify` taken out, so git's own pre-push hook gets
+# the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
+# outranks the runtime's core.hooksPath=/dev/null pin, which still holds for every other command
+# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). A reviewer's command
+# (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
+# `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front of its subcommand, and a diff,
+# log, show, format-patch, whatchanged, blame or annotate also with `--no-ext-diff --no-textconv`,
+# so no diff driver, text conversion, hook or fsmonitor command a configuration names runs under
+# the reviewer's claim: packages/daemon/docker/git.
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # jj in a pod is Legion's wrapper too, which runs the real jj at /usr/local/bin/jj with the wrapper
 # above as jj's git.executable-path on every command line, and again as the line's last layer
-# after a push. jj's push is a `git … push --porcelain --no-verify`, so that wrapper is what puts
-# the leak guard in front of it. Before a `jj git push` or `jj gerrit upload`, aliases and the
+# after a push. jj's push is a `git … push --porcelain --no-verify`, so that wrapper is what makes
+# the pre-push hook below run for it. Before a `jj git push` or `jj gerrit upload`, aliases and the
 # default command expanded as jj expands them, it also checks that the git on PATH is the wrapper
 # and refuses a push whose configuration names another git, rather than pushing unchecked. It
 # hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, whose push step sets the author of
@@ -1671,7 +2030,9 @@ COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # The pre-push hook the git wrapper points git at, in a root-owned directory no role can write:
 # it hands git's remote, URL and update lines to `legion leak-check pre-push` and holds no rule of
-# its own (packages/daemon/docker/githooks/pre-push, packages/daemon/internal/leakguard).
+# its own (packages/daemon/docker/githooks/pre-push, packages/daemon/internal/leakguard). That
+# command clears with no check a push that can only write to a path on this machine, and runs the
+# leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
@@ -1735,7 +2096,14 @@ ARG GH_STACK_TOOL
 # nc is pinned for the neighbouring reason: it is the one name here the alternatives system
 # supplies rather than its own package (netcat-openbsd ships /usr/bin/nc.openbsd), so the
 # alternatives link is what the name resolves through and a base that changed it would pass every
-# other gate. The Envoy plugin's `dispatch` shim runs its bundled CLI under
+# other gate. tar is pinned at /usr/bin/tar because the tar gate reads `command -v tar` before the
+# ENV above sets the image PATH: a `tar` that a later PATH entry put first would pass the tar gate
+# and fail here. patch is held to /usr/bin/patch, the file trixie's patch package ships, and the
+# first line of its --version to `GNU patch `: forced-order.sh of packages/envoy/scripts calls
+# `patch` by name with GNU patch's own options (--batch, --forward, --fuzz=0,
+# --no-backup-if-mismatch), and no other gate looks for it, the toolchain step and the capability
+# rows included, so this is where an image without it fails. The Envoy plugin's `dispatch` shim
+# runs its bundled CLI under
 # the image's bun and prints its help, so a pi-envoy packed without bin/ or dist/dispatch.js, or an
 # image without bun, fails here; that the extension puts bin/ first on an agent's PATH is pi-envoy's
 # own test. Then `legion probe-image`, with no LEGION_IMAGE_PROBE_RUN, runs the launch probes of
@@ -1782,6 +2150,11 @@ ARG GH_STACK_TOOL
 # It needs the natives step 3 extracted, which the cached probe layer above carries. The step leaves no
 # residue: Oh My Pi's logs, and the Go telemetry counters the capability check's `go version` writes
 # under HOME (the toolchain step's XDG_CONFIG_HOME does not reach a probe that runs as a pod would).
+# It keeps one file Oh My Pi writes: `legion probe-image`'s Oh My Pi run creates the legion
+# profile's agent/agent.db, which the image must keep while Oh My Pi holds its create race on that
+# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists;
+# dispatch://INFRA-4226/artifact/open-items-md). So the step's last command fails a build whose
+# image lacks that file or holds it empty.
 # Each plugin root's package.json must name the version of this checkout's manifest (bind-mounted
 # from the build context, so the image keeps no copy), or the release version a release passes
 # (PI_ENVOY_VERSION, PI_LEGION_VERSION): an image whose plugin roots name any other version, or no
@@ -1841,6 +2214,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
+    tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \
+    patch="$(command -v patch)"; patch_version="$(patch --version | sed -n 1p)"; echo "patch: $patch $patch_version"; \
+    test "$patch" = /usr/bin/patch; case "$patch_version" in "GNU patch "*) ;; *) exit 1 ;; esac; \
     legion="$(command -v legion)"; echo "legion: $legion"; test "$legion" = /opt/legion/bin/legion; \
     probe="$(mktemp -d)"; git init -q "$probe"; \
     GIT_AUTHOR_NAME='Image probe' GIT_AUTHOR_EMAIL=image-probe@example.invalid \
@@ -1874,10 +2250,12 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
-    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go
+    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
+    test -s /home/legion/.omp/profiles/legion/agent/agent.db
 # The Kubernetes runtime sets every container's command explicitly
-# (packages/daemon/internal/runtime/sandbox/manifest.go): the init container runs `legion
-# workspace-init provision …`, and the main container runs `legion
+# (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
+# `legion workspace-init provision …`, and the main container (`roles` in an issue pod,
+# `controller` in the controller's) runs `legion launcher …`, which starts each role's `legion
 # worker-shim --connect tcp://<daemon>:<worker_stream_port> --boot-token-file … -- omp --mode rpc …`.
 # This ENTRYPOINT therefore only makes `docker run <image> version` and `docker run <image>
 # probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy

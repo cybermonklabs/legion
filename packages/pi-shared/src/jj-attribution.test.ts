@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { until } from "@legion/test-fixtures/wait";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
   JJ_CONFIG_PATH_TIMEOUT_MS,
   paneAttributionOptions,
+  resolvedRepository,
   resolvedWorkspace,
   sessionIdFromTranscript,
   userConfigChain,
@@ -49,8 +51,23 @@ describe("exportJjSessionAttribution", () => {
     dirs.push(dir);
     return dir;
   }
+  /** The real jj command either row is running, if any: its words and its process.
+   *  If the test command's guard ends the row while jj is still running, the afterEach finds it
+   *  here. */
+  let jjRunning: { command: string; child: Bun.Subprocess<"ignore", "pipe", "pipe"> } | undefined;
+  // The one process waited on here is a jj this hook has just sent SIGKILL. The body kills a jj
+  // command a row left running when Bun's timeout ended it, waits for it to exit, and removes the
+  // rows' directories. The kill and its exit come first, so the removal never races a jj still
+  // working in its tree, and the error that names the command comes last, so it skips no removal.
   afterEach(async () => {
+    const running = jjRunning;
+    jjRunning = undefined;
+    running?.child.kill("SIGKILL");
+    await running?.child.exited;
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+    if (running !== undefined) {
+      throw new Error(`${running.command} still ran when its row ended, killed here`);
+    }
   });
   /** The overlay the writer wrote under `dir`. */
   async function overlayText(dir: string): Promise<string> {
@@ -80,8 +97,9 @@ describe("exportJjSessionAttribution", () => {
     expect(unscoped).not.toContain("Legion-Role");
     expect(unscoped).not.toContain("Dispatch");
   }
-  /** A real directory to scope an overlay to, under a scratch directory the afterEach removes. */
-  async function workspace(name = "ws"): Promise<string> {
+  /** A real directory named `name`, as its real path, under a scratch directory the afterEach
+   * removes: the repository an overlay is scoped to, or the root of a layout a case lays out. */
+  async function realDirectory(name = "ws"): Promise<string> {
     const dir = path.join(await stateDir("jj-attribution-ws-"), name);
     await mkdir(dir, { recursive: true });
     return await realpath(dir);
@@ -139,12 +157,12 @@ describe("exportJjSessionAttribution", () => {
     );
   });
 
-  it("scopes the pair, then the Dispatch line, to the pane's workspace", async () => {
+  it("scopes the pair, then the Dispatch line, to the pane's repository", async () => {
     const dir = await stateDir();
-    const ws = await workspace();
+    const repo = await realDirectory();
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       role: "tester",
       env: {},
       resolveBase: async () => "/u/base.toml",
@@ -154,11 +172,11 @@ describe("exportJjSessionAttribution", () => {
       `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`
     );
     expect(unscoped).not.toContain("Dispatch");
-    // The scope, written out once: the pair, then the issue line, for this workspace alone.
+    // The scope, written out once: the pair, then the issue line, for this repository alone.
     expect(scope).toBe(
       [
         "[[--scope]]",
-        `--when.workspaces = ["${ws}"]`,
+        `--when.repositories = ["${repo}"]`,
         "[--scope.templates]",
         `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester\\nDispatch: ACME-7"'`,
         "",
@@ -184,11 +202,26 @@ describe("exportJjSessionAttribution", () => {
     );
   });
 
-  // The role is read from LEGION_ROLE in one place, and only a role name passes it on.
+  // A role of the deployment, `checker`, is a claim's role as Legion's six are, and its commits
+  // carry it as theirs do.
+  it("writes Legion-Role: checker for a role of the deployment", async () => {
+    const dir = await stateDir();
+    await exportJjSessionAttribution(ROOT_ID, dir, {
+      ...paneAttributionOptions({ LEGION_ROLE: "checker" }),
+      env: {},
+      resolveBase: async () => "/u/base.toml",
+    });
+    const lines = (await overlayText(dir)).split("\n");
+    expect(lines).toContain(`commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: checker"'`);
+    expect(lines).toContain(`  "Legion-Role: checker\\n",`);
+  });
+
+  // The role is read from LEGION_ROLE in one place, and only a role name passes it on: a role of
+  // the step grammar (`isStepRole`) or the controller's.
   it.each([
     ["unset", undefined],
     ["empty", ""],
-    ["bogus", "bogus"],
+    ["outside the role grammar", "Bogus"],
     ['x"y', 'x"y'],
   ])("writes the session line alone for LEGION_ROLE %s", async (_name, role) => {
     const dir = await stateDir();
@@ -205,7 +238,7 @@ describe("exportJjSessionAttribution", () => {
   // Containment, as for the issue key: the role is interpolated into a jj template inside a TOML
   // literal, so the writer checks a caller's value again.
   it.each([
-    ["a value that is no role", "bogus"],
+    ["a value outside the role grammar", "Bogus"],
     ["a value holding a double quote", 'x"y'],
     ["a role with a trailing newline", "tester\n"],
   ])("writes the session line alone for %s passed as the role", async (_name, role) => {
@@ -218,20 +251,20 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  it("scopes the Dispatch line to the pane's workspace for a key of the accepted shape", async () => {
+  it("scopes the Dispatch line to the pane's repository for a key of the accepted shape", async () => {
     const dir = await stateDir();
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     const [unscoped, scope] = await overlayTables(dir);
     expect(unscoped).not.toContain("Dispatch");
     const scoped = scope?.split("\n");
-    expect(scoped).toContain(`--when.workspaces = ["${ws}"]`);
+    expect(scoped).toContain(`--when.repositories = ["${repo}"]`);
     expect(scoped).toContain(`commit_trailers = '"Omp-Session: ${ROOT_ID}\\nDispatch: ACME-7"'`);
   });
 
@@ -248,22 +281,27 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // jj resolves a workspace root before it matches a scope, so the link's own path would match
-  // nothing — and say nothing about it.
-  it("scopes to the real path when the workspace is reached through a symlink", async () => {
+  // jj matches a scope against the real path of the repository it loaded, so a workspace reached
+  // through a symlink, whose `.jj/repo` names the clone's by a relative path as `jj workspace add`
+  // writes it, scopes to the clone's real store.
+  it("scopes to the clone's real store when the workspace is reached through a symlink", async () => {
     const dir = await stateDir();
-    const real = await workspace("real-ws");
-    const link = path.join(path.dirname(real), "link-ws");
-    await symlink(real, link);
+    const root = await realDirectory("layout");
+    const store = path.join(root, "repos", "widgets", ".jj", "repo");
+    await mkdir(store, { recursive: true });
+    const ws = path.join(root, "workspaces", "acme-7");
+    await mkdir(path.join(ws, ".jj"), { recursive: true });
+    await Bun.write(path.join(ws, ".jj", "repo"), "../../../repos/widgets/.jj/repo");
+    const link = path.join(root, "link-ws");
+    await symlink(ws, link);
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
-      issueKey: "ACME-7",
-      workspace: resolvedWorkspace(link),
+      ...paneAttributionOptions({ LEGION_ISSUE_TRAILER: "ACME-7", LEGION_WORKSPACE: link }),
       env,
       resolveBase: async () => "/u/base.toml",
     });
     const [, scope] = await overlayTables(dir);
-    expect(scope?.split("\n")).toContain(`--when.workspaces = ["${real}"]`);
+    expect(scope?.split("\n")).toContain(`--when.repositories = ["${await realpath(store)}"]`);
   });
 
   it("writes no scope for a workspace path that does not exist", async () => {
@@ -271,7 +309,7 @@ describe("exportJjSessionAttribution", () => {
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: resolvedWorkspace(path.join(dir, "no-such-workspace")),
+      repository: resolvedRepository(path.join(dir, "no-such-workspace")),
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -280,20 +318,20 @@ describe("exportJjSessionAttribution", () => {
 
   // The path goes into a TOML basic string inside an array; a raw quote would end that string
   // and a raw backslash would open an escape, leaving jj a file it refuses.
-  it("escapes a workspace path holding a double quote and a backslash", async () => {
+  it("escapes a repository path holding a double quote and a backslash", async () => {
     const dir = await stateDir();
-    const ws = await workspace('ws "quoted\\odd');
+    const repo = await realDirectory('ws "quoted\\odd');
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     // The last name of the path, `ws "quoted\odd`, with its `"` and its `\` escaped for TOML.
     const [, scope] = await overlayTables(dir);
     expect(scope?.split("\n")).toContain(
-      `--when.workspaces = ["${path.dirname(ws)}/ws \\"quoted\\\\odd"]`
+      `--when.repositories = ["${path.dirname(repo)}/ws \\"quoted\\\\odd"]`
     );
   });
 
@@ -303,12 +341,12 @@ describe("exportJjSessionAttribution", () => {
     ["a newline", "/ws/line\nbreak"],
     ["a tab", "/ws/tab\there"],
     ["a DEL", "/ws/del\u007fhere"],
-  ])("writes no scope for a workspace path holding %s", async (_name, ws) => {
+  ])("writes no scope for a repository path holding %s", async (_name, repo) => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -332,7 +370,7 @@ describe("exportJjSessionAttribution", () => {
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey,
-      workspace: await workspace(),
+      repository: await realDirectory(),
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -341,11 +379,11 @@ describe("exportJjSessionAttribution", () => {
 
   it("carries a state directory holding a space and a single quote whole", async () => {
     const dir = path.join(await stateDir(), "state 'dir");
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     const chain = await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -446,18 +484,50 @@ describe("exportJjSessionAttribution", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  /** The jj commands the templates row below runs, counted: the row's bound is that count times
-   *  each command's own hang guard, so a loaded machine running jj slowly fails nothing, and the
-   *  row holds the count to the commands it ran. A fixed 60 s for the whole row once decided it at
-   *  a load of about 1,400, where its jj work took 46 s and more. */
+  /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
+   *  against this count. A command added past the count fails the row naming that command. A
+   *  command lost fails the count check at the row's end. */
   const TEMPLATE_ROW_JJ_COMMANDS = 34;
-  /** Each jj command's hang guard in that row: far above one command on a loaded machine, so a
-   *  jj that never ends fails naming its command. */
-  const JJ_COMMAND_MS = 60_000;
+  /** Runs real jj in `cwd` under `env` and returns its standard output. `ran` counts the
+   *  commands. A command past `limit` or one that exits with a nonzero code throws, naming it. */
+  function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
+    let count = 0;
+    return {
+      run: async (cwd: string, ...args: string[]): Promise<string> => {
+        const command = `jj ${args.join(" ")} in ${cwd}`;
+        count += 1;
+        if (count > limit) {
+          throw new Error(`${command} is past the ${limit} commands this row counts`);
+        }
+        const child = Bun.spawn([jj, ...args], {
+          cwd,
+          env,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        jjRunning = { command, child };
+        try {
+          const [code, stdout, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]);
+          if (code !== 0) throw new Error(`${command} exited ${code}: ${stderr}`);
+          return stdout;
+        } finally {
+          if (jjRunning?.child === child) jjRunning = undefined;
+        }
+      },
+      ran: () => count,
+    };
+  }
 
-  // The one case here that runs the real jj, which is not on every host: it skips where PATH has
-  // none, except on GitHub Actions, where the pi-shared job installs one and a skip would hide
-  // the only run of the check (as `ompNatsGuard` does for Oh My Pi, `test/omp-harness.ts`).
+  // The first of the two cases here that run the real jj, which is not on every host: each skips
+  // where PATH has none, except on GitHub Actions, where the pi-shared job installs one and a
+  // skip would hide the only run of the check (as `ompNatsGuard` does for Oh My Pi,
+  // `test/omp-harness.ts`). Real jj has no deadline of its own: only the test command's guard
+  // ends the row if jj hangs, and the describe's first afterEach kills jj and names the command.
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the overlay's three templates give each jj command the running pair",
     async () => {
@@ -483,34 +553,8 @@ describe("exportJjSessionAttribution", () => {
       expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
       const repo = path.join(root, "repo");
       await mkdir(repo);
-      let ran = 0;
-      const jj = async (...args: string[]): Promise<string> => {
-        ran += 1;
-        if (ran > TEMPLATE_ROW_JJ_COMMANDS) {
-          throw new Error(
-            `jj ${args.join(" ")} is past the ${TEMPLATE_ROW_JJ_COMMANDS} commands this row counts`
-          );
-        }
-        const child = Bun.spawn([JJ, ...args], {
-          cwd: repo,
-          env,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: JJ_COMMAND_MS,
-          killSignal: "SIGKILL",
-        });
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        if (child.signalCode === "SIGKILL") {
-          throw new Error(`jj ${args.join(" ")} ran past its ${JJ_COMMAND_MS} ms guard`);
-        }
-        if (code !== 0) throw new Error(`jj ${args.join(" ")} exited ${code}: ${stderr}`);
-        return stdout;
-      };
+      const counted = countedJj(JJ, env, TEMPLATE_ROW_JJ_COMMANDS);
+      const jj = (...args: string[]): Promise<string> => counted.run(repo, ...args);
       const description = (revision: string) =>
         jj("log", "--no-graph", "-r", revision, "-T", "description");
       const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: tester\n`;
@@ -557,11 +601,85 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
-      // The count the row's bound is made of is the commands it ran.
-      expect(ran).toBe(TEMPLATE_ROW_JJ_COMMANDS);
-    },
-    // Each counted command's guard, and room for the row's own file work around them.
-    TEMPLATE_ROW_JJ_COMMANDS * JJ_COMMAND_MS + 30_000
+      // A command lost from the row fails this check. One added past the count failed at its call.
+      expect(counted.ran()).toBe(TEMPLATE_ROW_JJ_COMMANDS);
+    }
+  );
+
+  /** The number of jj commands the working-copies row below checks that it ran. */
+  const COPIES_ROW_JJ_COMMANDS = 15;
+
+  // Each task of an issue works in a jj workspace of its own beside the issue's, all of them
+  // workspaces of the issue's clone, and the pane's LEGION_WORKSPACE names the issue's alone. So
+  // the issue key belongs in a commit of each working copy of that clone, and in no commit of
+  // another clone of the same repository. Under tmux that clone is the repository's one clone on
+  // the host, and another issue's working copy is a workspace of it too, so a commit there carries
+  // this pane's key as well: the scope is the clone, as the file's header says. Real jj, skipped
+  // and refused as the templates row is; the clone and its workspaces are made before the overlay
+  // is written, as provisioning makes them before the pane starts.
+  it.skipIf(JJ === null && !ON_ACTIONS)(
+    "the issue key is in a commit of each working copy of the issue's clone",
+    async () => {
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      const root = await stateDir("jj-attribution-copies-");
+      // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH ?? "",
+        ...versionControlEnvironment(path.join(root, "home")),
+      };
+      const base = env.JJ_CONFIG;
+      const { run: jj, ran } = countedJj(JJ, env, COPIES_ROW_JJ_COMMANDS);
+
+      // The issue's clone, the issue's working copy and a task's beside it, both jj workspaces of
+      // that clone, another issue's working copy of that clone, as the tmux runtime's shared clone
+      // holds it, and a second clone of the same repository, which is no clone of the pane's.
+      const clone = path.join(root, "repos", "widgets");
+      const issue = path.join(root, "workspaces", "acme-7");
+      const task = path.join(root, "workspaces", "acme-7.b");
+      const otherIssue = path.join(root, "workspaces", "acme-8");
+      const second = path.join(root, "elsewhere", "widgets");
+      await mkdir(clone, { recursive: true });
+      await mkdir(path.dirname(issue));
+      await mkdir(path.dirname(second));
+      await jj(clone, "git", "init");
+      await Bun.write(path.join(clone, "a"), "a\n");
+      await jj(clone, "commit", "-m", "base");
+      await jj(clone, "bookmark", "create", "main", "-r", "@-");
+      await jj(clone, "workspace", "add", issue, "--name", "acme-7");
+      await jj(clone, "workspace", "add", task, "--name", "acme-7.b");
+      await jj(clone, "workspace", "add", otherIssue, "--name", "acme-8");
+      await jj(path.dirname(second), "git", "clone", clone, second);
+
+      const state = path.join(root, "state");
+      const chain = await exportJjSessionAttribution(ROOT_ID, state, {
+        ...paneAttributionOptions({
+          LEGION_ISSUE_TRAILER: "ACME-7",
+          LEGION_WORKSPACE: issue,
+          LEGION_ROLE: "implementer",
+        }),
+        env,
+        resolveBase: async () => {
+          throw new Error("must not resolve: the pane's JJ_CONFIG is the base");
+        },
+      });
+      expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
+
+      const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: implementer\n`;
+      for (const [name, dir, trailers] of [
+        ["the issue's working copy", issue, `${pair}Dispatch: ACME-7\n`],
+        ["another issue's working copy of the same clone", otherIssue, `${pair}Dispatch: ACME-7\n`],
+        ["a task's working copy beside it", task, `${pair}Dispatch: ACME-7\n`],
+        ["a second clone of the same repository", second, pair],
+      ] as const) {
+        await Bun.write(path.join(dir, "work"), `${name}\n`);
+        await jj(dir, "commit", "-m", "work");
+        expect(await jj(dir, "log", "--no-graph", "-r", "@-", "-T", "description"), name).toBe(
+          `work\n\n${trailers}`
+        );
+      }
+      // A command lost from the row fails this check. One added past the count failed at its call.
+      expect(ran()).toBe(COPIES_ROW_JJ_COMMANDS);
+    }
   );
 });
 
@@ -616,6 +734,63 @@ describe("resolvedWorkspace", () => {
   });
 });
 
+describe("resolvedRepository", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+  /** A clone at `repos/widgets` whose own `.jj/repo` is a directory, under a scratch directory. */
+  async function clone(): Promise<{ root: string; store: string }> {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "jj-attribution-repo-")));
+    dirs.push(root);
+    const store = path.join(root, "repos", "widgets", ".jj", "repo");
+    await mkdir(store, { recursive: true });
+    return { root, store };
+  }
+  /** A workspace at `workspaces/<name>` whose `.jj/repo` file holds `named`. */
+  async function workspaceNaming(root: string, name: string, named: string): Promise<string> {
+    const ws = path.join(root, "workspaces", name);
+    await mkdir(path.join(ws, ".jj"), { recursive: true });
+    await Bun.write(path.join(ws, ".jj", "repo"), named);
+    return ws;
+  }
+
+  it("is the clone's own store for the clone's workspace", async () => {
+    const { root, store } = await clone();
+    expect(resolvedRepository(path.join(root, "repos", "widgets"))).toBe(store);
+  });
+
+  // `jj workspace add` writes the store's path relative to the workspace's `.jj`.
+  it("is the clone's store for a workspace whose .jj/repo names it by a relative path", async () => {
+    const { root, store } = await clone();
+    expect(
+      resolvedRepository(
+        await workspaceNaming(root, "acme-7.b", "../../../repos/widgets/.jj/repo\n")
+      )
+    ).toBe(store);
+  });
+
+  it("is the clone's store for a workspace whose .jj/repo names it by an absolute path", async () => {
+    const { root, store } = await clone();
+    expect(resolvedRepository(await workspaceNaming(root, "acme-7", store))).toBe(store);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a store that does not exist", "../../../repos/gone/.jj/repo"],
+  ])("is undefined for a workspace whose .jj/repo names %s", async (_name, named) => {
+    const { root } = await clone();
+    expect(resolvedRepository(await workspaceNaming(root, "acme-7", named))).toBeUndefined();
+  });
+
+  it("is undefined for a directory that is no jj workspace, and for none", async () => {
+    const { root } = await clone();
+    expect(resolvedRepository(root)).toBeUndefined();
+    expect(resolvedRepository(path.join(root, "no-such-workspace"))).toBeUndefined();
+    expect(resolvedRepository(undefined)).toBeUndefined();
+  });
+});
+
 describe("userConfigChain", () => {
   const dirs: string[] = [];
   /**
@@ -633,16 +808,42 @@ describe("userConfigChain", () => {
    *  so a child the group kill missed is still running when `reaped` or `afterEach` looks. A
    *  `sleep 30` ended by itself inside a 30 s wait for it, which read as a kill. */
   const CHILD_SLEEP_S = 3_600;
-  /** Every child pid a row read. Bun runs `afterEach` after a row's timeout, where it skips the
-   *  row's own `finally`, so the end of a child that outlived its row is here. */
-  const children: number[] = [];
+  /** The pidfiles a row's fake jj writes its pid to, each recorded when the row makes it, before
+   *  anything the row awaits can hang: the afterEach below kills every pid it finds in them, so a
+   *  child the code under test fails to kill is collected whether the row returns or the runner
+   *  abandons it at the command's guard — a `userConfigChain` that never returns included. A
+   *  pidfile leaves this list once `reaped` has seen its pid gone, so a green row leaves the
+   *  afterEach no pid to kill. */
+  const pidFiles: string[] = [];
+  /** A pidfile for one fake jj, in a directory of its own, recorded for the afterEach. */
+  async function childPidFile(): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-child-"));
+    dirs.push(dir);
+    const pidFile = path.join(dir, "pid");
+    pidFiles.push(pidFile);
+    return pidFile;
+  }
+  /** Advanced by the afterEach below. Each row that waits on its fake jj takes it at its first
+   *  line, before any await, and hands it to `onRow`, whose probe ends that row's wait once the
+   *  row has ended: a wait that a body Bun's timeout abandoned starts only after that, inside the
+   *  next row, and ends there at once. */
+  let rowGeneration = 0;
+  /** The pid in `pidFile`, or undefined while the wrapper has not written one. */
+  async function pidIn(pidFile: string): Promise<number | undefined> {
+    const pid = await readFile(pidFile, "utf8")
+      .then((value) => Number(value.trim()))
+      .catch(() => 0);
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  }
   afterEach(async () => {
+    rowGeneration += 1;
     // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
     // `finally`, so the real clock comes back here too, before the next row.
     jest.useRealTimers();
     const survivors: number[] = [];
-    for (const pid of children.splice(0)) {
-      if (!(await running(pid))) continue;
+    for (const pidFile of pidFiles.splice(0)) {
+      const pid = await pidIn(pidFile);
+      if (pid === undefined || !(await running(pid))) continue;
       survivors.push(pid);
       try {
         process.kill(pid, "SIGKILL");
@@ -655,20 +856,32 @@ describe("userConfigChain", () => {
       throw new Error(`the wrapper's child ${survivors.join(", ")} outlived its row, killed here`);
     }
   });
-
   // The wrapper's pidfile and the kernel reaping its child are external OS state, which Bun's
   // fake timers cannot advance, so each helper reads that state until it holds, and fails at the
-  // row's deadline naming what it waited for.
-  /** The wrapper's child pid, once it has written it, kept for `afterEach`. */
-  async function pidFrom(pidFile: string): Promise<number> {
-    const pid = await until(`the jj wrapper to write ${pidFile}`, async () => {
-      const written = await readFile(pidFile, "utf8")
-        .then((value) => Number(value.trim()))
-        .catch(() => 0);
-      return Number.isInteger(written) && written > 0 ? written : undefined;
-    });
-    children.push(pid);
-    return pid;
+  // row's deadline naming what it waited for: a pidfile that is never written, or a child the
+  // kill misses, fails the row there, and the afterEach above kills the fake jj's sleep either
+  // way instead of leaving it for an hour. Bun's timeout can still end a row inside an await that
+  // is no such wait, and the body it abandons may reach a wait after its row has ended. So each
+  // probe first checks `rowGeneration`, which the afterEach advances, against the generation its
+  // row took at its first line, and throws once they differ: that wait ends at once rather than
+  // run on inside the next row.
+  /** A probe for `until` that throws once the row that took generation `row` has ended, and
+   *  otherwise answers what `read` answers: a truthy value once the fact holds, else undefined. */
+  function onRow<T>(row: number, what: string, read: () => Promise<T>): () => Promise<T> {
+    return async () => {
+      if (row !== rowGeneration) throw new Error(`stopped waiting for ${what}: the row ended`);
+      return await read();
+    };
+  }
+
+  /** The wrapper's child pid, once it has written it to `pidFile`, which `childPidFile` recorded
+   *  for the afterEach before the row started the wrapper. */
+  async function pidFrom(row: number, pidFile: string): Promise<number> {
+    const what = `the jj wrapper to write ${pidFile}`;
+    return await until(
+      what,
+      onRow(row, what, () => pidIn(pidFile))
+    );
   }
 
   /** Whether `pid` runs: signal 0 reaches it and `/proc` shows it no zombie, which nothing will
@@ -684,16 +897,17 @@ describe("userConfigChain", () => {
     }
   }
 
-  /** Resolves once the child is gone, and forgets it then, so `afterEach` never signals a pid the
-   *  kernel has since given another process; a child that lives on fails the wait naming it, so it
-   *  reads as that, not as the row's timeout. */
-  async function reaped(pid: number): Promise<void> {
+  /** Resolves once the child is gone, and drops `pidFile` from the afterEach's list then, so the
+   *  afterEach never signals a pid the kernel has since given another process; a child that lives
+   *  on fails the wait naming it, so it reads as that, not as the row's timeout. */
+  async function reaped(row: number, pidFile: string, pid: number): Promise<void> {
+    const what = `the wrapper's child ${pid} to be gone after the group kill`;
     await until(
-      `the wrapper's child ${pid} to be gone after the group kill`,
-      async () => !(await running(pid))
+      what,
+      onRow(row, what, async () => !(await running(pid)))
     );
-    const at = children.indexOf(pid);
-    if (at >= 0) children.splice(at, 1);
+    const at = pidFiles.indexOf(pidFile);
+    if (at >= 0) pidFiles.splice(at, 1);
   }
 
   /**
@@ -723,24 +937,36 @@ describe("userConfigChain", () => {
   }
 
   it("forgets a child once it is seen gone, so afterEach signals no pid reaped already", async () => {
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
     const child = Bun.spawn(["true"]);
     await child.exited;
-    children.push(child.pid);
-    await reaped(child.pid);
-    expect(children).not.toContain(child.pid);
+    await Bun.write(pidFile, `${child.pid}\n`);
+    await reaped(row, pidFile, child.pid);
+    expect(pidFiles).not.toContain(pidFile);
   });
 
   it("chains the user config files jj prints, in order", async () => {
     const env = await withJj("printf '/u/a.toml\\n/u/b.toml\\n'");
-    expect(await userConfigChain(5_000, env)).toBe("/u/a.toml:/u/b.toml");
+    // The bound is the time left before the row's deadline (`timeLeft`), which the command's guard
+    // sets: how long a loaded host takes to start the fake jj, which answers at once, is no part of
+    // this row's subject. A `jj` that never prints ends there and fails the row on its undefined.
+    expect(await userConfigChain(timeLeft(), env)).toBe("/u/a.toml:/u/b.toml");
   });
 
+  // Each of the three rows below runs a fake jj whose sleep, CHILD_SLEEP_S, is far past the guard
+  // this file's command sets. So a `userConfigChain` that stopped bounding its wait reads, in the
+  // first, as the fake clock's cap, and a kill that leaves the forked child behind holds the shared
+  // wait for the child's end until the row's deadline, failing by its own message: what tells a
+  // correct run from the defect is not a reading of the real clock.
   it("gives up on a jj that never answers, so attribution never holds bootstrap", async () => {
-    const env = await withJj("exec sleep 30");
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    const env = await withJj(`echo $$ > ${JSON.stringify(pidFile)} && exec sleep ${CHILD_SLEEP_S}`);
     const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-"));
     dirs.push(dir);
     const exported: NodeJS.ProcessEnv = {};
-    // The call ends at its own 200 ms timer, never at jj's 30 s.
+    // The call ends at its own 200 ms timer, never at jj's sleep.
     const tookMs = await settlesAfterMs(
       () =>
         exportJjSessionAttribution(ROOT_ID, dir, {
@@ -752,41 +978,83 @@ describe("userConfigChain", () => {
     expect(tookMs).toBeGreaterThanOrEqual(200);
     expect(tookMs).toBeLessThan(5_000);
     expect(exported.JJ_CONFIG).toBeUndefined();
+    // The resolve gave up, so its bound killed the fake jj's group. A pid the jj wrote before that
+    // is waited out here, which drops its pidfile; a jj killed before it wrote one is gone and left
+    // nothing to collect, so this row never waits on a pidfile that may not come.
+    const pid = await pidIn(pidFile);
+    if (pid !== undefined) await reaped(row, pidFile, pid);
+    // What can hang here is a resolve that waits the whole sleep out, which reads as the fake
+    // clock's cap, or a fake jj the kill misses, which `reaped` fails at the row's deadline.
   });
 
-  // The give-up comes once the wrapper has forked its child and written the child's pid: a bound
-  // of the row's own raced the wrapper, and a 200 ms one killed the group before the pid existed
-  // on a loaded machine. `giveUp` takes the same path the bound does.
   it("kills a wrapper's forked child when jj times out", async () => {
-    const pidFile = path.join(await mkdtemp(path.join(tmpdir(), "jj-attribution-child-")), "pid");
-    dirs.push(path.dirname(pidFile));
-    const env = await withJj(`sleep ${CHILD_SLEEP_S} & echo $! > ${JSON.stringify(pidFile)}; wait`);
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    // The child records itself: `sh -c` writes its own pid and only then becomes the `sleep`, so a
+    // kill that reaches the wrapper at any moment leaves no `sleep` unrecorded. A wrapper that
+    // wrote `$!` after forking left a window in which a kill narrowed to the wrapper missed the
+    // child and no pid was written.
+    const env = await withJj(
+      `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${JSON.stringify(pidFile)} & wait`
+    );
+    // The give-up comes once the wrapper has forked its child and the child has written its pid
+    // (`giveUp`, which takes the same path the bound does), so how long the host takes to fork
+    // decides nothing: a bound raced the fork, and a fork took up to 33478 ms at 240 busy loops on
+    // one pod, past the production 10 s. The bound passed is the longest a timer takes, so the
+    // code's own timer never answers inside the row: the answer must come from the give-up, and a
+    // `userConfigChain` that ignores it fails the `settled` below at the row's deadline, by name.
+    // The give-up is signalled once the pid is in, or once the wait for it fails, so a wrapper that
+    // never forks fails that wait by name and is not left running. Undefined is the give-up, which
+    // is this row's premise.
     const giveUp = new AbortController();
-    const chain = userConfigChain(JJ_CONFIG_PATH_TIMEOUT_MS, env, giveUp.signal);
-    const pid = await pidFrom(pidFile);
-    giveUp.abort();
-    expect(await chain).toBeUndefined();
-    await reaped(pid);
+    const chain = userConfigChain(LONGEST_TIMER_MS, env, giveUp.signal);
+    const pid = await pidFrom(row, pidFile).finally(() => giveUp.abort());
+    expect(await settled("the chain to answer its give-up", chain)).toBeUndefined();
+    // The check: this returns only once the child is gone, and the child's own sleep outlives the
+    // row, so a kill that never reached it fails the row at the wait's deadline, naming the pid,
+    // and the afterEach above collects the child.
+    await reaped(row, pidFile, pid);
+    // What can hang here is an unbounded wait on the wrapper, a pidfile that is never written, or
+    // a forked child the kill misses.
   });
 
-  // What the row reads is two facts: the wrapper's answer and its detached child's death. The
-  // wrapper is given the production bound (JJ_CONFIG_PATH_TIMEOUT_MS, 10 s), so a loaded machine
-  // running it slowly fails nothing; a 200 ms bound here once decided the row, answering undefined
-  // for a wrapper that had not yet printed its path. Each wait fails naming its fact, at the row's
-  // deadline.
   it("kills a wrapper's detached child after jj returns a config path", async () => {
-    const pidFile = path.join(await mkdtemp(path.join(tmpdir(), "jj-attribution-child-")), "pid");
-    dirs.push(path.dirname(pidFile));
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    // The child records itself, as in the row above: `sh -c` writes its own pid and only then
+    // becomes the `sleep`, so no `sleep` runs before its pid is on disk. The wrapper answers only
+    // once the pidfile holds that pid as a whole line, for which `read` needs the newline. If the
+    // row ends first, the afterEach removes the pidfile's directory. A child that has not written
+    // by then fails its write, and `&&` keeps it from the `sleep`. The wrapper's wait sees the
+    // directory gone and exits, and `userConfigChain` kills its group on that exit.
+    const quotedDir = JSON.stringify(path.dirname(pidFile));
+    const quotedFile = JSON.stringify(pidFile);
     const env = await withJj(
-      `sleep ${CHILD_SLEEP_S} </dev/null >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}; printf '/u/a.toml\\n'`
+      [
+        `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
+        `until read -r pid 2>/dev/null <${quotedFile}; do`,
+        `  [ -d ${quotedDir} ] || exit 1`,
+        "  sleep 0.01",
+        "done",
+        "printf '/u/a.toml\\n'",
+      ].join("\n")
     );
-    const paths = await userConfigChain(JJ_CONFIG_PATH_TIMEOUT_MS, env);
-    const pid = await pidFrom(pidFile);
-    if (paths === undefined) {
-      throw new Error(`the wrapper gave no config path within ${JJ_CONFIG_PATH_TIMEOUT_MS} ms`);
-    }
+    // This row's subject is that the detached child is killed after jj answers, and `killGroup`
+    // runs off the wrapper's own exit, so the bound is no part of it. The production default of
+    // 10 s was tried here: a starved host fired it before the fake jj printed, failing a correct
+    // run 1 time in 20 at 240 busy loops on this two-CPU pod, and reproducibly when the fake jj
+    // answers one second late. So the bound is the time left before the row's deadline
+    // (`timeLeft`), which the command's guard sets: it ends a `jj` that never prints, and the row
+    // then fails on the undefined it answers.
+    const paths = await userConfigChain(timeLeft(), env);
     expect(paths).toBe("/u/a.toml");
-    await reaped(pid);
+    // The wrapper answered, so the pidfile holds its child's pid: one read finds it.
+    const pid = await pidIn(pidFile);
+    if (pid === undefined) throw new Error(`the jj wrapper answered with no pid in ${pidFile}`);
+    // The check, as above: the detached child's 3600 s sleep outlives the row unless it is killed.
+    await reaped(row, pidFile, pid);
+    // What can hang here is a pidfile that is never written, which the wrapper waits on, or a
+    // detached child the kill misses.
   });
 
   it("bounds jj at 10 s, inside the 30 s Oh My Pi gives the session_start handler", () => {

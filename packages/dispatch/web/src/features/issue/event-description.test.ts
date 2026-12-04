@@ -108,6 +108,107 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
+  actor: { id: "pull-request-close", kind: "system" },
+  created_at: "2026-09-19T00:00:00Z",
+  id: 91,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  },
+  seq: 4,
+  type: "issue.pull_request_closed",
+};
+
+test("both event views name the closed pull request and why Dispatch closed it", () => {
+  const { since } = closedPullRequest.payload;
+  const link = {
+    prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
+    source: undefined,
+    tree: undefined,
+  };
+  for (const [rule, status, reason] of [
+    ["done", "done", `its issue had been done since ${since}`],
+    ["backlog", "backlog", `its issue had been in backlog since ${since}`],
+    ["idle", "in_progress", "nobody changed it for 7 days"],
+  ] as const) {
+    const closed = {
+      ...closedPullRequest,
+      payload: { ...closedPullRequest.payload, rule, status },
+    };
+    expect(eventDescription(closed)).toEqual(["Closed pull request ", link, `: ${reason}`]);
+    expect(activityDescription(closed)).toEqual(["closed pull request ", link, `: ${reason}`]);
+  }
+});
+
+test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
+  const closed = {
+    ...closedPullRequest,
+    payload: { ...closedPullRequest.payload, repo: "acme/[a](b)\\c" },
+  };
+  expect(activityDescription(closed)).toEqual([
+    "closed pull request ",
+    {
+      prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
+      source: undefined,
+      tree: undefined,
+    },
+    ": its issue had been done since 2026-09-10T12:00:00Z",
+  ]);
+  for (const url of [
+    "https://github.com.example.com/acme/widgets/pull/42",
+    "https://github.com/acme/widgets/pull/42) [other](https://example.com",
+  ]) {
+    expect(activityDescription({ ...closed, payload: { ...closed.payload, url } })).toEqual([
+      "closed pull request acme/[a](b)\\c#42: its issue had been done since 2026-09-10T12:00:00Z",
+    ]);
+  }
+});
+
+// A result's role is the one the recording session holds on the issue it recorded on, and empty
+// where it holds none there. The line names that issue in place of a role named "", and a
+// person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
+test("eventDescription says a session or a person with no role recorded with no role of the issue", () => {
+  const payload = {
+    result_id: "res-1",
+    issue: "CORE-9",
+    check_issue: "CORE-1",
+    check_artifact_id: "artifact-1",
+    check_block_id: "k1",
+    check_version: 1,
+    when: "before_merge" as const,
+    verdict: "pass" as const,
+    role: "tester",
+    commit_sha: "1".repeat(40),
+  };
+  const recorded = (role: string, actor: DispatchEvent["actor"]): DispatchEvent => ({
+    ...commentEvent("comment.edited"),
+    actor,
+    type: "result.recorded",
+    payload: { ...payload, role },
+  });
+  const session = { id: "ses-none", kind: "session" } as const;
+  const person = { id: "alice", kind: "user" } as const;
+
+  expect(eventDescription(recorded("tester", session))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by tester on CORE-9`,
+  ]);
+  expect(eventDescription(recorded("", session))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role of CORE-9`,
+  ]);
+  expect(eventDescription(recorded("", person))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
+  ]);
+});
+
 test("eventDescription labels an edited ask with its new question", () => {
   // The question is a part of its own, which the one reader draws (`SentenceParts`): the line
   // never carries the question's source.
@@ -553,6 +654,14 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
 
   expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
+  expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
+    agent,
+    " follows a thread",
+  ]);
+  expect(eventDescription(sessionEvent("thread.follower_removed"))).toEqual([
+    agent,
+    " left a thread",
+  ]);
 });
 
 const receipt = (

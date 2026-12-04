@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -29,6 +30,13 @@ type streamInfoLookup interface {
 	StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error)
 }
 
+// optedOutOfHandoff reports whether body carried "handoff": false
+// (listenerwire.MessageBody.Handoff), which keeps its message from being handed to a stopped
+// Legion agent's daemon (handOffToLegion).
+func optedOutOfHandoff(body listenerwire.MessageBody) bool {
+	return body.Handoff != nil && !*body.Handoff
+}
+
 // noLiveSession is the refusal body for sessionID in state, with the last registration the
 // registry can still name for it (lastSeenOf). When it can name none the text says so after the
 // kept prefix, because the two cases call for different acts and a missing field names neither:
@@ -37,7 +45,7 @@ type streamInfoLookup interface {
 // registered here — may be alive on another listener (dispatch://INFRA-392, A6).
 func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
-		Error:    fmt.Sprintf("no live session %s", sessionID),
+		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
 		LastSeen: lastSeenOf(sessions, sessionID, entry),
 	}
@@ -273,6 +281,10 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // again, which gets the copy once it can be read.
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
+// lateFrameUnsettledPrefix starts a retryable 503 when the listener cannot confirm delivery
+// of a late role forward. The reason names the failed operation or the conflicting message.
+const lateFrameUnsettledPrefix = "envoy: delivery of the late role forward could not be confirmed"
+
 // earlierAttemptInProcessPrefix opens the body of the 503 a send or publish gets when its request
 // ended while the stream was still storing an earlier publish under the same message id
 // (errEarlierAttemptInProcess): an earlier attempt of the same message, this sender's or another
@@ -352,12 +364,15 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // (bus.Reconnecting).
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
-// answered first of all, a 503 with Retry-After under storedCopyUnreadablePrefix, whatever the
-// read met: its error names a read's cause in its text and wraps none of it, so a read the server
-// denied is not the publish's 403, and the stored message is not lost to a refusal no retry gets
-// past. The body carries the reason once, after the prefix, without the sentinel's own words. A
-// read that met a NATS reconnect is this 503 too, and not the bus-unavailable one: its reason
-// says `bus: NATS is reconnecting`, as the read's own error does (bus.Client.NextStoredMessage).
+// answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
+// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
+// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
+// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
+// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
+// error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
+// (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
+// carries listenerwire.CodeMaybeStored.
 //
 // A publish that may have stored its message (mayHaveStored) is the 503 with
 // listenerwire.CodeMaybeStored, whichever answer ended it - a full stream's, or a refusal of the
@@ -367,15 +382,11 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // earlierAttemptInProcessPrefix unless the stream also said it is full: the stream may still store
 // that earlier attempt.
 func writeBusUnavailable(w http.ResponseWriter, err error) int {
-	if errors.Is(err, errStoredCopyUnread) {
-		w.Header().Set("Retry-After", "1")
-		reason := strings.TrimPrefix(err.Error(), errStoredCopyUnread.Error()+": ")
-		answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", storedCopyUnreadablePrefix, reason)}
-		if mayHaveStored(err) {
-			answer.Code = listenerwire.CodeMaybeStored
-		}
-		writeJSON(w, http.StatusServiceUnavailable, answer)
-		return http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, errLateFrameUnsettled):
+		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
+	case errors.Is(err, errStoredCopyUnread):
+		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
@@ -406,6 +417,17 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	return http.StatusServiceUnavailable
 }
 
+func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
+	w.Header().Set("Retry-After", "1")
+	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
+	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
+	if maybeStored {
+		answer.Code = listenerwire.CodeMaybeStored
+	}
+	writeJSON(w, http.StatusServiceUnavailable, answer)
+	return http.StatusServiceUnavailable
+}
+
 // mayHaveStored reports whether a publish that failed with err may still have stored its message:
 // a send of it went out and nothing answered (bus.ErrUnacknowledged), whatever answer ended the
 // publish after it - a full stream, or a refusal of a later send, since the first may have landed.
@@ -418,8 +440,7 @@ func mayHaveStored(err error) bool {
 
 // notSent reports whether a send or publish that failed with err sent nothing: the bus refused its
 // message before anything went out (bus.ErrSubjectNotDeployed) and no earlier send of it went out
-// unanswered (mayHaveStored). It is the one rule the answer's prefix (writeBusUnavailable) and the
-// request record's outcome (requestRecord.refuseBusUnavailable) read.
+// unanswered (mayHaveStored).
 func notSent(err error) bool {
 	return errors.Is(err, bus.ErrSubjectNotDeployed) && !mayHaveStored(err)
 }
@@ -612,14 +633,14 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // from, so the fallback adds no read and spends no more of the window.
 //
 // The title is read the same way and within that same one window, so the two read-throughs of one
-// stamp cannot cost the message more than the window the budget allots it (senderStampReadTimeout)
-// and a silent bus still leaves the publish its 1.5 s. session.SessionRegistry.Get answers this
-// listener's in-process cache alone, with one error for every row it does not hold
-// (nats.ErrKeyNotFound), and exactly that error is read through to the bucket with
-// session.SessionRegistry.Refresh: so a sender that registered a moment ago through another
-// listener, and any sender while the session cache refills after a reconnect, carries the title
-// the bucket holds. The read is made for a sender this cache misses, once per request, and nothing
-// remembers the miss - neither a negative cache nor a rate limit
+// stamp cannot cost the message more than the window the budget allots it (senderStampReadTimeout,
+// armed on clk, the route's clock) and a silent bus still leaves the publish its 1.5 s.
+// session.SessionRegistry.Get answers this listener's in-process cache alone, with one error for
+// every row it does not hold (nats.ErrKeyNotFound), and exactly that error is read through to the
+// bucket with session.SessionRegistry.Refresh: so a sender that registered a moment ago through
+// another listener, and any sender while the session cache refills after a reconnect, carries the
+// title the bucket holds. The read is made for a sender this cache misses, once per request, and
+// nothing remembers the miss - neither a negative cache nor a rate limit
 // (dispatch://INFRA-1368/artifact/decisions-md).
 //
 // Two senders still give a message with no title, and no read answers either. A row the bucket
@@ -635,12 +656,13 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // read's answer about the record (interestReadAnswered) is no failed read either, so the line is
 // never one a healthy bus writes per message; a record that does not decode is left to the
 // registry's own line.
-func senderStamp(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
+func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
 	if sourceSession == "" {
 		return nil
 	}
 	sender := &contracts.EnvelopeSender{SessionID: sourceSession}
-	readCtx, cancel := context.WithTimeout(ctx, senderStampReadTimeout)
+	readBound := sendRequestBound(senderStampReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, readBound)
 	defer cancel()
 	var unansweredInterest, titleErr error
 	interest, interestErr := registry.Get(readCtx, sourceSession)
@@ -669,7 +691,7 @@ func senderStamp(ctx context.Context, registry *store.Registry, sessions *sessio
 	if readErr := errors.Join(unansweredInterest, titleErr); readErr != nil {
 		registry.Logger().Warn("listener sender stamp left out what a read-through did not answer within its bound",
 			slog.String("session_id", sourceSession),
-			slog.Duration("bound", senderStampReadTimeout),
+			slog.Duration("bound", readBound),
 			slog.String("error", readErr.Error()),
 		)
 	}
@@ -800,6 +822,52 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 // comes from the client's attempt, so a change of that attempt moves it too.
 const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 
+// sendRequestBudgetBuild is a test build's route budget, as time.ParseDuration reads it, which a
+// test that runs the listener's binary sets with -ldflags: shorter
+// ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
+// run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
+// ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
+// bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
+// the bus clients' wait for each JetStream request (listenerRequestWaitOptions) outlast the test
+// binary on a loaded node. No verdict reads the overridden value. It is empty in every other
+// build, and a build that set it to no positive duration stops at the start.
+var sendRequestBudgetBuild string
+
+// listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
+// sendRequestBudgetBuild in a test build that set it.
+var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
+
+// sendRequestBound returns bound, a bound that a route runs inside or beside its budget, scaled by
+// the same factor as a test build's budget (both shorter, as in shortBudgetListenerBinary, and
+// longer, as in heldWindowsListenerBinary): of two bounds it wraps, the one that ends a call first
+// at 3.5 s ends it first there too, and the route reaches its 503 by the same path, while in a
+// long-budget build every wrapped bound outlasts the test binary beside the route budget. A bound
+// that a route does not wrap keeps its production value in such a build. With the production
+// budget it returns bound exactly.
+func sendRequestBound(bound time.Duration) time.Duration {
+	if listenerSendRequestBudget == sendRequestBudget {
+		return bound
+	}
+	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
+}
+
+// listenerRequestWaitOptions are the options that set how long nats.go waits for the answer to
+// each JetStream request it runs for one of this listener's bus clients (bus.WithRequestWait): in
+// a build whose route budget is above production (heldWindowsListenerBinary), bus.RequestTimeout
+// scaled by that budget's factor (sendRequestBound), so such a request does not end at 10 s inside
+// a step that build's test waits on; none in production or in a build whose budget is shorter
+// (shortBudgetListenerBinary), whose clients keep the bus's 10 s. listenerDialOptions hands them to
+// every bus client the listener connects. They reach the JetStream contexts the bus opens for a
+// client, which bus.WithRequestWait names, and neither a JetStream context a package opens on the
+// client's connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a
+// deadline the bus arms from bus.RequestTimeout itself.
+func listenerRequestWaitOptions() []bus.ConnectOption {
+	if listenerSendRequestBudget <= sendRequestBudget {
+		return nil
+	}
+	return []bus.ConnectOption{bus.WithRequestWait(sendRequestBound(bus.RequestTimeout))}
+}
+
 // sendSessionReadTimeout bounds the send route's read of the target session from the bucket, so a
 // bucket that does not answer still leaves most of sendRequestBudget (~2.5 s) to the sender stamp,
 // the connection probe and the publish (connectionProbeTimeout says how they share it). The role
@@ -807,7 +875,7 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 const sendSessionReadTimeout = 1 * time.Second
 
 // senderStampReadTimeout bounds senderStamp's reads of the sender's interest record and session
-// entry from their buckets, the two together.
+// entry from their buckets, the two together, on the clock senderStamp is given.
 // nats.go's KV read takes no context and waits out the JetStream MaxWait (10 s), and the stamp is
 // only enrichment, so on a bus that does not answer it gets no more of sendRequestBudget than the
 // send route's own read of its target (sendSessionReadTimeout): a send whose two reads both go
@@ -835,6 +903,15 @@ const senderStampReadTimeout = 1 * time.Second
 //     names a delivery mode is the 403 below, because the entry advertises none.
 //   - An entry within the gone horizon whose probe met no responders: 200, state stopped,
 //     recipient_state by the entry's age and last_seen the entry's. The probe wins over age.
+//   - No entry, or one past the gone horizon, for a stopped Legion agent whose daemon answers for
+//     it (handOffToLegion: the agent registry names the session and its project last said it
+//     answers, an agent whose idle issue pod the daemon released among them), whether or not a
+//     known-session record stands: 200, recipient the session, recipient_state gone and state
+//     empty (handedOffSendResponse), the message handed to that daemon, stored for no session and
+//     raising no wake report. A repeat under one idempotency key whose hand-off the stream already
+//     held is answered that hand-off's envelope, read back as a stored copy is and with duplicate
+//     where it is another request's (answerHandedOff), or the stored-copy 503 when it cannot be
+//     read back. A connected_only send and one carrying "handoff": false are never handed off.
 //   - No entry, or one past the gone horizon, and a known-session record: 200, state stopped,
 //     recipient_state gone and last_seen the record's. The message is stored either way, and
 //     Envoy keeps it for 72 hours, so a session that runs again under the same id gets it from
@@ -848,41 +925,48 @@ const senderStampReadTimeout = 1 * time.Second
 // The entry is read from the session store itself and not merely from this listener's cache of
 // it: only the store's word that the key is gone can make a record-based stopped answer or a 404,
 // and a store or a bus that did not answer earns the 503 that asks the sender to try the same
-// route again. A target with no entry within the gone horizon raises the wake report whatever the
-// record says, exactly where a 404 always raised it; one whose probe met no responders raises
-// none, as a lingering entry never did, and nor does a no_receiver target, which runs. The route
-// publishes that report off its answer, and again until the stream acknowledges it, the grant
-// refuses it, wakeReportBudget ends or the listener stops (reportAgentWake, publishWakeReport).
-// When wakeReportsInFlight reports are already retrying, the listener drops the report and logs
-// `legion wake report dropped` (wakeReporter.report). A message the route stores for a target
-// with no entry is on the session's agent subject, so each listener's durable reads it too. When
-// the session still has no entry within the gone horizon after the one wait, the listener the
-// session's interest row names, or each listener when the session has no row, stores one more
-// wake report (noRecordAgentDelivery). The daemon takes the first wake of a released role and no
-// second one (TakePodWake). A target that cannot take the payload's delivery mode
-// (deliveryModeVerdict for a session with an entry, stoppedDeliveryModeVerdict for one with only
-// a record) is the 403 naming it. Every one of those answers is written through record, so this
-// route's one line per request is written with it.
+// route again. A target with no entry within the gone horizon that is not handed off raises the
+// wake report whatever the record says, exactly where a 404 always raised it; one whose probe met
+// no responders raises none, as a lingering entry never did, and nor does a no_receiver target,
+// which runs. The route publishes that report off its answer, and again until the stream
+// acknowledges it, the grant refuses it, wakeReportBudget ends or the listener stops
+// (reportAgentWake, publishWakeReport). When wakeReportsInFlight reports are already retrying, the
+// listener drops the report and logs `legion wake report dropped` (wakeReporter.report). A message
+// the route stores for a target with no entry is on the session's agent subject, so each
+// listener's durable reads it too. When the session still has no entry within the gone horizon
+// after the one wait, the listener the session's interest row names, or each listener when the
+// session has no row, offers it to the stopped Legion agent's daemon again and, when no daemon
+// takes it, stores one more wake report (decideNoRecordAgentMessage). The daemon takes the first
+// wake of a released role and no second one (TakePodWake). A target that cannot take the
+// payload's delivery mode (deliveryModeVerdict for a session with an entry,
+// stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
+// answers is written through record, so this route's one line per request is written with it.
 //
 // Before any of them, a message of an agent session whose count under the operator's sender limit
 // is empty is the 429 refuseSenderRateLimited writes, with nothing read, reported or stored
 // (senderLimit.admit). A counted message costs its sender one where the wake is reported, and the
-// stream's answer to its publish marks the rest by the rule the topic publish shares
-// (senderCharge.published): a copy the stream stored or may have stored costs one, a copy it
-// already held costs nothing, also after the wake, and a publish that sent nothing costs only the
-// wake, if one was reported.
+// stream's answer to its publish, or to its hand-off's, marks the rest by the rule the topic
+// publish shares (senderCharge.published): a copy the stream stored or may have stored costs one,
+// a copy it already held costs nothing, also after the wake, and a publish that sent nothing costs
+// only the wake, if one was reported.
 //
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
 // 403 naming the field, before anything is read. Taken, the mark rides the envelope, and the
 // role's claim is read before the target (answerRoleSend): a claim naming the target sends as
-// above, and a claim naming another session, or none, keeps the message for the role's next live
-// holder and answers 202 kept, so the role's message never lands on the subject of a session that
-// no longer holds the role, unless the send asked connected_only, which is the 409 a stopped
-// target gives, with nothing kept. A claim read that did not answer is the bus-unavailable 503.
+// above, and a claim naming another session, or none, keeps the message for a session that holds
+// the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
+// newest Legion session, finished or not, and answers 200 with that session as recipient
+// (handOffToLegion on the role token), or else keeps it for the role's next live holder and
+// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
+// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
+// never lands on the subject of a session that no longer holds the role, unless the send asked
+// connected_only, which is the 409 a
+// stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
+// 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}
+		record, w := beginMessageRoute(w, r, logger, sendRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -890,7 +974,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// Every bus read and the publish below share one deadline derived from the caller's own, so
 		// a bus this listener cannot reach is answered as a named 503 inside the caller's attempt
 		// rather than left to that caller's timeout.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		var body listenerwire.MessageBody
 		var targetSession string
@@ -902,6 +986,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
+		record.role = request.Role
+		record.source, record.sourceSession = body.Source, body.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -951,7 +1037,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// entry within the gone horizon is not gone to this route while the known-session store
 		// holds its record, which it answers from memory: only a session neither store knows is
 		// the 404 a sender routes around the pane on.
-		target, recipientState, err := liveSessionEntry(ctx, d.sessions, targetSession, sendSessionReadTimeout, notGone, d.sessions.Refresh)
+		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, targetSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
 		// At the edge a target is one only while the token that registered it lists one of the
 		// sender's projects and the stream's leader confirms that record is a writer's
 		// (edgeScope.showsConfirmed). Any other target, and one no entry stands for, whose record
@@ -969,6 +1055,30 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		hasEntry := err == nil
 		var known session.KnownSession
 		if errors.Is(err, nats.ErrKeyNotFound) {
+			// A stopped Legion agent whose daemon answers for it takes the message through that
+			// daemon (handOffToLegion), ahead of the known-session record below: that record
+			// stores the message for a session that runs again, and a stopped Legion agent's
+			// daemon answers it now from the agent's own conversation. The sender reads a 200
+			// with the agent's session as recipient, recipient_state gone and an empty state
+			// (handedOffSendResponse). An agent whose idle issue pod the daemon released is handed
+			// off too, and its daemon decides whether the message wakes it. A connected-only send
+			// is not handed off: it asks for a stopped target to be refused, and a daemon answering
+			// in the agent's place is not the agent connected.
+			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+				session: targetSession, stampSender: true,
+				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
+			}, record, senderOf(r, item), &item)
+			if handoffErr != nil {
+				record.refuseBusUnavailable(w, handoffErr)
+				return
+			}
+			if handed != nil {
+				// A repeat whose first send was handed off is answered the hand-off the stream
+				// holds, as a repeat this route publishes is answered its stored copy
+				// (answerHandedOff, publishHeld).
+				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
+				return
+			}
 			var recorded bool
 			known, recorded = d.known.Get(targetSession)
 			// A send to a stopped session the bus would refuse before sending anything, because
@@ -983,10 +1093,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					return
 				}
 			}
-			// A session of a released Legion issue pod is gone from the bucket with its pod, and
-			// this answer is the only sight of the message meant for it: the wake is reported so
-			// the pod comes back, whether its record lets the message be stored for it below or
-			// the 404 here leaves the sender's next attempt to reach it.
+			// Nothing took the message. A session of a released Legion issue pod is gone from the
+			// bucket with its pod, and this answer is the only sight of the message meant for it
+			// that no daemon answers: the wake is reported so the pod comes back, whether its
+			// record lets the message be stored for it below or the 404 here leaves the sender's
+			// next attempt to reach it.
 			reportAgentWake(d.wakes, logger, targetSession)
 			// The wake is what this message costs its sender, whatever is answered below, but for
 			// a publish the bus refused because a narrowing began after the check above, which
@@ -1027,7 +1138,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else {
 			connected <- hasEntry
 		}
-		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = known.LastSeen
@@ -1173,7 +1284,8 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			conditions.NotRegisteredAfter = millis
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		// Use the listener's clock so a test can hold the request budget open.
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		// Whether the delete removes an entry is read before it runs: Delete is idempotent and
 		// EntryDeleted counts a key that was already absent, so neither answer tells a stop from
@@ -1248,13 +1360,48 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 	}
 }
 
-// publishDedupePrefix opens every dedupe key the publish route makes for a request that chose
-// none: publish.<a new id>, or publish.<the request's idempotency_key>. Three places use it: the
-// route, which writes it (publishHandler) and refuses a dedupe key chosen for an envelope with
-// source dispatch, so every copy it keeps of a dispatch envelope carries it; a takeover's copy of
-// such a message, whose own key keeps it (takenFrameDedupeKey); and isOutboxCopy, which reads it
-// to tell such a copy from one Dispatch's outbox kept under a key of its own.
-const publishDedupePrefix = "publish."
+// dispatchPostField is the publish route's request field naming the Dispatch post a role publish
+// delivers (listenerwire.PublishRequest.DispatchPost), as the route's refusals name it.
+const dispatchPostField = "dispatch_post"
+
+// refuseDispatchPost answers a publish carrying a Dispatch post (request.DispatchPost), before
+// anything is read, when the route does not take it, and reports whether it answered; a publish
+// that carries none is never answered here. The post is taken from Dispatch's own principal alone,
+// as a send's role mark is (dispatchFieldRefusal): from any other caller, and on a listener that
+// names no Dispatch principal, it is the 403 naming the field. Dispatch's own publish that carries
+// it is the 400 naming the field when it is not one Dispatch makes for a role's first holder
+// (publishForRole in internal/dispatch/api): a topic that is not a role's, a source other than
+// dispatch, a source_session named, or a post that is no comment or message named by its UUID
+// (bus.ValidDispatchPost). A post the route takes is written into the envelope as its
+// source_event_id (bus.DispatchPostEventID), which is what keeps the copy though it names no
+// source session (roleSend.keepTellsNobody) and what tells Dispatch the end of its hour
+// (bus.KeptCopyDispatchDelivery).
+func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, request listenerwire.PublishRequest) bool {
+	post := request.DispatchPost
+	if post == nil {
+		return false
+	}
+	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, dispatchPostField); refusal != "" {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, dispatchPostField)
+		return true
+	}
+	var message string
+	switch {
+	case !strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix):
+		message = dispatchPostField + " is taken only on a publish to a role's topic (" + contracts.RoleTopicPrefix + "<role>)"
+	case request.Source != "dispatch":
+		message = dispatchPostField + " is taken only on a publish whose source is dispatch"
+	case request.SourceSession != "":
+		message = dispatchPostField + " is taken only on a publish that names no source_session"
+	case !bus.ValidDispatchPost(*post):
+		message = fmt.Sprintf("%s names no Dispatch post: its kind must be %s or %s and its id a UUID in lower case, not kind %q and id %q",
+			dispatchPostField, listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage, post.Kind, post.ID)
+	default:
+		return false
+	}
+	record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, dispatchPostField)
+	return true
+}
 
 // publisherLanes are the two lanes of notifications.> that one publisher alone writes, each with
 // the publisher the route's refusal names. The Legion daemon trusts an event on Dispatch's lane
@@ -1318,11 +1465,19 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // holder and back in the answer. A role token no claim can name keeps nothing either, which the
 // keep itself refuses, for this route and the role lane alike (keepForNextHolder), and neither does
 // a send that names no source session, whose copy's expiry no dead letter could report
-// (roleSend.keepTellsNobody): both are answered that 404.
+// (roleSend.keepTellsNobody): both are answered that 404. The one send that names no source session
+// and is kept is Dispatch's delivery of a post (dispatch_post, refuseDispatchPost), whose copy's
+// end the walk tells Dispatch with an expiry notice instead (bus.KeptCopyDispatchDelivery); a Dispatch
+// of an earlier release sends no post, and its publish is answered that 404 as before, as is
+// every publish of this release's Dispatch to a listener of an earlier release, which ignores the
+// field.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
-		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
+		// The topic publish and the role publish's first resolution count from arrival on
+		// the route's clock. The role delivery window still bounds wall-clock forwards.
+		budgetArrived := d.clk().Now()
+		record, w := beginMessageRoute(w, r, logger, publishRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1335,8 +1490,12 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
+		record.source, record.sourceSession = request.Source, request.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+			return
+		}
+		if refuseDispatchPost(w, r, d, record, request) {
 			return
 		}
 		// At the edge a publish is the session's own, as a send is (edgeSenderRefusal).
@@ -1422,14 +1581,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
 			return
 		}
-		dedupeKey := publishDedupePrefix + id.New()
+		dedupeKey := bus.PublishDedupePrefix + id.New()
 		switch {
 		case request.DedupeKey != "":
 			dedupeKey = request.DedupeKey
 		case request.IdempotencyKey != "":
-			dedupeKey = publishDedupePrefix + request.IdempotencyKey
+			dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
 		}
 		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
+		if request.DispatchPost != nil {
+			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
+		}
 		record.item = &item
 		if err := item.Validate(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
@@ -1476,11 +1638,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
 			defer cancel()
-			// The request's keep flag is read here and nowhere else: it belongs to this route's
-			// give-up (roleSend.noHolder) rather than to the envelope, which travels on to the
-			// holder and back in this route's own answer. No flag at all means keep, so every
+			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
+			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
+			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request.ExpectsReply, role, request.Keep == nil || *request.Keep, arrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone
@@ -1492,11 +1654,19 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The sender stamp's read and the publish take this one deadline, derived from the
 		// caller's own context, so this route too answers a bus it cannot reach rather than
 		// spending the caller's attempt.
-		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(listenerSendRequestBudget))
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		if reportsPublishBusCalls() {
+			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
+		}
 		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
 		if err != nil {
+			if reportsPublishBusCalls() {
+				logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))
+			}
 			record.refuseBusUnavailable(w, err)
 			return
 		}
@@ -1531,13 +1701,13 @@ const sessionInterestReadTimeout = 1 * time.Second
 // session's info, its topics the empty list, so the caller can still show the session and name
 // what the read answered. Every other error is a read that did not answer and is returned alone:
 // a caller answers it as the bus-unavailable 503 and never as a row.
-func sessionInfoFor(ctx context.Context, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
+func sessionInfoFor(ctx context.Context, clk clock.Clock, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
 	held, err := registry.RolesHeldBy(entry.SessionID)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
 	}
 	info := sessionInfoWith(entry, held)
-	readCtx, cancel := context.WithTimeout(ctx, sessionInterestReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(sessionInterestReadTimeout))
 	defer cancel()
 	interest, err := registry.Get(readCtx, entry.SessionID)
 	switch {
@@ -1728,7 +1898,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// leader did not answer is this route's bus-unavailable 503 inside that bound, never a
 		// session silently dropped from the list.
 		scope := edgeScopeOf(r, repositories)
-		ctx, cancel := context.WithTimeout(r.Context(), roleHolderReadTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
@@ -1784,7 +1954,7 @@ const sessionRegistrationView = "registration"
 // session.Gone as the state a session with no record is in. Every other error is a read that did
 // not answer, the bus-unavailable 503 with Retry-After: 1.
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	entry, err := bucketSessionEntry(ctx, d.sessions, sessionID, roleHolderReadTimeout)
+	entry, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, entry, err)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
@@ -1855,10 +2025,10 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 // bus-unavailable 503, so a hiccup never wipes a session's projects. clearForged is true when the
 // cached entry names sessionID but the stream leader holds no writer's record for it (the RePublish
 // case above): its non-project fields may be a RePublish's too, so the caller carries back none of
-// them.
-func claimRefreshProjects(ctx context.Context, sessions *session.SessionRegistry, r *http.Request, sessionID string, entry session.SessionEntry) (projects []string, clearForged bool, err error) {
+// them. The confirmation read is bounded by roleHolderReadTimeout, timed on clk.
+func claimRefreshProjects(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, r *http.Request, sessionID string, entry session.SessionEntry) (projects []string, clearForged bool, err error) {
 	if entry.SessionID == sessionID {
-		readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
 		confirmed, ok, readErr := sessions.StoredByWriter(readCtx, sessionID)
 		cancel()
 		if readErr != nil {
@@ -1922,7 +2092,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		switch r.URL.Query().Get("view") {
 		case sessionRegistrationView:
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return
@@ -1936,9 +2106,9 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		if includes(r, string(session.Unresponsive)) {
 			accept = notGone
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		entry, state, err := liveSessionEntry(ctx, d.sessions, sessionID, roleHolderReadTimeout, accept, d.sessions.Refresh)
+		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
 		// has heard of, and a shown session's roles and topics are those projects' alone.
 		scope := edgeScopeOf(r, d.repositories)
@@ -1982,7 +2152,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			info, err := sessionInfoFor(ctx, d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
+			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
 			switch {
@@ -2018,7 +2188,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 }
 
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
-// carries its session's last heartbeat (interestRowFor). GET /v1/interests/<session_id>
+// carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
+// lists only the rows whose topics match that subject in either name form, stopped rows included
+// (store.Registry.ListMatching), and refuses as the whole list does. GET /v1/interests/<session_id>
 // reads within sendRequestBudget of the request's own context: a cache miss is read through to the
 // bucket, the bucket's word that the key is absent is a 404, a record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
@@ -2031,11 +2203,11 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
 // token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
-// narrowed: reading another session's record is what those are for. The edge listener is the
-// exception (edgeInterestReadRefusal): a session there reads its own record alone, with the topics
-// of its token's projects alone (edgeShownTopics, through repositories, the edge's repository
-// reader, nil on every other listener).
-func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+// narrowed by the token: reading another session's record is what those are for. The edge listener
+// is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
+// the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
+// repository reader, nil on every other listener).
+func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2048,7 +2220,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.List()
+			items, err := registry.ListMatching(r.URL.Query().Get("subject"))
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2067,7 +2239,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 
 		switch r.Method {
 		case http.MethodGet:
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
 			item, err := registry.Get(ctx, sessionID)
 			// Only a session the registry holds no key for is unknown; a read NATS did not
@@ -2105,7 +2277,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
 			// A deregistration answers no topic list, and this route's 204 carries no body
 			// to write one in, so the store's first answer is dropped here.
@@ -2189,12 +2361,11 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 //
 // A claim that landed also hands the role over to its new holder (runTakenRoleDrain): it runs the
 // passes of the role's takeover records, which copy what a previous holder did not read to the
-// role's kept lane, and then forwards the kept lane to the claimant (handOverTakenRole, which reads
-// the lane first and resolves the role's holder itself, so a claim of a role with nothing kept for
-// it and no record costs its stream reads and no resolution at all, and a lane with copies on it
-// goes to the claim that superseded this one when one has). That runs in a goroutine under a
-// context of its own, so this answer's status and body are exactly what they were and wait for
-// none of it. A try whose takeover record did not store writes no claim and answers 503
+// role's kept lane. It then calls handOverKeptRole, which reads the lane before resolving the
+// holder. An empty lane costs its stream reads but no resolution. Copies go to the current
+// holder, even if another claim superseded this one. The handover runs in a goroutine with
+// its own context, so the claim returns the same status and body without waiting for it.
+// A try whose takeover record did not store writes no claim and answers 503
 // (errTakeoverUnrecorded). When nothing answered the record's write (takeoverRecordUnanswered),
 // that 503's error opens with busUnansweredPrefix, as the claim's own write the bus did not answer
 // does (writeStoreError).
@@ -2374,7 +2545,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -2394,7 +2565,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// refreshed here and the one the predecessor rule falls back to. A read that does not
 		// answer keeps the cache's entry and goes on, so this claim is never worse off than it
 		// was without the bucket read.
-		if fresh, freshErr := bucketSessionEntry(ctx, d.sessions, body.SessionID, roleHolderReadTimeout); freshErr == nil {
+		if fresh, freshErr := bucketSessionEntry(ctx, d.clk(), d.sessions, body.SessionID, sendRequestBound(roleHolderReadTimeout)); freshErr == nil {
 			entry = fresh
 		}
 		// The process this claim is made by is the one the request states, and the claim records
@@ -2424,7 +2595,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// projects (registeringProjects) otherwise, so a forged record's projects are never written
 		// back as this session's own. A confirmation read that did not answer is the bus-unavailable
 		// 503, so a hiccup never wipes a session's projects.
-		projects, clearForged, projectsErr := claimRefreshProjects(ctx, d.sessions, r, body.SessionID, entry)
+		projects, clearForged, projectsErr := claimRefreshProjects(ctx, d.clk(), d.sessions, r, body.SessionID, entry)
 		if projectsErr != nil {
 			writeStoreError(ctx, w, projectsErr, http.StatusServiceUnavailable)
 			return
@@ -2545,7 +2716,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				if claimantInstance == "" {
 					claimantInstance = registeredInstanceID
 				}
-				verdict, err = roleSupersessionVerdict(ctx, d.sessions, holder, previous, claimantInstance)
+				verdict, err = roleSupersessionVerdict(ctx, d.clk(), d.sessions, holder, previous, claimantInstance)
 			}
 			if verdict == roleTakenFromHolder || verdict == roleTakenFromUnidentifiedPredecessor {
 				supersedable = append(supersedable, holder)
@@ -2824,10 +2995,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
-		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions}, role)
+		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
 		if errors.Is(err, store.ErrMalformedRoleClaim) {
 			writeRoleClaimUnreadable(w, role, err)
 			return
@@ -3220,6 +3391,7 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // here.
 func (d *listenerDeps) registerSession(
 	ctx context.Context,
+	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, planned, projects []string,
 	hold *edgeTopicHold,
@@ -3267,7 +3439,7 @@ func (d *listenerDeps) registerSession(
 		// answering has spent that budget already, and a fence that cannot read the bucket can
 		// judge nothing anyway (fenceFilterWrite), so holding the 503 for it would only spend
 		// the caller's attempt (write_routes_frozen_bus_test.go).
-		settleCtx, cancel := withoutCancel(ctx)
+		settleCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		defer cancel()
 		// The registration fails with its own answer already, so whatever end this settle meets,
 		// a reconnect or a filter it leaves standing, is logged where it is met and changes
@@ -3293,7 +3465,7 @@ func (d *listenerDeps) registerSession(
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, machineID, body, plan, projects)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3343,15 +3515,19 @@ func (d *listenerDeps) registerSession(
 		body.SessionID, store.ErrInterestPlanConflict, registrationPlanAttempts)
 }
 
-// withoutCancel is ctx without its cancel but with its deadline: work done on it goes on when the
-// client goes away, and still ends at ctx's deadline, because the answer waits for it. The func it
-// returns releases the deadline's timer.
-func withoutCancel(ctx context.Context) (context.Context, context.CancelFunc) {
-	detached := context.WithoutCancel(ctx)
-	if deadline, ok := ctx.Deadline(); ok {
-		return context.WithDeadline(detached, deadline)
+// withoutCancel keeps the earlier of the registration budget and the caller's deadline, but
+// not the caller's cancel. The budget is explicit because a fake clock's context does not
+// report its own deadline.
+func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(budgetEnds) {
+		budgetEnds = deadline
 	}
-	return detached, func() {}
+	detached, cancel := clk.WithDeadline(context.WithoutCancel(ctx), budgetEnds)
+	shown, cancelShown := clock.WithShownDeadline(detached)
+	return shown, func() {
+		cancelShown()
+		cancel()
+	}
 }
 
 // registerPass is one pass of a registration: it filters the session's consumer on plan, the
@@ -3395,10 +3571,11 @@ func withoutCancel(ctx context.Context) (context.Context, context.CancelFunc) {
 // sets the gap on the answer of the pass that answers (registerSession).
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
+	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics)
+	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -3455,7 +3632,7 @@ func (d *listenerDeps) registerPass(
 		// consumer delete of a deregistration is (sessionDelivery.deleteAfterAnswer). The
 		// context keeps the registration's deadline (sendRequestBudget), because the answer
 		// waits for the confirm, and an answer after the client's attempt reaches nobody.
-		confirmCtx, cancel := withoutCancel(ctx)
+		confirmCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, outcome.ackFloor)
 		cancel()
 	}
@@ -3556,14 +3733,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// consumer calls: each pass's create or update and the repair after the entry
 		// (sendRequestBudget, which says why it is shorter than the client's attempt, or a test's
 		// registrationBudget).
-		budgetEnds := d.clk().Now().Add(d.registrationBudgetOr())
-		ctx, cancel := d.clk().WithDeadline(r.Context(), budgetEnds)
+		clk := d.clk()
+		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
+		ctx, cancel := clk.WithDeadline(r.Context(), budgetEnds)
 		defer cancel()
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
 		// row's among them, are held the same way below (edgeTopicHold).
-		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger)
+		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger, clk, budgetEnds)
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
@@ -3656,7 +3834,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// pass keeps out of its plan the topics the session's consumer filter leaves out as no
 		// topic it can follow (planWithoutLeftOut), which the answer names below.
 		planned, uncaptured := d.consumers.splitUncapturedTopics(requested)
-		registered, refusal, err := d.registerSession(ctx, machineID, body, planned, registeringProjects(r), hold, logger)
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, planned, registeringProjects(r), hold, logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
@@ -3853,7 +4031,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
 		}
-		warningCtx, cancelWarnings := context.WithTimeout(ctx, unwiredRepositoryWarningTimeout)
+		warningCtx, cancelWarnings := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(unwiredRepositoryWarningTimeout))
 		defer cancelWarnings()
 		warnedRepositories := make(map[string]struct{})
 		for _, topic := range body.Topics {
@@ -3973,7 +4151,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteTimeout)
+	ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBound(knownRecordWriteTimeout))
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {
@@ -4027,11 +4205,11 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
-		// The removal runs within sendRequestBudget of the request's own context, as subscribe's
-		// write does, and store work that did not answer is the bus-unavailable 503. The
-		// consumer's filter update after it runs on the same context, as a registration's
-		// consumer calls do, since the client waits for it too.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		// The removal runs within sendRequestBudget on the listener's clock, as subscribe's
+		// write does. Store work that did not answer is the bus-unavailable 503. The
+		// consumer's filter update after it runs within the same request budget, since the
+		// client waits for it too.
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		// The role claims released are the ones this process holds, never the whole session's:
 		// a session id names no process, and a second process that resumed this one's id hands
@@ -4079,24 +4257,25 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d))
-	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d))
-	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d))
+	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d, logger))
+	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
+	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
 
 	// A DELETE here removes every interest of a session, so its record is left naming none and a
 	// publish counts it for nothing, and its consumer is refollowed on what is left, as the
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
 	// 503.
-	v1.Handle("/v1/interests/", adminInterestsHandler(d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
+	v1.Handle("/v1/interests/", adminInterestsHandler(d.clk(), d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))
 	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
-	v1.HandleFunc("/v1/messages/send", sendHandler(d, logger))
-	v1.HandleFunc("/v1/messages/publish", publishHandler(d, logger))
+	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

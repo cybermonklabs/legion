@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The waits below end on the fact each waits for, and their one bound is the test binary's
@@ -18,15 +19,16 @@ import (
 // the test.
 
 // CountLockWaits counts the sessions of database waiting on a lock whose statement matches the LIKE
-// pattern like. It reads through the pool, never through a transaction: a transaction's first read
-// of pg_stat_activity freezes the view for the rest of it, and a poll inside one spins until it
-// times out. It returns its error rather than failing the test, so a hook running off the test's
-// goroutine, such as a settlement's, can report it and let the code under test go on.
+// pattern like, read from pg_locks (lockwaittest.Waiting, whose package comment says why not from
+// the wait event). It reads through the pool, never through a transaction: a transaction's first
+// read of pg_stat_activity freezes the view for the rest of it, and a poll inside one spins until
+// it times out. It returns its error rather than failing the test, so a hook running off the
+// test's goroutine, such as a settlement's, can report it and let the code under test go on.
 func CountLockWaits(ctx context.Context, database *store.Store, like string) (int, error) {
 	var waiting int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and query like $1
+		where datname = current_database() and `+lockwaittest.Waiting+` and query like $1
 	`, like).Scan(&waiting); err != nil {
 		return 0, fmt.Errorf("inspect database locks: %w", err)
 	}
@@ -44,10 +46,10 @@ func OwnerLockWaiters(t testing.TB, database *store.Store) (waiting, holdingXid 
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*), count(*) filter (where backend_xid is not null)
 		from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+		where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 		  and query like '%owner_lock%' and pid <> pg_backend_pid()
 	`).Scan(&waiting, &holdingXid); err != nil {
-		t.Fatalf("read pg_stat_activity: %v", err)
+		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}
 	return waiting, holdingXid
 }
@@ -138,7 +140,7 @@ func QueuedBehind(ctx context.Context, holder pgx.Tx, pid uint32) (bool, error) 
 // connection. It returns the call's answer and true if the call answers on answered before its
 // backend has queued: such a call never waited on the lock, and the caller fails with what it
 // answered. It fails the test if neither ever happens, naming the locks the caller's backend
-// waited for at the last try and the backends that blocked each (lockWaitsOf).
+// waited for at the last try and the backends that blocked each (LockWaitsOf).
 func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
 	var answer T
@@ -158,7 +160,7 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 		if queued {
 			return "queued", true
 		}
-		waits, err := lockWaitsOf(ctx, holder, pid)
+		waits, err := LockWaitsOf(ctx, holder, pid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,10 +169,10 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 	return answer, early
 }
 
-// lockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
+// LockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
 // that block it (pg_blocking_pids), or answers "no lock". It reads pg_locks through holder's own
 // connection, as WaitForLockWaiters does and for the reason it gives.
-func lockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
+func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
 	var waits string
 	if err := holder.QueryRow(ctx, `
 		select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')

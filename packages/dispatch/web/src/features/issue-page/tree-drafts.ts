@@ -1,4 +1,5 @@
-import { parseBlockPointerValue, referenceSpans } from "@legion/contracts";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Actor, Ask, Decision, DisplayTree, IssueChild } from "../../api/types";
@@ -7,8 +8,8 @@ import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { agentsOnlyIds } from "./agents-only";
-import { checkFacts, resultFacts } from "./check-facts";
+import { historyIds } from "./agents-only";
+import { checkFacts, resultFacts } from "./check-node-facts";
 import {
   type ChangeComment,
   decisionChangeComments,
@@ -81,7 +82,7 @@ export interface Draft {
   deletedBy?: Actor;
   /** When its author last replaced this comment's or message's body (`TreeNode.editedAt`). */
   editedAt?: string;
-  /** What the node's body draws under its text (`check-facts.ts`). */
+  /** What the node's body draws under its text (`check-node-facts.ts`). */
   facts: NodeFact[];
   gaps: GapKind[];
   readonly id: string;
@@ -217,8 +218,9 @@ function addDocumentChips(
   if (bySlug.size === 0) return;
   for (const draft of drafts.values()) {
     // The words a node is drawn by can leave a citation out - the coverage read drops every
-    // `://` word of a requirement (`api/results.go`'s `blockWords`) - so the node's own source,
-    // the excerpt the reference read names it by, is read as well.
+    // link's target of a requirement, a `dispatch://` reference written as one among them
+    // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
+    // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
@@ -511,12 +513,12 @@ function deletedPostLine(deleted: PostDeletion): string {
 }
 
 /**
- * The conversation's own turns: each comment and each message a person wrote, or that sits in a
- * thread a person wrote in, a node of this tree, a root turn under the issue and a reply under
+ * The conversation's own turns: each comment and each message that is no turn of a thread the
+ * panel's history holds, a node of this tree, a root turn under the issue and a reply under
  * the entry it answers (R1, R16). A thread head a page never read is no node, so a reply whose
  * parent is missing falls back to the issue, as every node whose parent is absent does
- * (`assemble`). A thread no person wrote in is no node at all: it is the history's, in the panel
- * (`agents-only.ts`, R15), until a person replies in it.
+ * (`assemble`). A thread the history holds is no node at all (`agents-only.ts`): one the Legion
+ * daemon began, whoever wrote in it, and one tied to no text that no person wrote in.
  *
  * One conversation is one order, so the turns are drawn by the time they were made and not by
  * their place in the read that carried them: the comments and the messages are two lists, each
@@ -557,7 +559,7 @@ function addTurns(
 ): void {
   // The asks `addAsks` drew its nodes from, which is what tells a reply under a question the
   // tree draws from one under an approval request, which it does not.
-  const history = agentsOnlyIds(reads.comments, reads.messages, [
+  const history = historyIds(reads.comments, reads.messages, [
     ...(reads.issue.open_asks ?? []),
     ...(reads.asks ?? []),
   ]);
@@ -768,7 +770,7 @@ function addRequirements(
     draft.reference = requirement.ref;
     draft.statement = true;
     draft.text = requirement.text;
-    // The server's reading of the statement's own words, with the references the coverage
+    // The server's reading of the statement's own words, with the link targets the coverage
     // read's plain words leave out: the read's own, else the one its block carried.
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {
@@ -800,7 +802,7 @@ function requirementGaps(
  * Each check of the issue's Verification document with the results recorded against it: the
  * check's own words, how it stands and the four attributes its body draws, and one node per
  * result under the check it was recorded against (R4, "a result under its check"), each with
- * what that result recorded (`check-facts.ts`). How it stands is the page's one reading of it,
+ * what that result recorded (`check-node-facts.ts`). How it stands is the page's one reading of it,
  * as the server reads the commit each of its results ran at (`checkStanding`), so the row, the
  * fold's frontier, the Verification filter's failing count and its body read one state, and the
  * row reads what its result's own fact reads. The check's `serves` is no part of this read

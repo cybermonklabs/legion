@@ -29,8 +29,10 @@ const accessField = "access" + "_token"
 // AGENT_SECRETS_POOL_AUDIENCE that is no provider's resource name and an AGENT_SECRETS_POOL_ACCOUNT
 // that is no service account's email or unique id by their variables, never any of those values.
 // A plain audience, a provider's resource name, a service account's email and its numeric unique
-// id still print whole (the controls).
+// id still print whole (the controls). The pool mints on the client MachineIdentity built, its
+// timeout kept, with a transport of the test's own.
 func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariables(t *testing.T) {
+	t.Parallel()
 	const (
 		secret   = "hunter2pw-poolsettings-1c94e7"
 		provider = "//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/example-pool/providers/example-provider"
@@ -71,6 +73,7 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 				t.Fatal(err)
 			}
 			pool := source.(*PoolIdentity)
+			pool.HTTP.Transport = ownTransport(t)
 			pool.SecurityTokenServiceURL = newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"` + accessField + `":"federated-access-token","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
@@ -86,7 +89,7 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 				}
 			})
 			var logged bytes.Buffer
-			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: pool, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: pool, Log: slog.New(slog.NewTextHandler(&logged, nil)), HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,6 +130,7 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`))
 				}),
+				HTTP: &http.Client{Transport: ownTransport(t)},
 			}
 			_, _, err := pool.Token(context.Background())
 			if err == nil {

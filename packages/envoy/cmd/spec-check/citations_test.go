@@ -103,75 +103,57 @@ func needsOf(result string) string {
 	return `{"changes":{"result":"success","outputs":{}},"go-checks":{"result":"` + result + `","outputs":{}}}`
 }
 
-// citationRun is the input of one run of citations: a git repository whose base commit holds a
-// copy of testdata/citations/repo with spec.yaml in its .dispatch/spec and baseScript as its
-// .github/scripts/go-test-reads.sh, and whose head commit, HEAD, has the same tree with script in
-// its place, and the files of the flags. citations derives the tie of a check at each commit with
-// that commit's own script.
+// citationRun is the input of one run of citations: a git repository of one commit, HEAD, holding
+// a copy of testdata/citations/repo with spec.yaml in its .dispatch/spec, and the files of the
+// flags. citations reads no list of changed files and derives no tie (R48 with R8), so the
+// repository needs no commit before its head: the job's reports decide.
 type citationRun struct {
-	spec       string
-	changed    string            // the paths of changed.txt, after its base line; ignored with allChanged
-	allChanged bool              // --all-changed in place of --changed
-	reports    map[string]string // each directory of reports/ by name, with its report.jsonl
-	needs      string
-	script     []byte // the go-test-reads.sh of the head
-	baseScript []byte // the go-test-reads.sh of the base, nil for the head's
-	extra      []string
+	spec    string
+	reports map[string]string // each directory of reports/ by name, with its report.jsonl
+	needs   string
+	extra   []string
 }
 
-// newCitationRun is the base: the check's test is TestA of package a, run by go-checks; nothing
-// changed; go-checks succeeded and its report holds TestA as a pass; the tie is a/* and
-// fixtures/a.json, at the head and at the base.
+// newCitationRun is the base: the check's test is TestA of package a, run by go-checks; go-checks
+// succeeded and its report holds TestA as a pass.
 func newCitationRun() citationRun {
 	return citationRun{
 		spec:    citedSpec(testPart("example.com/citations/a TestA", "go-checks")),
 		reports: map[string]string{"spec-report--go-checks": goReport("pass")},
 		needs:   needsOf("success"),
-		script:  stubScript(`["a/*","fixtures/a.json"]`),
 	}
 }
 
-// unknownScript is a .github/scripts/go-test-reads.sh that answers, for every package, that what
-// its test reads is unknown, with problem.
-func unknownScript(problem string) []byte {
-	return []byte("#!/bin/sh\necho '{\"reads\":[],\"problems\":[\"" + problem + "\"]}'\nexit 1\n")
-}
-
-// writeScript writes the executable file path, a go-test-reads.sh, with content.
-func writeScript(t *testing.T, path string, content []byte) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, path, content)
-	if err := os.Chmod(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// citationFiles is where one run's files are, and the base and head commits of its repository.
+// citationFiles is where one run's files are.
 type citationFiles struct {
-	root, repo, dir, changed, reports, needs, json string
-	base, head                                     string
+	root, repo, dir, reports, needs, json string
 }
 
 // write writes the run's files in a directory of the test's own and answers where they are.
 func (r citationRun) write(t *testing.T) citationFiles {
 	t.Helper()
 	root := t.TempDir()
-	f := citationFiles{root: root, repo: filepath.Join(root, "repo"), changed: filepath.Join(root, "changed.txt"),
-		reports: filepath.Join(root, "reports"), needs: filepath.Join(root, "needs.json"), json: filepath.Join(root, "out", "faults.json")}
-	f.dir = filepath.Join(f.repo, ".dispatch", "spec")
+	return r.writeFlags(t, root, r.writeRepo(t, filepath.Join(root, "repo")))
+}
+
+// writeRepo writes the run's git repository at repo, of one commit, and answers where it is, with
+// no file of the flags (writeFlags).
+func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
+	t.Helper()
+	f := citationFiles{repo: repo, dir: filepath.Join(repo, ".dispatch", "spec")}
 	copyCitationsRepo(t, f.repo, r.spec)
-	script, baseScript := filepath.Join(f.repo, ".github", "scripts", "go-test-reads.sh"), r.baseScript
-	if baseScript == nil {
-		baseScript = r.script
-	}
-	writeScript(t, script, baseScript)
-	f.base = commitAll(t, f.repo, "", "base")
-	writeScript(t, script, r.script)
-	f.head = commitAll(t, f.repo, f.base, "head")
-	writeFile(t, f.changed, []byte("base "+f.base+"\n"+r.changed))
+	commitAll(t, f.repo, "head")
+	return f
+}
+
+// writeFlags writes the files of the run's flags in root, a directory of the test's own: the
+// reports/ tree and needs.json; and answers f with them, and with out/faults.json there as the
+// --json file. Runs over one repository each write their own
+// (TestCitationsStatedLimitAForgedRun).
+func (r citationRun) writeFlags(t *testing.T, root string, f citationFiles) citationFiles {
+	t.Helper()
+	f.root, f.reports = root, filepath.Join(root, "reports")
+	f.needs, f.json = filepath.Join(root, "needs.json"), filepath.Join(root, "out", "faults.json")
 	if r.reports != nil {
 		if err := os.Mkdir(f.reports, 0o755); err != nil {
 			t.Fatal(err)
@@ -189,13 +171,8 @@ func (r citationRun) write(t *testing.T) citationFiles {
 
 // args is the command line of the run.
 func (r citationRun) args(f citationFiles, workflow string) []string {
-	args := []string{"citations", "--dir", f.dir, "--repo", f.repo, "--workflow", workflow}
-	if r.allChanged {
-		args = append(args, "--all-changed")
-	} else {
-		args = append(args, "--changed", f.changed)
-	}
-	args = append(args, "--reports", f.reports, "--needs", f.needs, "--json", f.json)
+	args := []string{"citations", "--dir", f.dir, "--repo", f.repo, "--workflow", workflow,
+		"--reports", f.reports, "--needs", f.needs, "--json", f.json}
 	return append(args, r.extra...)
 }
 
@@ -235,25 +212,21 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commitAll commits every file of dir's working tree, on parent ("" for none), with git's plumbing
+// commitAll commits every file of dir's working tree, with no parent, with git's plumbing
 // (write-tree, commit-tree), makes it HEAD and answers it: a git wrapper that checks a commit's
 // text then has no say over a fixture's commit.
-func commitAll(t *testing.T, dir, parent, message string) string {
+func commitAll(t *testing.T, dir, message string) string {
 	t.Helper()
 	gitIn(t, dir, "add", "-A")
-	args := []string{"commit-tree", gitIn(t, dir, "write-tree"), "-m", message}
-	if parent != "" {
-		args = append(args, "-p", parent)
-	}
-	commit := gitIn(t, dir, args...)
+	commit := gitIn(t, dir, "commit-tree", gitIn(t, dir, "write-tree"), "-m", message)
 	gitIn(t, dir, "update-ref", "HEAD", commit)
 	return commit
 }
 
 // TestCitationsCommand runs the built binary over each fixture of specgraph's TestCitations
 // (v-citations, each run alone), through files on disk: a copy of testdata/citations/repo outside
-// the root go.work, so its go commands need no GOWORK setting, with a go-test-reads.sh at each
-// commit that answers the tie there, a changed.txt, a reports/ tree and a needs.json. Each row
+// the root go.work, so its go commands need no GOWORK setting, with a reports/ tree and a
+// needs.json. Each row
 // asserts the exit status, both streams and the --json file byte for byte.
 func TestCitationsCommand(t *testing.T) {
 	t.Parallel()
@@ -269,101 +242,53 @@ func TestCitationsCommand(t *testing.T) {
 		{name: "v-citations 1: the check names a test that someone renamed", change: func(r *citationRun) {
 			r.spec = citedSpec(testPart("example.com/citations/a TestRenamed", "go-checks"))
 		}, rule: "test-not-in-code", detail: "example.com/citations/a TestRenamed is not in the code at this commit"},
-		{name: "v-citations 2: code of the tie changed and the job skipped the test", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		// Fixtures 2 and 5 are one row: the rule reads no file, so a change that touches code the
+		// check runs and one that touches none are one input.
+		{name: "v-citations 2 and 5: the job skipped the test", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "v-citations 5: no code of the tie changed and the job skipped the test", change: func(r *citationRun) {
-			r.changed = "docs/x.md\n"
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}},
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
 		{name: "v-citations 6: the selector picks two tests", change: func(r *citationRun) {
 			r.spec = citedSpec(testPart("example.com/citations/b TestB", "go-checks"))
 		}, rule: "two-tests", detail: "example.com/citations/b TestB picks 2 tests"},
-		{name: "code of the tie changed and the job did not run", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		{name: "the job did not run", change: func(r *citationRun) {
 			r.needs = needsOf("skipped")
 			r.reports = map[string]string{}
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (the job did not run)"},
-		{name: "code of the tie changed and the job ran and uploaded no report", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (the job did not run)"},
+		{name: "the job ran and uploaded no report", change: func(r *citationRun) {
 			r.reports = map[string]string{}
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (the job left no report)"},
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (the job left no report)"},
 		{name: "a missing reports directory is no report", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
 			r.reports = nil
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (the job left no report)"},
-		{name: "B5: a read that the repository records for the test changed", change: func(r *citationRun) {
-			r.changed = "fixtures/a.json\n"
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "fixtures/a.json changed, and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "a file moves out of the tie", change: func(r *citationRun) {
-			r.changed = "a/data.json\ndocs/data.json\n"
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "a/data.json changed, and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (the job left no report)"},
+		{name: "the report does not hold the test", change: func(r *citationRun) {
+			r.reports["spec-report--go-checks"] = ""
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (its report does not hold it)"},
 		{name: "the check names a job that the citations job does not wait for", change: func(r *citationRun) {
 			r.spec = citedSpec(testPart("example.com/citations/a TestA", "envoy-go"))
 		}, rule: "job-not-awaited", detail: `the citations job does not wait for "envoy-go", so it cannot read its report`},
 		{name: "the check names a job that the workflow does not have", change: func(r *citationRun) {
 			r.spec = citedSpec(testPart("example.com/citations/a TestA", "gone-job"))
 		}, rule: "job-not-in-workflow", detail: `no job "gone-job"`},
-		{name: "the tie unknown, nothing changed, the test did not run", change: func(r *citationRun) {
-			r.script = unknownScript("no row names what the test reads")
-			r.reports["spec-report--go-checks"] = ""
-		}, rule: notRun, detail: "its tie is unknown (specgraph: what go test example.com/citations/a in . reads is unknown: no row names what the test reads), and go-checks did not run example.com/citations/a TestA (its report does not hold it)"},
-		{name: "no base commit, the test ran and passed", change: func(r *citationRun) {
-			r.allChanged = true
-		}},
-		{name: "no base commit, the test skipped", change: func(r *citationRun) {
-			r.allChanged = true
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "no base commit, and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "code of the tie changed and the test could not run", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		{name: "the test could not run", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = goReport("")
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (it could not run)"},
-		{name: "code of the tie changed and one leg of the job skipped the test", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (it could not run)"},
+		{name: "one leg of the job skipped the test", change: func(r *citationRun) {
 			r.reports = map[string]string{"spec-report--go-checks--amd64": goReport("pass"), "spec-report--go-checks--arm64": goReport("skip")}
-		}, rule: notRun, detail: "a/a.go changed, and go-checks (leg arm64) did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "code of the tie changed and the test ran", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
-		}},
-		// A pass that go test replayed from its cache did not run at this commit.
-		{name: "code of the tie changed and go test replayed the test from its cache", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
-			r.reports["spec-report--go-checks"] = goReport("cached")
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (its report holds a result that go test replayed from its cache, which did not run at this commit)"},
-		{name: "no code of the tie changed and go test replayed the test from its cache", change: func(r *citationRun) {
-			r.changed = "docs/x.md\n"
+		}, rule: notRun, detail: "go-checks (leg arm64) did not run example.com/citations/a TestA (its report shows it skipped)"},
+		// R48: "A build tool's reuse of an unchanged run of the test counts as a run there." The
+		// report of a package that go test replayed from its cache holds the outcome of the run that
+		// filled the cache, so the test ran at this commit and the check is cited.
+		{name: "control: go test replayed the test from its cache", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = goReport("cached")
 		}},
 		// A run counts only when the report holds the end of its package, after which go test writes
-		// nothing of it: a report cut before that end can lack the line that says the run was cached.
-		// Its control is the whole report, the row "code of the tie changed and the test ran".
-		{name: "code of the tie changed and the report ends before its package's end", change: func(r *citationRun) {
-			r.changed = "a/a.go\n"
+		// nothing of it. Its control is the whole report, the row "control: the test ran and passed".
+		{name: "the report ends before its package's end", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = strings.TrimSuffix(goReport("pass"), packageEnd("pass"))
-		}, rule: notRun, detail: "a/a.go changed, and go-checks did not run example.com/citations/a TestA (it could not run)"},
-		// A changed path counts when the tie at either end holds it.
-		{name: "the change deleted the test's testdata directory, which only the tie at the base holds", change: func(r *citationRun) {
-			r.baseScript = stubScript(`["a/*","a/testdata/**","fixtures/a.json"]`)
-			r.changed = "a/testdata/answer.json\n"
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "a/testdata/answer.json changed (the tie at the base commit holds it), and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "the tie at the base commit is unknown", change: func(r *citationRun) {
-			r.baseScript = unknownScript("no row names what the test reads")
-			r.changed = "docs/x.md\n"
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "its tie at the base commit is unknown (specgraph: what go test example.com/citations/a in . reads is unknown: no row names what the test reads), and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		// A result carries from the base only while the tie is known at both ends, also when no path
-		// changed. The control: both ties known, nothing changed, and the skipped test is cited.
-		{name: "the tie at the base commit is unknown, and nothing changed", change: func(r *citationRun) {
-			r.baseScript = unknownScript("no row names what the test reads")
-			r.reports["spec-report--go-checks"] = goReport("skip")
-		}, rule: notRun, detail: "its tie at the base commit is unknown (specgraph: what go test example.com/citations/a in . reads is unknown: no row names what the test reads), and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-		{name: "control: both ties known, and nothing changed", change: func(r *citationRun) {
-			r.reports["spec-report--go-checks"] = goReport("skip")
+		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (it could not run)"},
+		{name: "control: the test ran and passed", change: func(*citationRun) {}},
+		{name: "control: the test ran and failed", change: func(r *citationRun) {
+			r.reports["spec-report--go-checks"] = goReport("fail")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -394,31 +319,9 @@ func TestCitationsCommand(t *testing.T) {
 			Claim:          "The records hold the answer.",
 			ProcedureText:  "The query reads the records.\nIt returns each record with no answer.",
 			FailingExample: "A copy of the records with one record with no answer."})
-		r.changed = "a/a.go\n"
 		r.reports = nil
 		f := r.write(t)
 		expect(t, runBinary(t, binary, "", r.args(f, workflow)...), result{stdout: "spec-check: " + f.dir + ": 0 program checks; each is cited\n"})
-	})
-
-	// The tie of a go check is what the repository's go-test-reads.sh says its test reads. The head
-	// holds no such script, so its tie is unknown, and fixture 5, which passes with a known tie,
-	// names the check: the instrument says that it could not read the tie.
-	t.Run("a repository with no go-test-reads.sh has no known tie", func(t *testing.T) {
-		t.Parallel()
-		r := newCitationRun()
-		r.changed = "docs/x.md\n"
-		r.reports["spec-report--go-checks"] = goReport("skip")
-		f := r.write(t)
-		script := filepath.Join(f.repo, ".github", "scripts", "go-test-reads.sh")
-		removeAll(t, script)
-		// The words after the script's path are os/exec's and the system's, so the row reads ours.
-		prefix := "spec-check: " + filepath.Join(f.dir, "spec.yaml") + ":" + strconv.Itoa(citedCheckLine) + ": " + citedCheck + ": " + notRun + ": its tie is unknown (specgraph: " + script + ": "
-		suffix := "), and go-checks did not run example.com/citations/a TestA (its report shows it skipped)\n"
-		got := runBinary(t, binary, "", r.args(f, workflow)...)
-		if got.code != 1 || got.stdout != "spec-check: "+f.dir+": 1 program check; 1 refused\n" ||
-			!strings.HasPrefix(got.stderr, prefix) || !strings.HasSuffix(got.stderr, suffix) || strings.Count(got.stderr, "\n") != 1 {
-			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, the count line, and one line %q…%q", got.code, got.stdout, got.stderr, prefix, suffix)
-		}
 	})
 
 	t.Run("a test that the code cannot be searched for is refused, naming go's answer", func(t *testing.T) {
@@ -568,26 +471,6 @@ func TestCitationsCommand(t *testing.T) {
 		}, func(f citationFiles) string {
 			return filepath.Join(f.reports, "notes.txt") + ": is no directory named spec-report--<job> or spec-report--<job>--<leg>"
 		}, false},
-		{"a changed list with an empty line", func(t *testing.T, f citationFiles) {
-			writeFile(t, f.changed, []byte("base "+f.base+"\na/a.go\n\ndocs/x.md\n"))
-		}, func(f citationFiles) string {
-			return f.changed + ":3: an empty line, where a path was due"
-		}, false},
-		{"a changed list with no base line", func(t *testing.T, f citationFiles) {
-			writeFile(t, f.changed, []byte("a/a.go\n"))
-		}, func(f citationFiles) string {
-			return f.changed + `:1: no base line "base <commit>", which spec-check changed writes first`
-		}, false},
-		{"a changed list whose base is a short name", func(t *testing.T, f citationFiles) {
-			writeFile(t, f.changed, []byte("base "+f.base[:12]+"\na/a.go\n"))
-		}, func(f citationFiles) string {
-			return f.changed + `:1: no base line "base <commit>", which spec-check changed writes first`
-		}, false},
-		{"an empty changed list", func(t *testing.T, f citationFiles) {
-			writeFile(t, f.changed, nil)
-		}, func(f citationFiles) string {
-			return f.changed + `:1: no base line "base <commit>", which spec-check changed writes first`
-		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -617,7 +500,7 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + other + `: specgraph: the workflow has no job "spec-citations"` + "\n"})
 	})
 
-	// --repo is the top of its git clone, from which changed names each path: a directory below the
+	// --repo is the top of its git clone, where citations reads the code: a directory below the
 	// top is refused before the command reads an input (here a workflow that does not exist), with
 	// the top that git names to pass instead, and so is a directory where git finds no work tree,
 	// such as the clone's .git. The top passes, also through a link to it.
@@ -662,93 +545,10 @@ func TestCitationsCommand(t *testing.T) {
 		}{
 			{[]string{"citations"}, "citations: --dir is required"},
 			{append(slices.Clone(base), "extra"), `citations: takes no argument but its flags, got "extra"`},
-			{base, "citations: give --changed <file> or --all-changed"},
-			{append(slices.Clone(base), "--changed", f.changed, "--all-changed"), "citations: give --changed <file> or --all-changed, not both"},
-			{[]string{"changed"}, "changed: --repo is required"},
-			{[]string{"changed", "--repo", f.repo}, "changed: --base is required"},
 		} {
 			expect(t, runBinary(t, binary, "", row.args...), result{code: 2, stderr: "spec-check: " + row.line + "\n" + usage + "\n"})
 		}
 	})
-}
-
-// R8, R48: a submodule is one path of its superproject, the gitlink, and git names that path alone
-// when the submodule moves to another commit, so changed prints "sub" and no path under it, while
-// a tie names the files that the test reads under it, as "sub/*". A changed path counts for a tie
-// that holds a path under it, so the move ends the carry of a check whose tie reaches below the
-// submodule. The superproject is a copy of testdata/citations/repo with a real submodule, sub, whose
-// answer.txt changes between the base and the head; its go-test-reads.sh answers one tie at both.
-// The control is a tie that holds no path under sub: the move changes no code that the check runs,
-// and the skipped test is cited. The superproject is made under two settings: once as git submodule
-// add writes .gitmodules, and once with ignore = all for sub in the .gitmodules of both commits, a
-// setting that the writer of a change controls and with which git diff leaves a moved submodule out
-// of its list; changed must list sub whatever .gitmodules says. The head's gitlink is written by
-// update-index, which no ignore setting changes: git add leaves the gitlink of a submodule with
-// ignore = all as it is in git 2.56.1, the git of the CI runner, where git 2.43.0 stages the move.
-// Before the command, each row asserts its fixture: the gitlink of each commit, and git diff's
-// list under the setting.
-func TestCitationsSeesAChangedSubmodule(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, "spec-check")
-	workflow := fixture(t, "citations", "workflow.yaml")
-	for _, setting := range []struct{ name, ignore string }{
-		{"the .gitmodules of git submodule add", ""},
-		{"ignore = all for sub in the committed .gitmodules", "all"},
-	} {
-		for _, row := range []struct{ name, tie, detail string }{
-			{"a tie that holds the files of the submodule", `["a/*","fixtures/a.json","sub/*"]`,
-				"test-not-run: sub changed (the tie holds sub/*, a path under it), and go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
-			{"control: a tie that holds no path under the submodule", `["a/*","fixtures/a.json"]`, ""},
-		} {
-			t.Run(setting.name+", "+row.name, func(t *testing.T) {
-				t.Parallel()
-				r := newCitationRun()
-				r.script = stubScript(row.tie)
-				r.reports["spec-report--go-checks"] = goReport("skip")
-				f := r.write(t)
-				source := filepath.Join(f.root, "sub-source")
-				if err := os.Mkdir(source, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				gitIn(t, source, "init", "-q")
-				writeFile(t, filepath.Join(source, "answer.txt"), []byte("42\n"))
-				commitAll(t, source, "", "the answer")
-				// git clones a submodule from a local path only when the file protocol is allowed.
-				gitIn(t, f.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sub")
-				if setting.ignore != "" {
-					gitIn(t, f.repo, "config", "-f", ".gitmodules", "submodule.sub.ignore", setting.ignore)
-				}
-				base := commitAll(t, f.repo, f.head, "add the submodule")
-				sub := filepath.Join(f.repo, "sub")
-				before := gitIn(t, sub, "rev-parse", "HEAD")
-				writeFile(t, filepath.Join(sub, "answer.txt"), []byte("0\n"))
-				after := commitAll(t, sub, before, "another answer")
-				gitIn(t, f.repo, "update-index", "--cacheinfo", "160000,"+after+",sub")
-				head := commitAll(t, f.repo, base, "move the submodule")
-				for _, at := range []struct{ name, commit, gitlink string }{{"base", base, before}, {"head", head, after}} {
-					if entry, want := gitIn(t, f.repo, "ls-tree", at.commit, "sub"), "160000 commit "+at.gitlink+"\tsub"; entry != want {
-						t.Fatalf("the fixture: sub at the %s is %q; want %q", at.name, entry, want)
-					}
-				}
-				plain := "sub"
-				if setting.ignore == "all" {
-					plain = ""
-				}
-				if got := gitIn(t, f.repo, "diff", "--name-only", base, head); got != plain {
-					t.Fatalf("the fixture: git diff --name-only from the base to the head lists %q; want %q under this setting", got, plain)
-				}
-				list := runBinaryIn(t, binary, "", gitEnv, "changed", "--repo", f.repo, "--base", base)
-				expect(t, list, result{stdout: "base " + base + "\nsub\n", stderr: "spec-check: " + f.repo + ": 1 path changed from " + base + " to HEAD\n"})
-				writeFile(t, f.changed, []byte(list.stdout))
-				want := cited(f.dir)
-				if row.detail != "" {
-					want = refused(f.dir, row.detail)
-				}
-				expect(t, runBinaryIn(t, binary, "", gitEnv, "citations", "--dir", f.dir, "--repo", f.repo, "--workflow", workflow,
-					"--changed", f.changed, "--reports", f.reports, "--needs", f.needs), want)
-			})
-		}
-	}
 }
 
 // The stated limits of R48 about a report, pinned so that a change of one is seen: a report is the
@@ -761,9 +561,11 @@ func TestCitationsSeesAChangedSubmodule(t *testing.T) {
 // lines with no marker do the same. Each report is a real one, made here by `go test -json
 // -count=1 -run '^TestPrinter$' ./a` over a copy of testdata/citations/repo with a test TestPrinter
 // added, which prints TestA's two lines, with the marker when PRINT_TESTA is marked and with none
-// when it is plain; the -run pattern leaves TestA out. The controls: TestPrinter quiet, and the
-// plain lines under go test -json alone, where they are output; the report does not hold TestA,
-// and the check is refused.
+// when it is plain; the -run pattern leaves TestA out. The rows share one copy, whose test go
+// builds once before they start, so the go test of each row takes that build from go's cache:
+// neither go test nor the binary writes in the copy, and each row writes its own reports, needs
+// and --json file (writeFlags). The controls: TestPrinter quiet, and the plain lines under go test
+// -json alone, where they are output; the report does not hold TestA, and the check is refused.
 func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -774,7 +576,16 @@ func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 		"func TestPrinter(t *testing.T) {\n\tswitch os.Getenv(\"PRINT_TESTA\") {\n" +
 		"\tcase \"marked\":\n\t\tfmt.Print(\"\\x16=== RUN   TestA\\n\\x16--- PASS: TestA (0.00s)\\n\")\n" +
 		"\tcase \"plain\":\n\t\tfmt.Print(\"=== RUN   TestA\\n--- PASS: TestA (0.00s)\\n\")\n\t}\n}\n"
-	const notRun = "test-not-run: no base commit, and go-checks did not run example.com/citations/a TestA (its report does not hold it)"
+	const notRun = "test-not-run: go-checks did not run example.com/citations/a TestA (its report does not hold it)"
+	r := newCitationRun()
+	shared := r.writeRepo(t, filepath.Join(t.TempDir(), "repo"))
+	writeFile(t, filepath.Join(shared.repo, "a", "printer_test.go"), []byte(printer))
+	build := exec.Command("go", "test", "-count=1", "-run", "^$", "./a")
+	build.Dir = shared.repo
+	build.Env = append(build.Environ(), "GOWORK=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go %s: %v\n%s", strings.Join(build.Args[1:], " "), err, out)
+	}
 	for _, row := range []struct {
 		name, print    string
 		flags, binFlag []string
@@ -790,10 +601,7 @@ func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newCitationRun()
-			r.allChanged = true
-			f := r.write(t)
-			writeFile(t, filepath.Join(f.repo, "a", "printer_test.go"), []byte(printer))
+			f := r.writeFlags(t, t.TempDir(), shared)
 			args := append(append([]string{"test", "-json", "-count=1", "-run", "^TestPrinter$"}, row.flags...), "./a")
 			cmd := exec.Command("go", append(args, row.binFlag...)...)
 			cmd.Dir = f.repo

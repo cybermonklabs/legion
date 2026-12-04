@@ -99,14 +99,15 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			timers := &pending{}
 			now := newClock()
 			logger, logged := jsonLogger(t)
-			w := kvwatch.New("test cache", scripted(kv, subscribing(ids)).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithNow(now.Now),
-				kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
+			w := kvwatch.New("test cache", scripted(kv, subscribing(ids)).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
+				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+				kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()
 			creator := testwait.Receive(t, "the subscribing goroutine id", ids)
 			consumeID := testwait.Receive(t, "the scan's first record", consume)
-			idle := timers.last(t, kvwatch.ScanIdleTimeout)
+			idle := timers.lastIdle(t)
 			eventually(t, "nats.go's delivery to park on the full updates buffer", func() bool {
 				_, blocked := deliveryBlocked(creator, "")
 				return blocked
