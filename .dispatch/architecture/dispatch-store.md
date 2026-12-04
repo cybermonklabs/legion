@@ -48,6 +48,7 @@ The lock order is learned from what runs, by the method of the kernel's lock val
 - `group-owner`
 - `project-artifacts`
 - `agent-artifacts`
+- `pull-request-link-read`
 - `owner-lock-gate`
 - `owner-lock/artifact`
 - `owner-lock/issue`
@@ -70,6 +71,7 @@ The lock order is learned from what runs, by the method of the kernel's lock val
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `merge-window-post-budget`
 - `search-coverage-counts`
 - `files-backfill`
 - `duty-lease`

@@ -373,4 +373,22 @@ begin;
 select pg_catalog.pg_try_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
 select 'dependency-tree', 'tried', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
+
+-- 7481eb71 internal/dispatch/delivery/pull_request_heads.go:311
+prepare fixture_link_read as
+select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)) from (values ($2::bigint)) pr(number);
+begin;
+execute fixture_link_read(:'repo', 7) \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/delivery/pull_request_heads.go:311)'
+select 'pull-request-link-read', 'exclusive', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
+
+-- 7481eb71 internal/dispatch/mergewindow/evaluator_state.go:76
+prepare fixture_post_budget as select pg_advisory_xact_lock($1,hashtext($2));
+\set installation 4711
+begin;
+execute fixture_post_budget(1297568340, :'installation') \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/mergewindow/evaluator_state.go:76)'
+select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=' || :'installation', * from fixture_advisory_locks;
+rollback;
 \endif

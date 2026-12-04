@@ -361,8 +361,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (store.RecordReachedProjects). dispatch-store.md states it between its order
-// markers (TestTheStoreNoteStatesThePublishedOrder).
+// owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
+// lock before any owner lock (delivery.UpsertPullRequestHead). dispatch-store.md states it
+// between its order markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
 	DependencyLockGate.Name,
 	ProjectIssueDependencies.Name,
@@ -374,6 +375,7 @@ var Order = []string{
 	GroupOwner.Name,
 	ProjectArtifacts.Name,
 	AgentArtifacts.Name,
+	PullRequestLinkRead.Name,
 	OwnerLockGate.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
@@ -396,6 +398,7 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	MergeWindowPostBudget.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	DutyLease.Name,

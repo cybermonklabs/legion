@@ -98,23 +98,24 @@ const (
 )
 
 const (
-	OwnerLockNamespace            int32 = 0x4F574E52
-	OwnerLockGateNamespace        int32 = 0x4F574E47
-	OwnerLockGateKey              int32 = 0
-	PersonMarksNamespace          int32 = 0x4D41524B
-	TestHookNamespace             int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace int32 = 0x51554555
-	ProjectCopiesNamespace        int32 = 0x434F5059
-	LeaseNamespace                int32 = 0x4C4F4F50
-	RepoRenameNamespace           int32 = 0x524E414D
-	DecisionStepKey               int64 = 0x4444454349534E53
-	FilesBackfillKey              int64 = 0x4c45_4749_4f4e_3532
-	ProcessRegistryKey            int64 = 0x4450524F43524547
-	BuildAnnounceKey              int64 = 0x44414E4E4F554E43
-	ObservationsLockKey           int32 = 6901
-	MigrationKey                  int64 = 8150001
-	SessionOwnerName                    = "dispatch-session-owner"
-	DashboardAssetsName                 = "dispatch-dashboard-assets"
+	OwnerLockNamespace             int32 = 0x4F574E52
+	OwnerLockGateNamespace         int32 = 0x4F574E47
+	OwnerLockGateKey               int32 = 0
+	PersonMarksNamespace           int32 = 0x4D41524B
+	TestHookNamespace              int32 = 0x484F4F4B
+	ConditionalEditQueueNamespace  int32 = 0x51554555
+	ProjectCopiesNamespace         int32 = 0x434F5059
+	LeaseNamespace                 int32 = 0x4C4F4F50
+	RepoRenameNamespace            int32 = 0x524E414D
+	MergeWindowPostBudgetNamespace int32 = 0x4d575254
+	DecisionStepKey                int64 = 0x4444454349534E53
+	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
+	ProcessRegistryKey             int64 = 0x4450524F43524547
+	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
+	ObservationsLockKey            int32 = 6901
+	MigrationKey                   int64 = 8150001
+	SessionOwnerName                     = "dispatch-session-owner"
+	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
 
 const (
@@ -174,6 +175,15 @@ const (
 	DeliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
+	// relation pr(number) that the statement around it binds.
+	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+	pullRequestLinkReadSQL  = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
+	PullRequestLinkReadsSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + pullRequestLinkReadKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 )
 
 const (
@@ -404,6 +414,21 @@ var (
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
 	}
+	PullRequestLinkRead = Row{
+		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A pull request's owed link read against the write of its head: the head write and the park of owed link reads each take it before they read the owed row, so one commits before the other reads it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "7481eb71",
+		// The head write takes one pull request's key; the park takes those of several in key order.
+		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, PullRequestLinkReadsSQL}},
+	}
+	MergeWindowPostBudget = Row{
+		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rolling budget of the merge window's check-run posts of one GitHub installation: a reservation counts the installation's recent attempts and records its own in one transaction.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "7481eb71",
+		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -415,7 +440,7 @@ var Rows = []*Row{
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems,
+	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
