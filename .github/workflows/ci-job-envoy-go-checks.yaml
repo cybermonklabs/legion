@@ -7,8 +7,8 @@ name: CI job envoy-go-checks
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
-# ci.yaml's envoy_go_checks output carries the event term
+# Envoy's script harnesses and the kept Dispatch acceptance harnesses run over fakes.
+# The job runs in the merge queue by default: ci.yaml's envoy_go_checks output carries the event term
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
 # request runs.
@@ -250,6 +250,45 @@ jobs:
       - name: Pull the Compose 2.12.2 image the deploy tests take
         run: . deploy/scripts/compose-2.12.2_test.sh && pull_compose_2_12
         working-directory: packages/envoy
+      # Run setup outside the pool, while the earlier harnesses use its slots.
+      - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      - name: Typecheck the kept acceptance drivers and their tests (bunx tsc --noEmit -p packages/dispatch/e2e/acceptance)
+        run: bunx tsc --noEmit -p packages/dispatch/e2e/acceptance
+
+      # Harness run 47160227872's row times sum to 99.3 s for public, 95.0 s for Codex,
+      # 90.6 s for agent acceptance, 85.4 s for edge refusals, and under 20 s per other file.
+      # Queue the slowest first. The refusal and signal suites get 12 min for rows with a 540 s
+      # child bound. From the root, --randomize replaces the setting in packages/dispatch/bunfig.toml;
+      # --timeout 60000 keeps the harness lane's default timeout for rows without their own guard.
+      - name: >-
+          Test outside-agent-public.sh, outside-agent-lib.sh and lib.sh
+          (packages/dispatch/e2e/acceptance/outside-agent-public.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 6 packages/dispatch/e2e/acceptance/outside-agent-public.test.ts .github/scripts/bun_test_run.py acceptance-outside-agent-public bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-public.test.ts
+      - name: >-
+          Test outside-agent-codex.sh, outside-agent-codex-model.ts, outside-agent-codex-provenance.ts and outside-agent-probe.ts
+          (packages/dispatch/e2e/acceptance/outside-agent-codex.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 6 packages/dispatch/e2e/acceptance/outside-agent-codex.test.ts .github/scripts/bun_test_run.py acceptance-outside-agent-codex bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-codex.test.ts
+      - name: >-
+          Test outside-agent-tailnet.sh, outside-agent-grants.sh, outside-agent-peer.sh, outside-agent-pins.sh,
+          outside-agent-sweep.sh, outside-agent-public.sh, outside-agent-codex.sh, outside-agent-lib.sh and lib.sh
+          (packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 6 packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts .github/scripts/bun_test_run.py acceptance-outside-agent-acceptance bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts
+      - name: Test outside-edge-refusals.sh (packages/dispatch/e2e/acceptance/outside-edge-refusals.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 12 packages/dispatch/e2e/acceptance/outside-edge-refusals.test.ts .github/scripts/bun_test_run.py acceptance-outside-edge-refusals bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-edge-refusals.test.ts
+      - name: Test outside-edge-refusals.sh (packages/dispatch/e2e/acceptance/outside-edge-refusals-signal.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 12 packages/dispatch/e2e/acceptance/outside-edge-refusals-signal.test.ts .github/scripts/bun_test_run.py acceptance-outside-edge-refusals-signal bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-edge-refusals-signal.test.ts
+      - name: Test outside-edge-refusals.sh (packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 4 packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts .github/scripts/bun_test_run.py acceptance-outside-edge-refusals-input bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+      - name: Test priorities-production.sh and lib.sh (packages/dispatch/e2e/acceptance/priorities-production.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 4 packages/dispatch/e2e/acceptance/priorities-production.test.ts .github/scripts/bun_test_run.py acceptance-priorities-production bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/priorities-production.test.ts
+      - name: Test priority-list-production.sh and lib.sh (packages/dispatch/e2e/acceptance/priority-list-production.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 4 packages/dispatch/e2e/acceptance/priority-list-production.test.ts .github/scripts/bun_test_run.py acceptance-priority-list-production bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/priority-list-production.test.ts
+      - name: Test lib.sh (packages/dispatch/e2e/acceptance/lib.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 4 packages/dispatch/e2e/acceptance/lib.test.ts .github/scripts/bun_test_run.py acceptance-lib bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/lib.test.ts
+      - name: Test outside-agent-probe.ts (packages/dispatch/e2e/acceptance/outside-agent-probe.test.ts)
+        run: .github/scripts/harness-pool.sh start --minutes 4 packages/dispatch/e2e/acceptance/outside-agent-probe.test.ts .github/scripts/bun_test_run.py acceptance-outside-agent-probe bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/outside-agent-probe.test.ts
+
       # dev-stack.test.sh and autodeploy_test.sh each run in parts, each part a pool entry of its
       # own named for its harness and its part. dev-stack.test.sh has two, each starting the stacks
       # it reads: `stops`, its cases (a) to (v), and `options`, (h) to (p), named
@@ -425,7 +464,8 @@ jobs:
         run: |
           kill "$(<"$RUNNER_TEMP/runner-load.pid")"
           if [[ -s $RUNNER_TEMP/runner-load.err ]]; then cat "$RUNNER_TEMP/runner-load.err"; fi
-      # After the wait: the scan's bun test runs in the pool, and writes its report when it ends.
+      # After the wait: the scan and acceptance Bun tests write their reports when they end.
+      # All run in the pool.
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
