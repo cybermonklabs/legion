@@ -432,63 +432,54 @@ const (
 )
 
 // searchKeywordStatistics is the term statistics present search's keyword score reads
-// (searchKeywordBM25, option O4 of dispatch://INFRA-7302's S1), computed for each statement over
-// the rows the reader may read: the search table's statistics (search_items_term_totals,
-// search_items_terms, 20261202123349) summed over the projects of the statement's scope
-// (projects) that the reader whose projects sees binds may read (access.ProjectClause), less the
-// counted items of those projects whose node is reserved for its author now, the correction every
-// read of the statistics makes (store.SearchItemsSubtraction, which store.RelatedTermStatsCTEs
-// and store.TextTermStatsQuery make per project). So no row the reader may not read moves N, a
-// df or the mean length, from the moment its visibility changes. A project whose statistics no
-// build has made yet holds no totals row and counts nothing, its terms included. The CTEs:
+// (searchKeywordBM25) in the negative control of dispatch://INFRA-7302's S1 and of cb-hidden-rows,
+// "BM25 with statistics over every row" (#6544's RB7 shape, one bm25 index over every row of
+// search_items): O4's score over statistics of every row of the search table, of every project
+// and of none, whatever the reader may read, and with nothing subtracted. It reads them from
+// search_items itself, not from the term statistics (search_items_term_totals,
+// search_items_terms): the statistics never count an item reserved for its author when the worker
+// takes it, and search_items_counted holds only the items counted before their node was reserved,
+// so adding those back would still leave out every row that was author-only from its first write.
+// It binds neither the statement's project scope nor the reader's projects, which is the leak the
+// control measures: a row the reader may not read moves N, a df and the mean length once the
+// worker has written it, so the order of the rows the reader may read can change. The CTEs:
 //
 //   - text_lexemes (lexeme), q.tsq's lexemes, each once: the quoted lexemes of querytree(q.tsq),
 //     which leaves out every lexeme the query negates (`-word`), read back through a tsvector,
 //     which unquotes and sorts them and keeps each once;
-//   - hidden and subtracted_counts, the subtraction (store.SearchItemsSubtraction);
-//   - search_corpus (items, mean_length), one row: N, the items counted less the hidden ones, and
-//     the mean length, the lexemes counted (each item's distinct lexemes) less the hidden items'
-//     over N, null where N or the lexemes are 0;
+//   - search_corpus (items, mean_length), one row: N, every row of search_items, and the mean
+//     length, the mean of each row's distinct lexemes (length(tsvector)), null where N or the
+//     lexemes are 0;
 //   - search_weights (tq, idf), one row for each lexeme of text_lexemes: the lexeme as a tsquery
-//     of its own, and its idf, ln(1 + (N - df + 0.5) / (df + 0.5)), df the lexeme's ndoc summed
-//     over the same projects less the hidden items holding it, never below 0. The idf is
-//     ln((N + 1) / (df + 0.5)), so its argument is positive for every N and df.
+//     of its own, and its idf, ln(1 + (N - df + 0.5) / (df + 0.5)), df the rows of search_items
+//     whose vector holds the lexeme (search_items_search finds them).
 //
 // search_corpus and search_weights are materialized, so each is computed once for the statement,
-// not once for each row the score reads them for.
-func searchKeywordStatistics(projects searchProjectScope, sees string) string {
-	readable := func(project string) string {
-		return projects.of(project) + ` and ` + access.ProjectClause(project, sees)
-	}
+// not once for each row the score reads them for. The project scope and the reader's projects the
+// list passes are unread here.
+func searchKeywordStatistics(_ searchProjectScope, _ string) string {
 	return `text_lexemes as (
   select unnest(tsvector_to_array(coalesce(string_agg(m[1], ' '), '')::tsvector)) as lexeme
     from q, regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''', 'g') m
 ),
-` + store.SearchItemsSubtraction(readable("c.project_key"), "") + `,
 search_corpus as materialized (
   select c.items, case when c.items > 0 and c.lexemes > 0 then c.lexemes / c.items end as mean_length
-    from (select greatest(coalesce(sum(t.items), 0) - (select count(*) from hidden), 0)::float8 as items,
-                 greatest(coalesce(sum(t.lexemes), 0) - (select coalesce(sum(cardinality(h.lexemes)), 0) from hidden h), 0)::float8 as lexemes
-            from public.search_items_term_totals t
-           where ` + readable("t.project_key") + `) c
+    from (select count(*)::float8 as items, coalesce(sum(length(s.search)), 0)::float8 as lexemes
+            from public.search_items s) c
 ),
 search_weights as materialized (
-  select quote_literal(l.lexeme)::tsquery as tq, ln(1 + (c.items - d.df + 0.5) / (d.df + 0.5)) as idf
-    from text_lexemes l
+  select l.tq, ln(1 + (c.items - d.df + 0.5) / (d.df + 0.5)) as idf
+    from (select quote_literal(lexeme)::tsquery as tq from text_lexemes) l
     cross join search_corpus c
     cross join lateral (
-      select greatest((select coalesce(sum(s.ndoc), 0)
-                         from public.search_items_term_totals t
-                         join public.search_items_terms s on s.project_key = t.project_key and s.lexeme = l.lexeme
-                        where ` + readable("t.project_key") + `)
-                      - coalesce((select x.n from subtracted_counts x where x.lexeme = l.lexeme), 0), 0)::float8 as df
+      select count(*)::float8 as df from public.search_items s where s.search @@ l.tq
     ) d
 )`
 }
 
 // searchKeywordBM25 is present search's score of a keyword row by its vector, searchColumn
-// (option O4 of dispatch://INFRA-7302's S1): BM25 over the term statistics of the rows the reader
-// may read (searchKeywordStatistics, which the list writes ahead of its matches), the sum over the
+// (option O4 of dispatch://INFRA-7302's S1): BM25 over the term statistics searchKeywordStatistics
+// writes ahead of the list's matches (in this control, of every row), the sum over the
 // query's lexemes (search_weights) of
 //
 //	idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / mean_length))
@@ -500,7 +491,7 @@ search_weights as materialized (
 // no normalisation: each position of a one-lexeme query is a cover of its own, worth its weight,
 // so the rank is the count of the lexeme's positions, read without an unnest of the whole vector,
 // which costs a document's whole length (as relatedCoordinationRank says). A lexeme the row does
-// not hold adds 0. Where the statistics hold no length (no readable counted item in the scope),
+// not hold adds 0. Where the statistics hold no length (no row they count in the scope),
 // len is taken as the mean, so the length norm is 1. The norm is computed once per row (`offset 0`
 // keeps Postgres from folding it back into each lexeme's term). It is one constant text over
 // searchColumn, as every rank this package passes the keyword list is.
@@ -514,7 +505,7 @@ func searchKeywordBM25(searchColumn string) string {
 
 // searchKeywordRank is the rank of a keyword arm's row of a search at a past time by its search
 // vector, searchColumn (search_as_of.go); present search ranks its list by
-// searchKeywordSaturation. 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation
+// searchKeywordBM25. 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation
 // flag: the raw rank grows with every further matching lexeme a text holds, and dividing it by
 // itself plus one maps it onto [0, 1), so a long document no longer scores above a short issue
 // merely by holding more of the query's lexemes; at a cut, main's weighted sum (searchFusedSQL)
