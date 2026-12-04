@@ -177,27 +177,61 @@ function reminder(answers: readonly unknown[]): string {
   return text;
 }
 
-test("a 25-hour ask continues the stop once, listing its age, and the taken continuation stamps the live session", async () => {
+test("a 25-hour ask continues the stop once, listing its age, and the continuation's start stamps the live session", async () => {
   const session = host("ses-stamp", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
 
   const text = reminder(await session.stop());
   expect(text).toContain("- [QUESTION] 1d 1h · question · waiting on human · ACME-1: The deploy");
   expect(text).toContain(`ask ${ASK_ID}`);
   expect(session.reads.map((read) => read.sessionID)).toEqual(["ses-stamp"]);
-  // Nothing is written until the host says it took the continuation.
+  // Nothing is written until the continuation runs.
   expect(session.appended).toEqual([]);
 
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toEqual([
     {
       customType: STALE_ASKS_PROMPTED_ENTRY,
       data: { session_id: "ses-stamp", prompted: { [ASK_ID]: T } },
     },
   ]);
-  // The continuation's own end and the next run's start write nothing more.
+});
+
+test("an end that goes on writes nothing, and the continuation's start writes exactly one entry for the live session", async () => {
+  let asOf = T;
+  const session = host("ses-taken", { respond: () => snapshot(asOf, 25 * HOUR_SECONDS) });
+
+  reminder(await session.stop());
+  await session.end({ willContinue: true });
+  expect(session.appended).toEqual([]);
+
   await session.start();
+  expect(session.appended).toEqual([
+    {
+      customType: STALE_ASKS_PROMPTED_ENTRY,
+      data: { session_id: "ses-taken", prompted: { [ASK_ID]: T } },
+    },
+  ]);
+  // The continuation's own end, the next run's start and its quiet stop write nothing more.
   await session.end({});
+  asOf = at(HOUR_SECONDS);
+  await session.start();
+  expect(await session.stop()).toEqual([]);
   expect(session.appended).toHaveLength(1);
+});
+
+test("an end that goes on, then the same end again without willContinue and no run's start, stamps nothing and the next stop prompts again", async () => {
+  const session = host("ses-republished", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
+
+  reminder(await session.stop());
+  await session.end({ willContinue: true });
+  // The hidden turn's prompt started no run: the host dropped the continuation and publishes the
+  // end it had announced again, with no `willContinue`.
+  await session.end({});
+  expect(session.appended).toEqual([]);
+
+  reminder(await session.stop());
+  expect(session.appended).toEqual([]);
 });
 
 test("an ask a second short of the threshold continues nothing and stamps nothing", async () => {
@@ -214,7 +248,10 @@ test("a stamped ask is quiet until one span after its stamp, then due again", as
   let age = 25 * HOUR_SECONDS;
   const session = host("ses-span", { respond: () => snapshot(asOf, age) });
   reminder(await session.stop());
+  // The continuation runs and ends.
   await session.end({ willContinue: true });
+  await session.start();
+  await session.end({});
 
   asOf = at(24 * HOUR_SECONDS - 1);
   age = 49 * HOUR_SECONDS - 1;
@@ -227,6 +264,7 @@ test("a stamped ask is quiet until one span after its stamp, then due again", as
   await session.start();
   expect(reminder(await session.stop())).toContain("2d 1h · question");
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended.map((entry) => entry.data)).toEqual([
     { session_id: "ses-span", prompted: { [ASK_ID]: T } },
     { session_id: "ses-span", prompted: { [ASK_ID]: at(24 * HOUR_SECONDS) } },
@@ -244,6 +282,7 @@ test("a mandatory stop, whose end does not continue, stamps nothing and the next
   await session.start();
   reminder(await session.stop());
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toHaveLength(1);
 });
 
@@ -254,6 +293,7 @@ test("an end that waits on background work leaves the commit to the end after th
   await session.end({ willContinue: true, awaitingAsyncWork: true });
   expect(session.appended).toEqual([]);
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toHaveLength(1);
 });
 
@@ -263,6 +303,7 @@ test("a run that starts before any end settled the reminder drops it unstamped",
   reminder(await session.stop());
   await session.start();
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toEqual([]);
 });
 
@@ -278,8 +319,10 @@ test("a session switch while the read is held reaches neither session", async ()
   expect(await pass).toEqual([]);
   // B's run settles as the host goes on with it: nothing of A's is written under either id.
   await session.end({ willContinue: true });
+  await session.start();
   session.moveTo("ses-switch-a");
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toEqual([]);
 });
 
@@ -293,8 +336,11 @@ test("two loaded copies make one read and one continuation, and share the cooldo
   reminder(await session.stop());
   expect(session.reads).toHaveLength(1);
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toHaveLength(1);
 
+  // The continuation's end, then the next run.
+  await session.end({});
   asOf = at(HOUR_SECONDS);
   await session.start();
   expect(await session.stop()).toEqual([]);
@@ -311,6 +357,7 @@ test("two loaded copies whose appendEntry fails still prompt once and keep the c
 
   reminder(await session.stop());
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toEqual([]);
   expect(session.warnings).toEqual([
     expect.objectContaining({
@@ -319,6 +366,7 @@ test("two loaded copies whose appendEntry fails still prompt once and keep the c
   ]);
 
   // The next stop, whichever copy claims it, reads the cooldown this process kept.
+  await session.end({});
   asOf = at(HOUR_SECONDS);
   await session.start();
   expect(await session.stop()).toEqual([]);
@@ -367,6 +415,7 @@ test("a fork, under a new session id, inherits none of its parent's stamps", asy
 
   reminder(await session.stop());
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended.map((entry) => entry.data)).toEqual([
     { session_id: "ses-fork-child", prompted: { [ASK_ID]: at(HOUR_SECONDS) } },
   ]);
@@ -387,6 +436,7 @@ test("a failed read continues nothing, is logged once, and leaves the ledger as 
   expect(await session.stop()).toEqual([]);
   expect(await session.stop()).toEqual([]);
   await session.end({ willContinue: true });
+  await session.start();
   expect(session.appended).toEqual([]);
   expect(session.warnings).toEqual([
     {

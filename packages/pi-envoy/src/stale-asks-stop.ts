@@ -19,28 +19,31 @@ import { customEntries } from "./custom-entries";
  * do with each due one. That module decides; this one reads the asks and the ledger, hands the
  * host the continuation and records which asks it named.
  *
- * The ledger is stamped only once the host has taken the continuation: the `agent_end` after the
- * pass says so with `willContinue`. On a route where the host must stop (a successful yield, a
- * reply ending on a tool call) it runs every handler and drops every answer, so a stamp made in
- * the pass would silence asks the agent never saw, for a whole span. The stamp is a transcript
- * entry (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made for, read from every branch
- * of the session file, so a resume and a move along the session tree keep it, while a `/fork`,
- * which mints a new session id, inherits none of it.
+ * The ledger is stamped only once the continuation runs. The pass leaves a pending commit; the
+ * `agent_end` after it marks the commit taken where it says the host goes on (`willContinue`); and
+ * the continuation run's `agent_start` writes it. On a route where the host must stop (a
+ * successful yield, a reply ending on a tool call) it runs every handler and drops every answer,
+ * so a stamp made in the pass would silence asks the agent never saw, for a whole span. Even an
+ * end that goes on is no proof: where the hidden turn's prompt starts no run, the host drops the
+ * continuation and publishes the same end again without `willContinue`, so a stamp made at the
+ * first end would silence them too. An end that does not go on therefore drops the commit, taken
+ * or not, and a run's start drops one no end took. The stamp is a transcript entry
+ * (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made for, read from every branch of the
+ * session file, so a resume and a move along the session tree keep it, while a `/fork`, which
+ * mints a new session id, inherits none of it.
  *
  * A pane can load two copies of this plugin (a checkout's and an installed one), and the host
  * hands each copy's handler the same event object in turn. The copies agree through one record
  * on `globalThis` (`STATE_KEY`, looked up at each use, since each copy bundles this module): the
  * first copy to see a stop claims it, so one stop makes one read and at most one continuation;
- * the commit waiting for `agent_end` is kept there, so whichever copy sees that end first makes
+ * the pending commit is kept there, so whichever copy sees the continuation's start first writes
  * it once; and the cooldown of each session is kept there too, so a stamp whose `appendEntry`
  * failed still keeps both copies quiet in this process.
  *
- * Legion's sessions run it too: of the 19 open asks of the INFRA project that were older than a
- * day when this was written, 9 had been opened by Legion's agents, which leave an ask open as
- * easily as anyone. A session that answered the daemon's `ready_for_update` is about to be
- * replaced, so whatever a continued turn did would go with it, and the daemon would see no turn
- * end: such a session gets no continuation until its next run starts
- * (`@legion/pi-shared/update-answered`).
+ * Legion's sessions run it too, since Legion's agents leave an ask open as easily as any other
+ * session. A session that answered the daemon's `ready_for_update` is about to be replaced, so
+ * whatever a continued turn did would go with it, and the daemon would see no turn end: such a
+ * session gets no continuation until its next run starts (`@legion/pi-shared/update-answered`).
  */
 
 /** The transcript entry that records a reminder the host took: `{ session_id, prompted }`, where
@@ -71,13 +74,21 @@ export interface StaleAsksStopDeps {
 /** One ask id to the time a reminder last named it. */
 type Prompted = Readonly<Record<string, string>>;
 
+/** The ledger a reminder the host was handed will leave, and whether an `agent_end` has said the
+ *  host goes on with it (`taken`), which the continuation run's `agent_start` then writes. */
+interface PendingCommit {
+  readonly prompted: Prompted;
+  readonly taken: boolean;
+}
+
 /** What every loaded copy of this plugin shares in this process. A change to its shape changes
  *  `STATE_KEY`, so a copy of another release never reads it. */
 interface SharedState {
   /** The `session_stop` events a copy has claimed. */
   readonly claimed: WeakSet<object>;
-  /** The ledger a reminder the host was handed will leave, by session id, until its `agent_end`. */
-  readonly pending: Map<string, Prompted>;
+  /** The commit each session's last reminder waits on, by session id, until a run's start writes
+   *  or drops it or an end that does not go on drops it. */
+  readonly pending: Map<string, PendingCommit>;
   /** The ledger of each session's last reminder the host took, by session id: what a session
    *  keeps in this process where its transcript entry could not be written. */
   readonly fallback: Map<string, Prompted>;
@@ -162,7 +173,7 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
       { thresholdSeconds, linkBase: read.linkBase, nowMs: deps.now(), host: "omp" }
     );
     if (evaluation.prompt === null) return undefined;
-    state.pending.set(sessionID, evaluation.nextLedger.prompted);
+    state.pending.set(sessionID, { prompted: evaluation.nextLedger.prompted, taken: false });
     return { continue: true, additionalContext: evaluation.prompt };
   });
 
@@ -172,33 +183,44 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     if (event.awaitingAsyncWork === true || context.agent?.kind === "sub") return;
     const sessionID = context.sessionManager.getSessionId();
     const state = sharedState();
-    const prompted = state.pending.get(sessionID);
-    if (prompted === undefined) return;
+    const pending = state.pending.get(sessionID);
+    if (pending === undefined) return;
+    // An end that goes on only marks the commit taken: the host can still drop the continuation
+    // after it, and then publishes the same end again without `willContinue`. An end that does not
+    // go on, that republished one included, drops the commit, taken or not, so its asks stay due.
+    if (event.willContinue === true) {
+      state.pending.set(sessionID, { prompted: pending.prompted, taken: true });
+    } else {
+      state.pending.delete(sessionID);
+    }
+  });
+
+  // A run's start is where a commit an end took is written, since this run carries the
+  // continuation; where one no end took, handed to the host and never settled, is dropped
+  // unstamped; and where a session that answered `ready_for_update` is free to be continued again.
+  pi.on("agent_start", async (_event, context) => {
+    if (context.agent?.kind === "sub") return;
+    const sessionID = context.sessionManager.getSessionId();
+    clearUpdateAnswered(sessionID);
+    const state = sharedState();
+    const pending = state.pending.get(sessionID);
+    if (pending === undefined) return;
     state.pending.delete(sessionID);
-    // The host goes on only with a continuation it took; without one, the reminder was dropped and
-    // its asks stay due.
-    if (event.willContinue !== true) return;
-    state.fallback.set(sessionID, prompted);
+    if (!pending.taken) return;
+    state.fallback.set(sessionID, pending.prompted);
     // A stopping session writes no entry (the write gate of `./stop-gates`).
     if (deps.shuttingDown()) return;
     try {
-      pi.appendEntry(STALE_ASKS_PROMPTED_ENTRY, { session_id: sessionID, prompted });
+      pi.appendEntry(STALE_ASKS_PROMPTED_ENTRY, {
+        session_id: sessionID,
+        prompted: pending.prompted,
+      });
     } catch (error) {
       deps.logger.warn(
         "envoy: the turn-end stale-ask check could not record its reminder in the transcript; this process still keeps the cooldown",
         { sessionID, error: messageFor(error) }
       );
     }
-  });
-
-  // A run's start is where a reminder handed to the host and never settled by an `agent_end` is
-  // dropped unstamped, and where a session that answered `ready_for_update` is free to be
-  // continued again.
-  pi.on("agent_start", async (_event, context) => {
-    if (context.agent?.kind === "sub") return;
-    const sessionID = context.sessionManager.getSessionId();
-    clearUpdateAnswered(sessionID);
-    sharedState().pending.delete(sessionID);
   });
 }
 

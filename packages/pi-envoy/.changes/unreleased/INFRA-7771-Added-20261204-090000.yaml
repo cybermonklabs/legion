@@ -5,11 +5,12 @@ body: |-
   cooldown, the plugin continues the turn once with a reminder listing the session's open asks,
   their ages, links and per-case instructions. Set `ENVOY_STALE_ASK_HOURS` (in hours) to adjust
   the threshold and cooldown, or `0` to turn the check off. The cooldown is recorded in the
-  session transcript only once the host takes the continuation, survives resume and branch
-  navigation without carrying across `/fork`, coordinates across multiple loaded copies of the
-  plugin, and stays quiet after a Legion session answers `ready_for_update` until its next run
-  starts. The run-end self-check prompt now also prints each listed open ask with its formatted
-  age.
+  session transcript only once the continuation's run starts (`agent_start`), so a continuation
+  the host drops, even after its `agent_end` announced it with `willContinue`, leaves the asks
+  due. The cooldown survives resume and branch navigation without carrying across `/fork` and
+  is shared by multiple loaded copies of the plugin, and the check stays quiet after a Legion
+  session answers `ready_for_update` until its next run starts. The run-end self-check prompt
+  now also prints each listed open ask with its formatted age.
 time: 2026-12-04T09:00:00Z
 custom:
     Issue: INFRA-7771

@@ -104,6 +104,9 @@ function promptOf(asks: readonly OpenAsk[], fields: Partial<StaleAskOptions> = {
 /** The words the REPLY block alone prints. */
 const REPLY_INSTRUCTION = "Answer that reply in the same thread first";
 
+/** A surrogate with no partner beside it: what makes a string ill formed. */
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 describe("staleAskThresholdSeconds", () => {
   const rows: readonly (readonly [string | undefined, number])[] = [
     [undefined, 86_400],
@@ -149,6 +152,28 @@ describe("sanitizeAskQuestionHead", () => {
     expect(sanitizeAskQuestionHead(head)).toHaveLength(120);
     expect(sanitizeAskQuestionHead("x".repeat(120))).toBe("x".repeat(120));
     expect(sanitizeAskQuestionHead(head, 80)).toBe(`${"x".repeat(79)}…`);
+  });
+
+  test("an emoji across the cut goes whole, so the head stays well formed", () => {
+    const head = sanitizeAskQuestionHead(`${"a".repeat(118)}🚀 launch`);
+    expect(UNPAIRED_SURROGATE.test(head)).toBe(false);
+    expect(head.length).toBeLessThanOrEqual(120);
+    expect(head.endsWith("…")).toBe(true);
+    expect(head).toBe(`${"a".repeat(118)}…`);
+  });
+
+  test("an emoji at the 80-unit cut of an owner's title leaves the prompt well formed", () => {
+    // "DSP-1: " and 71 letters put the emoji's high half at the 79th unit, the last the cut keeps.
+    const title = `${"t".repeat(71)}🚀 launch`;
+    const prompt = promptOf([
+      ask(1, 25, { owner: { issue: { key: "DSP-1", title, assignee: null } } }),
+    ]);
+    expect(UNPAIRED_SURROGATE.test(prompt)).toBe(false);
+    expect(prompt).toContain(` · DSP-1: ${"t".repeat(71)}… · `);
+  });
+
+  test("an emoji wholly before the cut is kept whole", () => {
+    expect(sanitizeAskQuestionHead(`${"a".repeat(117)}🚀 launch`)).toBe(`${"a".repeat(117)}🚀…`);
   });
 });
 
