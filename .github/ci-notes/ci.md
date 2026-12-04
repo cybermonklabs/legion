@@ -4067,6 +4067,12 @@ reuses the build's compile of the module's packages the server imports. The comp
 the script's `git archive` directory could not be reused: without -trimpath Go keys the compile of
 a package outside the module cache on its directory, and the archive is another directory. Nor
 would -trimpath help, since it adds itself to every compile's key and go test compiles without it.
+Measured in a builds Job at ac7b8d263cff on 2026-12-04, each from an empty build cache: the build
+in the checkout compiled 123 of the module's packages, and the `go test -x -tags twobuild -run '^$'`
+after it compiled none of them, only the 30 its test build adds; after a build in the archive
+copy, the same go test compiled all 123 again (153 in all). In dispatched runs of the same-build
+pairing at that commit, the twobuild step's first test started 8 s after the step did, against
+27 to 32 s in the release pairing, whose step compiles this tree's changed packages itself.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
