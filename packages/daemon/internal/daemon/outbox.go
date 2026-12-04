@@ -2351,12 +2351,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	// A notice that tells the architect its issue waits in its own acceptance
 	// (workflow.TellsOwnersAcceptance: a phase-finished notice, the notice of a return out of
-	// awaiting_children into accepting, or a merge-holds-changed notice of an issue that stands in
-	// accepting) waits while the tree holds its work, before any wake of a released architect, as a
-	// routine wait: the gate's opening ends it, and the attempt after the opening reads the issue's
-	// step again and publishes the notice. Every later notice of the architect passes it meanwhile
-	// (earlierNoticeFor). A catch-up composed again above leaves out the clause that asks for that
-	// acceptance while the tree holds its work (readNoticeTree, workflow.TreeCatchUp).
+	// awaiting_children into accepting, or the owner-step of that acceptance, which the stale check
+	// above let through, from each path that queues one) waits while the tree holds its work,
+	// before any wake of a released architect, as a routine wait: the gate's opening ends it, and
+	// the attempt after the opening reads the issue's step again and publishes the notice, after
+	// the wake below of a released architect. Every later notice of the architect passes it
+	// meanwhile (earlierNoticeFor). A catch-up composed again above leaves out the clause that asks
+	// for that acceptance while the tree holds its work (readNoticeTree, workflow.TreeCatchUp).
 	if tree.heldForTheOwner(issue, payload) {
 		return routineWaiting{err: wait.Errorf("%s's notice row %d (%s of %s) waits for the work hold of %s to end: no architect is told to start its own acceptance while the tree's design gate is closed",
 			architect, row.ID, payload.Kind, row.Issue, tree.root.Key)}

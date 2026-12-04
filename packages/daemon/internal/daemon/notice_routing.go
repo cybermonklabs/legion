@@ -125,9 +125,9 @@ type treeSnapshot struct {
 
 // heldForTheOwner is whether the work hold holds notice, of issue: the tree holds its work, and the
 // notice tells issue's architect that issue waits in its own acceptance
-// (workflow.TellsOwnersAcceptance). No architect is told to start its own acceptance, the owner's
-// place, while the hold stands: the notice waits, and every later notice of the architect passes
-// it (earlierNoticeFor).
+// (workflow.TellsOwnersAcceptance, the owner-step of that acceptance among them). No architect is
+// told to start its own acceptance, the owner's place, while the hold stands: the notice waits,
+// and every later notice of the architect passes it (earlierNoticeFor).
 func (tree treeSnapshot) heldForTheOwner(issue record.Issue, notice record.Notice) bool {
 	return tree.holdsWork && workflow.TellsOwnersAcceptance(issue, notice)
 }

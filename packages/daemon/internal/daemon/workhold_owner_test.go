@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -155,22 +158,35 @@ func (r *workHoldRig) architectReady() {
 // Its ready's catch-up is what a relaunched architect reads of its tree (claimReady).
 func (r *workHoldRig) architectRestarts() {
 	r.t.Helper()
+	r.architectRestartsIn("ses-architect")
+}
+
+func (r *workHoldRig) architectRestartsIn(session string) {
+	r.t.Helper()
 	token := r.token(claim.RoleArchitect)
 	r.handle(claim.RoleArchitect, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon,
 		Reason: "the root's architect is taken down for the test"})
+	if prior := r.machine(claim.RoleArchitect).Claim().Session; prior != session {
+		r.handle(claim.RoleArchitect, supervise.RequestForgetSession{Claim: token, Session: prior, By: supervise.SuspendedByOperator})
+	}
 	launched := r.launches(claim.RoleArchitect)
 	r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: claim.RoleArchitect, Generation: 1, Task: "Resume the tree."})
 	r.drain()
 	if got := r.launches(claim.RoleArchitect); got != launched+1 {
 		r.t.Fatalf("the architect's start launched it %d times with the gate closed, want once", got-launched)
 	}
-	readyClaimAs(r.t, r.sup, token, claim.RoleArchitect, "ses-architect")
+	readyClaimAs(r.t, r.sup, token, claim.RoleArchitect, session)
 }
 
 // noticesTo is every notice the outbox published to role's topic, in order.
 func (r *workHoldRig) noticesTo(role claim.Role) []record.Notice {
 	r.t.Helper()
-	topic := notify.RoleTopicPrefix + string(r.token(role))
+	return r.noticesToClaim(r.token(role))
+}
+
+func (r *workHoldRig) noticesToClaim(token claim.Token) []record.Notice {
+	r.t.Helper()
+	topic := notify.RoleTopicPrefix + string(token)
 	_, delivered := r.publisher.snapshot()
 	var notices []record.Notice
 	for _, publish := range delivered {
@@ -477,9 +493,9 @@ func TestWorkHoldTellsNoArchitectOfItsOwnAcceptanceUntilTheOpening(t *testing.T)
 
 // Decision 21 at the opening: the architect was told the phase-finished notice of its own
 // acceptance before the gate closed, and was launched again during the hold, its ready's catch-up
-// naming no acceptance: the catch-up is all a fresh agent whose session was lost reads of its tree,
-// and the rest of the catch-up's words are the same. At the opening it is told again that the
-// acceptance is its own, by the phase-finished notice of the step before it, and it accepts.
+// naming no acceptance. Its new launch resumes the session already told the move's owner-step,
+// so its ready queues none. The opening tells the acceptance again with a phase-finished notice
+// and one owner-step with its task. The architect then accepts.
 func TestWorkHoldTellsTheArchitectOfItsOwnAcceptanceAtTheOpening(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ownersPlaceCases {
@@ -500,6 +516,11 @@ func TestWorkHoldTellsTheArchitectOfItsOwnAcceptanceAtTheOpening(t *testing.T) {
 				t.Fatalf("the restarted architect was told %d catch-ups, want the one its ready queued", len(catchUps))
 			}
 			wantNoAcceptanceAsked(t, "the catch-up the restarted architect was told", catchUps[0])
+			owner := r.token(claim.RoleArchitect)
+			if got := len(r.ownerStepsTo(owner)); got != 1 || r.noticeRowsOf(record.OwnerStepNotice) != 0 {
+				t.Fatalf("before the opening the owner received %d owner-steps and %d still wait; want the move's one delivery and none queued",
+					got, r.noticeRowsOf(record.OwnerStepNotice))
+			}
 
 			r.approve(4, 12)
 			r.drain()
@@ -507,6 +528,7 @@ func TestWorkHoldTellsTheArchitectOfItsOwnAcceptanceAtTheOpening(t *testing.T) {
 			if len(told) != 2 || told[1].Role != claim.RoleReviewer || told[1].Phase != phase.Reviewing {
 				t.Fatalf("the architect was told the phase-finished notices %+v, want the reviewer's again once the gate opened", told)
 			}
+			r.wantOwnerStepOnce(r.tree.key, 1, acceptanceRun(tc.steps), "after the opening")
 			r.signOff()
 			r.drain()
 			if got := r.issue(); got.Phase != phase.Retro {
@@ -741,5 +763,359 @@ func TestWorkHoldHoldsTheReturnFromChildrenIntoTheOwnersAcceptanceUntilTheOpenin
 	}
 	if got := r.noticeRowsOf(workflow.AwaitingChildrenNoticeKind) + r.noticeRowsOf("phase-finished"); got != 0 {
 		t.Fatalf("the outbox holds %d notices of the acceptance once the gate opened, want none", got)
+	}
+}
+
+func acceptanceRun(steps []string) record.NoticeStep {
+	if steps == nil {
+		return record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+	}
+	return record.NoticeStep{Task: "a", Kind: "step", Place: len(steps), Starts: 1}
+}
+
+func (r *workHoldRig) ownerStepsTo(owner claim.Token) []record.Notice {
+	return noticesAmong(r.noticesToClaim(owner), record.OwnerStepNotice)
+}
+
+func (r *workHoldRig) wantOwnerStepOnce(issue string, before int, run record.NoticeStep, when string) {
+	r.t.Helper()
+	got := r.ownerStepsTo(r.tokenOf(issue, claim.RoleArchitect))
+	if len(got) != before+1 {
+		r.t.Fatalf("%s: %s received %d new owner-steps, want one", when, issue, len(got)-before)
+	}
+	if n := got[before]; n.Phase != phase.Accepting || n.OwnerStep == nil || *n.OwnerStep != run || n.Reason == "" {
+		r.t.Fatalf("%s: %s received owner-step %+v, want the task of acceptance run %+v", when, issue, n, run)
+	}
+	if waiting := noticesOfKind(r.t, r.pool, issue, record.OwnerStepNotice); len(waiting) != 0 {
+		r.t.Fatalf("%s: %s still has %d owner-steps in the outbox", when, issue, len(waiting))
+	}
+}
+
+// H39: the default and planned transitions into accepting, and a return from awaiting_children,
+// each queue an owner-step during a work hold. A later child-status must pass it, and the opening
+// must deliver it once without queuing a duplicate.
+func TestWorkHoldTellsNoOwnerOfItsStepUntilTheOpening(t *testing.T) {
+	t.Parallel()
+	check := func(r *workHoldRig, run record.NoticeStep) {
+		r.t.Helper()
+		if got := r.issue(); got.Phase != phase.Accepting || got.ChildrenWait != nil {
+			r.t.Fatalf("after entering acceptance the root is %s with child wait %+v", got.Phase, got.ChildrenWait)
+		}
+		if got := r.noticeRowsOf(record.OwnerStepNotice); got != 1 {
+			r.t.Fatalf("entering acceptance queued %d owner-steps, want one", got)
+		}
+		r.enqueue(record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ownersChild + " is done"})
+		r.drain()
+		told := r.noticesTo(claim.RoleArchitect)
+		if got := noticesAmong(told, record.OwnerStepNotice); len(got) != 0 {
+			r.t.Fatalf("entering acceptance delivered %d owner-steps with the gate closed, want none", len(got))
+		}
+		if got := noticesAmong(told, "child-status"); len(got) != 1 {
+			r.t.Fatalf("with the gate closed the architect received %d child-status notices, want the later notice", len(got))
+		}
+		if got := r.noticeRowsOf(record.OwnerStepNotice); got != 1 {
+			r.t.Fatalf("with the gate closed the outbox has %d owner-steps, want one waiting", got)
+		}
+		r.approve(4, 12)
+		r.drain()
+		r.wantOwnerStepOnce(r.tree.key, 0, run, "after the opening")
+	}
+	for _, tc := range ownersPlaceCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := inReviewOfAnOwnersPlan(t, config.HoldWork, tc.steps)
+			r.close(4)
+			r.runOnce()
+			r.reviewerCompletes()
+			check(r, acceptanceRun(tc.steps))
+		})
+	}
+	t.Run("a parent's return from awaiting_children", func(t *testing.T) {
+		r := newWorkHoldRig(t, legionTree(phase.Accepting, config.HoldWork))
+		r.live(claim.RoleArchitect)
+		r.childInDispatch("todo", 1)
+		accepting := r.issue()
+		r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
+			moved, err := r.engine.StopForChildren(ctx, tx, accepting, []record.OpenChild{{Key: ownersChild, Status: "todo"}}, nil)
+			if err == nil && !moved {
+				return fmt.Errorf("%s did not move from accepting to awaiting_children", accepting.Key)
+			}
+			return err
+		})
+		r.drain()
+		r.close(4)
+		r.drain()
+		r.inTx(func(tx pgx.Tx) error {
+			return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: r.tree.key, Repo: "acme/widgets",
+				Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{}})
+		})
+		r.childInDispatch("done", 2)
+		r.apply("last child closed", intake.ControllerTick{})
+		check(r, acceptanceRun(nil))
+	})
+}
+
+// owedHoldRoot starts acceptance with the gate open, then delivers the initial owner-step.
+func owedHoldRoot(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := inReviewOfAnOwnersPlan(t, config.HoldWork, nil)
+	r.reviewerCompletes()
+	r.drain()
+	r.wantOwnerStepOnce(r.tree.key, 0, acceptanceRun(nil), "before the close")
+	return r
+}
+
+const childOwnerSession = "ses-LEGION-209-architect"
+
+// owedHoldChild has a failed owner of a child's still-open acceptance.
+func owedHoldChild(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
+	putOutboxIssue(t, r.pool, r.records, ownerChild())
+	owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+	r.sup.deps.Conns.(*fake.Conns).Register(owner, fake.NewConn())
+	if _, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: owner, Project: r.tokenProject, Tree: r.tree.key, Issue: ownersChild,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed, Session: childOwnerSession,
+		SessionFile: r.t.TempDir() + "/child.jsonl"}, ""); err != nil {
+		t.Fatalf("create the child's failed architect: %v", err)
+	}
+	seedAcceptanceRun(t, r.pool, ownersChild, "default", 1, owner, record.RunOpen, r.clock.Now().Add(-time.Hour))
+	return r
+}
+
+func (r *workHoldRig) releaseOwner() {
+	r.t.Helper()
+	token := r.token(claim.RoleArchitect)
+	r.handle(claim.RoleArchitect, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Reason: "the idle pod was released"})
+	if !r.machine(claim.RoleArchitect).Claim().Released() {
+		r.t.Fatal("the owner is not released")
+	}
+}
+
+func (r *workHoldRig) childOwnerReady(session string) {
+	r.t.Helper()
+	owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+	readyClaimAs(r.t, r.sup, owner, claim.RoleArchitect, session)
+	machine, _ := r.sup.Machine(owner)
+	r.apply("child-ready", intake.ClaimReady{Issue: ownersChild, Role: claim.RoleArchitect, Launch: machine.Claim().Generation})
+}
+
+// readmitOwnersTree returns the child to its acceptance through admission, but leaves its new
+// architect launch not ready until after the test closes the new generation's gate.
+func (r *workHoldRig) readmitOwnersTree() {
+	r.t.Helper()
+	root := r.issue()
+	moveRoot := func(status string, seq int64) {
+		r.apply(status, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: seq, Type: "issue.updated",
+			Status: status, Title: root.Title, Rank: root.Rank, HandedOver: true})
+	}
+	moveRoot("backlog", root.LastDispatchSeq+1)
+	moveRoot("todo", root.LastDispatchSeq+2)
+	if got := r.issue(); got.Generation != root.Generation+1 || got.Phase != phase.Admitted {
+		r.t.Fatalf("after re-admission the root is at generation %d in %s, want generation %d in admitted", got.Generation, got.Phase, root.Generation+1)
+	}
+	r.apply("register-approved-spec", intake.GateRegistered{Issue: root.Key, ArtifactID: r.tree.document, Version: 3,
+		ApprovedVersion: 3, ApprovedMark: record.EventMark{Seq: 9, At: r.clock.Now()}})
+	r.apply("admit-members", intake.ControllerTick{})
+	r.branchMade(ownersChild)
+	r.drain()
+	owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+	if got := len(launchesOf(r.rt, owner)); got != 1 {
+		r.t.Fatalf("re-admission launched the child's architect %d times, want once before ready", got)
+	}
+}
+
+// H40: every path below queues the owed acceptance, but the notice waits for the gate. Catch-ups
+// still describe the tree and never ask for acceptance. The backstop may queue a notice, not a
+// wake: a later ordinary notice can wake the owner during the hold, as can the owner-step once
+// the gate opens.
+func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		child    bool
+		catchUp  bool
+		early    bool
+		backstop bool
+		readmit  bool
+		wantRun  int64
+		act      func(r *workHoldRig)
+	}{
+		{name: "ready in a fresh session", catchUp: true, act: func(r *workHoldRig) {
+			r.architectRestartsIn("ses-architect-again")
+			r.architectReady()
+		}},
+		{name: "catch-up without a ready", catchUp: true, act: func(r *workHoldRig) {
+			r.architectRestartsIn("ses-architect-again")
+			r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
+				return r.engine.CatchUpTheTreesOwed(ctx, tx, []string{r.tree.key}, r.clock.Now())
+			})
+		}},
+		{name: "launch after an operator's retry", child: true, catchUp: true, act: func(r *workHoldRig) {
+			owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+			machine, _ := r.sup.Machine(owner)
+			if err := machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: owner, By: supervise.SuspendedByOperator}); err != nil {
+				r.t.Fatalf("retry the failed owner: %v", err)
+			}
+			r.childOwnerReady(childOwnerSession)
+		}},
+		{name: "daemon retry of a failed owner", child: true, catchUp: true, act: func(r *workHoldRig) {
+			owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+			r.inTx(func(tx pgx.Tx) error {
+				return r.records.MarkOwnerStepTold(r.ctx, tx, ownersChild, acceptanceRun(nil), record.OwnerTold{Launch: 1, Session: childOwnerSession})
+			})
+			r.apply("owner-failed", intake.ClaimFailed{Issue: ownersChild, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			r.drain()
+			if got := len(launchesOf(r.rt, owner)); got != 1 {
+				r.t.Fatalf("the daemon's retry launched the failed owner %d times, want one", got)
+			}
+			r.childOwnerReady(childOwnerSession)
+		}},
+		{name: "ready of an owner brought back by re-admission", child: true, catchUp: true, readmit: true, act: func(r *workHoldRig) {
+			r.childOwnerReady(childOwnerSession)
+		}},
+		{name: "boot repairs a failed owner", child: true, act: func(r *workHoldRig) {
+			r.apply("owners-acceptance-repair", intake.OwnersAcceptanceRepair{})
+			r.drain()
+			owner := r.tokenOf(ownersChild, claim.RoleArchitect)
+			if got := len(launchesOf(r.rt, owner)); got != 1 {
+				r.t.Fatalf("the boot repair launched the failed owner %d times, want one", got)
+			}
+			// Do not apply the ready fact yet: the boot repair itself must have queued the row.
+			readyClaimAs(r.t, r.sup, owner, claim.RoleArchitect, childOwnerSession)
+		}},
+		{name: "boot repairs a run assigned to the architect above", child: true, wantRun: 2, act: func(r *workHoldRig) {
+			if _, err := r.pool.Exec(r.ctx, `update step_starts set agent = $1 where issue = $2`,
+				string(r.token(claim.RoleArchitect)), ownersChild); err != nil {
+				r.t.Fatalf("assign the old acceptance to the architect above: %v", err)
+			}
+			r.apply("owners-acceptance-repair", intake.OwnersAcceptanceRepair{})
+			r.drain()
+			readyClaimAs(r.t, r.sup, r.tokenOf(ownersChild, claim.RoleArchitect), claim.RoleArchitect, childOwnerSession)
+		}},
+		{name: "idle-owner pass", act: func(r *workHoldRig) {
+			r.apply("owner-silent", intake.WorkerSilent{Issue: r.tree.key, Role: claim.RoleArchitect, Generation: 1,
+				LastStep: r.clock.Now().Add(-2 * time.Minute), Bound: time.Minute})
+		}},
+		{name: "backstop of a released owner", backstop: true, act: func(r *workHoldRig) {
+			r.apply("backstop", intake.PodBackstopDue{ID: r.armBackstop(claim.RoleArchitect), Issue: r.tree.key, Role: claim.RoleArchitect})
+		}},
+		{name: "backstop armed at boot", backstop: true, act: func(r *workHoldRig) {
+			w := &workflowRuntime{pool: r.pool, idleStore: r.trees, projectID: r.tokenProject, log: quietLogger(),
+				handlers: []intake.Handler{r.engine, r.admission}}
+			w.wakeTick(r.ctx, r.clock.Now(), true)
+		}},
+		{name: "catch-up built before the close", catchUp: true, early: true, act: func(r *workHoldRig) {
+			r.architectRestartsIn("ses-architect-again")
+			r.architectReady()
+			built := r.builtCatchUps()
+			if len(built) != 1 || !strings.HasSuffix(built[0].Reason, acceptanceAsked) {
+				r.t.Fatalf("before closing, the ready built %+v, want one catch-up asking for acceptance", built)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r *workHoldRig
+			var issue string
+			if tc.child {
+				r = owedHoldChild(t)
+				r.live(claim.RoleArchitect)
+				holdSlot(t, r.pool, ownersChild)
+				issue = ownersChild
+				if tc.readmit {
+					r.readmitOwnersTree()
+				}
+			} else {
+				r = owedHoldRoot(t)
+				issue = r.tree.key
+			}
+			owner := r.tokenOf(issue, claim.RoleArchitect)
+			before := len(r.ownerStepsTo(owner))
+			if tc.backstop {
+				r.releaseOwner()
+			}
+			launches := len(launchesOf(r.rt, owner))
+			if tc.early {
+				tc.act(r)
+			}
+			r.close(4)
+			if !tc.early {
+				r.drain()
+				tc.act(r)
+			}
+			if tc.backstop && architectStarts(t, r.pool, issue) != 0 {
+				t.Fatal("the backstop queued a start for the released owner with the gate closed")
+			}
+			if got := noticesOfKind(t, r.pool, issue, record.OwnerStepNotice); len(got) != 1 {
+				t.Fatalf("the path queued %d owner-steps, want one", len(got))
+			}
+			r.drain()
+			if got := len(r.ownerStepsTo(owner)); got != before {
+				t.Fatalf("the owner received %d owner-steps with the gate closed, want none", got-before)
+			}
+			if tc.backstop && len(launchesOf(r.rt, owner)) != launches {
+				t.Fatal("the held owner-step woke the released owner")
+			}
+			if tc.catchUp {
+				catchUps := noticesAmong(r.noticesToClaim(owner), "catch-up")
+				if len(catchUps) != 1 {
+					t.Fatalf("the owner received %d catch-ups with the gate closed, want one", len(catchUps))
+				}
+				wantNoAcceptanceAsked(t, "the catch-up delivered with the gate closed", catchUps[0])
+				if c := catchUps[0].CatchUp; c == nil || !slices.ContainsFunc(c.Issues, func(i record.CatchUpIssue) bool {
+					return i.Key == issue && i.Phase == phase.Accepting
+				}) {
+					t.Fatalf("the catch-up lists %+v, want %s in accepting without an instruction to act", c, issue)
+				}
+			}
+
+			later := record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ownersChild + " is done"}
+			if tc.child {
+				later = record.Notice{Kind: "checks-red", Role: claim.RoleTester, Reason: "the checks of " + issue + " are red"}
+			}
+			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, later, r.clock.Now()))
+			r.drain()
+			if tc.backstop {
+				if got := len(launchesOf(r.rt, owner)); got != launches+1 {
+					t.Fatalf("the later notice caused %d launches, want one", got-launches)
+				}
+				readyClaimAs(t, r.sup, owner, claim.RoleArchitect, "ses-architect")
+				r.drain()
+			}
+			if got := noticesAmong(r.noticesToClaim(owner), later.Kind); len(got) != 1 {
+				t.Fatalf("the owner received %d %s notices with the gate closed, want the later notice", len(got), later.Kind)
+			}
+			if got := len(r.ownerStepsTo(owner)); got != before {
+				t.Fatalf("the later notice let %d owner-steps through the closed gate, want none", got-before)
+			}
+			if got := noticesOfKind(t, r.pool, issue, record.OwnerStepNotice); len(got) != 1 {
+				t.Fatalf("after the later notice %d owner-steps wait, want one", len(got))
+			}
+			if tc.backstop {
+				r.releaseOwner()
+				launches = len(launchesOf(r.rt, owner))
+			}
+			r.approve(4, 12)
+			r.drain()
+			if tc.backstop {
+				if got := len(launchesOf(r.rt, owner)); got != launches+1 {
+					t.Fatalf("the opening caused %d launches, want one from delivering the owner-step", got-launches)
+				}
+				readyClaimAs(t, r.sup, owner, claim.RoleArchitect, "ses-architect")
+				r.drain()
+			}
+			run := acceptanceRun(nil)
+			if tc.wantRun != 0 {
+				run.Starts = tc.wantRun
+			}
+			if tc.readmit {
+				r.inTx(func(tx pgx.Tx) error {
+					start, err := r.records.StepStarts(r.ctx, tx, issue, run.StepPlace())
+					run.Starts = start.Starts
+					return err
+				})
+			}
+			r.wantOwnerStepOnce(issue, before, run, "after the opening")
+		})
 	}
 }

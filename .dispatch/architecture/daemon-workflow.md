@@ -115,12 +115,16 @@ Under `work`, no architect is told to start its own acceptance while the tree's 
 In this release `accepting` is always the owner's place: the step `acceptance:owner` of a plan, and the `accepting` of the default steps, which an issue with no plan rows walks (`workflow.TellsOwnersAcceptance`).
 `internal/daemon`'s `readNoticeTree` reads the standing gate, under `work` alone, in the same REPEATABLE READ snapshot as the notice's issue (`treeSnapshot.holdsWork`).
 `deliverNotice` then holds, as a routine wait before any wake of a released architect (`heldForTheOwner`), a notice of an issue that stands in `accepting` that tells its acceptance: a `phase-finished` notice, or the `awaiting-children` notice of a return out of `awaiting_children` into `accepting` (`workflow.ReturnFromChildren`), the one notice of that kind whose `phase` is `awaiting_children`. The `awaiting-children` notice of a move into the wait names the phase the issue left, and goes.
+The same wait holds every `owner-step` for that acceptance, after the run's stale check (`ownerStepRuns`).
+That covers both starts of the acceptance (`tellOwnersAcceptance`), the notices queued after a ready or another catch-up (`tellOwedAfterCatchUp`), after the pass over a silent owner (`ownerSilent`), at a released owner's backstop (`ownerBackstopFired`), and at boot repair (`ownersAcceptanceRepair`).
+A waiting `owner-step` prevents another telling of its run (`owedOwnersStep`).
+While the work hold stands in the record (`workHoldStands`), the backstop queues the notice but not the wake: delivery at the opening wakes the owner if it is still released.
 `earlierNoticeFor` lets every later notice of that architect pass the held row.
 Each attempt reads the notice against the issue again, so a notice whose issue left `accepting` meanwhile, by the architect's own sign-off or move back, goes.
 A catch-up names the issues that wait in `accepting` for its architect's acceptance only while the tree holds no work, by one rule (`workflow.TreeCatchUp`): no work hold of the tree stands in the record (`workHoldStands`), and the gate its caller read does not stand closed under `work` (`gateHoldsWork`).
 `QueueCatchUp` reads no gate, and `readNoticeTree` composes the catch-up again at delivery with the gate it read (`treeSnapshot.holdsWork`), so the clause stays out where the gate stands closed under `work` before the boot writes the hold's record.
-When the work hold ends (`tellAndEndWorkHold`), `tellAcceptancesAtTheOpening` queues again, for each in-workflow member that stands in `accepting`, the `phase-finished` notice that moved it there (`ownersAcceptanceNotice`).
-A member with a notice of its acceptance still in the outbox, a held return's `awaiting-children` notice among them, gets no second one: that notice goes once the gate is open.
+When the work hold ends (`tellAndEndWorkHold`), `tellAcceptancesAtTheOpening` queues the `phase-finished` notice for each in-workflow member in `accepting` unless a notice already waits to tell that acceptance, including a waiting `owner-step` or the return's `awaiting-children` notice.
+It also queues one `owner-step` for each open acceptance run whose `owner-step` does not already wait (`tellOwedStep`, `toldByTheOpening`).
 The architect's own report gets no fence: the daemon records its sign-off or move back, and the start that the transition makes waits at `startWaitsForTheHold`, as every held start does.
 The architect's close message under `work` says so: `Your own work goes on, and a step that you report starts nothing until every gated step stands open again.`
 

@@ -37,18 +37,27 @@ import (
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
-//     (ownerBackstopFired), which wakes the owner too, and the fire of the backstop that the first
-//     wake tick after the boot arms for an owner the release before released with none (the
-//     daemon's armMissedOwnerBackstops), which then acts as that backstop;
-//   - and the boot's repair of an acceptance a release before left with no owner at work
+//     (ownerBackstopFired), which wakes the owner too, except while the work hold stands, and the
+//     fire of the backstop that the first wake tick after the boot arms for an owner the release
+//     before released with none (the daemon's armMissedOwnerBackstops), which then acts as that
+//     backstop;
+//   - the boot's repair of an acceptance a release before left with no owner at work
 //     (ownersAcceptanceRepair): run 2 of a run that release started under the architect above,
-//     and an owner it left failed, which is started again.
+//     and an owner it left failed, which is started again;
+//   - and the work hold's opening, for an acceptance whose owner-step does not wait
+//     (tellAcceptancesAtTheOpening).
 //
 // No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
 // finds the owner's last report explaining its wait tells nothing until that report's bound has
 // passed (ReportExplainsQuiet). The owner's silence runs from the latest of its last step, the
 // run's start and the end of the run's last owner-step, told or not (OwnerSilentSince,
 // record.IssueStepRun.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
+//
+// Under the work hold (`gates.hold: work`) every owner-step, from every path, waits in the outbox
+// while the tree's standing gate is closed, before any wake of a released owner, and every later
+// notice of the owner passes it (TellsOwnersAcceptance, the daemon's deliverNotice and
+// earlierNoticeFor): no architect is told to start its own acceptance while the hold stands. The
+// owner-step waiting stops each later telling again (owedOwnersStep), and goes at the opening.
 
 // ownersAcceptance is the owner's acceptance issue stands in on w, the walk of its run: the step
 // of accepting (standingStep), unheld, of an issue in the workflow. Every acceptance a plan this
@@ -207,7 +216,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 // (toldThisSession): a fresh session, a launch that does not resume the session told, and the
 // launch the operator's retry makes. It is the one rule of every writer of a catch-up: the ready
 // (claimReady) and the hand-over's catch-up (CatchUpTheTreesOwed). path names the writer in the
-// log line.
+// log line. While the work hold stands, the catch-up names no acceptance (TreeCatchUp) and this
+// owner-step waits for the gate's opening (TellsOwnersAcceptance), so the owner is told its
+// acceptance at the opening.
 func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
 	if err != nil || !ok {
@@ -243,7 +254,11 @@ const (
 	toldByPass        = "the periodic pass over a silent owner"
 	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
+	toldByTheOpening  = "the work hold's opening"
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
+	// ownerBackstopHeldLine is the line of a fire of an owner's backstop under the work hold
+	// (ownerBackstopFired), which wakes no owner.
+	ownerBackstopHeldLine = "wake: the backstop of an owner's released pod wakes no one while the work hold stands; its owner-step waits, and its delivery at the opening wakes the owner"
 )
 
 // OwnerSilentSince is the moment the owner of run's acceptance has been silent since: the latest
@@ -334,6 +349,14 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // the task that says why. The report's background work, which the pass reads too
 // (ReportExplainsQuiet), is not read here: the release stopped the owner's process, so no
 // background work of its own runs while its pod is released.
+//
+// While the work hold of the issue's tree stands (workHoldStands, read against the tree root in
+// this transaction), the backstop queues the owner-step, which waits for the gate's opening
+// (TellsOwnersAcceptance), and wakes no owner: the wake's task tells the owner that its
+// acceptance waits, which no architect is told while the hold stands. One line names the issue
+// (ownerBackstopHeldLine). At the opening the outbox delivers the owner-step, and its delivery
+// wakes the released owner (the daemon's deliverNotice and wakeForDelivery). The backstop the
+// boot arms for an owner (armMissedOwnerBackstops) fires through here too.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil {
@@ -362,6 +385,22 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	}
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
+	}
+	if e.holdIsWork() {
+		root := issue
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil {
+				return err
+			}
+		}
+		held, err := workHoldStands(ctx, tx, e.store, root)
+		if err != nil {
+			return err
+		}
+		if held {
+			e.logOnCommit(ctx, ownerBackstopHeldLine, "issue", issue.Key, "tree", issue.Tree, "role", released.Role)
+			return nil
+		}
 	}
 	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)

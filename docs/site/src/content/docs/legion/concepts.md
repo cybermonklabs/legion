@@ -546,9 +546,10 @@ A worker can keep a task that an operator gave it before the hold stopped it, wh
 When the gate opens, the daemon sends that task first, and then the task that names the version that closed the gate.
 
 Under `work`, the daemon tells no architect to start its own acceptance (`acceptance:owner`) while the gate is closed.
-The notice that an issue waits in `accepting` for that acceptance waits, and a catch-up names no such issue.
-The architect's other notices go meanwhile.
-When the gate opens, the daemon sends that notice for each issue that stands in `accepting`.
+The notices that tell the architect its acceptance wait, including `owner-step`; a catch-up lists the issue but does not ask for its acceptance.
+Other notices still arrive.
+When the gate opens, the daemon delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
+While the hold stands, the backstop of a released architect's pod does not wake it for acceptance; delivery of the `owner-step` at the opening wakes it if it is still released.
 The daemon records a step that an architect reports while the gate is closed, such as its sign-off or a move back.
 The start that the report makes waits for the opening, as every phase start but the merger's does.
 

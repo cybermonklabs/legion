@@ -184,28 +184,20 @@ func workHoldStands(ctx context.Context, tx pgx.Tx, store record.Store, root *re
 	return hold != nil && hold.Standing(), nil
 }
 
-// TellsOwnersAcceptance is whether notice, of issue as the record holds it now, tells issue's
-// architect that issue waits in its own acceptance, the owner's place, of an issue that stands in
-// accepting: a phase-finished notice; and the notice of a return out of awaiting_children into
-// accepting, which tells the architect that the issue waits on its sign_off in place of the
-// phase-finished notice the wait replaced (ReturnFromChildren). That return's notice is the one of
-// its kind that names awaiting_children as the phase the issue left (record.Notice.Phase); the
-// notice of a move into the wait names the phase the issue left for it, and tells no acceptance.
-// In this release accepting is always the
-// owner's place, the step `acceptance:owner` of a plan and the accepting of today's line that an
-// issue with no plan rows walks (plan.Supported takes acceptance with the key owner alone), and the
-// phase-finished notice of the step before it is what tells the architect to accept
-// (prompts/go/architect-common.md). Under `work` the outbox holds such a notice while the tree's
-// standing gate is closed, and lets every later notice of the architect pass it (internal/daemon's
-// deliverNotice and earlierNoticeFor), and one still waiting at the gate's opening tells the
-// acceptance in place of the notice the opening would queue (tellAcceptancesAtTheOpening). The
-// notice is read against the issue at each attempt, so one whose issue has left accepting since,
-// by the architect's own sign-off or move back, tells nothing of the kind.
+// TellsOwnersAcceptance reports whether the notice asks the architect to take up an acceptance
+// the issue still stands in. This includes the phase-finished notice of the step before it,
+// the owner's task (owner-step), and the awaiting-children notice of a return to accepting.
+// The return's notice names awaiting_children as the phase it left; the notice of a move into
+// that wait does not ask for acceptance.
+//
+// Under work the outbox waits before waking the owner and lets later notices pass this one
+// (deliverNotice, earlierNoticeFor). A waiting notice also counts as a telling of the
+// acceptance at the opening (tellAcceptancesAtTheOpening).
 func TellsOwnersAcceptance(issue record.Issue, notice record.Notice) bool {
 	if issue.Phase != phase.Accepting {
 		return false
 	}
-	return notice.Kind == "phase-finished" ||
+	return notice.Kind == "phase-finished" || notice.Kind == record.OwnerStepNotice ||
 		(notice.Kind == AwaitingChildrenNoticeKind && notice.Phase == phase.AwaitingChildren)
 }
 
@@ -511,17 +503,12 @@ func (e *Engine) tellAndEndWorkHold(ctx context.Context, tx pgx.Tx, root record.
 	return e.endWorkHold(ctx, tx, root, claims, ended, closing, locked != nil)
 }
 
-// tellAcceptancesAtTheOpening tells, at the end of the work hold of root's tree, the architect of
-// each member that stands in its owner's acceptance, in the workflow, that the acceptance is its
-// own: it queues again the phase-finished notice that moved the member there
-// (ownersAcceptanceNotice), which the outbox routes to the architect that owns the member now.
-// While the hold stood, no notice and no catch-up asked an architect for its own acceptance
-// (TellsOwnersAcceptance, QueueCatchUp), so an architect launched again during the hold with a
-// session that lost what it read before would otherwise learn of it from nothing. A member with a
-// notice of its own acceptance still waiting in the outbox (TellsOwnersAcceptance: a
-// phase-finished notice, or the notice of its return out of awaiting_children into accepting) is
-// told by that notice, which goes once the gate is open, and gets no second. An architect that
-// knew already reads the notice again, which tells it nothing new.
+// tellAcceptancesAtTheOpening tells the architect of each in-workflow member in accepting
+// what the hold kept out of its notices and catch-ups. It queues the phase-finished notice
+// unless a notice that tells acceptance is already waiting (TellsOwnersAcceptance).
+// Independently, it queues the owner's task for each open run that has no owner-step waiting
+// (owedOwnersStep). This also tells owners whose ready resumed a session that had received an
+// owner-step before the close and therefore queued no new one (tellOwedAfterCatchUp).
 func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
 	if err != nil {
@@ -549,18 +536,26 @@ func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, roo
 		}
 	}
 	for _, member := range accepting {
-		if told[member.Key] {
-			continue
+		if !told[member.Key] {
+			notice, err := e.ownersAcceptanceNotice(ctx, tx, member)
+			if err != nil {
+				return err
+			}
+			if err := e.notice(ctx, tx, member.Key, notice); err != nil {
+				return err
+			}
+			e.logOnCommit(ctx, "workflow: the work hold's end tells the architect of a member in its owner's acceptance that the acceptance is its own",
+				"issue", member.Key, "tree", root.Tree, "role", notice.Role)
 		}
-		notice, err := e.ownersAcceptanceNotice(ctx, tx, member)
+		owed, ok, err := e.owedOwnersStep(ctx, tx, member)
 		if err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, member.Key, notice); err != nil {
-			return err
+		if ok {
+			if err := e.tellOwedStep(ctx, tx, member, owed, toldByTheOpening); err != nil {
+				return err
+			}
 		}
-		e.logOnCommit(ctx, "workflow: the work hold's end tells the architect of a member in its owner's acceptance that the acceptance is its own",
-			"issue", member.Key, "tree", root.Tree, "role", notice.Role)
 	}
 	return nil
 }
