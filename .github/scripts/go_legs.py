@@ -94,19 +94,6 @@ class Place:
         return shown if self.group is None else f"{shown}, group {self.group}"
 
 
-def read_leg_fragment(module: str, job: str, leg, listed: str) -> list:
-    """Read one leg's package list without making unrelated package additions share a file."""
-    path = Path(listed)
-    home = Path(GROUPS, module, job)
-    if path.is_absolute() or ".." in path.parts or not path.is_relative_to(home):
-        raise LookupError(f"{LEGS} names {listed!r} for {module} {job} leg {leg}, which is not under {home}/")
-    try:
-        packages = yaml.safe_load((ROOT / path).read_text())
-    except (OSError, yaml.YAMLError) as failed:
-        raise LookupError(f"{listed}, which {LEGS} names for {module} {job} leg {leg}, cannot be read: {failed}") from None
-    if not isinstance(packages, list):
-        raise LookupError(f"{listed}, which {LEGS} names for {module} {job} leg {leg}, must be a YAML list")
-    return packages
 
 
 def entry_directory(module: str) -> Path:
@@ -130,8 +117,11 @@ def entry_module(module: str, entry: dict) -> dict:
             raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, cannot be read: {failed}") from None
         if not isinstance(record, dict):
             raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must be a YAML mapping")
+        named = path.relative_to(directory).with_suffix("").as_posix()
         package, placements = record.get("package"), record.get("placements")
-        if not isinstance(package, str) or not package or package in seen or not isinstance(placements, list):
+        if package != named:
+            raise LookupError(f"{path.relative_to(ROOT)} names package {package!r}, but its path names {named!r}")
+        if package in seen or not isinstance(placements, list):
             raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must name one new package and its placements list")
         seen.add(package)
         elsewhere, twice = record.get(ELSEWHERE), record.get(TWICE)
@@ -145,6 +135,7 @@ def entry_module(module: str, entry: dict) -> dict:
             result.setdefault(TWICE, {})[package] = twice
         if not placements and elsewhere is None:
             raise LookupError(f"{path.relative_to(ROOT)} gives {package} neither a leg placement nor {ELSEWHERE}")
+        placement_keys = set()
         for placement in placements:
             if not isinstance(placement, dict) or set(placement) - {"job", "leg", "order", "group"}:
                 raise LookupError(f"{path.relative_to(ROOT)} has an invalid placement for {package}")
@@ -154,6 +145,10 @@ def entry_module(module: str, entry: dict) -> dict:
                     or not isinstance(order, int) or isinstance(order, bool) or order < 1
                     or group is not None and (not isinstance(group, int) or isinstance(group, bool) or group < 1)):
                 raise LookupError(f"{path.relative_to(ROOT)} has an invalid placement for {package}")
+            placement_key = (job, leg, order)
+            if placement_key in placement_keys:
+                raise LookupError(f"{path.relative_to(ROOT)} places {package} twice in {job} leg {leg} at order {order}")
+            placement_keys.add(placement_key)
             ordered.setdefault((job, leg), []).append((order, package, group))
     for (job, leg), packages in ordered.items():
         result.setdefault(job, {})[leg] = [package if group is None else {package: group}
@@ -171,12 +166,6 @@ def module_entry(module: str, path: Path) -> dict:
         raise LookupError(f"{path} has no entry for {module}")
     if ENTRIES in entry:
         return entry_module(module, entry)
-    for job, legs in entry.items():
-        if job in NOT_JOBS or not isinstance(legs, dict):
-            continue
-        for leg, listed in legs.items():
-            if isinstance(listed, str):
-                legs[leg] = read_leg_fragment(module, job, leg, listed)
     return entry
 
 
