@@ -4492,16 +4492,22 @@ func waitsOnPod(rt runtime.Runtime, issue, pod string, role claim.Role) bool {
 	return lacks && live == pod
 }
 
-// waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
-// the starts of the issue that wait (startsWaitingForPod), that waits on pod (waitsOnPod), the
-// moment its row records (record.WaitingStart.Since), and of each claim of group that records no
-// process and whose launch waits on pod (supervise.Claim.AwaitsPod), the moment that wait began
-// (AwaitsPodSince). Both are the daemon's clock, as the decline the walk reads against it is
-// (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a claim's machine dates
-// its own, publishing the pod its launch waits on and the date of that wait together
-// (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a claim's
-// wait is memory only, and a restart begins it again. The zero time is the answer only where
-// nothing waits on pod, and then there is no wait to hold back.
+// waitBegan is the moment the oldest wait on pod, issue's pod, began, of the waits that are for a
+// role the pod was built without (waitsOnPod), as waitingRoles names them: of each start of
+// waiting, the starts of the issue that wait (startsWaitingForPod), the moment its row records
+// (record.WaitingStart.Since), and of each claim of group that records no process and whose launch
+// waits on pod (supervise.Claim.AwaitsPod), the moment that wait began (AwaitsPodSince). Both are
+// the daemon's clock, as the decline the walk reads against it is (podKeepStands): the outbox's
+// retry dates a start's wait (retryAt), and a claim's machine dates its own, publishing the pod its
+// launch waits on and the date of that wait together (supervise.Machine.AwaitsPod). A start's date
+// is its row's, which a restart keeps; a claim's wait is memory only, and a restart begins it
+// again. A launch that waits on the pod for another cause, a pod with no exchange identity or a
+// reviewer's pod below the contract floor, dates nothing. No notice names its role, so its wait
+// does not keep the mark of a limit's telling standing (podWaitHeld.marks) once every wait the
+// mark named has ended. Nor does it date a decline's hold (podKeepStands): the walk reads a
+// decline only for a round that nothing but a wait of a role the pod lacks opens. The zero time
+// is the answer only where nothing waits on pod for such a role, and then there is no wait to
+// hold back.
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -4515,7 +4521,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod {
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod && waitsOnPod(rt, issue, pod, c.Role) {
 			older(c.AwaitsPodSince)
 		}
 	}

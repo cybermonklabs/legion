@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // checkerRolesDrift is what the Sandbox runtime's PodDrift reads of the rig's pod for the
@@ -636,6 +637,63 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	rig.tick()
 	if opened := rig.awaitRound(claim.RoleImplementer, podUpdateRound); opened.UpdateReasons != checkerRolesDrift {
 		t.Errorf("the round records reasons %q, want %q read through the waiting checker", opened.UpdateReasons, checkerRolesDrift)
+	}
+}
+
+// A limit of the project on its update rounds holds back the round over a pod that a claim of
+// the implementer, a role the pod was built with, waits on for another cause: under
+// dispatch_token_broker with no transition file, its relaunch into a pod built before the exchange
+// identity is refused (runtime.AwaitingPodRound), so it records no process and its launch waits on
+// the pod (supervise.Claim.AwaitsPod), while pod_update_max_open_rounds lets one round open and
+// another issue, which sorts first, holds it. Every pod-wait-held notice says the pod was made
+// before the deployment defined the roles it names, and the runtime reads the pod as built with
+// the implementer (waitsOnPod), so over the sweeps the walk names the implementer in no notice
+// (waitingRoles): alone it tells nothing, and beside the operator's spawn of the checker, a role
+// the pod was built without, whose claim waits on the same pod, it tells once of the checker
+// alone, which shows the walk still tells over that limit. The sweeps whose asks noRoundOver
+// counts come after the other issue's claim records its round, so the ask of that round is queued
+// before them. The control is waitingRoles taking every role of a claim that waits on the pod
+// (awaitingRoles with no waitsOnPod), which names the implementer in a notice in both rows.
+func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *testing.T) {
+	t.Parallel()
+	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
+	for _, tc := range []struct {
+		name string
+		// checker adds the operator's spawn of the checker, whose claim waits on the pod for the
+		// role the pod lacks, and is the one role the controller is told of.
+		checker bool
+	}{
+		{name: "the implementer alone"},
+		{name: "beside a claim of a role the pod lacks", checker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+			rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+			other := rig.driftingIssue(otherIssue, otherPod)
+			rig.drifts(podUpdateExchangeDrift)
+			rig.refuseUntilReplaced(claim.RoleImplementer)
+			rig.diesRefused(claim.RoleImplementer)
+			waiting := []claim.Role{claim.RoleImplementer}
+			if tc.checker {
+				rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+				waiting = append(waiting, checkerRole)
+			}
+			rig.sweepsSettled(1)
+			testwait.Eventually(t, otherIssue+" to record the one open round", func() bool {
+				return rig.machineClaim(other).UpdateRound == supervise.PodRound(otherPod)
+			})
+			rig.sweepsSettled(2)
+			rig.noRoundOver("while the other issue holds the one open round", waiting...)
+			if !tc.checker {
+				rig.wantPodWaitToldNothing("the sweeps while the limit holds back the round the implementer waits on")
+				return
+			}
+			told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole)
+			if strings.Contains(told, string(claim.RoleImplementer)) {
+				t.Errorf("the notice %q names the implementer, a role the pod was built with", told)
+			}
+		})
 	}
 }
 

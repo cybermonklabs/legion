@@ -120,8 +120,8 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // round limits) and the moment that holder began (the decline's read, the hold's start) or, for
 // the limits, which have no moment of their own, the moment of the telling (tellLimitHeldWait),
 // and the roles it named. since is set for the limits alone: the moment the oldest wait they hold
-// back began (waitBegan), which decides whether their mark stands (marks). Only the walk reads and
-// writes it, under its turn (podUpdateWalkTurn).
+// back of a role the pod was built without began (waitBegan), which decides whether their mark
+// stands (marks). Only the walk reads and writes it, under its turn (podUpdateWalkTurn).
 type podWaitHeld struct {
 	pod, holder string
 	at, since   time.Time
@@ -174,9 +174,12 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 	return workflow.IdleHoldUnownedUnpushedWork
 }
 
-// waitingRoles is each role that waits on pod, issue's pod, for its update round: the role of
-// each start of waiting that the pod was built without (waitsOnPod), then the role of each claim
-// of group whose launch waits on the pod (awaitingRoles), each once.
+// waitingRoles is each role that waits on pod, issue's pod, for its update round because the pod
+// was built without it (waitsOnPod): the role of each start of waiting, then the role of each
+// claim of group whose launch waits on the pod (awaitingRoles), each once. A launch that waits on
+// the pod for another cause, a pod with no exchange identity or a reviewer's pod below the
+// contract floor, names no role here: every notice the walk words from these roles says the pod
+// was made before the deployment defined them.
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []claim.Role {
 	var roles []claim.Role
 	for _, start := range waiting {
@@ -185,7 +188,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, role := range awaitingRoles(group, pod) {
-		if !slices.Contains(roles, role) {
+		if waitsOnPod(s.runtime, issue, pod, role) && !slices.Contains(roles, role) {
 			roles = append(roles, role)
 		}
 	}
