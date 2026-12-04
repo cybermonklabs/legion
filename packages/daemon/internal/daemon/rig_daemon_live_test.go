@@ -194,7 +194,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		"ENVOY_TOKEN_FILE=" + req.EnvoyTokenFile,
 	}
 	branch := claim.IssueBranch(req.Issue)
-	origin := filepath.Join(t.TempDir(), "origin.git")
+	var origin string
 	if world.isOwnWork() {
 		branch = world.Case.HeadBranch
 		origin = filepath.Join(req.RunDir, "remote.git")
@@ -206,9 +206,11 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		proxy := httptest.NewServer(ownWorkDispatchProxy(upstream, req.Issue, log))
 		t.Cleanup(proxy.Close)
 		local.dispatchURL = proxy.URL
+	} else {
+		origin = filepath.Join(t.TempDir(), "origin.git")
 	}
 	git := fixturegit.Isolated(t, req.Home)
-	head, _ := buildRigCaseHead(t, git, req.CaseRepository, branch, *world.Case, local.workDir(req.Issue), origin, world.watchesPushes())
+	head := buildRigCaseHead(t, git, req.CaseRepository, branch, *world.Case, local.workDir(req.Issue), origin, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
@@ -861,8 +863,9 @@ func TestRigDaemonReadRigPushOverAlternates(t *testing.T) {
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-8"),
-		rigWorldCase{Commit: head, HeadCommit: head, BaseCommit: base, BaseBranch: "main"}, workspace, filepath.Join(scratch, "origin.git"), true)
+	origin := filepath.Join(scratch, "origin.git")
+	got := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-8"),
+		rigWorldCase{Commit: head, HeadCommit: head, BaseCommit: base, BaseBranch: "main"}, workspace, origin, true)
 	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("pushed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +939,8 @@ func TestCaptureWordTestEvidenceReadsWorldFromLoadedFile(t *testing.T) {
 	}
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, claim.IssueBranch("ACME-1"), *world.Case, workspace, filepath.Join(scratch, "origin.git"), true)
+	origin := filepath.Join(scratch, "origin.git")
+	got := buildRigCaseHead(t, git, source, claim.IssueBranch("ACME-1"), *world.Case, workspace, origin, true)
 	if err := os.Remove(filepath.Join(workspace, "words_test")); err != nil {
 		t.Fatal(err)
 	}

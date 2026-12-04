@@ -542,6 +542,38 @@ test.each([
 );
 
 test.each([
+  ["legion/DEMO-7", ["build"]],
+  ["legion/demo-7", []],
+] as const)(
+  "an own-work pass for qualified branch %s matches the PR by branch case",
+  (branch, passes) => {
+    const staged = ownCase("own-work-3", "testing", "tester");
+    const qualified = `SaMpLe/PuBlIc-DeMo:${branch}`;
+    const { result, output } = build({
+      ...staged,
+      dispatch: [
+        ...staged.dispatch.filter(({ path }) => !path.startsWith(resultsPath)),
+        read(`${resultsPath}?at=${head}`, {
+          checks: [
+            {
+              block_id: "build",
+              when: "before_merge",
+              branches: [qualified],
+              results: [{ ...pass, session: "ses-implementer", branch: qualified }],
+            },
+          ],
+        }),
+      ],
+    });
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(readForwardWorld(output).passes).toEqual([...passes]);
+  }
+);
+
+test.each([
   [ownCase("own-work-3", "reviewing", "reviewer"), "world.moment: own-work-3 requires testing"],
   [ownCase("own-pass", "reviewing", "tester"), "world.role: own-pass requires reviewer"],
   [{ ...testingBundle, id: `turn-${sourceTurn}-own-work-3` }, "world.evidence.ownWork is required"],

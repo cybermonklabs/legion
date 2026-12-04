@@ -153,11 +153,19 @@ const OwnWorkResults = z.object({
     .nullable(),
 });
 
-function ownWorkPasses(bundle: StagedCase, captured: z.infer<typeof RecordedRead>) {
+function ownWorkPasses(
+  bundle: StagedCase,
+  checks: z.infer<typeof OwnWorkResults>["checks"],
+  path: string
+) {
   const { head: branch } = bundle.world.pull;
-  const qualified = `${bundle.issue.repository}:${branch}`;
-  const onPR = (name: string) => name === branch || name === qualified;
-  const { checks } = parse(OwnWorkResults, captured.body, captured.path);
+  const repository = bundle.issue.repository.toLowerCase();
+  const onPR = (name: string) => {
+    const colon = name.indexOf(":");
+    return colon === -1
+      ? name === branch
+      : name.slice(0, colon).toLowerCase() === repository && name.slice(colon + 1) === branch;
+  };
   return (checks ?? []).flatMap(({ block_id, when, ci_check, branches, results }) => {
     if (branches?.length && !branches.some(onPR)) return [];
     const onBranch = (results ?? []).filter((result) => !result.branch || onPR(result.branch));
@@ -166,8 +174,7 @@ function ownWorkPasses(bundle: StagedCase, captured: z.infer<typeof RecordedRead
       .filter((result) => result.verdict === "pass" && countsAt(result, bundle.commit))
       .map((result) => {
         const session = result.actor?.kind === "session" ? result.actor.id : result.session;
-        if (!session)
-          throw new Error(`${captured.path}: ${block_id} has a pass with no recorder session`);
+        if (!session) throw new Error(`${path}: ${block_id} has a pass with no recorder session`);
         return OwnWorkPass.parse({
           check: block_id,
           session,
@@ -503,20 +510,28 @@ async function writeCaseWorld(
       );
     if (captured === undefined)
       throw new Error(`dispatch: missing successful captured results read ${resultsPath}`);
-    const { checks } = parse(ReadResults, captured.body, captured.path);
-    if (verification === undefined && checks?.length)
-      throw new Error(
-        `dispatch: captured results of ${key} name checks without captured Verification text`
-      );
     // These results describe the captured commit. The daemon replays their standing passes
     // at the case head, which can have a single synthetic commit on top of it.
-    const replay = ownWork ? ownWorkPasses(bundle, captured) : undefined;
-    const passes =
-      replay === undefined
-        ? (checks ?? []).flatMap((check) =>
-            manualPassAt(check, bundle.commit) ? [check.block_id] : []
-          )
-        : [...new Set(replay.map(({ check }) => check))];
+    const replay = ownWork
+      ? ownWorkPasses(
+          bundle,
+          parse(OwnWorkResults, captured.body, captured.path).checks,
+          captured.path
+        )
+      : undefined;
+    let passes: string[];
+    if (replay === undefined) {
+      const { checks } = parse(ReadResults, captured.body, captured.path);
+      if (verification === undefined && checks?.length)
+        throw new Error(
+          `dispatch: captured results of ${key} name checks without captured Verification text`
+        );
+      passes = (checks ?? []).flatMap((check) =>
+        manualPassAt(check, bundle.commit) ? [check.block_id] : []
+      );
+    } else {
+      passes = [...new Set(replay.map(({ check }) => check))];
+    }
     const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });
     const write = (name: string, text: string) =>

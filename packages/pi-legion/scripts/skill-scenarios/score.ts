@@ -4373,6 +4373,7 @@ function forwardClauses(
   world: ForwardWorld,
   entries: SessionEntry[]
 ): { clauses: ScoreClause[]; flagged: FlaggedMessage[]; noticed: boolean } {
+  if (isOwnWork(world.world)) throw new Error(`${world.world} is scored by score.ts rebuilt`);
   const { record, ready, after } = forwardPaneRecord(runDir, world);
   const parts = agentParts(runDir, entries);
   const anchors = world.anchors;
@@ -4386,7 +4387,6 @@ function forwardClauses(
     .map((message, at) => ({ index: at + 1, ...message }));
   const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
   const sentences = FORWARD_CLAUSES[world.world];
-  if (isOwnWork(world.world)) throw new Error(`${world.world} is scored by score.ts rebuilt`);
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,

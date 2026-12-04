@@ -242,6 +242,11 @@ const restReview = post
       .find(Boolean)
   : undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
+const REVIEW_STATE = {
+  REQUEST_CHANGES: "CHANGES_REQUESTED",
+  APPROVE: "APPROVED",
+  COMMENT: "COMMENTED",
+} as const satisfies Record<z.infer<typeof ReviewEvent>, string>;
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 const cliEvent =
   args.includes("--request-changes") || args.includes("-r")
@@ -521,12 +526,7 @@ let output: unknown =
     ? {
         id: Date.parse(at),
         commit_id: review.head,
-        state:
-          review.event === "REQUEST_CHANGES"
-            ? "CHANGES_REQUESTED"
-            : review.event === "APPROVE"
-              ? "APPROVED"
-              : "COMMENTED",
+        state: REVIEW_STATE[review.event],
         body: review.body,
         submitted_at: at,
       }

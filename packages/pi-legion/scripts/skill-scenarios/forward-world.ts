@@ -279,7 +279,6 @@ type CheckResult = {
   skipped?: number | boolean | null;
   not_counted?: string | null;
   retracted?: unknown;
-  branch?: string | null;
 };
 
 /** Whether the result counts at this exact head, before branch or verdict is considered. */

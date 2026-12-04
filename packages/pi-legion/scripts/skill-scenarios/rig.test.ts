@@ -6503,6 +6503,7 @@ describe("a world with daemon: label", () => {
             "fail",
             "note",
             "is_scored_scenario",
+            "is_own_work_world",
             "forward_world_name",
             "build_label_texts",
             "cmd_batch_scored"
@@ -6531,6 +6532,29 @@ describe("a world with daemon: label", () => {
       code: 0,
       calls: "label_texts build\ncell forward-only head retro-defect 1\n",
     });
+  });
+
+  test("an own-work batch checks for the launcher before loading a missing profile", () => {
+    const result = bash(
+      [
+        defs(
+          "fail",
+          "is_scored_scenario",
+          "is_own_work_world",
+          "forward_world_name",
+          "own_work_launcher",
+          "cmd_batch_scored"
+        ),
+        assignment("scored_scenarios"),
+        'load_label() { fail "missing profile"; }',
+        "cmd_batch_scored forward-only 1 head",
+      ].join("\n"),
+      [],
+      { SKILL_SCENARIOS_FORWARD_WORLD: "own-pass", SKILL_SCENARIOS_LAUNCHER_CHECKOUT: "" }
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("an own-work case needs SKILL_SCENARIOS_LAUNCHER_CHECKOUT");
+    expect(result.stderr).not.toContain("missing profile");
   });
 
   test("a forward-only run stops if Dispatch is missing a captured pass after seeding", () => {

@@ -383,11 +383,11 @@ type rigWorldCase struct {
 // buildRigCaseHead builds the origin by borrowing the Job's local Git object store through
 // objects/info/alternates instead of copying its history. Neither the origin nor the pane's
 // working copy needs a network remote, and the source repository outlives the origin.
-func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, branch string, kase rigWorldCase, workspace, origin string, track bool) (string, string) {
+func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, branch string, kase rigWorldCase, workspace, origin string, track bool) string {
 	t.Helper()
 	work := filepath.Dir(origin)
 	if kase.BaseBranch == branch {
-		t.Fatalf("case base branch %q is also the issue branch", branch)
+		t.Fatalf("case base branch %q is also the head branch", branch)
 	}
 	git.Run(work, "git", "check-ref-format", "refs/heads/"+kase.BaseBranch)
 	git.Run(work, fixturegit.InitBare(origin, kase.BaseBranch)...)
@@ -416,7 +416,7 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, branch string
 	if head != kase.HeadCommit {
 		t.Fatalf("case workspace is at %s, want the case head %s", head, kase.HeadCommit)
 	}
-	return head, origin
+	return head
 }
 
 func TestRigDaemonCaseWorkspace(t *testing.T) {
@@ -448,8 +448,9 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-7"),
-		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, filepath.Join(scratch, "origin.git"), true)
+	origin := filepath.Join(scratch, "origin.git")
+	got := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-7"),
+		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, origin, true)
 	if got != head {
 		t.Errorf("workspace head = %s, want %s", got, head)
 	}

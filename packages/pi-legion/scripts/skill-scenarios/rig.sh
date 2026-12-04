@@ -2450,6 +2450,11 @@ is_scored_scenario() {
   return 1
 }
 
+is_own_work_world() {
+  case $1 in own-work-1|own-work-2|own-work-3|own-pass) return 0 ;; esac
+  return 1
+}
+
 # Start and route the model stand-in only when the label's model line names it.
 model_standin_up() {
   if grep -qxF "model $model_standin" "$R/built-from"; then
@@ -2762,9 +2767,16 @@ run_forward() {
     scorer_checkout=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$co}
     [ -f "$scorer_checkout/packages/pi-legion/scripts/skill-scenarios/score.ts" ] ||
       fail "no score.ts in the own-work scorer checkout"
-    scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
+    if [ "$scorer_checkout" = "$co" ]; then
+      role_commit=$(checkout_commit "$co") || fail "cannot read the own-work scorer commit"
+      scorer_commit=$role_commit
+    else
+      scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
+    fi
     launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the own-work launcher commit"
-    role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
+    if [ "$scorer_checkout" != "$co" ]; then
+      role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
+    fi
     cp "$dir/rebuilt-from.json" "$R/"
     {
       printf 'launcher %s\nrole-texts %s\nscorer %s\n' "$launcher_commit" "$role_commit" "$scorer_commit"
@@ -3133,7 +3145,7 @@ batch_scored_cell() {
 batch_case_cell() {
   local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
   local complete=scored
-  case $world in own-work-1|own-work-2|own-work-3|own-pass) complete=rebuilt ;; esac
+  if is_own_work_world "$world"; then complete=rebuilt; fi
   local LC_ALL=C
   local -a bundles=("$SKILL_SCENARIOS_CASES"/*.json)
   [ -f "${bundles[0]}" ] && [ "${#bundles[@]}" -eq "$count" ] ||
@@ -3613,7 +3625,7 @@ cmd_check_stored() {
 # (forward-only, forward-owner), one run at a time.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <owner-walk|forward-only|forward-owner> <count> <label>..."
-  local scenario=$1 count=$2 label case
+  local scenario=$1 count=$2 label case own_launcher=''
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
   # cap of 9223372036854775808 launched without end.
@@ -3628,12 +3640,11 @@ cmd_batch_scored() {
   else
     fail "batch-scored runs owner-walk, forward-only or forward-owner, the scored scenarios, not '$scenario'"
   fi
+  if is_own_work_world "$case"; then own_launcher=$(own_work_launcher) || return; fi
   shift 2
   for label in "$@"; do
     load_label "$label"
-    local launcher=$co
-    case $case in own-work-1|own-work-2|own-work-3|own-pass) launcher=$(own_work_launcher) || return ;; esac
-    require_label_texts "$launcher" "$label"
+    require_label_texts "${own_launcher:-$co}" "$label"
   done
   lock_services
   batch_scenario=$scenario
@@ -3641,9 +3652,7 @@ cmd_batch_scored() {
   services_up 1
   for label in "$@"; do
     load_label "$label"
-    launcher=$co
-    case $case in own-work-1|own-work-2|own-work-3|own-pass) launcher=$(own_work_launcher) || return ;; esac
-    co=$launcher build_label_texts
+    co=${own_launcher:-$co} build_label_texts
   done
   start=$(date +%s)
   for label in "$@"; do
