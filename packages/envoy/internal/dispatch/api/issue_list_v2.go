@@ -553,7 +553,8 @@ const changedAfterExamined = 1000
 // carries an issue's key and the id of its newest event (last_event_id): that id, then the key, the
 // order the index issue_last_event_last_event_id holds. The read orders so the issues aliased `i`
 // from the walk of issue_last_event or from its candidates, the walk's entries of issue_last_event
-// aliased `l` (issueChangedCandidatesTerm) and the page's items.
+// aliased `l` (issueChangedCandidatesTerm, whose one-project walk orders by the project first) and
+// the page's items.
 func changedAfterOrderOf(alias string) string {
 	return alias + ".last_event_id, " + alias + ".key"
 }
@@ -568,19 +569,28 @@ const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or 
 // the read starts from, whose rows carry their last_event_id (issueFilteredStartTerms), so it
 // reads no change of another issue.
 //
-// With neither, it walks issue_last_event through its index issue_last_event_last_event_id, or for
-// one project (f.ProjectScan, whose key is the first of projectsParam) through
-// issue_last_event_project_last_event_id, one entry a step, each step the next entry after the one
-// before (`order by ... limit 1`). Where issueRows says the read tests the examined issues (the
-// page statement and the routes read), each step joins the entry's issue by key, so the walk reads
-// the rows of the examined issues alone, also one another filter or the reader's access rejects;
-// the examined count tests none and reads the entries alone. A step of one entry is a plan the
-// planner always serves with the index in its order, whatever it estimates of the range: a range
-// read in one statement could be served by a bitmap scan and a sort, which reads every change
-// after the cursor before the limit. The walk ends at changedAfterExamined steps, at the horizon,
-// or, where goOn is given, once goOn is false of the step before: a page's walk counts in `passed`
-// the examined issues that pass passes (the filters a row decides alone) and stops once its page
-// could be filled, so a dense page of 50 reads 50 entries.
+// With neither, it walks issue_last_event one entry a step, each step the next entry after the one
+// before (`order by ... limit 1`): over every project through its index
+// issue_last_event_last_event_id, which holds changedAfterOrderOf's order, or for one project
+// (f.ProjectScan, which answerChangedAfterIssueListV2 sets only where projectsParam holds one
+// project) through issue_last_event_project_last_event_id. Where issueRows says the read tests the
+// examined issues (the page statement and the routes read), each step joins the entry's issue by
+// key, so the walk reads the rows of the examined issues alone, also one another filter or the
+// reader's access rejects; the examined count tests none and reads the entries alone. A step of one
+// entry is a plan the planner serves with an index in its order, whatever it estimates of the
+// range: a range read in one statement could be served by a bitmap scan and a sort, which reads
+// every change after the cursor before the limit. The one-project step's scope is
+// `l.project_key = any(...)` and its order l.project_key, then changedAfterOrderOf's. An equality
+// on project_key would put the column in an equivalence class with the project, and the planner
+// drops such a column from the order, so issue_last_event_last_event_id would hold the step's
+// order too, and a generic plan, which does not know the project, could walk that index with the
+// project as a filter and read every other project's entries between two of this one's. `= any`
+// makes no equivalence class, so the project stays in the order, which
+// issue_last_event_project_last_event_id (project_key, last_event_id, key) alone holds, and over
+// its one project it keeps the entries the equality keeps. The walk ends at changedAfterExamined
+// steps, at the horizon, or, where goOn is given, once goOn is false of the step before: a page's
+// walk counts in `passed` the examined issues that pass passes (the filters a row decides alone)
+// and stops once its page could be filled, so a dense page of 50 reads 50 entries.
 func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, horizonParam, passes, goOn string, issueRows bool) string {
 	if f.Ancestor || f.Key {
 		return fmt.Sprintf(`changed_candidates as materialized (
@@ -591,9 +601,10 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 		limit %d
 	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, changedAfterOrderOf("i"), changedAfterExamined)
 	}
-	scope := ""
+	scope, order := "", changedAfterOrderOf("l")
 	if f.ProjectScan {
-		scope = " and l.project_key = (" + projectsParam + "::text[])[1]"
+		scope = " and l.project_key = any(" + projectsParam + "::text[])"
+		order = "l.project_key, " + order
 	}
 	if passes == "" {
 		passes = "false"
@@ -606,7 +617,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 		entry := `select l.key, l.last_event_id
 			from issue_last_event l
 			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
-			order by ` + changedAfterOrderOf("l") + `
+			order by ` + order + `
 			limit 1`
 		if !issueRows {
 			return entry
@@ -701,7 +712,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 // read one snapshot.
 //
 // Parameters, in order: anchor text (if f.Ancestor), keys text[] (if f.Key), projects text[] (if
-// f.ProjectScan, whose first is the project), the cursor bigint and the horizon bigint.
+// f.ProjectScan, which holds the one project), the cursor bigint and the horizon bigint.
 func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 	param := nextParameters(0)
 	anchorParam, keyParam, projectsParam := "", "", ""

@@ -22,13 +22,12 @@ func IssueNewestEventID(key string) string {
 
 // IssueLastEventOnConflict is the conflict clause of an insert into issue_last_event aliased
 // alias: the row an issue already has takes the inserted last_event_id only where its own is
-// lower, so a newer id another writer stored stays. lineBreak is the line break and indent the
-// caller's statement puts before the clause's where. The broker's append (events.Broker) and the
+// lower, so a newer id another writer stored stays. The broker's append (events.Broker) and the
 // boot fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
 // guard in their own SQL.
-func IssueLastEventOnConflict(alias, lineBreak string) string {
-	return `on conflict (key) do update set last_event_id = excluded.last_event_id` + lineBreak +
-		`where ` + alias + `.last_event_id < excluded.last_event_id`
+func IssueLastEventOnConflict(alias string) string {
+	return `on conflict (key) do update set last_event_id = excluded.last_event_id
+		  where ` + alias + `.last_event_id < excluded.last_event_id`
 }
 
 // IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
@@ -166,7 +165,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 		select c.key, c.project_key, c.max_id
 		from computed c
 		where c.max_id is not null
-		`+IssueLastEventOnConflict("l", "\n\t\t  ")+`
+		`+IssueLastEventOnConflict("l")+`
 	`, batch)
 	if err != nil {
 		return 0, fmt.Errorf("fill a batch of issue_last_event: %w", err)
