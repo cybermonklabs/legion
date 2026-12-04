@@ -205,8 +205,8 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
-		*issue.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Implementing ||
+		issue.Hold.Reason != record.HoldTaskStopped {
 		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from implementing, c's phase, for the stopped task", root.Key, issue.Phase, issue.Hold)
 	}
 }
