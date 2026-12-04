@@ -33,7 +33,8 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 }
 
 // returnsFromChildren ends the wait of key's open child and takes key back from awaiting_children,
-// as the admission pass does on the pass that finds its last open child gone.
+// as the admission pass does on the pass that finds its last open child gone, and ends the join of
+// any task whose return queued one (joinsEnd).
 func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	mirrorChild(t, pool, cwChild, key, "done", 2)
@@ -44,6 +45,7 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 		}
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
+	joinsEnd(t, pool, engine, key)
 }
 
 // A held start of testing, reviewing or accepting comes back as the first step of the issue's walk

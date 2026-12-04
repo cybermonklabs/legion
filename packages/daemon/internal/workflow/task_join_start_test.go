@@ -45,15 +45,34 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 }
 
 // joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
-// in task id order, as the outbox applies the end of each join it ran: what a test whose act starts
-// tasks on branches of their own reads once those joins ended.
+// in task id order, skipping any task whose start is held by its issue's wait on open Dispatch
+// children (record.StartHeldByChildren), as the outbox applies the end of each join it ran: what a
+// test whose act starts tasks on branches of their own reads once those joins ended.
 func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
+	issue := issueOf(t, pool, engine, key)
+	var stored *record.StoredPlan
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = engine.store.Plan(ctx, tx, key, issue.Generation)
+		return err
+	})
+	if stored == nil {
+		return
+	}
 	var waiting []string
-	for id, row := range tasksOf(t, pool, engine, key) {
-		if row.State == record.TaskRunning && row.StepWait == record.StepWaitJoin {
-			waiting = append(waiting, id)
+	for _, row := range stored.Tasks {
+		if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
+			continue
 		}
+		s, ok, err := scopeOn(issue, stored, row.Task)
+		if err != nil {
+			t.Fatalf("scope of task %s of %s: %v", row.Task, key, err)
+		}
+		if ok && record.StartHeldByChildren(issue, stored, row.Task, s.walk.placePhase()) {
+			continue
+		}
+		waiting = append(waiting, row.Task)
 	}
 	slices.Sort(waiting)
 	for _, id := range waiting {

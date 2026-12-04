@@ -135,7 +135,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // task, its wait among it, to the next generation, and the row of the generation it left finishes
 // without acting (the outbox's taskBranch), so nothing else would end the wait. The issues that
 // hold such a step are read first, in one query for all of keys (record.Store.IssuesWithJoinWaiters).
-// An issue of a tree that lingers joins nothing, as no move starts anything there.
+// An issue of a tree that lingers joins nothing, as no move starts anything there, and a step
+// whose start the issue's wait on open Dispatch children holds (record.StartHeldByChildren) is
+// skipped here, as handOn skips a step waiting for its agent, so its join queues at ReturnFromChildren.
 func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -169,16 +171,19 @@ func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error 
 			if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
 				continue
 			}
+			s, ok, err := scopeOn(*issue, stored, row.Task)
+			if err != nil {
+				return err
+			}
+			if !ok || record.StartHeldByChildren(*issue, stored, row.Task, s.walk.placePhase()) {
+				continue
+			}
 			queued, err := e.store.TaskBranchQueued(ctx, tx, key, issue.Generation, row.Task, row.JoinAttempt)
 			if err != nil {
 				return err
 			}
 			if queued {
 				continue
-			}
-			s, err := e.scopeOf(ctx, tx, *issue, row.Task)
-			if err != nil {
-				return err
 			}
 			w := s.walk
 			e.logOnCommit(ctx, "workflow: the join of a step's task is queued again at its issue's generation", "issue", key, "tree", issue.Tree,
