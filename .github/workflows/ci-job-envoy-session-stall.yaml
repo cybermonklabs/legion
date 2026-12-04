@@ -100,7 +100,8 @@ jobs:
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link natsd and the listener once before the pool starts. The four Envoy-stack suites, the
-      # role topics suite and the role takeover smoke start both binaries from the same directory.
+      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
+      # binaries from the same directory.
       # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
       # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
       - name: Build natsd and the listener the Envoy stacks start
@@ -252,6 +253,26 @@ jobs:
       # before Bun's kill of the row, and prints what it waited for.
       - name: The fixture CI job's results through ci-report, the real broker and a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts ../../.github/scripts/bun_test_run.py ci-report bun test --preload @legion/test-fixtures/row-deadline src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
+        working-directory: packages/envoy-client
+      # The client sends a topic only a newer build's stream subject captures, and a real listener
+      # built from this tree keeps it in the session's consumer filter, so a message stored on it
+      # after the stream gained the subject reaches the session.
+      # The script's --timeout is this step's one guard, the same 320 s as test:stall:nats: six
+      # times the worst reading of what it runs, a run's 35.4 s (Bun's start, the describe's hooks
+      # and its row), is 212.5 s, less than the guard. The room is 1 200 s less 255.2 s from the
+      # job's start to this suite's at its slowest (its step's start, 136.9 s, and 118.3 s waiting
+      # for a slot, in job 143580822891 of pull-request run 46913198325), less the link step's 2 s,
+      # less 7 s: 935.8 s, more than the guard. The row and the hooks, at their worst reading, end
+      # before their waits' deadline, 320 s less 16 s: 304 s.
+      # Readings: 20 of 20 runs under 131 busy loops on 4 CPUs, with natsd and the listener linked
+      # before the run, the slowest run 35.4 s, 29.5 s of it outside the row, and the slowest row
+      # 7 126 ms (Job infra6310-9cf0cff7w-nsguard-8xzh2, at 9cf0cff7 with this change); in CI,
+      # before this change, at most 3.0 s a run in the 17 envoy-session-stall jobs of this branch's
+      # pull request from 2026-11-29 to 2026-12-03.
+      - name: Delivery of a topic only a newer build's stream subject captures
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun run test:newer-subject
         working-directory: packages/envoy-client
       # Through the package's own test script, so the file's hooks get the command
       # packages/pi-envoy/package.json sets, its preload included, as the pi-envoy job's run gives
