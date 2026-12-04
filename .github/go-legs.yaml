@@ -381,10 +381,10 @@ packages/envoy:
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
     # load test and the small packages.
     5:
+      - loadtest                                # 1,025 s (run 47308461392, before its copy fixture seeded once)
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # ~70 s
-      - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)

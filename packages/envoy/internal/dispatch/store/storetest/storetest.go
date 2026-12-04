@@ -502,6 +502,31 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 	})
 }
 
+// OpenFromBase is OpenFrom for a template that starts as a copy of another OpenFrom template, so
+// rows that take long to write are written once in the test binary and two templates hold them:
+// it returns a store on a new database cloned from the template of key, dropped after t ends. The
+// template of key is made once per key in the test binary, by the first test that asks: a file
+// copy (cloneStatement) of baseKey's template, which it makes first where no caller has, as OpenFrom
+// makes it, with baseMigrate, and then brought to what it holds by then, given its connection
+// string, which then leaves with no connection open. baseKey's template is OpenFrom's own, so a
+// test that asks OpenFrom for baseKey clones the same template, and whichever asks first makes it.
+// A template whose base could not be made, or whose then failed or ended its test, fails every
+// test that asks for it again.
+func OpenFromBase(t testing.TB, key, baseKey string, baseMigrate, then func(databaseURL string) error) *store.Store {
+	t.Helper()
+	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
+		base, err := makeTemplate(baseKey, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
+			return baseMigrate(databaseURL)
+		})
+		if err != nil {
+			return "", fmt.Errorf("prepare the template it copies, %q: %w", baseKey, err)
+		}
+		return makeTemplate(key, end, bounded, base, "fill", func(_, databaseURL string) error {
+			return then(databaseURL)
+		})
+	})
+}
+
 // Filled is a template that holds rows, for the tests of a package that each need the same rows:
 // Fill writes them once, into a copy of Open's template, and each test that asks (OpenFilled)
 // clones the result instead of writing them itself.

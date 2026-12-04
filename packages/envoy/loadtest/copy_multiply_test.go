@@ -170,7 +170,8 @@ func TestAFlattenedCopyFailsTheSizeCheck(t *testing.T) {
 }
 
 // copiedFixtureTemplateKey is the storetest template of the shared fixture copied at
-// copyTestMultiple, built once per test binary and cloned by every test that reads a copy.
+// copyTestMultiple, built once per test binary as a file copy of the seeded fixture's template
+// (copyFixtureTemplateKey), so the binary seeds once, and cloned by every test that reads a copy.
 const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.05-copied-m3"
 
 // copyIssueFacts are one clone issue's sizes as the fixture holds them before the copy.
@@ -237,13 +238,13 @@ func readCopyIssueFacts(ctx context.Context, pool *store.Pool) (map[string]copyI
 
 // openCopiedFixture is a clone of the shared fixture as the copy left it at copyTestMultiple, with
 // the clone's recovery point two days before the copy, and what the fixture held before the copy.
+// Its template starts as a copy of the seeded fixture's (storetest.OpenFromBase), so the binary
+// runs cmd/dispatch-seed once for both templates.
 func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 	t.Helper()
 	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Target: "../cmd/dispatch-seed"})
-	database := storetest.OpenFrom(t, copiedFixtureTemplateKey, func(databaseURL string) error {
-		if err := populateCopyFixtureTemplate(seedBin, databaseURL); err != nil {
-			return err
-		}
+	seed := func(databaseURL string) error { return populateCopyFixtureTemplate(seedBin, databaseURL) }
+	database := storetest.OpenFromBase(t, copiedFixtureTemplateKey, copyFixtureTemplateKey, seed, func(databaseURL string) error {
 		ctx := context.Background()
 		source, err := store.Open(ctx, databaseURL)
 		if err != nil {
