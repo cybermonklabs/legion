@@ -84,9 +84,9 @@ func checkBoundedRead(t testing.TB, name, mode string, plan json.RawMessage, for
 //
 //   - runs under both the planner's default choice with values (AnalyzedPlanUnder, settings = nil)
 //     and its generic plan (AnalyzedGenericPlan, no extra settings) with no ScansWithoutIndexCond;
-//   - reads rows equal to its answer's rows table by table (Rows*Loops + RowsRemovedByFilter*Loops
-//     + RowsRemovedByIndexRecheck*Loops), with readSessionIssues and readRoleEvents reading no row
-//     of events;
+//   - reads rows equal to its answer's rows table by table (the sum of Rows*Loops,
+//     RowsRemovedByFilter*Loops and RowsRemovedByIndexRecheck*Loops of each scan), with
+//     readSessionIssues and readRoleEvents reading no row of events;
 //   - reads the exact same rows of each table when a sibling issue of the tree grows from 10 events
 //     to 10,010 (5,000 person comments and 5,000 repeated comments of a session already on it).
 //
