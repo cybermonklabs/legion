@@ -680,8 +680,8 @@ export function AgentThread({
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
   gapControls?: ReadonlyMap<string, GapControl> | undefined;
-  /** Whether a model or thinking switch is pending on this session: Send is disabled, still
-   *  reading "Send", until it ends, and `placeholder` is what says why. */
+  /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
+   *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
   historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
@@ -747,8 +747,8 @@ export function AgentThread({
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   // An empty box is the one thing that refuses Send (INFRA-442): a message still out, late or
-  // refused is a turn of its own, and the next message goes out behind it. A pending switch
-  // disables Send and names why instead. A turn still streaming does not refuse: the session
+  // refused is a turn of its own, and the next message goes out behind it. A pending switch holds
+  // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const refusal = boxEmpty && !held ? "Type a message first." : null;
