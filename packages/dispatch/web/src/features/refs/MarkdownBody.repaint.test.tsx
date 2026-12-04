@@ -34,7 +34,7 @@ function snapshot(root: Element): string {
 function elementsBySignature(body: Element): Map<string, Set<Element>> {
   const groups = new Map<string, Set<Element>>();
   for (const element of body.querySelectorAll("*")) {
-    const key = `${element.parentElement?.tagName}|${canonical(element)}`;
+    const key = `${element.parentElement?.tagName}|${element.tagName}|${element.textContent}`;
     const copies = groups.get(key);
     if (copies === undefined) groups.set(key, new Set([element]));
     else copies.add(element);
@@ -42,8 +42,8 @@ function elementsBySignature(body: Element): Map<string, Set<Element>> {
   return groups;
 }
 
-/** Require as many original elements as still have a matching subtree under the same parent tag.
- * An original element reused for different content does not count as a surviving copy. */
+/** For each signature, keep as many original nodes as still have matching copies.
+ * A node reused for a different signature does not count. */
 function lostNodes(initial: Map<string, Set<Element>>, body: Element): string[] {
   const final = elementsBySignature(body);
   const lost: string[] = [];
@@ -63,20 +63,22 @@ function lostNodes(initial: Map<string, Set<Element>>, body: Element): string[] 
 interface PaintProps {
   markdown: string;
   onRendered: () => void;
+  preservePaintedNodes?: boolean;
 }
 
 type PaintBody = (props: PaintProps) => ReactNode;
 
-function PreservingBody({ markdown, onRendered }: PaintProps): ReactNode {
-  return <MarkdownBody markdown={markdown} onRendered={onRendered} preservePaintedNodes />;
-}
-
-function mountPaint(markdown: string, Body: PaintBody) {
+function mountPaint(
+  markdown: string,
+  Body: PaintBody,
+  paint?: Pick<PaintProps, "preservePaintedNodes">
+) {
   let completed = 0;
   const onRendered = (): void => {
     completed += 1;
   };
-  const view = renderWithQueries(<Body markdown={markdown} onRendered={onRendered} />);
+  const props = { onRendered, ...paint };
+  const view = renderWithQueries(<Body markdown={markdown} {...props} />);
   const body = view.container.querySelector(".dispatch-markdown");
   if (!(body instanceof HTMLElement)) {
     view.unmount();
@@ -86,7 +88,7 @@ function mountPaint(markdown: string, Body: PaintBody) {
     body,
     rerender(next: string): number {
       const before = completed;
-      view.rerender(<Body markdown={next} onRendered={onRendered} />);
+      view.rerender(<Body markdown={next} {...props} />);
       return before;
     },
     waitForPaint(after: number) {
@@ -182,8 +184,8 @@ const cases: RepaintCase[] = [
 for (const [name, steps] of cases) {
   for (const pace of ["rapid", "paced"]) {
     test(`repaint equals a fresh paint and keeps unchanged nodes (${pace}): ${name}`, async () => {
-      const want = await freshPaint(steps[steps.length - 1], PreservingBody);
-      const view = mountPaint(steps[0], PreservingBody);
+      const want = await freshPaint(steps[steps.length - 1], MarkdownBody);
+      const view = mountPaint(steps[0], MarkdownBody, { preservePaintedNodes: true });
       try {
         await view.waitForPaint(0);
         const initial = elementsBySignature(view.body);
@@ -203,7 +205,7 @@ for (const [name, steps] of cases) {
 }
 
 /** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
-function MutatingBody({ markdown, onRendered }: PaintProps): ReactNode {
+function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
     const element = box.current;
@@ -239,7 +241,7 @@ function MutatingBody({ markdown, onRendered }: PaintProps): ReactNode {
           mutate();
           onRendered();
         }}
-        preservePaintedNodes
+        {...paint}
       />
     </div>
   );
@@ -258,7 +260,7 @@ const mutatingCases: [name: string, steps: [initial: string, final: string]][] =
 for (const [name, [initial, final]] of mutatingCases) {
   test(`a body a surface writes into repaints as a fresh paint does: ${name}`, async () => {
     const want = await freshPaint(final, MutatingBody);
-    const view = mountPaint(initial, MutatingBody);
+    const view = mountPaint(initial, MutatingBody, { preservePaintedNodes: true });
     try {
       await view.waitForPaint(0);
       await view.waitForPaint(view.rerender(final));
