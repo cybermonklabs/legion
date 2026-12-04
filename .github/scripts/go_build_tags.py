@@ -30,7 +30,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+# (start, end) of each go command this module runs, in time.monotonic() seconds; ci_job_reads runs
+# them as the table loads, and the generate step's phase log shows their window (check-ci-filters.sh).
+GO_TIMES: list = []
 
 # The names a constraint may use that no vet chooses, beyond the platform names and the
 # patterns below: the toolchain sets each (gc, gccgo, the sanitizer modes the -race, -msan and
@@ -60,7 +65,9 @@ LISTED = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles")
 def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, with `env` added
     to the environment (GOOS and GOARCH, for a listing of another platform)."""
+    start = time.monotonic()
     result = subprocess.run(["go", *args], cwd=module, env={**os.environ, **env}, capture_output=True, text=True)
+    GO_TIMES.append((start, time.monotonic()))
     if result.returncode != 0:
         raise SystemExit(f"go_build_tags.py: in {module}, go {' '.join(args[:3])} ... failed: "
                          f"{' '.join(result.stderr.split())[:500]}")

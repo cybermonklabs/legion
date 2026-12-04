@@ -54,6 +54,11 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (BUILD_TAGS, "ci_job_reads.py runs it for each darwin vet's tag sets, and ci_filter_coverage.py imports "
                  "its directory walk, its constraint-name reader, is_tag, platforms and its go list "
                  "stream decoder"),
+    (GO_LEGS_SCRIPT, "ci_job_reads.py imports it at top level (import go_legs), and ci_filter_coverage.py "
+                     "imports ci_job_reads, so check-ci-filters.sh runs its go_packages listing of each "
+                     "module's packages"),
+    (GO_LEGS, f"ci_job_reads.py reads each module's entry from it at import ({GO_LEGS_SCRIPT}'s module_entry "
+              "for the daemon and envoy modules), which the legs jobs' runs and the problems it raises come from"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
     ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),

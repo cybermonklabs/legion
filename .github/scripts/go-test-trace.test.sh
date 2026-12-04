@@ -553,7 +553,21 @@ sudo "$(type -P bpftrace)" -B line "$scripts/go-test-trace.bt" "$marker" "$endma
 tracer=$!
 i=0
 until grep -q 'go-test-trace.bt: ready' "$tstream" 2>/dev/null; do
-  [ "$i" -lt 300 ] && kill -0 "$tracer" 2>/dev/null || { check "the fixture tracer became ready" false; break; }
+  # The fixture tracer's liveness, read from /proc rather than with kill -0, as go-test.sh's
+  # start_tracer does. $tracer is the backgrounded sudo that runs bpftrace as root; once it has
+  # switched its real uid a kill -0 from this user returns EPERM on it while it is alive, which
+  # reads as an exit and, under the load of several tracers starting at once, failed a tracer that
+  # was only slow to print its ready line. A process still running or sleeping is alive; one gone
+  # from /proc, or a zombie (exited, this shell its parent, not yet reaped), is the real exit.
+  state=$(cat "/proc/$tracer/stat" 2>/dev/null || true)
+  state=${state#*) }
+  if [ -z "$state" ] || [ "${state%% *}" = Z ]; then
+    echo "  the fixture tracer (bpftrace) exited before it was ready: $(tr '\n' ' ' <"$tracer_scratch/stderr")"
+    check "the fixture tracer became ready" false; break
+  fi
+  if [ "$i" -ge 300 ]; then
+    check "the fixture tracer became ready" false; break
+  fi
   sleep 0.1; i=$((i + 1))
 done
 export GO_TEST_TRACE_PARENT="$trace_parent" GO_TEST_TRACE_STREAM="$tstream" \
