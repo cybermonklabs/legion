@@ -133,7 +133,7 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRow(ctx, tx, key, claim.RoleArchitect)
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleArchitect)
 		if err != nil {
 			return err
 		}
@@ -711,7 +711,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			Base: root.DefaultBranch, Number: 11, State: record.PullRequestMerged, HeadSHA: "head-b"})
 		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 		onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-			row, err := engine.phaseRow(ctx, tx, root.Key, claim.RoleTester)
+			row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
 			if err != nil {
 				return err
 			}

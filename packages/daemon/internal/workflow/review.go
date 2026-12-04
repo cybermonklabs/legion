@@ -351,7 +351,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	issue, w := &s.issue, s.walk
 	var reviewer record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1028,7 +1028,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	issue := &s.issue
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1792,7 +1792,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
 	}

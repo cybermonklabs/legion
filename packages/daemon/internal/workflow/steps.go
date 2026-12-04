@@ -317,24 +317,23 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's. The worker is the role of the
 // step at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs,
-// it is never another task's role.
+// it is never another task's role, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
-	issue := s.issue
-	worker := s.walk.endingRole(at)
+	issue, w := s.issue, s.walk
+	worker := w.endingRole(at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, s, at)
 		return agent, time.Time{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, worker)
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	row := phaseRowIn(rows, issue, w, worker)
 	if at == phase.Merging {
-		// The retro's completion is recorded on the row of the role that works the retro.
-		retro, err := e.phaseRow(ctx, tx, issue.Key, phase.RoleFor(phase.Retro))
-		if err != nil {
-			return "", time.Time{}, err
-		}
+		// The retro's completion is recorded on the row of the role that works the retro, its row
+		// at the retro.
+		retro := phaseRowIn(rows, issue, w, phase.RoleFor(phase.Retro))
 		if row.EntryRaisedAt.IsZero() || row.EntryRaisedAt.Before(retro.CompletedAt) {
 			return "", time.Time{}, nil
 		}

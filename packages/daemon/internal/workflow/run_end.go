@@ -229,7 +229,7 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
 	}
 	role := w.endingRole(w.placePhase())
-	if err := e.clearHandoff(ctx, tx, key, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
