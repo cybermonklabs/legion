@@ -195,33 +195,85 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		name := "the retirement at the cut of " + retired.name + " retired again after it"
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			statement := `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5($1)::uuid`
+			statement := `select r.last_retired_at, coalesce(r.versions_through::text, 'null') from artifact_retirements r where r.artifact_id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", statement, err)
 			}
 			var last time.Time
-			var mark *int64
+			var mark string
 			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last, &mark); err != nil {
 				t.Fatalf("read %s at the cut: %v", name, err)
 			}
-			if !last.Equal(retired.first) || mark == nil || *mark != 1 {
-				t.Errorf("%s answers last_retired_at %v and versions_through %v, want the first retirement's, %v and 1", name, last, mark, retired.first)
+			if !last.Equal(retired.first) || mark != "1" {
+				t.Errorf("%s answers last_retired_at %v and versions_through %s, want the first retirement's, %v and 1", name, last, mark, retired.first)
 			}
 			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, retired.document)
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
-			probed := false
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Loops > 0 && eventIndexes[node.Index] && keys.FirstKey(t, node.Index) == retired.owner &&
-					explaintest.CondNamesFirstKey(node.IndexCond, retired.owner) {
-					probed = true
-				}
-			}
-			if !probed {
+			if _, probed := ownerEventsRead(t, keys, eventIndexes, plan, retired.owner); !probed {
 				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, retired.owner, text)
 			}
 		})
 	}
+
+	// The role at the cut of a document retired after it, whose owner holds 500 events after the
+	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
+	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
+	// owner's first event and the retirement, and none of the 500 after it.
+	for _, long := range []struct{ name, document, owner string }{
+		{"an issue's document", "long-notes", "issue_key"},
+		{"a project document", "long-handbook", "artifact_id"},
+	} {
+		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
+			bound, err := asof.Bind(statement, cut)
+			if err != nil {
+				t.Fatalf("Bind(%q): %v", statement, err)
+			}
+			var role string
+			if err := w.database.Pool.QueryRow(ctx, bound, long.document).Scan(&role); err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if role != "plan" {
+				t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
+			}
+			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
+			switch {
+			case !probed:
+				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, long.owner, text)
+			case read > roleReadBound:
+				t.Errorf("%s reads %v rows of events through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
+					name, read, long.owner, roleReadBound, text)
+			default:
+				t.Logf("%s reads %v rows of events through indexes keyed by %s, at most %d", name, read, long.owner, roleReadBound)
+			}
+		})
+	}
+}
+
+// roleReadBound is the most rows the role read at a cut takes from the owner's events index for a
+// document whose owner's first events are a creation and the document's retirement: the creation,
+// which its filter removes, and the retirement, where it stops. A read whose order and limit stand
+// above the owner's arms reads every keyed event of the owner instead.
+const roleReadBound = 2
+
+// ownerEventsRead is how many rows plan, an analyzed plan, read through its executed scans of an
+// index of events (eventIndexes) keyed by owner: the rows they answered and the rows their filter
+// removed, over every loop; probed is whether such a scan ran.
+func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Loops > 0 && eventIndexes[node.Index] && keys.FirstKey(t, node.Index) == owner &&
+			explaintest.CondNamesFirstKey(node.IndexCond, owner) {
+			probed = true
+			read += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		}
+	}
+	return read, probed
 }
 
 // Each partial index that a shadow reads names, in its predicate, the event types that its shadow
@@ -294,7 +346,8 @@ func indexedTypes(t *testing.T, index string) []string {
 // events_post_text_changes (20261121160853), the index of every post's text change, keyed by
 // event id. If this index were empty, the planner would scan it whole for the edits of a few
 // posts and filter by post id, but in production it holds every edit and delete of every post.
-// The seed vacuums and analyzes the tables, so the planner uses these counts.
+// It also writes seedLongHistory's two documents, whose owners hold 500 events after the
+// retirement. The seed vacuums and analyzes the tables, so the planner uses these counts.
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -356,29 +409,73 @@ func seedIndexedReads(t *testing.T, w world) {
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 4) n`)
 	w.exec(`
-		insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
-		select id,
-			created_at + case when id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) then interval '30 minutes' else interval '3 hours 30 minutes' end,
-			created_at + interval '3 hours 30 minutes',
-			case when id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) then 2 else 0 end
-		from artifacts where issue_key is null or split_part(issue_key, '-', 2)::int % 10 = 0`)
-	w.exec(`
+		with twice(id) as (values (md5('notes-20')::uuid), (md5('handbook-2')::uuid)),
+		planned as (
+			select id, issue_key, ref_key, name, twice,
+				created_at + case when twice then interval '30 minutes' else interval '3 hours 30 minutes' end as retired_at,
+				created_at + interval '3 hours 30 minutes' as last_retired_at,
+				case when twice then 2 else 0 end as mark
+			from (
+				select a.id, a.issue_key, a.ref_key, a.name, a.created_at, twice.id is not null as twice
+				from artifacts a left join twice on twice.id = a.id
+				where a.issue_key is null or split_part(a.issue_key, '-', 2)::int % 10 = 0) a),
+		retired as (
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
+			select id, retired_at, last_retired_at, mark from planned)
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
-		select a.issue_key, case when a.issue_key is null then a.id end,
-			case when a.issue_key is null then 0 else 33 end + retirement.n,
+		select p.issue_key, case when p.issue_key is null then p.id end,
+			case when p.issue_key is null then 0 else 33 end + retirement.n,
 			'document.retired', '{"kind":"user","id":"alice"}',
-			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.',
+			jsonb_build_object('artifact_id', p.id, 'ref_key', p.ref_key, 'name', p.name, 'role', '', 'reason', 'Folded into the spec.',
 				'versions_through', retirement.mark),
 			false, retirement.at
-		from artifact_retirements r join artifacts a on a.id = r.artifact_id
+		from planned p
 		cross join lateral (
-			select 1 as n, r.retired_at as at, 1 as mark where r.retired_at < r.last_retired_at
+			select 1 as n, p.retired_at as at, 1 as mark where p.twice
 			union all
-			select case when r.retired_at < r.last_retired_at then 2 else 1 end, r.last_retired_at, r.versions_through
+			select case when p.twice then 2 else 1 end, p.last_retired_at, p.mark
 		) retirement`)
+	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
 	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+}
+
+// seedLongHistory writes two documents whose owner's first events are a creation and the
+// document's one retirement, at 02:00, after the test's cut, followed by 500 events of the owner:
+// the plan of issue IDX-401, made at 00:30 with its issue.created, and 500 comment.created on the
+// issue; and the project's own long-handbook, made at 00:30 with its artifact.created, and 500
+// artifact.version of it. Each retirement records the role the document played, plan.
+func seedLongHistory(t *testing.T, w world) {
+	t.Helper()
+	w.exec(`
+		insert into issues (key, project_key, number, title, rank, created_by, created_at, updated_at)
+		values ('IDX-401', 'IDX', 401, 'A long history', '0401', '{"kind":"user","id":"alice"}',
+			'2026-11-01T00:30:00Z', '2026-11-01T00:30:00Z')`)
+	w.exec(`
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+		values (md5('long-notes')::uuid, 'IDX-401', 'IDX', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"alice"}', '2026-11-01T00:30:00Z'),
+			(md5('long-handbook')::uuid, null, 'IDX', 'long-handbook', 'long-handbook.md', 'doc', '{"kind":"user","id":"alice"}', '2026-11-01T00:30:00Z')`)
+	w.exec(`
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		values (md5('long-notes')::uuid, '2026-11-01T02:00:00Z', '2026-11-01T02:00:00Z'),
+			(md5('long-handbook')::uuid, '2026-11-01T02:00:00Z', '2026-11-01T02:00:00Z')`)
+	w.exec(`
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+		select case when owned.issue then 'IDX-401' end, case when owned.issue then null else a.id end, s,
+			case when s = 1 then (case when owned.issue then 'issue.created' else 'artifact.created' end)
+				when s = 2 then 'document.retired'
+				when owned.issue then 'comment.created' else 'artifact.version' end,
+			'{"kind":"user","id":"alice"}',
+			case when s = 2 then jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', 'plan',
+					'reason', 'Folded into the spec.', 'versions_through', 0)
+				else jsonb_build_object('artifact_id', a.id) end,
+			false,
+			timestamptz '2026-11-01T00:30:00Z' + case when s = 1 then interval '0' else interval '90 minutes' + make_interval(secs => s - 2) end
+		from artifacts a
+		cross join lateral (select a.issue_key is not null as issue) owned
+		cross join generate_series(1, 502) s
+		where a.id in (md5('long-notes')::uuid, md5('long-handbook')::uuid)`)
 }
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its

@@ -167,6 +167,22 @@ func (w world) storeDecisionsDocument(issue model.Issue, made time.Time) string 
 	return id
 }
 
+// seedDecisionsDocument writes project ASOF and its issue key, number number, both made at made,
+// with the issue.created event, and the issue's decisions document (storeDecisionsDocument). It
+// answers the document's id and the payload of a document.retired event of it, which a test
+// completes with the role and the version mark its retirement records.
+func (w world) seedDecisionsDocument(key string, number int, made time.Time) (string, model.DocumentRetiredEventPayload) {
+	w.t.Helper()
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", number, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	id := w.storeDecisionsDocument(issue, made)
+	return id, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
+	}
+}
+
 // newComment is an issue's comment as its payload carries it.
 func newComment(id, issueKey string, author model.Actor, body string, created time.Time) model.Comment {
 	return model.Comment{

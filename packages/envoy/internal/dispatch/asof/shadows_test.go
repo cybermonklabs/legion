@@ -1094,11 +1094,7 @@ func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
 	const key = "ASOF-2"
 	made := when(t, "2026-11-10T09:00:00Z")
 	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
-	w.project("ASOF", "carol", made)
-	issue := newIssue(key, "ASOF", 2, "Retired decisions", made)
-	w.insertIssue(issue)
-	w.issueEvent("issue.created", issue, made)
-	id := w.storeDecisionsDocument(issue, made)
+	id, payload := w.seedDecisionsDocument(key, 2, made)
 	// The latest retirement follows the rollback version below, so its version mark is that version;
 	// each retirement's event records the mark it held.
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
@@ -1106,10 +1102,8 @@ func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
 		at   time.Time
 		mark int64
 	}{{first, 0}, {second, 0}, {latest, 1}} {
-		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
-			ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
-			VersionsThrough: retirement.mark,
-		}, retirement.at)
+		payload.VersionsThrough = retirement.mark
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, retirement.at)
 	}
 	edited := second.Add(time.Hour)
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
@@ -1148,15 +1142,9 @@ func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
 	made := when(t, "2026-11-10T09:00:00Z")
 	first := made.Add(time.Hour)
 	cut := atCut(t, first.Add(time.Minute).Format(time.RFC3339))
-	w.project("ASOF", "carol", made)
-	issue := newIssue(key, "ASOF", 2, "Retired decisions", made)
-	w.insertIssue(issue)
-	w.issueEvent("issue.created", issue, made)
-	id := w.storeDecisionsDocument(issue, made)
+	id, retirement := w.seedDecisionsDocument(key, 2, made)
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, first)
-	retirement := model.DocumentRetiredEventPayload{
-		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Role: "decisions", Reason: "Converted into the spec.",
-	}
+	retirement.Role = "decisions"
 	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, first)
 	requireNullRole := func(stage string) {
 		t.Helper()
@@ -1210,19 +1198,12 @@ func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
 			const key = "ASOF-2"
-			w.project("ASOF", "carol", made)
-			issue := newIssue(key, "ASOF", 2, "Retired decisions", made)
-			w.insertIssue(issue)
-			w.issueEvent("issue.created", issue, made)
-			id := w.storeDecisionsDocument(issue, made)
+			id, retirement := w.seedDecisionsDocument(key, 2, made)
 			for number, at := range c.versions {
 				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A version.', $3)`, id, number+1, at)
 			}
 			w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $2, 1)`, id, retired)
-			retirement := model.DocumentRetiredEventPayload{
-				ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
-				VersionsThrough: 1,
-			}
+			retirement.VersionsThrough = 1
 			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, retired)
 			requireAtCut := func(stage string) {
 				t.Helper()
