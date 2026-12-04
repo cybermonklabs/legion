@@ -489,14 +489,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		"the role controller":     {"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role with a capital":   {"holders": []issueRoleHolder{{Role: "Checker", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role of 33 characters": {"holders": []issueRoleHolder{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
-		"a claim named twice": {"holders": []issueRoleHolder{
-			{Role: "tester", Session: "ses-a", Claim: "legion-acme-" + strings.ToLower(issue) + "-tester"}, {Role: "tester", Session: "ses-b", Claim: "legion-acme-" + strings.ToLower(issue) + "-tester"},
-		}, "actor": daemonSessionOf("ACME")},
-		"a claim of another issue": {"holders": []issueRoleHolder{{Role: "tester", Session: "ses-a", Claim: "legion-acme-acme-999-tester"}},
-			"actor": daemonSessionOf("ACME")},
-		"a claim that is no claim token": {"holders": []issueRoleHolder{{Role: "tester", Session: "ses-a", Claim: "tester"}},
-			"actor": daemonSessionOf("ACME")},
-		"an empty session": {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
+		"an empty session":        {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
 		"a session named twice": {"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-a"},
 		}, "actor": daemonSessionOf("ACME")},

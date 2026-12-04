@@ -1,51 +1,105 @@
 -- 20261203183106_issue_role_holders_by_session.up.sql — each session that holds a role of an issue,
--- two sessions of one role among them, with the claim it holds the role by.
+-- two sessions of one role among them, with the claim it holds the role by, beside the
+-- one-row-per-role issue_role_holders the release before reads and writes.
 --
 -- 20261116163813 keyed issue_role_holders by (issue_key, role), as the daemon then kept one claim
 -- per issue and role. Two claims of one issue can now hold one role: the agent of a key works a
 -- step of another role than its name, beside that role's own claim of an earlier version of the
--- plan. The daemon publishes the session of each live claim
--- (PUT /api/v1/issues/{key}/role-holders, api/issue_role_holders.go), so the set of such an issue
--- named a role twice, the route refused it whole (400 INVALID_ROLE_HOLDER), the daemon ended the
--- publication, and the second claim's session held no role on Dispatch.
+-- plan. The daemon publishes the session of each live claim, so the set of such an issue names a
+-- role twice, which a table keyed by (issue_key, role) cannot hold.
 --
--- The key is now the unique index on (issue_key, session) 20261116163813 made, which keeps each
--- session to one role of an issue: the primary key on (issue_key, role) is dropped, so a role can
--- have several sessions. claim is the token of the claim the session holds its role by, and
--- works_step whether that claim works the role's step as the daemon's record gives it; a row the
--- release before wrote names neither, the empty string and false.
+-- This is the expanding half of an expand-then-contract change (internal/dispatch/store/README.md),
+-- so it drops, renames and narrows nothing. issue_role_holders keeps its primary key (issue_key,
+-- role), its unique index on (issue_key, session) and its columns, exactly as the release before
+-- has them, and that release reads and writes it unchanged. No migration is the one exception to
+-- the two-build rule; this one is not.
 --
--- The release before cannot write the rekeyed table. Its PUT inserts with `on conflict (issue_key,
--- role)`, which Postgres refuses (42P10) where no unique index on exactly those columns stands, so
--- while both releases serve, the release before answers a publication 500. The Legion daemon is
--- the table's one writer, and its outbox retries a 500 on that row rather than ending it
--- (packages/daemon's permanentRefusal), so the publication lands once a server of this release
--- takes it, and nothing is lost. The release before's reads, of an issue's set and of the role of
--- one session, answer over the rekeyed table as they did. This migration is therefore the one
--- exception to the two-build rule of internal/dispatch/store/README.md, which says so.
+-- The new table issue_role_session_holders is keyed by (issue_key, session), so a role can have
+-- several sessions, and a session still holds one role of an issue. For each session it holds the
+-- role it holds, the claim it holds the role by (claim), whether that claim works the role's step
+-- (works_step) as the daemon's record gives it, and when the pair was recorded. It is filled from
+-- issue_role_holders, one row per stored pair, with no claim (the empty string), works_step false
+-- and the stored recorded_at: a row the release before wrote names neither claim nor works_step.
 --
--- Each statement is one of the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable: a
--- dropped constraint without cascade, which drops the primary key's index with it, and an added
--- column whose constant default Postgres stores in the catalog), so it is exempt from the table
--- size limit at any size, and holds ACCESS EXCLUSIVE on issue_role_holders for its catalogue write
--- alone, under the runner's lock_timeout. No row is refused or rewritten, so the census answers 0.
+-- A server of this release writes both tables (api/issue_role_holders.go, putIssueRoleHoldersFrom):
+-- it replaces the issue's rows in issue_role_session_holders, then writes issue_role_holders one
+-- row per role — the holder whose claim works the role's step, else the newest (recorded_at, then
+-- session), the fold the way back names. A server of the release before writes issue_role_holders
+-- alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept primary key still
+-- takes, so while both builds serve during this release's roll that server answers 200 and loses
+-- nothing. Its write reaches issue_role_session_holders through the trigger below.
+--
+-- role_holders_mirror fires after every insert, update and delete on issue_role_holders and mirrors
+-- the row into issue_role_session_holders: an insert or update upserts the (issue_key, session) row
+-- with the pair's role and recorded_at and no claim, and a delete removes it, so the release
+-- before's whole-set replace (its delete of the omitted pairs then its insert of the rest) keeps
+-- the new table in step. A write of this release sets legion.role_holders_by_session to 'on' for
+-- its transaction (set local), which the trigger reads (current_setting(..., true)) and skips, so
+-- this release's own writes of issue_role_holders do not fire it over a set it has already written
+-- to issue_role_session_holders; a write of the release before sets nothing, so the trigger fires.
+-- The form follows the existing Dispatch triggers (0057_issues_search_trigger.up.sql and the later
+-- ones).
+--
+-- The new table holds no row at this schema and the migration fills it from issue_role_holders,
+-- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
+-- refused or rewritten, and the census answers 0. It cannot name the table, the function or the
+-- trigger, which do not exist when the census is taken. The create holds issues in SHARE ROW
+-- EXCLUSIVE for the short transaction of the migration, through its foreign key, and the fill reads
+-- one row of issue_role_holders for each role a daemon published. The identifier is the UTC moment
+-- this file was created, as every migration past the numbered series is named.
+--
+-- The contract half is slice G2 of INFRA-4377
+-- (dispatch://INFRA-4377/comment/c6c1f3ce-9466-4ad5-979e-6294d45fc26e). Once every running Dispatch
+-- server and every daemon that publishes role holders runs this release or a later one, G2 ends the
+-- dual write and the trigger, drops issue_role_holders' own key and serves the v1 routes from
+-- issue_role_session_holders. This expanding half ships now; G2, the contract half, drops the
+-- legacy table's own key and ships no earlier than the release after every running Dispatch server
+-- and every publishing daemon runs this one.
 --
 -- There is no down file. The way back is the one transaction that closes this header, run against
 -- Dispatch's database with this release's servers stopped and before the release before starts,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
--- migration. It folds each role two sessions hold back to one row, the session whose claim works
--- the role's step, else the newest (recorded_at, then session), since the release before keeps
--- one session per role; drops claim and works_step; puts the primary key on (issue_key, role)
--- back; and deletes this migration's version row, so that the roll forward runs this file again.
--- What the way back costs is the session of each other claim of a role, which holds no role on
--- Dispatch until the daemon publishes the set again.
+-- migration. It drops the trigger, its function and the new table, and deletes this migration's
+-- version row, so the roll forward runs this file again. It costs nothing the release before holds:
+-- issue_role_holders is untouched, so the sessions it names and their roles stand.
 --
 -- begin;
--- delete from issue_role_holders h using issue_role_holders o where o.issue_key = h.issue_key and o.role = h.role and o.session <> h.session and (o.works_step, o.recorded_at, o.session) > (h.works_step, h.recorded_at, h.session);
--- alter table issue_role_holders drop column claim, drop column works_step, add primary key (issue_key, role);
+-- drop trigger role_holders_mirror on issue_role_holders;
+-- drop function role_holders_mirror();
+-- drop table issue_role_session_holders;
 -- delete from schema_migrations where version = 20261203183106;
 -- commit;
-alter table issue_role_holders
-  drop constraint issue_role_holders_pkey,
-  add column claim text not null default '',
-  add column works_step boolean not null default false;
+create table issue_role_session_holders (
+  issue_key text not null references issues(key) on delete cascade,
+  role text not null check (role ~ '^[a-z][a-z0-9-]{0,31}$' and role <> 'controller'),
+  session text not null check (btrim(session) <> ''),
+  claim text not null default '',
+  works_step boolean not null default false,
+  recorded_at timestamptz not null default now(),
+  primary key (issue_key, session)
+);
+
+insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+select issue_key, role, session, recorded_at from issue_role_holders;
+
+create function role_holders_mirror() returns trigger language plpgsql as $$
+begin
+  if current_setting('legion.role_holders_by_session', true) is distinct from 'on' then
+    if tg_op = 'DELETE' then
+      delete from issue_role_session_holders
+        where issue_key = old.issue_key and session = old.session;
+      return old;
+    end if;
+    insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+      values (new.issue_key, new.role, new.session, new.recorded_at)
+      on conflict (issue_key, session) do update
+        set role = excluded.role, recorded_at = excluded.recorded_at,
+            claim = '', works_step = false;
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end $$;
+create trigger role_holders_mirror after insert or update or delete on issue_role_holders
+  for each row execute function role_holders_mirror();

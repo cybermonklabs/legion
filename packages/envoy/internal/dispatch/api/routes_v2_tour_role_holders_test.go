@@ -43,6 +43,31 @@ func roleHoldersTourSteps() []tourStep {
 			},
 			Missing: issueMissing,
 		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return roleHolderSessionPublication(tour.issue(t), tourSessionHolders)
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Name: "the set it holds, in another order",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
+					roleHolderSessionPublication(issue, tourSessionHolders), "")
+				return roleHolderSessionPublication(issue, reversedSession(tourSessionHolders))
+			},
+			Missing: issueMissing,
+		},
 	}
 }
 
@@ -50,6 +75,35 @@ func roleHoldersTourSteps() []tourStep {
 var tourHolders = []issueRoleHolder{
 	{Role: "implementer", Session: "ses-tour-implementer"},
 	{Role: "tester", Session: "ses-tour-tester"},
+}
+
+// tourSessionHolders is the by-session set the tour publishes to the session-set route, with no
+// claim (which the route takes), so it needs no claim token of the tour's dynamic issue.
+var tourSessionHolders = []issueRoleHolderSetEntry{
+	{Role: "implementer", Session: "ses-tour-implementer"},
+	{Role: "tester", Session: "ses-tour-tester"},
+}
+
+// reversedSession is holders in the opposite order, holders itself left as it was.
+func reversedSession(holders []issueRoleHolderSetEntry) []issueRoleHolderSetEntry {
+	turned := make([]issueRoleHolderSetEntry, len(holders))
+	for index, holder := range holders {
+		turned[len(holders)-1-index] = holder
+	}
+	return turned
+}
+
+// roleHolderSessionPublication is the by-session publication of holders on issue as its project's
+// Legion daemon sends it.
+func roleHolderSessionPublication(issue tourIssue, holders []issueRoleHolderSetEntry) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key},
+		Body: map[string]any{
+			"holders": holders,
+			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+		},
+		As: tourBearer("agent-token"),
+	}
 }
 
 // reversed is holders in the opposite order, holders itself left as it was.
