@@ -30,50 +30,61 @@ func BucketUpload(err error) Class {
 }
 
 func Bucket(op Op, status int) Class {
-	switch op {
-	case BucketPackRead:
-		return BucketPackManifest(status, false)
-	case BucketRead:
-		if httpoutage.Is(status) {
-			return Transient
-		}
-	case BucketCreate:
-		// Another uploader satisfied the precondition first; read its object.
-		if status == http.StatusPreconditionFailed {
-			return CallerFault
-		}
-	case BucketCacheIdentity:
-		if status == http.StatusUnauthorized {
-			return CallerFault
-		}
-		return NoFault
-	}
-	if status == http.StatusOK {
-		return NoFault
-	}
-	return Permanent
+	return bucketClass(op, bucketInput{status: status})
 }
 
 // BucketPackManifest distinguishes an older cache without /packs (an
 // unmarked 404) from a cache that refused the request (a marked 404).
 func BucketPackManifest(status int, metadata bool) Class {
-	if status == http.StatusNotFound && !metadata {
-		return Gone
+	return bucketClass(BucketPackRead, bucketInput{status, metadata})
+}
+
+type bucketInput struct {
+	status   int
+	metadata bool
+}
+
+func bucketClass(op Op, input bucketInput) Class {
+	if r := matchRule(op, bucketRows[:], input); r != nil {
+		return r.class
 	}
-	if status == http.StatusOK {
-		return NoFault
+	if bucketOK.matches(input) {
+		return bucketOK.class
 	}
-	if httpoutage.Is(status) {
-		return Transient
-	}
-	return Permanent
+	return bucketRefusal.class
+}
+
+var (
+	bucketOK     = rule[bucketInput]{matches: func(a bucketInput) bool { return a.status == http.StatusOK }}
+	bucketOutage = rule[bucketInput]{input: "outage", class: Transient, matches: func(a bucketInput) bool {
+		return httpoutage.Is(a.status)
+	}}
+	bucketRefusal = rule[bucketInput]{input: "other non-200 answer", class: Permanent}
+)
+
+var bucketRows = [...]ruleRow[bucketInput]{
+	{BucketPackRead, Log, []rule[bucketInput]{
+		{input: "unmarked 404", class: Gone, matches: func(a bucketInput) bool {
+			return a.status == http.StatusNotFound && !a.metadata
+		}},
+		bucketOK, bucketOutage, bucketRefusal,
+	}},
+	{BucketRead, Log, []rule[bucketInput]{bucketOK, bucketOutage, bucketRefusal}},
+	{BucketCreate, Log, []rule[bucketInput]{
+		// Another uploader satisfied the precondition first; read its object.
+		{input: "412", class: CallerFault, matches: func(a bucketInput) bool {
+			return a.status == http.StatusPreconditionFailed
+		}},
+		bucketOK, bucketRefusal,
+	}},
+	{BucketCacheIdentity, Log, []rule[bucketInput]{
+		{input: "401", class: CallerFault, matches: func(a bucketInput) bool {
+			return a.status == http.StatusUnauthorized
+		}},
+		{class: NoFault},
+	}},
 }
 
 func bucketOperations() []Operation {
-	return []Operation{
-		{BucketBoundary, BucketPackRead, Log, []KnownError{{"unmarked 404", Gone}, {"outage", Transient}, {"marked 404 or another non-200 answer", Permanent}}},
-		{BucketBoundary, BucketRead, Log, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BucketBoundary, BucketCreate, Log, []KnownError{{"412", CallerFault}}},
-		{BucketBoundary, BucketCacheIdentity, Log, []KnownError{{"401", CallerFault}}},
-	}
+	return ruleOperations(BucketBoundary, bucketRows[:])
 }

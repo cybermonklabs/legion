@@ -5097,6 +5097,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 		served := r.repositories.serving(repo)
 		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 		if err != nil {
+			appauth.TellStopped(ctx, err)
 			return "", fmt.Errorf("mint the implement App's read token for %s to fetch the head %s reviews: %w", served, key, err)
 		}
 		return lease.Token, nil
@@ -5193,6 +5194,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	mint := func() (string, error) {
 		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
+			appauth.TellStopped(ctx, err)
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
 		}
 		return lease.Token, nil

@@ -95,9 +95,10 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // answer to decide whether to wait, and TellStopped reads it after a stop.
 // A transient failure carries the answer inside TransientError.
 type AnswerError struct {
-	Err    error
-	Answer *githubrest.Answer
-	op     fault.Op
+	Err         error
+	Answer      *githubrest.Answer
+	op          fault.Op
+	tellRefusal func(context.Context, *fault.Error)
 }
 
 func (e *AnswerError) Error() string { return e.Err.Error() }
@@ -108,7 +109,10 @@ func (e *AnswerError) Unwrap() error { return e.Err }
 // (githubrest.PathUnder).
 func (m *Manager) answered(op fault.Op, response *http.Response, body []byte, err error) *AnswerError {
 	path := githubrest.PathUnder(m.baseURL, response.Request.URL)
-	return &AnswerError{Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body), op: op}
+	return &AnswerError{
+		Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body),
+		op: op, tellRefusal: m.tellRefusal,
+	}
 }
 
 // transient marks a response, whose body is body, as GitHub's trouble rather than an answer: an
@@ -125,21 +129,13 @@ func (m *Manager) transient(op fault.Op, response *http.Response, body []byte, e
 
 // TellStopped reports a permanent App refusal after the caller has stopped the
 // operation. A caller that waits or retries does not report its failed attempt.
-func TellStopped(ctx context.Context, source any, err error) {
-	if reporter, ok := source.(interface{ tellStopped(context.Context, error) }); ok {
-		reporter.tellStopped(ctx, err)
-	}
-}
-
-func (m *Manager) tellStopped(ctx context.Context, err error) {
-	if m.tellRefusal == nil {
+func TellStopped(ctx context.Context, err error) {
+	var refused *AnswerError
+	if !errors.As(err, &refused) || refused.tellRefusal == nil {
 		return
 	}
-	var refused *AnswerError
-	if errors.As(err, &refused) {
-		if failure := refused.Answer.Fault(refused.op); failure.Class == fault.Permanent {
-			m.tellRefusal(ctx, failure)
-		}
+	if failure := refused.Answer.Fault(refused.op); failure.Class == fault.Permanent {
+		refused.tellRefusal(ctx, failure)
 	}
 }
 

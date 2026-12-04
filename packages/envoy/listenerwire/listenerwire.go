@@ -121,6 +121,9 @@ type APIError struct {
 
 // PublishDeniedPrefix starts APIError.Error on a 403 when the bus denies a
 // publish under the listener's own grant, not when the caller's bearer is refused.
+// The listener and daemon ship separately, so keep this exact prefix: an older
+// daemon stops on a grant denial only when the 403's error starts with this
+// text, and would otherwise retry the denial without end.
 const PublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
 
 // CodeMaybeStored is the code of a send's or a publish's 503 after which the stream may hold the

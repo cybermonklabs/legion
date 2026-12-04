@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -385,6 +386,7 @@ func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 				return
 			}
 			if _, err := w.readIssuePullRequest(ctx, issue); err != nil {
+				appauth.TellStopped(ctx, err)
 				w.log.Warn("read the pull request of an issue whose agent handed off; the record stands as it was until the next read",
 					"issue", issue, "error", err)
 			}

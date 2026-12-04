@@ -2,6 +2,7 @@ package fault_test
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/steprecord"
 	"google.golang.org/api/googleapi"
 
@@ -133,6 +135,72 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	unknown := errors.New("decode error")
 	checkFault(t, fault.Dispatch(fault.DispatchStatus, unknown), fault.DispatchBoundary, fault.DispatchStatus, fault.Transient, fault.UnknownCode, unknown)
 	checkFault(t, fault.Dispatch(fault.DispatchStatusAt, unknown), fault.DispatchBoundary, fault.DispatchStatusAt, fault.Transient, fault.UnknownCode, unknown)
+}
+
+func TestDispatchHandlesNilAndTransportErrors(t *testing.T) {
+	t.Parallel()
+	unknown := errors.New("decode error")
+	noAnswer := &dispatch.TransientError{Err: errors.New("connection refused")}
+	outage := &dispatch.Error{Status: http.StatusServiceUnavailable}
+	tlsErrors := []error{
+		&tls.CertificateVerificationError{Err: errors.New("untrusted certificate")},
+		tls.RecordHeaderError{Msg: "not a TLS record"},
+		tls.AlertError(40),
+		http.ErrSchemeMismatch,
+	}
+	for _, op := range fault.Operations() {
+		if op.Boundary != fault.DispatchBoundary {
+			continue
+		}
+		t.Run(string(op.Op), func(t *testing.T) {
+			checkFault(t, fault.Dispatch(op.Op, nil), op.Boundary, op.Op, fault.NoFault, "", nil)
+			checkFault(t, fault.Dispatch(op.Op, unknown), op.Boundary, op.Op, fault.Transient, fault.UnknownCode, unknown)
+			code := fault.UnknownCode
+			if op.Op == fault.DispatchReach {
+				code = "no_answer"
+			}
+			checkFault(t, fault.Dispatch(op.Op, noAnswer), op.Boundary, op.Op, fault.Transient, code, noAnswer)
+			for _, tlsErr := range tlsErrors {
+				if op.Op == fault.DispatchTransport || op.Op == fault.DispatchReach {
+					err := errors.Join(outage, noAnswer, tlsErr)
+					checkFault(t, fault.Dispatch(op.Op, err), op.Boundary, op.Op, fault.Permanent, "tls_configuration", err)
+				} else {
+					err := errors.Join(noAnswer, tlsErr)
+					checkFault(t, fault.Dispatch(op.Op, err), op.Boundary, op.Op, fault.Transient, fault.UnknownCode, err)
+				}
+			}
+		})
+	}
+	checkFault(t, fault.Dispatch(fault.DispatchTransport, outage), fault.DispatchBoundary, fault.DispatchTransport, fault.Transient, fault.UnknownCode, outage)
+}
+
+func TestDispatchRecordsTheCodeOfTheOperationThatMatched(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		op            fault.Op
+		status        int
+		code, message string
+		wantClass     fault.Class
+		wantCode      string
+	}{
+		{fault.DispatchChanges, 404, "NOT_FOUND", "no route for GET", fault.Transient, fault.DispatchRouteUnserved},
+		{fault.DispatchChanges, 405, "", "", fault.Transient, fault.DispatchRouteUnserved},
+		{fault.DispatchChanges, 404, "NOT_FOUND", "no such document version", fault.Transient, "NOT_FOUND"},
+		{fault.DispatchReviews, 404, "NOT_FOUND", "no route for GET", fault.Transient, "NOT_FOUND"},
+		{fault.DispatchDesignGates, 404, "ISSUE_NOT_FOUND", "", fault.Permanent, "ISSUE_NOT_FOUND"},
+		{fault.DispatchRoleHolders, 404, "ISSUE_NOT_FOUND", "", fault.Permanent, "ISSUE_NOT_FOUND"},
+		{fault.DispatchRoleHolders, 404, "NOT_FOUND", "no route for PUT", fault.Transient, "NOT_FOUND"},
+		{fault.DispatchClaimHeld, 409, "ISSUE_CLAIMED", "", fault.Transient, fault.DispatchClaimHeldCode},
+		{fault.DispatchClaimHeld, 503, "ISSUE_CLAIMED", "", fault.Transient, fault.UnknownCode},
+		{fault.DispatchClaimContended, 409, "CLAIM_CONTENDED", "", fault.Transient, fault.DispatchClaimContendedResult},
+		{fault.DispatchClaimContended, 409, "ISSUE_CLAIMED", "", fault.Transient, fault.UnknownCode},
+		{fault.DispatchIssueRow, 503, "", "", fault.Transient, "503"},
+		{fault.DispatchIssueRow, 503, fault.UnknownCode, "", fault.Transient, fault.UnknownCode},
+		{fault.DispatchRead, 503, fault.UnknownCode, "", fault.Transient, "503"},
+	} {
+		err := &dispatch.Error{Status: row.status, Code: row.code, Message: row.message}
+		checkFault(t, fault.Dispatch(row.op, err), fault.DispatchBoundary, row.op, row.wantClass, row.wantCode, err)
+	}
 }
 
 func TestDispatchChildStatusRefusalRequiresConflictAndRecognizedCode(t *testing.T) {
@@ -341,6 +409,23 @@ func TestTheBrokerPolicySortsEachAnswer(t *testing.T) {
 		if got := fault.Broker(row.op, row.status, row.code, row.message); got != row.want {
 			t.Errorf("%s %d %s: %s, want %s", row.op, row.status, row.code, got, row.want)
 		}
+	}
+}
+
+func TestBrokerTradeKeepsTheRefusalCode(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		cause error
+		class fault.Class
+		code  string
+	}{
+		{&cipherclient.RefusedError{Status: http.StatusForbidden, Code: "invalid_grant"}, fault.Permanent, "invalid_grant"},
+		{&cipherclient.RefusedError{Status: http.StatusForbidden}, fault.Permanent, ""},
+		{&cipherclient.RefusedError{Status: http.StatusServiceUnavailable, Code: "server_error"}, fault.Transient, fault.UnknownCode},
+		{errors.New("exchange failed"), fault.Transient, fault.UnknownCode},
+	} {
+		err := errors.Join(errors.New("trade"), row.cause)
+		checkFault(t, fault.BrokerTrade(err), fault.BrokerBoundary, fault.BrokerTradeOp, row.class, row.code, err)
 	}
 }
 

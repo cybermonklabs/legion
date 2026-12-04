@@ -27,87 +27,91 @@ const (
 	BrokerTradeOp            Op = "broker_trade"
 )
 
-// Broker returns NoFault for an accepted answer. Login and established launcher
-// operations do not take the same answers as success.
+type brokerInput struct {
+	status        int
+	code, message string
+}
+
+// Broker sorts the answer according to what the operation accepts.
 func Broker(op Op, status int, code, message string) Class {
-	switch op {
-	case BrokerLogin, BrokerEnroll, BrokerRevoke, BrokerRead, BrokerRegisterPodSession, BrokerReleasePodSessions:
-		if httpoutage.Is(status) {
-			return Transient
-		}
+	input := brokerInput{status, code, message}
+	if r := matchRule(op, brokerRows[:], input); r != nil {
+		return r.class
 	}
-	switch op {
-	case BrokerRefusal:
-		// A missing launcher credential is manufactured locally (status 0).
-		// An expired pod token can be replaced under the same key. A registrar
-		// not yet listed can be added without changing the daemon's request.
-		if status >= 400 && status < 500 && !httpoutage.Is(status) &&
-			Broker(BrokerTokenExpired, status, code, message) == NoFault && Broker(BrokerRegistrar, status, code, message) == NoFault {
-			return Permanent
-		}
-		return Transient
-	case BrokerRoute:
-		// A 404/405 on a route that does not name a row may be an older broker.
-		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
-			return Gone
-		}
-		return NoFault
-	case BrokerTokenExpired:
-		if code == "POD_TOKEN_EXPIRED" {
-			return Transient
-		}
-		return NoFault
-	case BrokerRegistrar:
-		if status == http.StatusForbidden && code == "POD_REGISTRAR_NOT_LISTED" {
-			return Transient
-		}
-		return NoFault
-	case BrokerRateLimit:
-		// Only a 429's Retry-After governs launcher login.
-		if status == http.StatusTooManyRequests {
-			return Transient
-		}
-		return NoFault
-	case BrokerProof:
-		// A 401 clears the credential and starts login again, even if the
-		// broker gives no code. The failed credential may already be replaced.
-		if status == http.StatusUnauthorized {
-			return Transient
-		}
-		return NoFault
-	case BrokerRevoke:
-		if status == http.StatusNoContent {
-			return NoFault
-		}
-		if status == http.StatusNotFound {
-			return Gone
-		}
-		return Permanent
-	case BrokerEnroll, BrokerRegisterPodSession:
-		if op == BrokerEnroll {
-			if status == http.StatusCreated {
-				return NoFault
-			}
-			if BrokerEnrollUnknownField(status, code, message) {
-				return Transient
-			}
-		}
-		// A new pod token or a listed registrar can serve the same request.
-		if status != http.StatusOK &&
-			(Broker(BrokerTokenExpired, status, code, message) == Transient ||
-				Broker(BrokerRegistrar, status, code, message) == Transient) {
-			return Transient
-		}
-	case BrokerReleasePodSessions:
+	if brokerOK.matches(input) {
+		return brokerOK.class
+	}
+	return brokerRefusal.class
+}
+
+var (
+	brokerOK      = rule[brokerInput]{matches: func(a brokerInput) bool { return a.status == http.StatusOK }}
+	brokerRefusal = rule[brokerInput]{input: "other non-200 answer", class: Permanent}
+	brokerOutage  = rule[brokerInput]{input: "outage", class: Transient, matches: func(a brokerInput) bool {
+		return httpoutage.Is(a.status)
+	}}
+	brokerTokenExpired = rule[brokerInput]{input: "POD_TOKEN_EXPIRED", class: Transient, matches: func(a brokerInput) bool {
+		return a.code == "POD_TOKEN_EXPIRED"
+	}}
+	brokerRegistrar = rule[brokerInput]{input: "403 POD_REGISTRAR_NOT_LISTED", class: Transient, matches: func(a brokerInput) bool {
+		return a.status == http.StatusForbidden && a.code == "POD_REGISTRAR_NOT_LISTED"
+	}}
+	// A 404/405 on a route that does not name a row may be an older broker.
+	brokerRoute = rule[brokerInput]{input: "404 or 405", class: Gone, matches: func(a brokerInput) bool {
+		return a.status == http.StatusNotFound || a.status == http.StatusMethodNotAllowed
+	}}
+	brokerRefresh = rule[brokerInput]{input: "pod token expiry or unlisted registrar", class: Transient, matches: func(a brokerInput) bool {
+		return brokerTokenExpired.matches(a) || brokerRegistrar.matches(a)
+	}}
+	brokerReadRules = []rule[brokerInput]{brokerOutage, brokerOK, brokerRefusal}
+)
+
+var brokerRows = [...]ruleRow[brokerInput]{
+	{BrokerRefusal, Controller, []rule[brokerInput]{
+		// An absent credential has no HTTP status. Expiry and an unlisted
+		// registrar can clear without changing the request.
+		{input: "4xx except outage, expired pod token or unlisted registrar", class: Permanent, matches: func(a brokerInput) bool {
+			return a.status >= 400 && a.status < 500 && !brokerOutage.matches(a) && !brokerRefresh.matches(a)
+		}},
+		{input: "other answer or no credential", class: Transient},
+	}},
+	{BrokerRoute, Controller, []rule[brokerInput]{brokerRoute, {class: NoFault}}},
+	{BrokerLogin, Controller, brokerReadRules},
+	{BrokerEnroll, Controller, []rule[brokerInput]{
+		brokerOutage, brokerOK,
+		{matches: func(a brokerInput) bool { return a.status == http.StatusCreated }},
+		{input: "400 INVALID_ENROLLMENT naming an unknown field", class: Transient, matches: func(a brokerInput) bool {
+			return BrokerEnrollUnknownField(a.status, a.code, a.message)
+		}},
+		brokerRefresh,
+		{input: "other non-200/201 answer", class: Permanent},
+	}},
+	{BrokerRevoke, Controller, []rule[brokerInput]{
+		brokerOutage,
+		{matches: func(a brokerInput) bool { return a.status == http.StatusNoContent }},
+		{input: "404", class: Gone, matches: func(a brokerInput) bool { return a.status == http.StatusNotFound }},
+		{input: "other refusal", class: Permanent},
+	}},
+	{BrokerProof, Log, []rule[brokerInput]{
+		// Even a codeless 401 clears the credential and starts login again.
+		{input: "401", class: Transient, matches: func(a brokerInput) bool { return a.status == http.StatusUnauthorized }},
+		{class: NoFault},
+	}},
+	{BrokerRead, Controller, brokerReadRules},
+	{BrokerRegisterPodSession, Controller, []rule[brokerInput]{brokerOutage, brokerOK, brokerRefresh, brokerRefusal}},
+	{BrokerReleasePodSessions, Controller, []rule[brokerInput]{
+		brokerOutage,
 		// A broker upgrade can serve the same release.
-		if Broker(BrokerRoute, status, code, message) == Gone {
-			return Transient
-		}
-	}
-	if status == http.StatusOK {
-		return NoFault
-	}
-	return Permanent
+		{input: "unserved route", class: Transient, matches: brokerRoute.matches},
+		brokerOK, brokerRefusal,
+	}},
+	{BrokerRateLimit, Log, []rule[brokerInput]{
+		// Only a 429's Retry-After governs launcher login.
+		{input: "429", class: Transient, matches: func(a brokerInput) bool { return a.status == http.StatusTooManyRequests }},
+		{class: NoFault},
+	}},
+	{BrokerTokenExpired, Controller, []rule[brokerInput]{brokerTokenExpired, {class: NoFault}}},
+	{BrokerRegistrar, Controller, []rule[brokerInput]{brokerRegistrar, {class: NoFault}}},
 }
 
 // BrokerEnrollUnknownField identifies the one refusal that allows retrying
@@ -120,26 +124,23 @@ func BrokerEnrollUnknownField(status int, code, message string) bool {
 // its separate credential exchange protocol.
 func BrokerTrade(err error) *Error {
 	var refused *cipherclient.RefusedError
-	if errors.As(err, &refused) && refused.Permanent() {
-		return &Error{BrokerBoundary, BrokerTradeOp, Permanent, refused.Code, err}
+	if errors.As(err, &refused) {
+		if r := matchRule(BrokerTradeOp, brokerTradeRows[:], error(refused)); r != nil {
+			return &Error{BrokerBoundary, BrokerTradeOp, r.class, refused.Code, err}
+		}
 	}
 	return Unknown(BrokerBoundary, BrokerTradeOp, err)
 }
 
+var brokerTradeRows = [...]ruleRow[error]{
+	{BrokerTradeOp, Controller, []rule[error]{
+		{input: "exchange client reports a permanent refusal", class: Permanent, matches: func(err error) bool {
+			refused, ok := err.(*cipherclient.RefusedError)
+			return ok && refused.Permanent()
+		}},
+	}},
+}
+
 func brokerOperations() []Operation {
-	return []Operation{
-		{BrokerBoundary, BrokerRefusal, Controller, []KnownError{{"4xx except outage, expired pod token or unlisted registrar", Permanent}, {"credential absent, outage, expiry or registrar absent", Transient}}},
-		{BrokerBoundary, BrokerRoute, Controller, []KnownError{{"404 or 405", Gone}}},
-		{BrokerBoundary, BrokerLogin, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerEnroll, Controller, []KnownError{{"outage, pod token expiry, unlisted registrar or 400 INVALID_ENROLLMENT naming an unknown field", Transient}, {"other non-200/201 answer", Permanent}}},
-		{BrokerBoundary, BrokerRevoke, Controller, []KnownError{{"404", Gone}, {"outage", Transient}, {"other refusal", Permanent}}},
-		{BrokerBoundary, BrokerProof, Log, []KnownError{{"401", Transient}}},
-		{BrokerBoundary, BrokerRead, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerRegisterPodSession, Controller, []KnownError{{"outage, pod token expiry or unlisted registrar", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerReleasePodSessions, Controller, []KnownError{{"outage or unserved route", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerRateLimit, Log, []KnownError{{"429", Transient}}},
-		{BrokerBoundary, BrokerTokenExpired, Controller, []KnownError{{"POD_TOKEN_EXPIRED", Transient}}},
-		{BrokerBoundary, BrokerRegistrar, Controller, []KnownError{{"403 POD_REGISTRAR_NOT_LISTED", Transient}}},
-		{BrokerBoundary, BrokerTradeOp, Controller, []KnownError{{"exchange client reports a permanent refusal", Permanent}}},
-	}
+	return append(ruleOperations(BrokerBoundary, brokerRows[:]), ruleOperations(BrokerBoundary, brokerTradeRows[:])...)
 }

@@ -65,12 +65,7 @@ var natsPolicy = [...]ruleRow[error]{
 // Without it a bare deadline is indistinguishable from a JetStream call that
 // got no answer. Neither makes startup wait. Only a recognized transient does.
 func NATS(op Op, err error) Error {
-	if err != nil {
-		if failure := classifyRules(NATSBoundary, op, err, natsPolicy[:], err); failure != nil {
-			return *failure
-		}
-	}
-	return Error{Boundary: NATSBoundary, Op: op}
+	return classifyErrorValue(NATSBoundary, op, err, natsPolicy[:], err)
 }
 
 func natsOperations() []Operation {

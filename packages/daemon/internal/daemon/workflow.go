@@ -532,7 +532,7 @@ func appTransient(err error) bool {
 // an attempt of it reads only the Apps whose login no attempt before it read (appLoginsAtBoot):
 // each App's command runs again for the logins read only after a run of it failed, or once the
 // release it took has come within appauth's refreshWindow of its expiry.
-func appAttempt(waits *startWaits, call string, apps any, attempt func(context.Context) error) func(context.Context) bootprobe.Outcome {
+func appAttempt(waits *startWaits, call string, attempt func(context.Context) error) func(context.Context) bootprobe.Outcome {
 	return func(ctx context.Context) bootprobe.Outcome {
 		bounded, cancel := context.WithTimeout(ctx, waits.bounds.attempt)
 		defer cancel()
@@ -549,7 +549,7 @@ func appAttempt(waits *startWaits, call string, apps any, attempt func(context.C
 		if appTransient(err) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return bootprobe.Outcome{Detail: err.Error()}
 		}
-		appauth.TellStopped(ctx, apps, err)
+		appauth.TellStopped(ctx, err)
 		return bootprobe.Outcome{Refusal: err}
 	}
 }
@@ -691,7 +691,7 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
-	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, apps, func(ctx context.Context) error {
+	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
 		for _, role := range appauth.Roles {
 			if _, read := logins[role]; read {
 				continue
@@ -741,7 +741,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRole
 func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, waits *startWaits, log *slog.Logger) error {
 	const call = "GitHub App key proof"
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
-	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, apps, func(ctx context.Context) error {
+	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
 		for _, role := range appauth.Roles {
 			if _, proved := owners[role]; proved {
 				continue
@@ -2558,7 +2558,7 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, w.tokens, err)
+		appauth.TellStopped(ctx, err)
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil

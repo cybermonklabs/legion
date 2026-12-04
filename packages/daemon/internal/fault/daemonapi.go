@@ -20,43 +20,51 @@ const (
 // DaemonAPI sorts an HTTP answer for its caller. The CLI and bridge report a
 // failure without replaying the request, even if the server may recover.
 func DaemonAPI(op Op, status int, message string) Class {
-	switch op {
-	case DaemonRead:
-		if status == http.StatusOK {
-			return NoFault
-		}
-		return Permanent
-	case DaemonSuspend:
+	input := daemonAPIInput{status, message}
+	if r := matchRule(op, daemonAPIRows[:], input); r != nil {
+		return r.class
+	}
+	return matchRule(DaemonSuccess, daemonAPIRows[:], input).class
+}
+
+type daemonAPIInput struct {
+	status  int
+	message string
+}
+
+var (
+	daemonAPIAccepted = rule[daemonAPIInput]{matches: func(a daemonAPIInput) bool { return accepted(a.status) }}
+	daemonAPIOutage   = rule[daemonAPIInput]{input: "outage", class: Transient, matches: func(a daemonAPIInput) bool {
+		return httpoutage.Is(a.status)
+	}}
+	daemonAPIRefusal = rule[daemonAPIInput]{input: "other refusal", class: Permanent}
+)
+
+var daemonAPIRows = [...]ruleRow[daemonAPIInput]{
+	{DaemonSuccess, Log, []rule[daemonAPIInput]{daemonAPIAccepted, daemonAPIOutage, daemonAPIRefusal}},
+	{DaemonRead, Log, []rule[daemonAPIInput]{
+		{matches: func(a daemonAPIInput) bool { return a.status == http.StatusOK }},
+		{input: "non-200 answer", class: Permanent},
+	}},
+	{DaemonSuspend, Log, []rule[daemonAPIInput]{
 		// Accepted starts the follow-up reads; OK is already settled.
-		if status == http.StatusAccepted {
-			return Transient
-		}
-		return NoFault
-	case DaemonControllerSecret:
-		if status == http.StatusBadRequest && strings.Contains(message, `unknown field "pluginContract"`) {
-			return CallerFault
-		}
-	case DaemonOperatorToken:
-		if status == http.StatusForbidden {
-			return CallerFault
-		}
-		return NoFault
-	}
-	if accepted(status) {
-		return NoFault
-	}
-	if httpoutage.Is(status) {
-		return Transient
-	}
-	return Permanent
+		{input: "202, still settling", class: Transient, matches: func(a daemonAPIInput) bool {
+			return a.status == http.StatusAccepted
+		}},
+		{class: NoFault},
+	}},
+	{DaemonControllerSecret, Log, []rule[daemonAPIInput]{
+		{input: "400 unknown pluginContract", class: CallerFault, matches: func(a daemonAPIInput) bool {
+			return a.status == http.StatusBadRequest && strings.Contains(a.message, `unknown field "pluginContract"`)
+		}},
+		daemonAPIAccepted, daemonAPIOutage, daemonAPIRefusal,
+	}},
+	{DaemonOperatorToken, Log, []rule[daemonAPIInput]{
+		{input: "403", class: CallerFault, matches: func(a daemonAPIInput) bool { return a.status == http.StatusForbidden }},
+		{class: NoFault},
+	}},
 }
 
 func daemonAPIOperations() []Operation {
-	return []Operation{
-		{DaemonAPIBoundary, DaemonSuccess, Log, []KnownError{{"outage", Transient}, {"other refusal", Permanent}}},
-		{DaemonAPIBoundary, DaemonRead, Log, []KnownError{{"non-200 answer", Permanent}}},
-		{DaemonAPIBoundary, DaemonSuspend, Log, []KnownError{{"202, still settling", Transient}}},
-		{DaemonAPIBoundary, DaemonControllerSecret, Log, []KnownError{{"400 unknown pluginContract", CallerFault}, {"other refusal", Permanent}}},
-		{DaemonAPIBoundary, DaemonOperatorToken, Log, []KnownError{{"403", CallerFault}}},
-	}
+	return ruleOperations(DaemonAPIBoundary, daemonAPIRows[:])
 }
