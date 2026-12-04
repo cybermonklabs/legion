@@ -61,7 +61,9 @@ import {
 import { blockId, connectedDot, documentEditor, typeAtEnd } from "./editor";
 import {
   awaitEventFeedFlush,
+  awaitPreparationQuiet,
   installEventFeedFlushWatcher,
+  type PreparationQuiet,
   type RequestWindowRecord,
   type WindowApiRequest,
 } from "./event-feed-flush";
@@ -2262,7 +2264,12 @@ test.describe("awaited saves", () => {
           };
           let beforeEventId = 0n;
           let clickPageNow = 0;
+          let preparationQuiet: PreparationQuiet | undefined;
           if (pageKind === "today") {
+            // Both servers' pages reach the click with the refresh scheduler in the same state: a
+            // second past the preparation's last fetch, so the flush defers no read on one side
+            // that it sends at once on the other.
+            preparationQuiet = await awaitPreparationQuiet(page);
             beforeEventId = BigInt((await sql("select coalesce(max(id), 0) from events")).trim());
             // Sample the browser's monotonic clock right before the click so the flush timestamp
             // is measured on the page's own clock relative to the click.
@@ -2388,6 +2395,7 @@ test.describe("awaited saves", () => {
                 .filter((type) => type === "backlink_count").length,
               page: pageKind,
               page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
+              preparation_quiet: preparationQuiet,
               quiet_before_ms: hundredths(quietBeforeMs),
               request_window: requestWindow,
               requests,

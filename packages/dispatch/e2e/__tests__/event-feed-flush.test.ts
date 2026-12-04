@@ -540,6 +540,14 @@ describe("browser watcher init script", () => {
     const driven = h.snapshot();
     expect(driven.completedBatches[0]?.pendingTimers).toBe(0);
     expect(driven.completedBatches[0]?.readsStarted).toBe(1);
+    expect(driven.completedBatches[0]?.drives).toEqual([
+      {
+        delay: 600,
+        firedAt: h.now(),
+        reads: ["/api/v1/issues/SHAPEA-3/comments"],
+        scheduledAt: h.now() - 600,
+      },
+    ]);
     expect(driven.inFlightApi).toBe(1);
 
     h.advanceNow(5);
