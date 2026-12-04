@@ -142,7 +142,10 @@ type createdTake struct {
 
 // CreatedOwner returns ctx marking lockKey (an owner's LockKey, such as "issue:ACME-7") as the key of
 // an owner that the transaction run under ctx creates, which no other transaction can hold: the
-// recorder gives a take of it the created class. It is ctx itself when nothing records.
+// recorder gives a take of it the created class, and the graph adds no edge into that class
+// (NewGraph). Mark only a key that no other transaction can know before the commit: one that
+// neither a client supplied nor an answer gave out before the commit, or the mark hides a real
+// edge. It is ctx itself when nothing records.
 func CreatedOwner(ctx context.Context, lockKey string) context.Context {
 	return created(ctx, ownerOf(lockKey), lockKey)
 }
@@ -150,7 +153,8 @@ func CreatedOwner(ctx context.Context, lockKey string) context.Context {
 // CreatedRoom returns ctx marking the room of the document artifactID as the room of a document
 // that the transaction run under ctx creates, whose id it made itself (gen_random_uuid), so no
 // other transaction can hold its room's lock: the recorder gives a take of it the created class,
-// as CreatedOwner does for the document's owner lock. It is ctx itself when nothing records.
+// as CreatedOwner does for the document's owner lock, under the same condition. It is ctx itself
+// when nothing records.
 func CreatedRoom(ctx context.Context, artifactID string) context.Context {
 	return created(ctx, &DocumentRoom, artifactID)
 }

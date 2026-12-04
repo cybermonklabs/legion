@@ -136,6 +136,34 @@ func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
 	}
 }
 
+// A take of a created class never waits, so it adds no edge into the class: an upload that holds
+// an issue's lock when it takes the room of a document it creates, and a create that holds the
+// room of its new spec when it takes the rank lock, close no cycle with the board PATCH, since no
+// transaction can wait for a room another one created. The same records with the room's created
+// class taken off close one through the listed cycle's exempt edge.
+func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
+	room := DocumentRoom.Name + createdSuffix
+	records := []Record{
+		took("api/artifacts.go storeArtifact", []string{OwnerIssue.Name}, room),
+		took("api/issue_create.go createIssueFrom", []string{room}, IssueRank.Name),
+		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+	}
+	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) != 0 {
+		t.Fatalf("takes of a created room close a cycle: %v", cycles)
+	}
+	for i := range records {
+		for j := range records[i].Held {
+			records[i].Held[j].Class = strings.TrimSuffix(records[i].Held[j].Class, createdSuffix)
+		}
+		for j := range records[i].Takes {
+			records[i].Takes[j].Class = strings.TrimSuffix(records[i].Takes[j].Class, createdSuffix)
+		}
+	}
+	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) == 0 {
+		t.Fatal("the same records with the created class taken off close no cycle, so the test proves nothing")
+	}
+}
+
 // A cycle that KnownCycles does not hold fails; the listed one does not.
 func TestAnUnlistedCycleFails(t *testing.T) {
 	listed := []Record{

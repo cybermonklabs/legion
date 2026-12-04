@@ -40,7 +40,10 @@ const maxSites = 8
 // projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
 // several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
-// does not; a class it took orders the takes after it as any held class does.
+// does not; a class it took orders the takes after it as any held class does. Nor does a take of a
+// created class (CreatedOwner, CreatedRoom): no other transaction can hold the key of something
+// its transaction creates, so that take never waits either, and a cycle through it could never
+// deadlock; a created class held orders the takes after it.
 func NewGraph(records []Record) Graph {
 	g := Graph{}
 	add := func(from, to Taken) {
@@ -57,6 +60,9 @@ func NewGraph(records []Record) Graph {
 			continue
 		}
 		for _, took := range r.Takes {
+			if strings.HasSuffix(took.Class, createdSuffix) {
+				continue
+			}
 			for _, held := range r.Held {
 				add(held, took)
 			}
