@@ -395,26 +395,28 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it;
-each is the real CLI writing to that server, the server's record and the client's sentence
-together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
-`test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the
-session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders,
-published as the Legion daemon publishes them), the person's and the machine's writes, and the
-issue and document a row writes about; each file keeps the constants and the sentences that are
-its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
-whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
-control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
-`DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
-So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
+role its session holds on the issue, not the role the call names, and what the CLI prints of it,
+and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
+anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
+writing to that server, the server's record and the client's sentence together. They share
+`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
+(one run of the CLI as the session a row names, with its exit status and both streams),
+`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
+person's and the machine's writes, and the issue and document a row writes about; each file keeps
+the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
+`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
+another tree's build for a negative control. A test that uses this stack runs only with
+`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
+the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
 ```
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
