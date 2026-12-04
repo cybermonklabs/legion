@@ -360,7 +360,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if err := e.moveTask(ctx, tx, &s, first, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
 	s.issue.Hold, s.issue.Status = nil, status
@@ -427,7 +427,7 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done.
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
-	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskWaiting); err != nil {
+	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err
 	}
 	s.issue.Hold = nil
