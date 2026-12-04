@@ -249,7 +249,8 @@ func (t PlanTask) BranchOf(issueKey string) string {
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
-// agent (Agent, which every reader but the store's write reads through AgentName).
+// agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
+// applies).
 type PlanStep struct {
 	Issue      string
 	Generation uint64
@@ -258,11 +259,12 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
-	// Agent is the name of the step's agent, the last part of its claim token, which NameAgents
-	// gives before the step is written and nothing else writes. A step of the key owner holds
-	// none (20261128145833 named every other step a release before the column wrote), and so
-	// does a step of the project's default steps whose agent would take a name a key held
-	// (workflow's defaultRows).
+	// Agent is the name the plan gives the step's agent, the last part of a claim token of that
+	// name (claim.AgentToken), which NameAgents gives before the step is written and nothing else
+	// writes. It is not always the name of the claim the step runs on, which in this release is
+	// its role's own (PlaceAgent). A step of the key owner holds none (20261128145833 named every
+	// other step a release before the column wrote), and so does a step of the project's default
+	// steps whose agent would take a name a key held (workflow's defaultRows).
 	Agent claim.Agent
 }
 
@@ -272,16 +274,10 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the name of the step's agent, the last part of its claim token: every reader of the
-// name reads Agent through it but the store's write of the step (PutPlan), which stores Agent as
-// NameAgents gave it. A step of the key owner has none, since its agent is the owner of the issue's
-// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
-// no name of the plan.
+// AgentName is the step's agent as plan.StoredAgentName names it from the step's key and stored
+// name: its stored name, or none for the owner step.
 func (s PlanStep) AgentName() claim.Agent {
-	if s.PlanAgent().Owner() {
-		return ""
-	}
-	return s.Agent
+	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
 // RunsInAgentClaim reports whether the step's agent is named for its step's role. An agent named

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -68,6 +69,17 @@ func AgentOf(task string, place int, s Step) Agent {
 
 // Owner says whether a is the owner of its task.
 func (a Agent) Owner() bool { return a.Key == "owner" }
+
+// StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
+// is stored. A step of the key owner names no agent, since its agent is the issue's own architect,
+// whatever architect runs now (record.OwnerClaim), named by the issue's key and no name on the
+// issue; every other step holds its stored name.
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
+	if (Agent{Key: key}).Owner() {
+		return ""
+	}
+	return stored
+}
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
