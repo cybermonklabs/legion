@@ -222,3 +222,77 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 		t.Fatalf("the implementer's starts of %s after f's join ended = %+v, want one for f", root.Key, starts)
 	}
 }
+
+// A task whose start its issue's wait on open Dispatch children holds (record.StartHeldByChildren)
+// queues no join at a new generation: task a's move into its reviewer's step waits on the open
+// child, and version 2 adds f, whose first step comes due then, so its start is held at
+// implementing with its step waiting for its join and no task_branch row. The re-admission of the
+// issue carries its run to generation 2, f's held start and its wait among it, and the settle of
+// that fact (Engine.SettleFact) runs joinAgain, which skips f: the outbox holds no task_branch row
+// of f. Once the child is done, ReturnFromChildren queues f's join at generation 2, and the end of
+// that join starts f's step once.
+//
+// The fault it catches is a held start whose join joinAgain queues at the new generation, as it
+// queues the join of any running task whose step waits for one, so the join ends and starts the
+// step while the issue still waits on its child (its control: joinAgain without its read of
+// record.StartHeldByChildren, `if !ok {` in place of `if !ok ||
+// record.StartHeldByChildren(*issue, stored, row.Task, s.walk.placePhase()) {`, under which the
+// re-admission's settle queues f at 2 and the test fails on the rows after it).
+func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
+			state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
+		keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+	if held := tasksOf(t, pool, engine, root.Key)["f"].HeldStart.Start; held != phase.Implementing {
+		t.Fatalf("premise: task f while the child is open holds %q, want its start held at implementing", held)
+	}
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		next := *issue
+		next.Generation++
+		if err := engine.store.PutIssue(ctx, tx, next); err != nil {
+			return err
+		}
+		return engine.store.CarryPlan(ctx, tx, root.Key, issue.Generation, next.Generation, true)
+	})
+
+	if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+		t.Fatalf("the task_branch rows of %s after its re-admission while f's start is held by children = %v, want none: joinAgain skips a held start", root.Key, rows)
+	}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "f", stepPlace(1), record.StepWaitJoin)
+	if held := tasks["f"].HeldStart.Start; held != phase.Implementing {
+		t.Fatalf("task f at generation %d holds %q, want its start still held at implementing", root.Generation+1, held)
+	}
+
+	mirrorChild(t, pool, cwChild, root.Key, "done", 2)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		return engine.ReturnFromChildren(ctx, tx, *issue)
+	})
+	if rows, want := joinRowsOf(t, pool, root.Key), []string{fmt.Sprintf("f at %d", root.Generation+1)}; !slices.Equal(rows, want) {
+		t.Fatalf("the task_branch rows of %s after ReturnFromChildren = %v, want %v: f's join queued at the generation it runs at", root.Key, rows, want)
+	}
+
+	joinEnds(t, pool, engine, root.Key, "f")
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 || starts[0].PlanTask != "f" {
+		t.Fatalf("the implementer's starts of %s after f's join ended = %+v, want one for f", root.Key, starts)
+	}
+}
