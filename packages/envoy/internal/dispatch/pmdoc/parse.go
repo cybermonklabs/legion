@@ -99,6 +99,26 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseStamped(markdown, readBackBudget())
 }
 
+// ParseVersionRendering is ParseRendering of the stored text of a past version of the artifact
+// artifactID: the same read-back parse, with StampVersionBlockIDs in place of the mint, so each
+// block the markdown names no id for takes the id the artifact and the block's own content
+// derive and the rendering this parse feeds writes that id into a typed block's opening line.
+// Two reads of one version then answer one rendering and one set of blocks.
+//
+// ParseRendering stays the parse of every other read-back: more than thirty callers read a
+// rendering, and the approval carry rests on its repair of a repeated written id
+// (TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing).
+func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
+	doc, err := parseUnstamped(markdown, fromStart, true, readBackBudget())
+	if err != nil {
+		return nil, err
+	}
+	if err := StampVersionBlockIDs(artifactID, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
 // top-level children, the byte offset in markdown where the goldmark block it was converted from
 // starts (startOf): a paragraph's first line, and every other block's recorded position, so a

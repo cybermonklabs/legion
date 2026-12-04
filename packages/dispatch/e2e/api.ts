@@ -1103,6 +1103,18 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
   );
 }
 
+/** The same version read with `blocks=true`: the typed blocks of that version's own text beside
+ *  it, and, as the version's `markdown`, the rendering their byte ranges index, which the answer's
+ *  `markdown_tree` is read from. The two answers of this route are therefore two trees of one
+ *  version, and a reader of either is given the same block ids. */
+export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { blocks: true } },
+    options
+  );
+}
+
 export function editArtifact(
   id: string,
   input: Body<"/api/v1/artifacts/{id}/edits", "post">,

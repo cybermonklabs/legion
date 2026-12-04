@@ -1435,9 +1435,9 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 // id into the stored text, so the parse mints a new id, which no reader knows, for each other block
 // each time, and each block's token is of the tree that holds those ids: a reader that names an
 // untyped block gives it an id from a record of its own (api's blocksAtTheCut, for a read of a
-// document at a past time, since the live document holds the present only). A version holding an
-// element this build does not know is a NewerContentError, any other refusal an
-// OutsideSchemaError (documentSchemaError).
+// document at a past time, since the live document holds the present only). The read of a version
+// itself does not mint (VersionBlocks). A version holding an element this build does not know is a
+// NewerContentError, any other refusal an OutsideSchemaError (documentSchemaError).
 func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
@@ -1446,12 +1446,23 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 	return documentBlocks(tree)
 }
 
-// VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
-// the rendering their byte ranges index; it is stored unless a renderer before this build's wrote
-// the version otherwise. Only typed blocks are listed, because only a typed block has the same id
-// in every read of the version and in every later version that keeps it.
-func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
-	markdown, blocks, err := VersionRenderingBlocks(stored)
+// VersionBlocks is the typed blocks of version stored of the artifact artifactID, with the
+// rendering their byte ranges index; it is stored unless a renderer before this build's wrote the
+// version otherwise. Only typed blocks are listed, because only a typed block has the same id in
+// every read of the version and in every later version that keeps it.
+//
+// It parses the version with pmdoc.ParseVersionRendering, which gives each block the markdown
+// names no id for the id the artifact and the block's own content derive, rather than minting
+// one: the rendering writes a typed block's id into its opening line, so a parse that minted
+// would answer another rendering, and another row of text_trees for it, at every read. The
+// derived ids are the ones the same read's tree carries (pmdoc.StampVersionBlockIDs), so a
+// reader of a version gets one id for one block whether it asked for the blocks or not.
+func VersionBlocks(artifactID, stored string) (string, []model.ArtifactBlock, error) {
+	tree, err := pmdoc.ParseVersionRendering(stored, artifactID)
+	if err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	markdown, blocks, err := documentBlocks(tree)
 	if err != nil {
 		return "", nil, err
 	}

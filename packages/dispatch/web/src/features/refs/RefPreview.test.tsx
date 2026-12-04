@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
@@ -20,7 +21,7 @@ import type {
   IssueReferenceSummary,
 } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
@@ -973,6 +974,78 @@ test("a document's card shows its owner, name, latest version and text from its 
     getArtifactText.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+// A reference that pins a version reads that version's own route, and the card draws the tree the
+// server answered rather than parsing its markdown again: the drawing keeps each node's
+// attributes, so each block of the preview is the block the server named. The card itself draws
+// no block element - a preview is one run of text (`paintOneLine`) - so what is held here is the
+// document the drawing made, block by block, beside the words the reader sees.
+test("a version-pinned document preview draws the version's tree with each block's server id", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "One.\n\nTwo.\n",
+    markdown_tree: {
+      content: [
+        { attrs: { blockId: "p1" }, content: [{ text: "One.", type: "text" }], type: "paragraph" },
+        { attrs: { blockId: "p2" }, content: [{ text: "Two.", type: "text" }], type: "paragraph" },
+      ],
+      type: "doc",
+    },
+    named: true,
+    number: 1,
+    summary: null,
+  });
+  const engine = loadedEngine();
+  if (engine === undefined) {
+    throw new Error("the Markdown engine did not load");
+  }
+  const drawnDocuments: (ProseMirrorNode | undefined)[] = [];
+  const drawWithTheEngine = engine.draw.bind(engine);
+  const draw = spyOn(engine, "draw").mockImplementation((tree) => {
+    const drawn = drawWithTheEngine(tree);
+    drawnDocuments.push(drawn);
+    return drawn;
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/issues/CORE-1/artifacts/design-md?v=1"
+        {...referenceTriggerProps({
+          key: "CORE-1",
+          kind: "artifact",
+          slug: "design-md",
+          version: 1,
+        })}
+      >
+        the pinned version
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the pinned version" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card).toHaveTextContent("One. Two."));
+    expect(getArtifactVersion).toHaveBeenCalledWith("spec", 1);
+    const drawnDocument = drawnDocuments.at(-1);
+    if (drawnDocument === undefined) {
+      throw new Error("the card drew no document from the version's tree");
+    }
+    expect(drawnDocument.childCount).toBe(2);
+    expect(drawnDocument.child(0).textContent).toBe("One.");
+    expect(drawnDocument.child(0).attrs.blockId).toBe("p1");
+    expect(drawnDocument.child(1).textContent).toBe("Two.");
+    expect(drawnDocument.child(1).attrs.blockId).toBe("p2");
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+    getArtifactVersion.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });
 

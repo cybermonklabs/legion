@@ -67,19 +67,23 @@ const (
 //     paragraph, a heading or a table cell is rewritten in the converted tree (readAsBody).
 //   - A block Parse refuses reads as one paragraph of its literal text, and every other block
 //     keeps its formatting.
-//   - A block carries the id the markdown named for it and no other. A display tree is a thing
-//     to draw, never a thing to edit: no ask row, anchor or margin card is keyed on an id this
-//     read invented, because only a typed block's markdown writes an id (TypedBlockIDAttribute),
-//     and a paragraph's never reaches the text. A minted id was therefore of no use to any
-//     reader, cost about a tenth of a tree's bytes, and, being random, made the tree different
-//     on every read - which defeats compression and leaves the kept encoding (DisplayJSON, keyed
-//     by the SHA-256 of the text and the mode) holding a tree no second read would produce. The
-//     browser mints what it needs itself: the editor surfaces stamp every block the server's
-//     tree left unnamed as they load it (proof-editor's blockIdsPlugin, which answers the local
-//     transaction setDocumentJSON dispatches), and the drawn surfaces that read `data-block-id`
-//     (the margin's block offsets, the reading pane's section bar, a decision card's anchor and
-//     a thread's) look blocks up by ids that stand in a stored document, which are exactly the
-//     ids the markdown names.
+//   - A block carries the id the markdown named for it and no other: this read mints none. A
+//     display tree is a thing to draw, never a thing to edit, so no ask row, anchor or margin
+//     card is keyed on an id this read invented, because only a typed block's markdown writes an
+//     id (TypedBlockIDAttribute) and a paragraph's never reaches the text. A minted id was
+//     therefore of no use to any reader, cost about a tenth of a tree's bytes, and, being
+//     random, made the tree different on every read - which defeats compression and leaves the
+//     kept encoding (DisplayJSON, keyed by the SHA-256 of the text and the mode) holding a tree
+//     no second read would produce. A past version's blocks do carry ids, and they are stamped
+//     after this read rather than in it: the read of a version stamps the tree it serves
+//     (StampVersionBlockIDs, api's serveArtifactVersion), where each id is computed from the
+//     artifact and the block's own content, so two reads of one version answer the same ids and
+//     the kept encoding stays the tree this read made. Every other reader mints what it needs
+//     itself: the editor surfaces stamp every block the server's tree left unnamed as they load
+//     it (proof-editor's blockIdsPlugin, which answers the local transaction setDocumentJSON
+//     dispatches), and the drawn surfaces that read `data-block-id` (the margin's block offsets,
+//     the reading pane's section bar, a decision card's anchor and a thread's) look blocks up by
+//     ids that stand in a stored document, which are exactly the ids the markdown names.
 //
 // Which refusal can be answered for one block, and which only for the whole document:
 //

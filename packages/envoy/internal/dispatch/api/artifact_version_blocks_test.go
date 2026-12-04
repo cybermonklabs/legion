@@ -56,8 +56,10 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	assertPlanTask(t, v2, "a", "planner implementer", "Do it again.")
 	bySlug := readVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
 	assertPlanTask(t, bySlug, "a", "implementer reviewer", "Do the change.")
-	// Only the typed block is listed: the paragraph inside it writes no id into the stored text, so
-	// a read of the version would give it a new id each time.
+	// Only the typed block is listed: the paragraph inside it writes no id into the stored text,
+	// so it is no block a later version is compared by, though the read does give it an id of its
+	// own, derived from the artifact and the paragraph's content (pmdoc.StampVersionBlockIDs) and
+	// answered in the version's tree.
 	for _, answer := range []versionBlocksAnswer{v1, v2} {
 		if len(*answer.Blocks) != 1 {
 			t.Fatalf("version %d lists %+v, want its one plan task alone", answer.Number, *answer.Blocks)

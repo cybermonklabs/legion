@@ -1479,6 +1479,11 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 // request asked for it with ?blocks=true: then it lists the version's typed blocks
 // (docs.VersionBlocks), and Markdown, with the version's sha256 and size, is the rendering their
 // byte ranges index.
+//
+// Every block of MarkdownTree, and every typed block Blocks lists, carries an id this read
+// derives from the artifact and the block's own content (pmdoc.StampVersionBlockIDs): nothing
+// stores them, and two reads of one version - on either route, with the blocks or without them,
+// from the process cache, from text_trees or from a rebuild - answer the same ids.
 type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
@@ -1603,7 +1608,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
 			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
+			rendered, listed, err := docs.VersionBlocks(artifact.ID, markdown)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1631,6 +1636,20 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
+		// The version's own ids, which no row holds: each block of the tree takes the id the
+		// artifact and the block's own content derive (pmdoc.StampVersionBlockIDs), on a tree of
+		// this answer's own, so the bytes the process cache and text_trees hold are untouched and
+		// a hit of either answers the ids a rebuild answers. An empty version registers no text
+		// (textIn), so it carries no tree and takes no stamp. A refusal is a defect of the writer
+		// or of the store - bytes that are no tree - and never anything the caller sent.
+		if answer.MarkdownTree != nil {
+			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answer.MarkdownTree = stamped
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
