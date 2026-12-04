@@ -114,12 +114,12 @@ type refresh struct {
 	now, today time.Time
 	clock      func() time.Time
 	// batch is how many days of each walk the pass builds, how many end days a batch of a project's
-	// figures walk folds at most, and how many a batch of a stale cut's refold or a refold run of the
-	// rebuild does; refoldBudget is about how long each such batch takes after the first of the
-	// project's figures walk, of the cut's refold or of the refold record's scope in the pass, none
-	// where no time bounds it (refresherSchedule, refoldBatchDays); gap is the most of their own time
-	// the rebuild's refold runs take in one pass before it leaves the rest to the next
-	// (refresherSchedule.gap, verifyQueued), none where it is zero.
+	// figures walk folds at most, and how many a batch of a stale cut's refold or a check run or
+	// refold run of the rebuild does; refoldBudget is about how long each batch of the figures walk
+	// or of the refold takes after the first of the project's walk or of the cut's refold in the
+	// pass, none where no time bounds it (refresherSchedule, refoldBatchDays); gap is the most of
+	// their own time the rebuild's refold runs take in one pass before it leaves the rest to the
+	// next (refresherSchedule.gap, verifyQueued), none where it is zero.
 	batch        int
 	refoldBudget time.Duration
 	gap          time.Duration

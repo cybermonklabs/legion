@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,24 +21,36 @@ import (
 
 // refold_runs_test.go holds the checks of a rebuild's refold runs (verifyQueued): the end days a
 // `refold` record queued (queueRefolds), of its eval alone (recordDefinitionRefold) or of every
-// eval of its project (recordMovedRefolds), each folded at a refold's pace and none of them of the
-// gap's batch, each run under the watch of a person's write (rebuildBatch), at most one gap of them
-// a pass (refresh.gap).
+// eval of its project (recordMovedRefolds), each folded in runs of up to the pass's batch of end
+// days, with no time budget and none of them of the gap's batch, each run under the watch of a
+// person's write (rebuildBatch), at most one gap of them a pass (refresh.gap).
 
-// refoldRunsBatch is the batch of the schedule the checks of the refold runs' pace give a pass:
-// small, so the end days of one record are more than one run.
+// refoldRunsBatch is the batch of the schedule the checks of the refold runs' size and bound give a
+// pass: small, so the end days of one record are more than one run.
 const refoldRunsBatch = 2
 
+// longLatencyDays is how many days before today holdRefoldRebuild logs a reading of review-latency
+// for TestARefoldRunFoldsAWholeBatchOfEndDaysWhateverTheBudget: more than walkBatch, so its record
+// queues more end days than one run of the server's batch folds.
+const longLatencyDays = 40
+
 // holdRefoldRebuild seeds EVAL's Legion history and its logged review-latency (seedLegionEval,
-// seedLoggedQuantile), settles them, puts every stored figure of EVAL under another fold key
-// (foldOtherwise), so a release's rebuild stages every one, and makes the passes of that release,
-// build, until the first that reaches its flip, which it holds back (holdBeforeFlip): the rebuild
-// has built, folded and checked every day and end day, and stands building with its queue empty.
-// It answers the rebuild.
-func (r *refresherRig) holdRefoldRebuild(t *testing.T, build string) int64 {
+// seedLoggedQuantile), and, where back is not zero, a reading of review-latency back days before
+// today, settles them, puts every stored figure of EVAL under another fold key (foldOtherwise), so a
+// release's rebuild stages every one, and makes the passes of that release, build, until the first
+// that reaches its flip, which it holds back (holdBeforeFlip): the rebuild has built, folded and
+// checked every day and end day, and stands building with its queue empty. It answers the rebuild.
+func (r *refresherRig) holdRefoldRebuild(t *testing.T, build string, back int) int64 {
 	t.Helper()
 	r.seedLegionEval(t)
 	r.seedLoggedQuantile(t)
+	if back > 0 {
+		reading := row(t, map[string]any{"series": "minutes", "row_kind": "review", "row_key": "long-ago", "value": 25.0,
+			"measured_at": refresherToday.AddDate(0, 0, -back).Add(9 * time.Hour)})
+		if _, err := r.registry.WriteReadings(t.Context(), Batch{Project: r.project, Slug: "review-latency", Rows: []json.RawMessage{reading}, Caller: alice, BuiltBy: r.build}); err != nil {
+			t.Fatalf("log review-latency's reading of %d days before today: %v", back, err)
+		}
+	}
 	r.settle(t)
 	r.foldOtherwise(t, r.project)
 	r.release(build)
@@ -125,15 +138,16 @@ func (r *refresherRig) queueRefold(t *testing.T, rb int64, eval string, record f
 	return days
 }
 
-// passUnder makes one pass of the rig in ctx, as refreshIn does, under a schedule whose gap is gap
-// and whose batch is size, with batch, the walks' batch of the gap, and answers what it wrote.
-func (r *refresherRig) passUnder(ctx context.Context, t *testing.T, gap time.Duration, size int, batch *gapBatch) refreshed {
+// passUnder makes one pass of the rig in ctx, as refreshIn does, under a schedule whose gap is gap,
+// whose batch is size and whose refold budget is budget, with batch, the walks' batch of the gap,
+// and answers what it wrote.
+func (r *refresherRig) passUnder(ctx context.Context, t *testing.T, gap time.Duration, size int, budget time.Duration, batch *gapBatch) refreshed {
 	t.Helper()
 	if _, err := r.horizon.Await(ctx); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 	report, _, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build, Writes: r.writes},
-		refresherSchedule{gap: gap, page: refresherPage, batch: size, now: func() time.Time { return r.now }}, r.seeds, batch)
+		refresherSchedule{gap: gap, page: refresherPage, batch: size, refoldBudget: budget, now: func() time.Time { return r.now }}, r.seeds, batch)
 	if err != nil {
 		t.Fatalf("the refresher's pass failed: %v", err)
 	}
@@ -189,14 +203,14 @@ func (r *runTrace) taken() []foldedRun {
 	return slices.Clone(r.runs)
 }
 
-// foldedOnce checks that runs, of eval alone, folded each of want once and no other end day, none
-// of them in more than most end days where most is not zero; it answers the failures.
-func foldedOnce(what, eval string, runs []foldedRun, want []string, most int) []string {
+// foldedOnce checks that runs, of eval alone, folded each of want once and no other end day; it
+// answers the failures.
+func foldedOnce(what, eval string, runs []foldedRun, want []string) []string {
 	var failures []string
 	folded := map[string]int{}
 	for _, run := range runs {
-		if run.eval != eval || (most > 0 && len(run.days) > most) {
-			failures = append(failures, fmt.Sprintf("%s folded the run %s, and the check wants runs of %q of at most %d end days", what, run, eval, most))
+		if run.eval != eval {
+			failures = append(failures, fmt.Sprintf("%s folded the run %s, and the check wants runs of %q", what, run, eval))
 		}
 		for _, day := range run.days {
 			folded[day]++
@@ -214,26 +228,48 @@ func foldedOnce(what, eval string, runs []foldedRun, want []string, most int) []
 	return failures
 }
 
+// runSizes is how many end days each of runs folded, in their order.
+func runSizes(runs []foldedRun) []int {
+	sizes := make([]int, len(runs))
+	for index, run := range runs {
+		sizes[index] = len(run.days)
+	}
+	return sizes
+}
+
+// batchedSizes is the sizes of the runs that fold n consecutive end days a batch of batch end days
+// at a time: batch each, the last the rest.
+func batchedSizes(n, batch int) []int {
+	var sizes []int
+	for ; n > 0; n -= min(n, batch) {
+		sizes = append(sizes, min(n, batch))
+	}
+	return sizes
+}
+
 // expectRefoldRunsPastASpentGap makes one pass of the rebuild rb, held at its flip with the end days
 // queued of eval's refold record (holdRefoldRebuild, queueRefold), whose schedule's batch is
 // refoldRunsBatch end days and whose batch of the gap (gapBatch) has spent those of EVAL's figures
 // walk of the rebuild, and checks that it folds every one of queued (verifyQueued), each once, in
-// refold runs of eval alone, more than one and none of more than refoldRunsBatch end days, leaves
-// none of them queued and flips the rebuild. It logs the end days and runs it compared, and fails
-// where either is none.
+// refold runs of eval alone, more than one, each of refoldRunsBatch end days but the last, which
+// holds the rest, leaves none of them queued and flips the rebuild. It logs the end days and runs it
+// compared, and fails where either is none.
 func (r *refresherRig) expectRefoldRunsPastASpentGap(t *testing.T, rb int64, eval string, queued []string) {
 	t.Helper()
 	trace := &runTrace{}
 	plain := r.registry
 	r.registry = r.tracedStore(t, trace)
 	spent := &gapBatch{built: map[walkKey]int{rebuildBatchKey(walkKey{family: walkFigures, project: r.project}): refoldRunsBatch}}
-	r.passUnder(t.Context(), t, RefresherGap, refoldRunsBatch, spent)
+	r.passUnder(t.Context(), t, RefresherGap, refoldRunsBatch, 0, spent)
 	r.registry = plain
 	runs := trace.taken()
 	what := "the pass whose batch of the gap was spent"
-	failures := foldedOnce(what, eval, runs, queued, refoldRunsBatch)
+	failures := foldedOnce(what, eval, runs, queued)
 	if len(runs) < 2 {
 		failures = append(failures, fmt.Sprintf("%s folded %d refold runs, and the check wants more than one: %v", what, len(runs), runs))
+	}
+	if sizes, want := runSizes(runs), batchedSizes(len(queued), refoldRunsBatch); !slices.Equal(sizes, want) {
+		failures = append(failures, fmt.Sprintf("%s folded refold runs of %v end days; want %v, %d each and the last the rest", what, sizes, want, refoldRunsBatch))
 	}
 	if left := r.queuedEnds(t, rb); len(left) != 0 {
 		failures = append(failures, fmt.Sprintf("%s left %d end days queued, the first %s", what, len(left), left[0].day.Format(time.DateOnly)))
@@ -241,7 +277,7 @@ func (r *refresherRig) expectRefoldRunsPastASpentGap(t *testing.T, rb int64, eva
 	if flipped := r.count(t, rebuildsFlipped); flipped != 1 {
 		failures = append(failures, fmt.Sprintf("%s left %d rebuilds flipped, want the release's", what, flipped))
 	}
-	t.Logf("compared %d queued end days of the record of %q (%v) and %d refold runs (%v)", len(queued), eval, queued, len(runs), runs)
+	t.Logf("compared %d queued end days of the record of %q (%v) and %d refold runs of %v end days (%v)", len(queued), eval, queued, len(runs), runSizes(runs), runs)
 	if len(queued) == 0 || len(runs) == 0 {
 		t.Errorf("compared %d queued end days and %d runs, and the check needs some of each", len(queued), len(runs))
 	}
@@ -302,7 +338,7 @@ func (r *refresherRig) stagedXmins(t *testing.T, rb int64) map[string]string {
 func TestARegisterWriteDuringTheRebuildRefoldsItsOwnEvalAlone(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "own-eval-build")
+	rb := r.holdRefoldRebuild(t, "own-eval-build", 0)
 	evalID, plain := r.reviewLatency(), r.registry
 
 	// step is what the register write tells the test: it committed and its merge is held
@@ -391,14 +427,14 @@ func TestARegisterWriteDuringTheRebuildRefoldsItsOwnEvalAlone(t *testing.T) {
 // (holdRefoldRebuild), a register write's refold record of review-latency (recordDefinitionRefold)
 // queues the eval's end days (queueRefolds). A pass whose schedule's batch is two end days, and
 // whose batch of the gap (gapBatch) has spent those of EVAL's figures walk of the rebuild, folds
-// every one of them (verifyQueued), each once, in refold runs of review-latency alone, more than one
-// and none of more than two end days, and flips (expectRefoldRunsPastASpentGap). Red where the
-// refold runs spend the gap's batch: the pass folds none of the end days and leaves the rebuild
-// building.
+// every one of them (verifyQueued), each once, in refold runs of review-latency alone, more than one,
+// each of two end days but the last, which holds the rest, and flips
+// (expectRefoldRunsPastASpentGap). Red where the refold runs spend the gap's batch: the pass folds
+// none of the end days and leaves the rebuild building.
 func TestARegisterWritesRefoldRunsTakeNoneOfTheGapsBatch(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "eval-runs-build")
+	rb := r.holdRefoldRebuild(t, "eval-runs-build", 0)
 	queued := r.queueRefold(t, rb, r.reviewLatency(), r.recordLatencyRefold)
 	r.expectRefoldRunsPastASpentGap(t, rb, r.reviewLatency(), queued)
 }
@@ -406,14 +442,61 @@ func TestARegisterWritesRefoldRunsTakeNoneOfTheGapsBatch(t *testing.T) {
 // TestADefaultMovesRefoldRunsTakeNoneOfTheGapsBatch: as
 // TestARegisterWritesRefoldRunsTakeNoneOfTheGapsBatch, for a default move's refold record of EVAL
 // (recordMovedRefolds), whose end days are of every eval of the project: the pass folds every one,
-// each once, in refold runs of every eval, more than one and none of more than two end days, and
-// flips. Red where the refold runs spend the gap's batch: the pass folds none of them.
+// each once, in refold runs of every eval, more than one, each of two end days but the last, which
+// holds the rest, and flips. Red where the refold runs spend the gap's batch: the pass folds none of
+// them.
 func TestADefaultMovesRefoldRunsTakeNoneOfTheGapsBatch(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "move-runs-build")
+	rb := r.holdRefoldRebuild(t, "move-runs-build", 0)
 	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
 	r.expectRefoldRunsPastASpentGap(t, rb, "", queued)
+}
+
+// TestARefoldRunFoldsAWholeBatchOfEndDaysWhateverTheBudget (a refold run's size): over the rebuild
+// of EVAL held at its flip (holdRefoldRebuild), with a reading of review-latency longLatencyDays
+// days before today, a register write's refold record of review-latency queues more of the eval's
+// end days than walkBatch. A pass whose schedule's batch is walkBatch and whose refold budget is a
+// nanosecond, which every run outlasts, folds every one of them (verifyQueued), each once, in refold
+// runs of review-latency alone, each of walkBatch end days but the last, which holds the rest, its
+// first run too, and flips: no budget sizes a refold run. It logs the run sizes it saw, and fails
+// where it saw no run. Red where the budget sizes the runs, as it sizes a stale cut's refold
+// (refoldBatchDays from a first run of one end day): every run folds one end day.
+func TestARefoldRunFoldsAWholeBatchOfEndDaysWhateverTheBudget(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "whole-runs-build", longLatencyDays)
+	evalID := r.reviewLatency()
+	queued := r.queueRefold(t, rb, evalID, r.recordLatencyRefold)
+	if len(queued) <= walkBatch {
+		t.Fatalf("the record of %s queued %d end days, and the check needs more than a batch of %d", evalID, len(queued), walkBatch)
+	}
+	trace := &runTrace{}
+	plain := r.registry
+	r.registry = r.tracedStore(t, trace)
+	r.passUnder(t.Context(), t, RefresherGap, walkBatch, time.Nanosecond, &gapBatch{})
+	r.registry = plain
+	runs := trace.taken()
+	what := "the pass whose refold budget is a nanosecond"
+	failures := foldedOnce(what, evalID, runs, queued)
+	sizes, want := runSizes(runs), batchedSizes(len(queued), walkBatch)
+	if !slices.Equal(sizes, want) {
+		failures = append(failures, fmt.Sprintf("%s folded refold runs of %v end days; want %v, %d each and the last the rest", what, sizes, want, walkBatch))
+	}
+	if left := r.queuedEnds(t, rb); len(left) != 0 {
+		failures = append(failures, fmt.Sprintf("%s left %d end days queued, the first %s", what, len(left), left[0].day.Format(time.DateOnly)))
+	}
+	if flipped := r.count(t, rebuildsFlipped); flipped != 1 {
+		failures = append(failures, fmt.Sprintf("%s left %d rebuilds flipped, want the release's", what, flipped))
+	}
+	t.Logf("compared %d queued end days of the record of %s, from %s through %s, and %d refold runs of %v end days (want %v)",
+		len(queued), evalID, queued[0], queued[len(queued)-1], len(runs), sizes, want)
+	if len(runs) == 0 {
+		t.Errorf("compared %d queued end days and no run, and the check needs some", len(queued))
+	}
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of the size of the refold runs hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures[:min(len(failures), 24)], "\n\t"))
+	}
 }
 
 // TestARefoldRunTakesAPersonsWriteThatWaits (the watch's hold): over the rebuild of EVAL held at its
@@ -429,7 +512,7 @@ func TestARefoldRunTakesAPersonsWriteThatWaits(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "held-run-build")
+	rb := r.holdRefoldRebuild(t, "held-run-build", 0)
 	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
 	r.writes = NewPersonWrites()
 	var before map[string]string
@@ -492,7 +575,7 @@ func TestAPersonsWriteCancelsARefoldRunInFlight(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "cancelled-run-build")
+	rb := r.holdRefoldRebuild(t, "cancelled-run-build", 0)
 	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
 	r.writes = NewPersonWrites()
 	var before map[string]string
@@ -548,18 +631,20 @@ func TestAPersonsWriteCancelsARefoldRunInFlight(t *testing.T) {
 }
 
 // TestAPassWithAWakeOwedBeginsNoRefoldRunAfterItsFirst (the pass's yield): over the rebuild of EVAL
-// held at its flip (holdRefoldRebuild), a default move's refold record of EVAL queues its end days.
-// A pass made while a wake of its loop is owed (duty.WakeOwed), as when a change commits during it,
-// folds one refold run, its first write, and begins none after it (yields): it ends yielded with
-// work left, the rest of the end days queued and the rebuild building. A pass with no wake owed
-// then folds the rest, each once, and flips. It logs the runs of each pass, and fails where either
-// folded none. Red where a refold run begins with no check of the pass's yield: the pass with the
-// wake owed folds every end day and flips.
+// held at its flip (holdRefoldRebuild), a default move's refold record of EVAL queues its end days,
+// more than one run of the schedule's batch of two end days (refoldRunsBatch) the passes below run
+// under. A pass made while a wake of its loop is owed (duty.WakeOwed), as when a change commits
+// during it, folds one refold run, its first write, and begins none after it (yields): it ends
+// yielded with work left, the rest of the end days queued and the rebuild building. A pass with no
+// wake owed then folds the rest, each once, and flips. It logs the runs of each pass, and fails
+// where either folded none. Red where a refold run begins with no check of the pass's yield: the
+// pass with the wake owed folds every end day and flips.
 func TestAPassWithAWakeOwedBeginsNoRefoldRunAfterItsFirst(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "owed-run-build")
+	rb := r.holdRefoldRebuild(t, "owed-run-build", 0)
 	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
+	r.batch = refoldRunsBatch
 	trace := &runTrace{}
 	plain := r.registry
 	r.registry = r.tracedStore(t, trace)
@@ -590,7 +675,7 @@ func TestAPassWithAWakeOwedBeginsNoRefoldRunAfterItsFirst(t *testing.T) {
 		failures = append(failures, fmt.Sprintf("the pass with a wake owed left yielded %t, work left %t and %d rebuilds building; want true, true and 1",
 			report.yielded, report.walksLeft, building))
 	}
-	failures = append(failures, foldedOnce("the pass after the one with a wake owed", "", rest, left, 0)...)
+	failures = append(failures, foldedOnce("the pass after the one with a wake owed", "", rest, left)...)
 	if flipped := r.count(t, rebuildsFlipped); flipped != 1 {
 		failures = append(failures, fmt.Sprintf("the pass after the one with a wake owed left %d rebuilds flipped; want the release's", flipped))
 	}
@@ -604,29 +689,30 @@ func TestAPassWithAWakeOwedBeginsNoRefoldRunAfterItsFirst(t *testing.T) {
 }
 
 // TestAPassLeavesTheRefoldRunsPastItsGapToTheNextPass (the bound): over the rebuild of EVAL held at
-// its flip (holdRefoldRebuild), a default move's refold record of EVAL queues its end days. A pass
-// whose schedule's gap is a nanosecond, which its first refold run takes, begins no run after it
-// (refresh.gap): it folds that run's end days, not all of them, leaves the rest queued, and the
-// rebuild building with work left. The next pass, under the server's gap (RefresherGap), folds the
-// rest, each once, and flips. It logs the runs of each pass, and fails where either folded none.
-// Red with no bound: the first pass folds every end day and flips.
+// its flip (holdRefoldRebuild), a default move's refold record of EVAL queues its end days, more
+// than one run of the schedule's batch of two end days (refoldRunsBatch) the passes below run
+// under. A pass whose schedule's gap is a nanosecond, which its first refold run takes, begins no
+// run after it (refresh.gap): it folds that run's end days, not all of them, leaves the rest queued,
+// and the rebuild building with work left. The next pass, under the server's gap (RefresherGap),
+// folds the rest, each once, and flips. It logs the runs of each pass, and fails where either
+// folded none. Red with no bound: the first pass folds every end day and flips.
 func TestAPassLeavesTheRefoldRunsPastItsGapToTheNextPass(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	ctx := t.Context()
-	rb := r.holdRefoldRebuild(t, "bounded-runs-build")
+	rb := r.holdRefoldRebuild(t, "bounded-runs-build", 0)
 	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
 	trace := &runTrace{}
 	plain := r.registry
 	r.registry = r.tracedStore(t, trace)
-	report := r.passUnder(ctx, t, time.Nanosecond, walkBatch, &gapBatch{})
+	report := r.passUnder(ctx, t, time.Nanosecond, refoldRunsBatch, 0, &gapBatch{})
 	first := trace.taken()
 	var left []string
 	for _, one := range r.queuedEnds(t, rb) {
 		left = append(left, one.day.Format(time.DateOnly))
 	}
 	building := r.count(t, rebuildsBuilding)
-	r.passUnder(ctx, t, RefresherGap, walkBatch, &gapBatch{})
+	r.passUnder(ctx, t, RefresherGap, refoldRunsBatch, 0, &gapBatch{})
 	r.registry = plain
 	rest := trace.taken()[len(first):]
 	var failures []string
@@ -643,7 +729,7 @@ func TestAPassLeavesTheRefoldRunsPastItsGapToTheNextPass(t *testing.T) {
 	if !report.walksLeft || building != 1 {
 		failures = append(failures, fmt.Sprintf("the pass whose gap its first refold run took left work left %t and %d rebuilds building; want true and 1", report.walksLeft, building))
 	}
-	failures = append(failures, foldedOnce("the pass under the server's gap", "", rest, left, 0)...)
+	failures = append(failures, foldedOnce("the pass under the server's gap", "", rest, left)...)
 	if flipped := r.count(t, rebuildsFlipped); flipped != 1 {
 		failures = append(failures, fmt.Sprintf("the pass under the server's gap left %d rebuilds flipped; want the release's", flipped))
 	}
@@ -668,7 +754,7 @@ func TestAPassLeavesTheRefoldRunsPastItsGapToTheNextPass(t *testing.T) {
 func TestAnEndDayQueuedForAnEvalAndForEveryEvalIsFoldedOnceForEveryEval(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
-	rb := r.holdRefoldRebuild(t, "both-ways-build")
+	rb := r.holdRefoldRebuild(t, "both-ways-build", 0)
 	evalID := r.reviewLatency()
 	queued := r.queueRefold(t, rb, evalID, r.recordLatencyRefold)
 	today := refresherToday.Format(time.DateOnly)
@@ -697,7 +783,7 @@ func TestAnEndDayQueuedForAnEvalAndForEveryEvalIsFoldedOnceForEveryEval(t *testi
 		failures = append(failures, fmt.Sprintf("the pass folded today's end day in the runs %v; want one, of every eval", holding))
 	}
 	others := slices.DeleteFunc(slices.Clone(queued), func(day string) bool { return day == today })
-	failures = append(failures, foldedOnce("the runs of "+evalID, evalID, ofEval, others, 0)...)
+	failures = append(failures, foldedOnce("the runs of "+evalID, evalID, ofEval, others)...)
 	if left := r.queuedEnds(t, rb); len(left) != 0 {
 		failures = append(failures, fmt.Sprintf("the pass left %d rows of the rebuild's queue, the first of the eval %q on %s", len(left), left[0].eval, left[0].day.Format(time.DateOnly)))
 	}
