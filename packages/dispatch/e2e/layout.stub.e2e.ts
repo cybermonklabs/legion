@@ -1,23 +1,15 @@
 /** The Conversation's geometry at three widths, and the compact review sheet a comment deep link
  *  leaves reachable. Both rows read what the page draws at a width - which controls are shown, how
  *  wide the Conversation is, which turn is current, and whether the sheet's toggle is hit-testable
- *  - and none of it is a claim about the server, so both run on the stubbed layer
- *  (packages/dispatch/README.md, "The stubbed layer"). */
+ *  - and none of it is a claim about the server, so both run on the stubbed layer, over typed
+ *  answers from the builders in `e2e/stub/answers/` (packages/dispatch/README.md, "The stubbed
+ *  layer"). */
 import { expect } from "@playwright/test";
 
-import { createComment, createIssue, createProject } from "./api";
+import type { LayoutScene } from "./stub/answers/states/layout";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Review this tablet issue.",
-    title: "Review at tablet width",
-  });
-  const comment = await createComment(issue.key, { body: "Open this review item." });
-  return { comment: comment.id, issue: issue.key };
-});
+const test = stubbed<LayoutScene>();
 
 test("tablet keeps the Conversation readable and exposes the review sheet @pr", async ({
   page,
