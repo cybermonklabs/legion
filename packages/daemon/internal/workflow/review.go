@@ -1536,10 +1536,41 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // the round that row records, once the pull request pr is recorded open or merged
 // (TriggerImplementationReady: a record closed without merging, or none, moves nothing). It
 // reads no CI result: a settlement that arrived while the implementer worked moved nothing and
-// moves nothing now, since the roles were told what it said when it arrived (checks,
-// dispatch://INFRA-714/spec R1).
+// moves nothing now, since the roles were told what it said when it arrived (checks). A pull
+// request event moves the issue on a completion recorded before it only through
+// heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
 	return e.transition(ctx, tx, s, TriggerImplementationReady, "", row, pr, "")
+}
+
+// heldImplementationReady moves s's task on the completion its implementer's row holds, the row
+// read on s (phaseRowOn), once a pull request event leaves pr, the pull request it recorded, whose
+// scope s is (pullRequestScope), at that completion's commit (record.PhaseRow.HandoffCommit, the
+// head its handoff record names), which the next step's task names. Such a completion was taken
+// while the record held no pull request it moves on: none, one closed without merging, or, for a
+// completion the route applied with GitHub unread (api's implementationPullRequest), one open at
+// another head (handoff). A pull request opened, reopened or moved to another head moves nothing:
+// the completion waits for one at its own commit, or for the implementer's next completion. tells
+// is whether a pull request open at another head is told to the architect
+// (tellPullRequestAtAnotherHead, on s's copy of the issue): for each event that brought pr's head
+// to the record, an opened, a reopen or a synchronize that moved the head, so the architect is
+// told each time the pull request opens or reopens, or its head moves, at a head other than the
+// completion's commit, a head already told among them, while a synchronize that moves nothing
+// tells nothing; and not for the opened the completion route applies for its own read
+// (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
+// decides the issue.
+func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
+	if err != nil || !row.Completed() {
+		return err
+	}
+	if row.HandoffCommit == pr.HeadSHA {
+		return e.implementationReady(ctx, tx, s, row, pr)
+	}
+	if tells && pr.State == record.PullRequestOpen {
+		return e.tellPullRequestAtAnotherHead(ctx, tx, s.issue, row, *pr)
+	}
+	return nil
 }
 
 // settleRound acts on what the review round of s's task comes to (reviewRound, with row its
