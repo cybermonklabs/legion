@@ -1,3 +1,4 @@
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "job_steps_test")
 
 # The files each job of ci.yaml reads through its own steps (dispatch://INFRA-6699's plan, D21):
@@ -1154,12 +1155,33 @@ job_steps_test(
 # written and the cross-built commands compile" (go-release-notices.sh) and "Check the legion
 # release's version paths cover every package the binary links" (check-legion-release-paths.sh),
 # with the files those two steps read:
-# the release commands each loop builds, whose go_binary targets declare their Go closures, the
-# scripts the two steps run and the target lists they read. lint itself runs in every run and
-# runs no bazel test: these targets exist so that the first job can answer go_notices.
+# the release commands each loop builds, whose go_srcs targets declare their Go closures without
+# compiling binaries Bazel never runs, the scripts the two steps run and the target lists they
+# read. lint itself runs in every run and runs no bazel test: these targets exist so that the first
+# job can answer go_notices.
+go_srcs(
+    name = "lint_go_notices_go_srcs",
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
+    ],
+)
+
+go_srcs(
+    name = "lint_release_paths_go_srcs",
+    deps = [
+        "//packages/daemon/cmd/legion",
+    ],
+)
+
 job_steps_test(
     name = "lint_go_notices_steps",
     data = [
+        ":lint_go_notices_go_srcs",
         ":release_push",
         "//:.github/agent-secrets-client-targets.json",
         "//:.github/envoy-infra-targets.json",
@@ -1167,12 +1189,6 @@ job_steps_test(
         "//.github/scripts:go-release-notices.sh",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/infra/cmd/envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
         "//scripts:go-third-party-notices.sh",
     ],
 )
@@ -1180,13 +1196,13 @@ job_steps_test(
 job_steps_test(
     name = "lint_release_paths_steps",
     data = [
+        ":lint_release_paths_go_srcs",
         ":release_push",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/release.yaml",
         "//.github/scripts:check-legion-release-paths.sh",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
-        "//packages/daemon/cmd/legion",
     ],
 )
 
