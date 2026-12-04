@@ -66,15 +66,16 @@ If the repository asks for a template, section or line in the pull request body,
 
 Read the evidence and check whether it covers the surface the change touches.
 For each test a matched guide asks for, run it yourself on that surface if the evidence is missing or does not cover it.
-Put the command you ran and what it showed in the `test` handoff's `implementerProof.how`.
-A test that fails fails the round: add a `failures` entry whose `check` names the guide and its step and whose `evidence` gives the command and what it printed.
+For each guide test you run, record the command and what it showed with `dispatch result`, as a result of the issue's check that serves the requirement the change serves.
+A failed guide test fails the round: add a `failures` entry with that check's block id in `check` and the guide, its step, the command and what it printed in `evidence`.
 
 ## The reviewer
 
 1. Get the pull request's base branch with `gh pr view <n> --repo <owner>/<repo> --json baseRefName --jq .baseRefName`.
 
 2. Fetch the base branch with `git -C "$LEGION_WORKSPACE" fetch --no-tags github '+refs/heads/<base>:refs/remotes/origin/<base>'`.
-   In your clone, `origin` is the issue's shared clone, which holds only what it last fetched and no base branch other than the default, so fetch from `github` (the repository on GitHub) to write `origin/<base>` for the steps that follow.
+   In your clone, `origin` is the issue's shared clone, which may not hold the base branch or may hold it only as of its last fetch.
+   The command fetches from `github` (the repository on GitHub) and writes `origin/<base>` for the steps that follow.
    If the fetch fails, you have read no rules, so do not approve and tell the architect what the fetch printed.
 
 3. Use `git diff --name-only origin/<base>...<head>` to list the changed paths and read the diff to see what each change does.

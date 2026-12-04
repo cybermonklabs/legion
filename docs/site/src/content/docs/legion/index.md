@@ -60,13 +60,13 @@ flowchart LR
   and how they fit together.
 - [Using Legion](/legion/legion/using-legion/): hand an issue to Legion, approve its spec, review
   and merge its pull request, and read what each Dispatch status means.
-- [Guides for your repository](/legion/legion/repository-guides/): what to write for each kind of
-  change and how Legion's agents use those guides.
 - [Running Legion](/legion/legion/running-legion/): what an operator needs to run the Legion daemon
   on Kubernetes, how to configure, start, upgrade and watch it.
 - [Troubleshooting](/legion/legion/troubleshooting/): the failures Legion reports, and the command
   that shows each one.
 - [Walkthrough](/legion/legion/walkthrough/): an issue going through Legion, end to end.
+- [Guides for your repository](/legion/legion/repository-guides/): what to write for each kind of
+  change and how Legion's agents use those guides.
 - Reference: the [CLI](/legion/legion/reference/cli/), the
   [configuration reference](/legion/legion/reference/config/) — every key of `legion.yaml`, its
   nested keys and the example files Legion ships — and the
