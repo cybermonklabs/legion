@@ -41,8 +41,9 @@
 # messages at once to that session, and prints for each burst what the creates answered and p50,
 # p95 and p99 of their server time, which c-answers-keep reads beside the same burst at the base
 # (the head's p99 at most the base's plus the 1 s the create waits for the relay). At any build a
-# burst fails the run when an answer is neither an outcome of the relay nor pending, or a copy
-# does not reach the session exactly once.
+# burst fails the run when its creates left fewer access lines than the burst sent, when an answer
+# is neither an outcome of the relay nor pending, or when a copy does not reach the session
+# exactly once.
 # --build-from <commit> runs the timing against an envoy-dispatch built from that commit instead
 # of this checkout's, for the numbers to read beside this build's; those numbers are judged by
 # nothing here. It takes a `git worktree` of that commit under TMPDIR, and so needs a repository

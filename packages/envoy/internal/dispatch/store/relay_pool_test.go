@@ -9,28 +9,40 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// openRelayTestStore is a store opened as cmd/dispatch opens it - the shared pool at
-// sharedPoolSize - with the delivery relay's pool opened beside it, as the boot opens it before
-// it builds the outbox.
+// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
+// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
+// here holds four connections rather than sharedPoolSize's, as
+// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
+// the relay's own pool, which is the same at any shared size, and holding sixty server connections
+// per test while the other packages' tests share the server would push that server past what it
+// allows the suites (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
-	database := openTestStore(t)
+	config := openTestStore(t).Pool.Config().Copy()
+	config.MaxConns = 4
+	shared, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a four-connection shared pool: %v", err)
+	}
+	database := &Store{Pool: NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
 	if err := database.Pool.OpenRelay(); err != nil {
 		t.Fatalf("open the delivery relay's pool: %v", err)
 	}
 	return database
 }
 
-// backendOf is the application_name and the backend pid of the connection the pool ran one
-// statement of ctx on: how a test says which pool served it, since the relay's connections name
-// themselves relayApplicationName and no other pool's do.
-func backendOf(t *testing.T, database *Store, ctx context.Context) (name string, pid int32) {
+// backendOf is the application_name of the connection the pool ran one statement of ctx on: how a
+// test says which pool served it, since the relay's connections name themselves
+// relayApplicationName and no other pool's do.
+func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 	t.Helper()
+	var name string
 	if err := database.Pool.QueryRow(ctx,
-		"select current_setting('application_name'), pg_backend_pid()").Scan(&name, &pid); err != nil {
+		"select current_setting('application_name')").Scan(&name); err != nil {
 		t.Fatalf("read the connection a statement ran on: %v", err)
 	}
-	return name, pid
+	return name
 }
 
 // The relay mark (OnRelayPool) is what sends a statement to the relay's pool, and it sends
@@ -46,7 +58,7 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	}
 
 	sharedBefore, relayBefore := database.Pool.Stat().AcquireCount(), relay.Stat().AcquireCount()
-	markedName, markedPID := backendOf(t, database, OnRelayPool(ctx))
+	markedName := backendOf(t, database, OnRelayPool(ctx))
 	if markedName != relayApplicationName {
 		t.Errorf("a marked statement ran on a connection named %q, want %q", markedName, relayApplicationName)
 	}
@@ -58,7 +70,7 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	}
 
 	sharedBefore, relayBefore = database.Pool.Stat().AcquireCount(), relay.Stat().AcquireCount()
-	plainName, plainPID := backendOf(t, database, ctx)
+	plainName := backendOf(t, database, ctx)
 	if plainName == relayApplicationName {
 		t.Errorf("an unmarked statement ran on a connection named %q, the relay pool's own name", plainName)
 	}
@@ -67,9 +79,6 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	}
 	if took := relay.Stat().AcquireCount() - relayBefore; took != 0 {
 		t.Errorf("an unmarked statement took %d connections of the relay's pool, want none", took)
-	}
-	if markedPID == plainPID {
-		t.Errorf("the marked and the unmarked statement ran on one backend (%d), want a connection of each pool", markedPID)
 	}
 
 	tx, err := database.Pool.Begin(OnRelayPool(ctx))

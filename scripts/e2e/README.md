@@ -251,7 +251,8 @@ Each item below names a script, then what it proves.
   every mention, direct message and broadcast Dispatch commits reaches its session exactly once, from the delivery intent its own write committed, driven over HTTP through the real `envoy-dispatch` against the real Envoy listener built from the checkout, a NATS of the run's own and a loopback PostgreSQL the caller names (INFRA-7343):
   a mention of a session, a mention of a role, a direct message whose create answers its attempt `sent`, and a broadcast to both sessions each hand one copy to every session the write names, with the server `SIGKILL`ed right after the write's answer and started again as well, and a role whose claim moves while the server is down reaches the holder at delivery and not the holder at the write.
   A write that rolls back, and a write the server is killed in the middle of, leave no copy and no delivery intent.
-  `--timing` prints p50, p95 and p99 of the server's own time of 200 direct-message creates, and `--build-from <commit>` prints another build's numbers to read beside them
+  `--timing` prints p50, p95 and p99 of the server's own time of 200 direct-message creates, then of a burst of 10 and a burst of 40 creates sent at once to one session, one `burst:` line for each burst, and `--build-from <commit>` prints another build's numbers to read beside them;
+  a burst fails the run at any build when the creates left fewer access lines than the burst sent, when an answer is neither an outcome of the relay nor pending, or when a copy does not reach the session exactly once
 
 - `dispatch-served-addresses.sh`
 
@@ -2064,8 +2065,11 @@ Every process the run started is stopped on any exit, the server the driver owns
 `--timing` runs no case.
 It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`), which is what R5 of dispatch://INFRA-7343 bounds:
 at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
+It then sends a burst of 10 and a burst of 40 direct messages at once to that same session, and prints a `burst:` line for each burst: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.
+Those are the numbers `c-answers-keep` reads beside the same burst at the base, the head's p99 at most the base's plus the 1 s a create waits for the relay.
+A burst also fails the run at any build, this one or a base one, when the creates left fewer access lines than the burst sent, when an answer is neither an outcome of the relay nor pending, or when a copy does not reach the session exactly once.
 `--build-from <commit>` builds `envoy-dispatch` from that commit instead, in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
-those numbers are judged by nothing here, since the bound is this change's to meet.
+those numbers are judged by nothing here, since the bound is this change's to meet, and a base build's bursts are still held to those three faults.
 It is given with `--timing` alone:
 the cases of a build before this change fail by design, and this script claims no negative control.
 
@@ -2073,6 +2077,8 @@ the cases of a build before this change fail by design, and this script claims n
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing
 # → timing: 200 direct messages to dintents-a in <n>s; the server's own time of each create:
 #   p50 <n>ms p95 <n>ms p99 <n>ms (min <n>ms, max <n>ms)
+# → burst: 10 direct messages at once to dintents-a; answers sent x<n>, pending x<n>; the server's
+#   own time of each create: p50 <n>ms p95 <n>ms p99 <n>ms (max <n>ms)
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing \
   --build-from "$(git merge-base HEAD main)"   # the commit this change forks from
 ```

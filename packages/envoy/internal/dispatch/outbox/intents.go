@@ -811,8 +811,8 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
 // the bound the scan runs its batches under, so the pass puts no more sends in flight at once
-// than a scan does, and the pool the relay writes on (the API's) sees no more of its short
-// transactions than that.
+// than a scan does. The relay's own pool is sized from this bound, one connection per lane
+// (store.relayPoolSize), so a change here moves that constant too.
 const intentPassWorkers = concurrentBatches
 
 // intentLane is the due intents of one (event owner, destination key), in the order the pass read

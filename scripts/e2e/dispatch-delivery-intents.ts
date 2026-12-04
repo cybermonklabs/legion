@@ -106,7 +106,12 @@ const timingCreates = 200;
 const burstSizes = [10, 40];
 /** What a create's attempt may answer: an outcome the relay settles a message's attempt with, or
  *  pending (R5). */
-const answeredStates: Record<string, true> = { pending: true, sent: true, queued: true, failed: true };
+const answeredStates: Record<string, true> = {
+  pending: true,
+  sent: true,
+  queued: true,
+  failed: true,
+};
 
 const person = "delivery-intents";
 const sessionA = "dintents-a";
@@ -170,6 +175,14 @@ function countsLine(marker: string): string {
   return `${sessionA} received ${countOf(sessionA, marker)} copy(ies), ${sessionB} received ${countOf(sessionB, marker)}`;
 }
 
+/** Waits until `enough` holds, for up to `copyWaitMs`, and `hold` more, so what arrives after the
+ *  wait is counted too. A caller with nothing to wait for waits `hold` alone. */
+async function settledWithin(enough: () => boolean, hold: number): Promise<void> {
+  const deadline = Date.now() + copyWaitMs;
+  while (!enough() && Date.now() < deadline) await Bun.sleep(200);
+  await Bun.sleep(hold);
+}
+
 /** Waits until every session holds the copies of `marker` that `want` names and `hold` more has
  *  passed, so a second copy of one write is counted too. A case that expects none has nothing to
  *  wait for and waits `hold` alone. */
@@ -178,11 +191,10 @@ async function settledCopies(
   want: Record<string, number>,
   hold = repeatWaitMs
 ): Promise<void> {
-  const deadline = Date.now() + copyWaitMs;
-  const enough = () =>
-    Object.entries(want).every(([session, count]) => countOf(session, marker) >= count);
-  while (!enough() && Date.now() < deadline) await Bun.sleep(200);
-  await Bun.sleep(hold);
+  await settledWithin(
+    () => Object.entries(want).every(([session, count]) => countOf(session, marker) >= count),
+    hold
+  );
 }
 
 /** Why the copies of `marker` are not the ones `want` names, or undefined when they are. */
@@ -293,11 +305,6 @@ async function killDispatch(): Promise<void> {
 async function restartDispatch(extra: Record<string, string> = {}): Promise<void> {
   await killDispatch();
   await startDispatch(extra);
-}
-
-/** Every line each process of this run has written. */
-function dispatchLog(): string {
-  return readFileSync(dispatchLogFile, "utf8");
 }
 
 // --- the HTTP calls ---------------------------------------------------------------------------
@@ -566,7 +573,7 @@ if (mode === "timing") {
   // byte `from` of the log.
   const serverTimes = (from: number): number[] => {
     const times: number[] = [];
-    for (const line of dispatchLog().slice(from).split("\n")) {
+    for (const line of readFileSync(dispatchLogFile).subarray(from).toString("utf8").split("\n")) {
       if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
       const elapsed = /\belapsed_ms=(\d+)\b/.exec(line);
       if (elapsed !== null) times.push(Number(elapsed[1]));
@@ -597,21 +604,20 @@ if (mode === "timing") {
   // rule, which reads this build's p99 beside the base's (c-answers-keep).
   const burstFaults: string[] = [];
   for (const size of burstSizes) {
-    const burstMarker = (index: number) => markerFor(`burst${size}-${String(index).padStart(2, "0")}`);
-    const from = dispatchLog().length;
+    const burstMarker = (index: number) =>
+      markerFor(`burst${size}-${String(index).padStart(2, "0")}`);
+    const from = Bun.file(dispatchLogFile).size;
     const answers = (await Promise.all(
       Array.from({ length: size }, (_, index) => agentMessage(sessionA, burstMarker(index)))
     ).catch((error: unknown) => setupFailed(`the burst of ${size}`, error))) as Json[];
     const states = new Map<string, number>();
     for (const answer of answers) {
-      const attempts = (answer.deliveries ?? []) as Json[];
-      const state = String(attempts[0]?.state ?? "none");
+      const state = deliveryState(answer);
       states.set(state, (states.get(state) ?? 0) + 1);
     }
-    const deadline = Date.now() + copyWaitMs;
-    const counts = () => Array.from({ length: size }, (_, index) => countOf(sessionA, burstMarker(index)));
-    while (counts().some((count) => count < 1) && Date.now() < deadline) await Bun.sleep(200);
-    await Bun.sleep(repeatWaitMs);
+    const counts = () =>
+      Array.from({ length: size }, (_, index) => countOf(sessionA, burstMarker(index)));
+    await settledWithin(() => counts().every((count) => count >= 1), repeatWaitMs);
     const burstTimes = serverTimes(from);
     console.log(
       `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
@@ -621,11 +627,17 @@ if (mode === "timing") {
     }
     const unanswered = [...states.keys()].filter((state) => !answeredStates[state]);
     if (unanswered.length > 0) {
-      burstFaults.push(`the burst of ${size} answered ${unanswered.join(", ")}, neither an outcome of the relay nor pending`);
+      burstFaults.push(
+        `the burst of ${size} answered ${unanswered.join(", ")}, neither an outcome of the relay nor pending`
+      );
     }
-    const wrong = counts().flatMap((count, index) => (count === 1 ? [] : [`${burstMarker(index)}: ${count}`]));
+    const wrong = counts().flatMap((count, index) =>
+      count === 1 ? [] : [`${burstMarker(index)}: ${count}`]
+    );
     if (wrong.length > 0) {
-      burstFaults.push(`the burst of ${size} did not reach ${sessionA} once each (${wrong.join(", ")})`);
+      burstFaults.push(
+        `the burst of ${size} did not reach ${sessionA} once each (${wrong.join(", ")})`
+      );
     } else {
       note(`each of the ${size} copies reached ${sessionA}'s consumer once`);
     }

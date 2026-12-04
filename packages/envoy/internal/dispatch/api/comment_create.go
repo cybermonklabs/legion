@@ -212,9 +212,9 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 }
 
 // maxCommentMentions is how many delivery targets one comment may name, and tooManyMentions what
-// a writer answers past it: the create's own validation (validateCommentMentions) and the edit's
-// count of the mentions it would leave the comment with (editCommentAs) read both, so neither
-// can admit what the other refuses.
+// the create answers past it (validateCommentMentions). The edit refuses nothing for its targets:
+// it adds a mention, with its attempt and its intent, only while the comment holds fewer than
+// maxCommentMentions, and a target past the bound stays text in the stored body (editCommentAs).
 const (
 	maxCommentMentions = 10
 	tooManyMentions    = "mentions allow at most 10 targets"

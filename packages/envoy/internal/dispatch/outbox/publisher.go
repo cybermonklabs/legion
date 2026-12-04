@@ -123,8 +123,11 @@ type Deps struct {
 	// server's own (api.Background.RelayIntent): the one function that sends a mention, a direct
 	// message or a broadcast's copy and settles its attempt.
 	Intents IntentRelay
-	// IntentStore is the pool the intent pass and the claim renewal read and write on: the API's
+	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
 	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
+	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
+	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
+	// shared pool where no relay pool is open, as this package's tests run them.
 	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
 	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as

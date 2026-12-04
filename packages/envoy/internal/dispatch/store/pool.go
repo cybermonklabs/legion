@@ -819,9 +819,12 @@ type relayPoolKey struct{}
 // A pool with no relay pool open ignores the mark and sends the statement on the shared pool, as
 // a Pool that NewPool wrapped around another pool does - the Outbox and TextTrees views, which
 // nothing opens a relay pool on - and as this pool does before the boot opens one. So does a
-// statement under a cut (asof.WithCut), which runs in a read-only transaction of the shared
-// pool's (pool_cut.go); the relay reads at no cut. AcquireAllIdle takes the shared pool's idle
-// connections whatever the mark: its one caller is a test of that pool.
+// statement of Query, QueryRow, Exec or a batch under a cut (asof.WithCut), each of which runs in
+// a read-only transaction the pool opens on the shared pool (pool_cut.go). A transaction that
+// Begin or BeginTx opens follows the mark under a cut as at the present (begin takes pgxFor
+// either way), so a marked one opened under a cut is read-only on the relay's pool; the relay
+// reads at no cut. AcquireAllIdle takes the shared pool's idle connections whatever the mark: its
+// one caller is a test of that pool.
 func OnRelayPool(ctx context.Context) context.Context {
 	return context.WithValue(ctx, relayPoolKey{}, true)
 }
