@@ -16,6 +16,7 @@ Description: retry the kernel's EAGAIN in gnulib's openat2, at most 16 calls in 
  the first call, and the user-space walk after ENOSYS is unchanged. gnulib's
  lib/openat2.c at commit af7dea997650f6764cccf15bd95f3b97b302a5c2, its newest change to
  that file, still returns EAGAIN at once.
+Origin: vendor, https://github.com/cybermonklabs/legion/blob/main/packages/daemon/docker/tar/patches/0004-openat2-eagain-retry.patch
 Forwarded: no
 ---
 --- a/gnu/openat2.c
