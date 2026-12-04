@@ -247,6 +247,10 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+After Dispatch indexes a new issue's spec, it appends `artifact.references_indexed` to the issue's
+stream. The payload names the spec by `artifact_id` and the targets whose reference reads may have
+changed in `references_changed`. The event is quiet and records no new document version.
+
 ## Topics and subscriptions
 
 | Topic | What it is |
