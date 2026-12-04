@@ -1470,17 +1470,15 @@ function InboxBody({
   const declinesOut = useInboxWrites(AskDeclineWritesContext).out;
   const clarificationsOut = useInboxWrites(AskClarificationWritesContext).out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
-  /** The Request changes reviews from the reading column's chip (`HeadReviewsContext`), by
-   *  ask: `out` from submit until Dispatch decides the review, then `landed` until the page no
-   *  longer draws the request's row. Approve is tracked as an answer (`answersOut`).
-   *  The chip makes the review with a write of its own, which takes
-   *  nothing out of the Inbox's read: Dispatch answers the request as it records the review, and
-   *  the read the chip asks for once the review lands drops the row. So the row is named to the
-   *  list's anchor as leaving from the press until it has gone, and the rows after it move up into
-   *  its place, as they do for an answer from the column; while the review is out the row is also
-   *  kept where the reader saw it, as an answer's is (`askWriteOut`). A review Dispatch refused,
-   *  or the reader stopped, ends the name at once, and the row stays. Written by the press, the
-   *  write's own callbacks and the names' effect below, never while rendering. */
+  /** Tracks Request changes from the reading column's approval chip (`HeadReviewsContext`).
+   *  Approve is the request's own answer and uses `AskAnswerWritesContext` instead.
+   *
+   *  For each ask, `out` keeps the row in place while the review is pending (`askWriteOut`).
+   *  When Dispatch records the review, it answers the request. The row stays marked `landed`
+   *  until the next Inbox read removes it. The anchor treats the row as leaving from submit
+   *  through removal so the following rows move up without a scroll adjustment. A refusal or
+   *  stop clears the mark and leaves the row in place. Presses, write callbacks and the effect
+   *  below update the map, never the render. */
   const reviewedHere = useRef<Map<string, "landed" | "out">>(new Map());
   /** Whether ask `id` has an Assign to me, a hand-on, an answer, a decline, a question back or a
    *  review from the column's head out: what keeps its row where the reader saw it (`heldRow`),

@@ -299,7 +299,7 @@ function runtimeWith(
   };
 }
 
-/** The Inbox's hand-on writes, with each set of asks whose hand-on is out handed to `onOut`. */
+/** Provides the Inbox's hand-on writes and reports each set of pending ask IDs to `onOut`. */
 function HandOnWrites({
   children,
   onOut,
@@ -372,7 +372,7 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
-  /** Each set of asks whose snooze or hand-on write was out, in commit order. */
+  // Record the sets of pending ask IDs in the order each provider reports them.
   const snoozesOut: string[][] = [];
   const handOnsOut: string[][] = [];
   const recordOut = (out: ReadonlySet<string>) => {
@@ -403,6 +403,7 @@ function renderPane({
               <AnswerWrites>
                 <HandOnWrites onOut={recordHandOnsOut}>
                   <SnoozeWrites onOut={recordOut}>
+                    {/* The head reads the Inbox's Assign to me state for the ask. */}
                     <AskAssignWritesProvider>
                       {targets === undefined ? (
                         pane

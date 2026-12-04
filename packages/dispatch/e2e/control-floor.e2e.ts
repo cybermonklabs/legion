@@ -9,9 +9,9 @@
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
- * - each item of the view row's menu, which stands for the row of seven below 1280 px
- *   (`IssuePresets.tsx`): the shared `DisplayMenu`'s `optionClassName` leaves 7 px above and
- *   below the 20 px text line when the touch floor does not apply from 768 px;
+ * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio.
+ *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
+ *   above and below the 20 px text line, for a total of 34 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
  *   give it, read there;
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
@@ -99,13 +99,12 @@ async function focusToggle(page: Page, key: string, width: number): Promise<Loca
   return focusBranchControl(outlineSheet(page));
 }
 
-/** The items of the view row's menu, which the row's one control opens below 1280 px. */
+/** The choices of the view row's menu, which the row's one control opens below 1280 px: the
+ *  shared display menu's rows, each a label around its radio (`DisplayMenu.tsx`). */
 async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
-  // The label takes the whole click; the radio itself is a 16 px indicator.
-  const items = presetMenu(page)
-    .locator("label")
-    .filter({ has: page.getByRole("radio") });
+  const items = presetMenu(page).locator("label:has(input[type='radio'])");
+  await expect(items.first()).toBeVisible();
   await expect(items).toHaveCount(PRESET_ORDER.length);
   return items;
 }

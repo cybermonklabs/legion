@@ -179,11 +179,12 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  const reviews = useContext(HeadReviewsContext);
   // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
   // approval only once every one reads approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
+  // Only Request changes tells the Inbox through this context that the row is leaving.
+  const reviews = useContext(HeadReviewsContext);
 
   return (
     <PaneHead>
