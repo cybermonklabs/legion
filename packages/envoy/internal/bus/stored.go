@@ -19,7 +19,8 @@ import (
 // or delete anything (packages/envoy/infra/core/permissions.go, ListenerPermissions).
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
-// storedMessageWait bounds a stored-message read whose caller set no deadline of its own.
+// storedMessageWait bounds a requestConfirmed whose ctx has no deadline, on a client that set no
+// WithRequestWait (confirmedWait). It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
@@ -338,11 +339,12 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // connection's state within ctx (readWithin), and ends at ctx's end. Any error the request returns
 // once it is made, while the connection reports that state, or while a read of that state within
 // ctx has not answered, is `bus: NATS is reconnecting` (namedOn), with nats.go's error kept in the
-// chain; a request lost with its connection still wraps ErrRequestLostWithConnection there.
+// chain; a request lost with its connection still wraps ErrRequestLostWithConnection there. A
+// ctx with no deadline waits the client's confirmedWait: WithRequestWait's, or storedMessageWait.
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {

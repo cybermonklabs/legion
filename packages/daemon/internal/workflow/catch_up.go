@@ -711,16 +711,18 @@ func namedDocument(document string, step record.DesignStep, issueOf func(artifac
 	return document
 }
 
-// unreleasedChildren is each child the Dispatch mirror shows under an issue of owned, the issues
-// an architect owns, that its architect filed and has not released: the daemon holds no record of
-// it, in this tree or any other, and it still holds work (record.ChildOpen of a child with no
-// record), with its parent and its Dispatch status, in the order Store.DispatchChildren reads them
-// within each parent (status, rank, key). A child of members, the tree's records, is released; the
-// mirror's other children are read by key, once.
+// unreleasedChildren is each child of project the Dispatch mirror shows under an issue of owned,
+// the issues an architect owns, that its architect filed and has not released: the daemon holds no
+// record of it, in this tree or any other, and it still holds work (record.ChildOpen of a child
+// with no record), with its parent and its Dispatch status, in the order Store.DispatchChildren
+// reads them within each parent (status, rank, key). A child of members, the tree's records, is
+// released; the mirror's other children of project are read by key, once. A child of another
+// project (claim.KeyOfProject) is none: it runs as the top of a tree of its own in its own project,
+// which no release of this architect's moves.
 func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, project string, owned map[string]bool,
 	members []record.Issue) ([]texts.UnreleasedChild, error) {
 	parents := slices.Sorted(maps.Keys(owned))
-	children, err := store.DispatchChildren(ctx, tx, project, parents)
+	children, err := store.DispatchChildren(ctx, tx, parents)
 	if err != nil {
 		return nil, err
 	}
@@ -731,7 +733,7 @@ func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, proj
 	var unrecorded []string
 	for _, parent := range parents {
 		for _, child := range children[parent] {
-			if !recorded[child.Key] {
+			if !recorded[child.Key] && claim.KeyOfProject(project, child.Key) {
 				unrecorded = append(unrecorded, child.Key)
 			}
 		}
@@ -749,7 +751,7 @@ func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, proj
 	var unreleased []texts.UnreleasedChild
 	for _, parent := range parents {
 		for _, child := range children[parent] {
-			if !recorded[child.Key] && record.ChildOpen(child, nil) {
+			if !recorded[child.Key] && claim.KeyOfProject(project, child.Key) && record.ChildOpen(child, nil) {
 				unreleased = append(unreleased, texts.UnreleasedChild{Key: child.Key, Parent: parent, Status: child.Status})
 			}
 		}

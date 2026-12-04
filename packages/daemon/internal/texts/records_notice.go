@@ -506,7 +506,7 @@ const (
 	StallAttemptsSpent       = "attempts-spent"
 	StallRecoveredUnrecorded = "recovered-unrecorded"
 	// StallLetGoNoTodo is a repository the daemon no longer waits for GitHub to answer for,
-	// because no todo issue labelled for Legion or under a parent names it now.
+	// because no todo issue labelled for Legion or under a parent of its own project names it now.
 	StallLetGoNoTodo = "let-go-no-todo"
 )
 

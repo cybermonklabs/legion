@@ -1475,7 +1475,7 @@ func (s *goldenStore) TreeIssues(context.Context, pgx.Tx, string) ([]record.Issu
 	return slices.Clone(s.tree.members), nil
 }
 
-func (s *goldenStore) DispatchChildren(_ context.Context, _ pgx.Tx, _ string, parents []string) (map[string][]record.DispatchIssueRow, error) {
+func (s *goldenStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := map[string][]record.DispatchIssueRow{}
 	for _, parent := range parents {
 		if rows := s.tree.children[parent]; len(rows) > 0 {

@@ -353,6 +353,94 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	}
 }
 
+// A child of another project counts as an open child of its parent, but the parent's architect
+// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
+// it has the legion label. Each refusal that tells that architect to release and run each open
+// child says so once: the sign-off's and the close's refusals over an open Dispatch child, and
+// the WAITING_ON_CHILDREN refusal an architect receives. Each notice that names the open children
+// — the children-first notice, the awaiting_children notice and the retro-held notice of such a
+// child — names the child of another project among them, and says nothing of it: the architect's
+// prompt says it, once (go/architect-common.md, which internal/daemon's
+// TestEveryStepTakenOutOfATextIsInItsReadersPrompt holds to each of the three kinds).
+func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
+	t.Parallel()
+	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it."
+	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
+	named := []string{openChildNames(open[:1]), openChildNames(open[1:])}
+	held := heldBy(signOffChildOpen, named)
+	signOff, refused := held.refusal(actSignOff, cwParent, "")
+	if !refused || signOff.Refusal == nil {
+		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
+	}
+	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
+	if !closeRefused || closeRoot.Refusal == nil {
+		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
+	}
+	for name, text := range map[string]string{
+		"sign-off refusal": signOff.Refusal.Message,
+		"close refusal":    closeRoot.Refusal.Message,
+	} {
+		if got := strings.Count(text, sentence); got != 1 {
+			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)
+		}
+	}
+	firstChildren := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open})
+	awaiting := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open})
+	retro := retroHeldNotice(cwParent, held, false)
+	keys := func(children []texts.OpenChildFacts) []string {
+		var named []string
+		for _, child := range children {
+			named = append(named, child.Key)
+		}
+		return named
+	}
+	for _, notice := range []struct {
+		name    string
+		rec     any
+		names   []string
+		foreign string
+	}{
+		{name: "children-first", rec: firstChildren, names: keys(firstChildren.Children), foreign: "OTHR-9"},
+		{name: "awaiting_children", rec: awaiting, names: keys(awaiting.Children), foreign: "OTHR-9"},
+		{name: "retro-held over an open Dispatch child", rec: retro, names: retro.WaitingFor, foreign: "OTHR-9 (todo)"},
+	} {
+		if !slices.Contains(notice.names, notice.foreign) {
+			t.Errorf("the %s notice names the open children %q, want %s, the child of another project, among them", notice.name, notice.names, notice.foreign)
+		}
+		payload, err := json.Marshal(notice.rec)
+		if err != nil {
+			t.Fatalf("encode the %s notice: %v", notice.name, err)
+		}
+		if strings.Contains(string(payload), sentence) {
+			t.Errorf("the %s notice says %q, which its reader's prompt says: %s", notice.name, sentence, payload)
+		}
+	}
+
+	t.Run("WAITING_ON_CHILDREN refusal", func(t *testing.T) {
+		pool := migratedPool(t)
+		cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
+				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry[[]string](nil)})
+		})
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		for _, tc := range []struct {
+			name string
+			fact intake.Fact
+		}{
+			{name: "sign_off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
+			{name: "request_backward_move", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "redo it",
+				By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
+		} {
+			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, "OTHR-9 (todo)")
+			if got := strings.Count(message, sentence); got != 1 {
+				t.Errorf("the WAITING_ON_CHILDREN %s refusal says %q %d times, want once: %q", tc.name, sentence, got, message)
+			}
+		}
+	})
+}
+
 // The move writes what the return reads: the held start with the task the start would have given
 // its worker, its reason and the moment the wait began; the moment of the move, which outlives the
 // phase; and the status in_progress, written to Dispatch from the status the record held.
@@ -493,10 +581,10 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
+		posted := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
 			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
-		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != want {
-			t.Fatalf("messages = %q, want the cap's %q", bodies, want)
+		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
+			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
 		}
 		if told := noticesOfKind(t, pool, cwParent, texts.PRBlocked); len(told) != 1 || told[0].Cap != 3 || told[0].Counted != 3 ||
 			told[0].ConflictRounds == nil || *told[0].ConflictRounds != 0 || len(told[0].Children) != 1 || told[0].Children[0].Key != cwChild || told[0].Children[0].Status != "todo" {
@@ -808,7 +896,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
 	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		record.StatusNotTakenYet + " " + record.EndChildRule
+		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {

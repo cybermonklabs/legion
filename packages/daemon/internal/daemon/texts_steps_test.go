@@ -47,6 +47,13 @@ const goldenWorkspaceAfterRelease = "The idle release does not take a pod whose 
 // TestEveryStepTakenOutOfATextIsInItsReadersPrompt until the prompts follow it.
 const goldenUnpushedCommits = "jj log -r '" + workspace.WorkRevset + "' --no-graph"
 
+// goldenOtherProjectChild is what an earlier release's children-first, awaiting-children,
+// retro-held and pr-blocked notices said of a child of another project
+// (workflow/engine.go:otherProjectChild), a step the architect's prompt gives
+// (go/architect-common.md).
+const goldenOtherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+	"once it has the legion label, and its own architect or a person moves it."
+
 // goldenSteps is the table of every step taken out of a daemon text, for each of its readers, and
 // TestEveryStepTakenOutOfATextIsInItsReadersPrompt finds each in the prompt of each of its readers.
 var goldenSteps = []goldenStep{
@@ -919,6 +926,15 @@ var goldenSteps = []goldenStep{
 	{texts.WorkerStalled, "the launch that replaces it is queued in the daemon's wake pacing, which estimated, when the daemon read it for this notice, that it lets the launch out at %s: a change to the pacing's queues or to its pace can move that moment earlier or later, for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later. ", "controller"},
 	{texts.WorkerStalled, "What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. ", "controller"},
 	{texts.WorkerStalled, "What the pacing lets out then may be nothing at all, or not the launch the park queued — a suspension waiting for this claim, the lifecycle recheck every launch makes refusing this one, the tree's close dropping the queued launch, a take-back the store refuses when that launch comes due, a launch whose own write or start the daemon cannot make, and an operator's task that runs this launch before it is due are among the things that can change it", "controller"},
+	// The sentence an earlier release's notices over a parent's open children said of a child of
+	// another project (workflow/engine.go:otherProjectChild, which childrenLeave gave the
+	// children-first and awaiting-children notices and childrenAcceptedAfter the retro-held notice
+	// of an open child, and workflow/review.go:recordRound the pr-blocked notice that names open
+	// children), each of which names those children as fields of its record now.
+	{texts.ChildrenFirst, goldenOtherProjectChild, "architect"},
+	{texts.AwaitingChildren, goldenOtherProjectChild, "architect"},
+	{texts.RetroHeld, goldenOtherProjectChild, "architect"},
+	{texts.PRBlocked, goldenOtherProjectChild, "architect"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this
