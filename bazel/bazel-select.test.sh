@@ -554,6 +554,23 @@ run_select "$root" merge_group "$MERGE_GROUP" bun-lock
 check "exits 0" "$(is "$status" 0)"
 check "pi-shared runs its Bun test" "$(is "$(value pi_shared)" true)"
 
+echo "case: a unit's own step target (dispatch_two_builds_go_steps) is reached: the unit runs its tests, not the step target alone"
+# bazel-diff's answer for a bun.lock change (fixture F1) reaches //.github/ci/jobs:dispatch_two_builds_go_steps,
+# the step files of the dispatch-two-builds-go unit, and not the unit's test: the step that runs the
+# unit reads //:bun_install_inputs, so a change there changes what that test runs on (plan D21: a
+# reached step target runs its tests whole).
+root=$(repo unit-steps)
+change "$root" bun.lock
+run_select "$root" merge_group "$MERGE_GROUP" bun-lock
+check "exits 0" "$(is "$status" 0)"
+check "the dispatch_two_builds_go gate is true" "$(is "$(value dispatch_two_builds_go)" true)"
+leg_targets=$(
+  cd "$root" && BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" leg "$reached/dispatch-two-builds/dispatch-two-builds-go.1.txt" 1 1 test 2>&1
+) || true
+check "its leg runs the unit's Go test, //packages/envoy/cmd/dispatch:dispatch_test" \
+  "$(contains "$leg_targets" '//packages/envoy/cmd/dispatch:dispatch_test')"
+
 echo "case: a change no target reads: no job runs, and no leg starts"
 root=$(repo nothing)
 change "$root" README.md
