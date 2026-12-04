@@ -314,12 +314,12 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
-	if err != nil || !row.Completed() {
-		return intake.Result{}, err
-	}
 	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
+	if err != nil || !row.Completed() {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.implementationReady(ctx, tx, s, row, &pr)
@@ -404,7 +404,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 	case phase.Implementing:
-		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+		row, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleImplementer)
 		if err != nil || !row.Completed() {
 			return intake.Result{}, err
 		}
@@ -478,7 +478,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -1078,7 +1078,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || issue == nil || issue.Phase != phase.Implementing {
 		return intake.Result{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}

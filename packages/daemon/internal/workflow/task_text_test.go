@@ -733,8 +733,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					var err error
-					work, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+					s, err := engine.standingScope(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 					return err
 				})
 				return work
@@ -749,7 +752,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				seedChildPR(t, pool, record.PullRequestMerged)
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					row, err := engine.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+					row, err := engine.phaseRow(ctx, tx, issue, claim.RoleTester)
 					if err != nil {
 						return err
 					}
@@ -762,7 +765,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
 					pr := &record.PullRequest{State: record.PullRequestMerged}
-					returned, err := engine.returnTask(ctx, tx, held, issue, Standing{}, pr, false)
+					s, err := engine.standingScope(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
 					if err != nil {
 						return err
 					}
@@ -849,12 +856,16 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	var twice, sent, unplanned string
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-		once, err := engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false); err != nil {
+		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
 			return err
 		}
 		inTesting := issue

@@ -343,11 +343,10 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
 // check last, and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. The store holds no migration above 20261203030347, so neither the seventh,
-// 20261203035000_task_held, nor the eighth, 20261203040816_delivery_branch, whose own ways back
-// would run before theirs (newest first: 20261203040816_delivery_branch's, then
-// 20261203035000_task_held's). Block B then leaves the
-// store exactly as the store of every migration below this one, which is the store the release
+// defects. The store holds no migration above 20261203030347, so not the seventh,
+// 20261203035000_task_held, the eighth, 20261203040816_delivery_branch, or the ninth,
+// 20261203085337_phase_step_key, whose own ways back would run before theirs. Block B then leaves
+// the store exactly as the store of every migration below this one, which is the store the release
 // before boots on: each column, constraint, function, index and version recorded. That includes
 // 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
 // shows what the block leaves of this migration or what it takes from the earlier store.
@@ -419,6 +418,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
+	// The store holds 20261203035000_task_held and 20261203085337_phase_step_key, and seeded runs
+	// neither way back: the held task's touches only plan_tasks, pending_task_deliveries and the
+	// queued supervise starts, the phase step key's touches only phases, and this test compares the
+	// store with no store that lacks either, only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -508,8 +511,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and the eight above it, merged_new_work,
 // task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
-// the held task's 20261203035000_task_held and the delivery branch's
-// 20261203040816_delivery_branch, with any later one, and the upgrade applies them in version
+// the held task's 20261203035000_task_held, the delivery branch's 20261203040816_delivery_branch
+// and 20261203085337_phase_step_key, with any later one, and the upgrade applies them in version
 // order, as a fresh database does. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below

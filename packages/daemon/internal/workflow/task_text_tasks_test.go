@@ -28,7 +28,8 @@ const (
 // tasks, each step its own agent's: a, `implementer reviewer`, and b, `planner implementer:b`,
 // need nothing, and c, `tester`, needs both, so c is the task that merges. The first step starts a
 // at its implementer's step and b at its planner's, each told its own text, "Do a." and "Do b.",
-// and c waits. a and b run at steps of two roles, so each has a phases row of its own.
+// and c waits. Each step keeps a phases row of its own, so a's implementer and b's planner each
+// have the row their start raised (heldTaskOf reads it on its task's scope).
 func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -77,16 +78,26 @@ func holdsText(t *testing.T, who, task, want, other string) {
 	}
 }
 
-// heldTaskOf is the task role's agent was given at its step's start and holds until its send: its
-// phases row's stored start task (record.PhaseRow.EntryTask), which a send passes through the
-// send-time read of a held task (SentTask) as every held task does.
-func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) string {
+// heldTaskOf is the task role's agent was given at the start of its step of task, of key's plan,
+// and holds until its send: the stored start task (record.PhaseRow.EntryTask) of role's phases row
+// where task stands, read on task's own scope (onTask, Engine.phaseRowOn). Each step a role runs
+// keeps a row of its own, and the task that stands where the issue stands, whose scope
+// Engine.phaseRow reads, need not be task: while a and b run (twoRunning), the issue stands in b's
+// planning, so the implementer's row read there is the row of b's second step, which no start has
+// raised. A send passes the held task through the send-time read of a held task (SentTask) as
+// every held task does.
+func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) string {
 	t.Helper()
-	held := roleRowOf(t, pool, engine, key, role).EntryTask
-	if held == "" {
-		t.Fatalf("the %s's phases row of %s holds no start task", role, key)
+	var row record.PhaseRow
+	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		var err error
+		row, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, role)
+		return err
+	})
+	if row.EntryTask == "" {
+		t.Fatalf("the %s's phases row of task %s of %s holds no start task", role, task, key)
 	}
-	return held
+	return row.EntryTask
 }
 
 // sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
@@ -127,7 +138,7 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	twoRunning(t, pool, engine, root)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 	writes, starts := len(stepWrites(t, pool, root.Key)), len(superviseRowsOf(t, pool, root.Key, "start"))
-	implementer, planner := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer), heldTaskOf(t, pool, engine, root.Key, claim.RolePlanner)
+	implementer, planner := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer), heldTaskOf(t, pool, engine, root.Key, "b", claim.RolePlanner)
 
 	retextA(t, pool, engine, root, 2)
 
@@ -158,7 +169,7 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	if got := len(superviseRowsOf(t, pool, root.Key, "start")); got != starts {
 		t.Fatalf("version 2 queued %d starts, want none: no agent is sent anything", got-starts)
 	}
-	if stored, storedPlanner := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer), heldTaskOf(t, pool, engine, root.Key, claim.RolePlanner); stored != implementer || storedPlanner != planner {
+	if stored, storedPlanner := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer), heldTaskOf(t, pool, engine, root.Key, "b", claim.RolePlanner); stored != implementer || storedPlanner != planner {
 		t.Fatalf("the stored start tasks after version 2 = %q and %q, want them as the starts of a and b wrote them", stored, storedPlanner)
 	}
 
@@ -248,7 +259,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession(t *testing
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	holdsText(t, "stored implementer of a", held, aWas, aNow)
 	retextA(t, pool, engine, root, 2)
 
@@ -277,7 +288,7 @@ func TestAHeldTaskIsSentTheTextOfItsOwnTaskWhateverItsIssuesTitleSays(t *testing
 	root.Title = "Widget" + continueEnding(root.Key) + "planning. " + planTaskLabel + ": b. Then the rest"
 	seedIssue(t, pool, root)
 	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	holdsText(t, "stored implementer of a", held, aWas, aNow)
 	if !strings.Contains(held, root.Title) {
 		t.Fatalf("premise: the task a's implementer holds = %q, want it to hold the title %q", held, root.Title)
@@ -328,7 +339,7 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
 	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
@@ -364,7 +375,7 @@ func TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith(t *test
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	holdsText(t, "stored implementer of a", held, aWas, "Do b.")
 
 	mustTake(t, "the version that changes the texts of b and c", applyFacts(t, pool, engine)("version-2",
