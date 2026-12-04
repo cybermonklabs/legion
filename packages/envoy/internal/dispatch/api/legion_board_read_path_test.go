@@ -880,13 +880,19 @@ func serverFields(t *testing.T) []sourceHit {
 				addFields(embedded.Name)
 				continue
 			}
-			position := fset.Position(field.Pos())
-			if position.Line < 1 || position.Line > len(declaration.lines) {
+			start := fset.Position(field.Pos()).Line
+			end := fset.Position(field.End()).Line
+			if start < 1 || end < start || end > len(declaration.lines) {
 				t.Fatalf("server field %s has unreadable source position", field.Names[0].Name)
 			}
-			fields = append(fields, sourceHit{
-				file: declaration.file, line: position.Line, text: declaration.lines[position.Line-1],
-			})
+			for line := start; line <= end; line++ {
+				text := declaration.lines[line-1]
+				trimmed := strings.TrimSpace(text)
+				if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+					continue
+				}
+				fields = append(fields, sourceHit{file: declaration.file, line: line, text: text})
+			}
 		}
 		visiting[name] = false
 		visited[name] = true
