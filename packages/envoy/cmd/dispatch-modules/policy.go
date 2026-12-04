@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// policy says which rules refuse an import as the spec states the rules: from the module notes'
-// closures (tables.Set.Closure), tables.IsTestSupport and the fixed rules' own lists, and never from
-// the rules that write prints. So a generator that leaves out a refusal leaves a pair that check's
-// fifth step, which reads write's rules, does not ask for, and that
-// TestTheBaselineHoldsEachRefusedPairAtTheHead, which reads Refusals, does.
+// policy says which rules refuse an import: from the module notes' closures (tables.Set.Closure),
+// tables.IsTestSupport and the fixed rules' own lists, and never from the rules that write prints.
+// So a generator that leaves out a refusal leaves a pair that check's fifth step, which reads
+// write's rules, does not ask for, and that TestTheBaselineHoldsEachRefusedPairAtTheHead, which
+// reads Refusals, does.
 type policy struct {
 	set        *tables.Set
 	fsys       fs.FS
@@ -138,7 +138,7 @@ func (p *policy) Rules() []string {
 	}
 	var names []string
 	for _, m := range p.set.Modules {
-		if !held[m.ID] && !p.claimsSourceFile(m.ID) {
+		if !held[m.ID] && !claimsSourceFile(p.fsys, p.claims, m.ID) {
 			continue
 		}
 		if m.ID == "lib" || slices.ContainsFunc(p.set.Modules, func(n tables.Module) bool {
@@ -206,7 +206,6 @@ func (p *policy) claimsFile(file string) bool {
 	})
 }
 
-// holder gives the module that holds the package in dir (packageHolder).
 func (p *policy) holder(dir string) string { return packageHolder(p.set, p.dirClaims, dir) }
 
 // packageHolder gives the module that holds the package in dir, a repository-relative directory:
@@ -327,30 +326,6 @@ func (p *policy) inWireRule(file string) bool {
 func (p *policy) wireAllows(imp string) bool {
 	root := p.modulePath + "/dispatchwire"
 	return !netHTTP(imp) && (standard(imp) || imp == root || strings.HasPrefix(imp, root+"/"))
-}
-
-// claimsSourceFile says whether m's file or glob claims name an existing non-test Go file under
-// packages/envoy.
-func (p *policy) claimsSourceFile(m string) bool {
-	for _, c := range p.claims {
-		if _, ok := tables.EnvoyRel(c.Path); !ok || c.Module != m {
-			continue
-		}
-		switch c.Kind {
-		case tables.FileClaim:
-			if tables.IsNonTestGo(c.Path) {
-				return true
-			}
-		case tables.GlobClaim:
-			matches, _ := fs.Glob(p.fsys, c.Path) // A glob claim holds no [ or \, so it is well formed.
-			for _, name := range matches {
-				if info, err := fs.Stat(p.fsys, name); err == nil && !info.IsDir() && tables.IsNonTestGo(name) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // standard says whether imp is a package of the standard library: an import path whose first

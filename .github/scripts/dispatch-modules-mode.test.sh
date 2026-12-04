@@ -6,15 +6,15 @@
 # The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
 # with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)
 # and a Go package; a commit that edits the list, as main moves on under an open pull request; one
-# that adds tools/moves/registry/registry_test.go, as #6711's merge does; and a pushed commit that
-# edits the list again. Each pull request's branch forks at the root, and the commit a run checks
-# out for it is a merge commit onto main, its first parent main and its second the branch, as
-# GitHub makes refs/pull/<n>/merge: so the diff from the second parent, or from the merge base,
-# holds main's own edits of the list, and only the diff from the first parent is the change. A
-# merge-group entry is a commit on main, and a push's or a schedule's commit is main's tip. Each
-# case clones its ref one commit deep, as actions/checkout leaves a run's tree (over file://, so
-# git honours --depth), and runs the script there with the event Actions would hand it. The last
-# case runs it where the first parent cannot be fetched, and at a commit that has none.
+# that adds tools/moves/registry/registry_test.go; and a pushed commit that edits the list again.
+# Each pull request's branch forks at the root, and the commit a run checks out for it is a merge
+# commit onto main, its first parent main and its second the branch, as GitHub makes
+# refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
+# edits of the list, and only the diff from the first parent is the change. A merge-group entry is
+# a commit on main, and a push's or a schedule's commit is main's tip. Each case clones its ref one
+# commit deep, as actions/checkout leaves a run's tree (over file://, so git honours --depth), and
+# runs the script there with the event Actions would hand it. The last case runs it where the first
+# parent cannot be fetched, and at a commit that has none.
 #
 # Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
 # CI runs it in ci.yaml's test job.

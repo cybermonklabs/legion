@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// remedy is check --exact's advice where a byte of an output differs from write's.
+// remedy is check's advice where write's model holds an entry that a committed rule lacks, as for a
+// package added or renamed since write last ran, and check --exact's where a byte of an output
+// differs from write's.
 var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it changed (" +
 	lintFile + ", " + lintPackagesFile + " and " + baselineFile + ")"
 
@@ -66,7 +68,8 @@ type checker struct {
 	fsys     fs.FS
 	failures []string
 	warnings []string
-	// differs says that check --exact found a byte of an output that differs from write's.
+	// differs says that write's model holds an entry that a committed rule lacks, or that check
+	// --exact found a byte of an output that differs from write's: running write is the remedy.
 	differs bool
 }
 
@@ -304,6 +307,7 @@ func (c *checker) compareRules(written, committed []*decided) {
 		}
 	}
 	for _, entry := range missingOrder {
+		c.differs = true
 		rules := strings.Join(missing[entry], ", ")
 		if rel, ok := strings.CutPrefix(strings.TrimSuffix(entry, "$"), c.repo.modulePath+"/"); ok && strings.HasSuffix(entry, "$") {
 			c.fail("%s: the package %s/%s has no entry %s in the committed %s, which write's model holds: write has not run since the package was added", section, tables.EnvoyTree, rel, entry, rules)

@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// packageRoots are the spec's Dispatch roots, which the walk reads whatever the notes claim, so a
+// packageRoots are the Dispatch roots that the walk always reads, whatever the notes claim, so a
 // package that no note claims is still walked. cmd/dispatch* is a glob.
 var packageRoots = []string{
 	EnvoyTree + "/internal/dispatch", EnvoyTree + "/cmd/dispatch*", EnvoyTree + "/dispatchwire",

@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// A move child of INFRA-7175 holds one move map and the tree that legion-carry makes from it, and
-// runs no write (tools/moves/README.md on #6711): its head passes check, and the next pull request
-// that changes an output commits write's outputs. The tests here make each such head from a
-// fixture whose outputs write made, and run check on it.
+// A move's pull request holds one move map and the tree that legion-carry makes from it, and runs
+// no write (tools/moves/README.md): its head passes check, and the next pull request that changes
+// an output commits write's outputs. The tests here make each such head from a fixture whose
+// outputs write made, and run check on it.
 
 // renameMap applies to the fixture at root a file_rename map of the package directory
 // packages/envoy/<from>, and everything under it, to packages/envoy/<to>: it moves each file, and
@@ -212,6 +212,63 @@ func renameBase(t *testing.T, edit func(modules map[string]*moduleSpec, files ma
 	return root
 }
 
+// namedRowModules are the module notes of a fixture that holds each module that prove's named rows
+// need, whose closures decide those rows as the real notes' do: platform holds a package inside
+// api's directory, as it holds D/api/apicode, and graph one inside lib's; legion and lib hold
+// packages below their claims; the paths of platform's and documents' directories start with those
+// of projects' and lib's; lib's depends_on names the notes of internal/clock and internal/weborigin.
+func namedRowModules() map[string]*moduleSpec {
+	wire := func(rel string) string { return tables.WireRoot + rel }
+	return map[string]*moduleSpec{
+		"lib":       {[]string{"clock", "weborigin"}, []string{claimPath("retry"), claimPath("text"), claimPath("pmdoc"), wire(""), wire("/blocks"), wire("/doctree"), wire("/events")}},
+		"platform":  {[]string{"dispatch-lib"}, []string{claimPath("accesslog"), claimPath("api/apicode"), claimPath("outbox"), claimPath("store")}},
+		"projects":  {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access")}},
+		"github":    {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("githubapi")}},
+		"identity":  {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("identity")}},
+		"graph":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("graphstore"), claimPath("pmdoc/schemanodes")}},
+		"issues":    {[]string{"dispatch-graph", "dispatch-identity", "dispatch-github"}, []string{wire("/issues")}},
+		"documents": {[]string{"dispatch-issues"}, []string{claimPath("texttrees")}},
+		"asks":      {[]string{"dispatch-documents"}, []string{claimPath("asks"), wire("/asks"), wire("/events/asks.go")}},
+		"posts":     {[]string{"dispatch-asks"}, []string{wire("/posts")}},
+		"legion":    {[]string{"dispatch-issues"}, []string{claimPath("legion")}},
+		"going":     {[]string{"dispatch-documents"}, []string{tables.EnvoyTree + "/going"}},
+		"usecases":  {[]string{"dispatch-asks"}, []string{claimPath("usecases")}},
+		"model":     {[]string{"dispatch-lib"}, []string{claimPath("model")}},
+		"api":       {[]string{"dispatch-model", "dispatch-posts", "dispatch-legion", "dispatch-going", "dispatch-usecases"}, []string{claimPath("api")}},
+		"app":       {[]string{"dispatch-api"}, []string{tables.EnvoyTree + "/cmd/dispatch", claimPath("app"), claimPath("api/apitest")}},
+	}
+}
+
+// namedRowFiles are the files of that fixture: a package for each claim but the wire kit's, the
+// packages below claims, the shared packages and the packages of test support that the named rows
+// import, the notes of internal/clock and internal/weborigin, and a go.mod that replaces pgx and
+// nats.go with modules of one empty package each, so that go list loads every row offline.
+func namedRowFiles() map[string]string {
+	files := map[string]string{
+		tables.ArchitectureDir + "/clock.md":       "---\npaths:\n  - '" + tables.EnvoyTree + "/internal/clock'\n---\nA note.\n",
+		tables.ArchitectureDir + "/weborigin.md":   "---\npaths:\n  - '" + tables.EnvoyTree + "/internal/weborigin'\n---\nA note.\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go": "package main\n",
+		tables.EnvoyTree + "/go.mod": "module " + fixtureMod + "\n\ngo 1.26\n\nrequire (\n\t" + pgxImport + " v5.0.0\n\t" + natsImport + " v1.0.0\n)\n\n" +
+			"replace (\n\t" + pgxImport + " => ./zzstub/pgx\n\t" + natsImport + " => ./zzstub/nats\n)\n",
+		tables.EnvoyTree + "/zzstub/pgx/go.mod":   "module " + pgxImport + "\n\ngo 1.26\n",
+		tables.EnvoyTree + "/zzstub/pgx/pgx.go":   "package pgx\n",
+		tables.EnvoyTree + "/zzstub/nats/go.mod":  "module " + natsImport + "\n\ngo 1.26\n",
+		tables.EnvoyTree + "/zzstub/nats/nats.go": "package nats\n",
+	}
+	for _, dir := range []string{
+		claimPath("retry"), claimPath("text"), claimPath("pmdoc"), claimPath("pmdoc/heavybodies"), claimPath("pmdoc/schemanodes"),
+		claimPath("accesslog"), claimPath("api/apicode"), claimPath("outbox"), claimPath("store"), claimPath("store/storetest"),
+		claimPath("access"), claimPath("githubapi"), claimPath("identity"), claimPath("graphstore"), claimPath("texttrees"),
+		claimPath("asks"), claimPath("legion"), claimPath("legion/metrics"), claimPath("usecases"), claimPath("model"),
+		claimPath("api"), claimPath("app"), claimPath("api/apitest"), tables.EnvoyTree + "/going",
+		tables.EnvoyTree + "/internal/clock", tables.EnvoyTree + "/internal/weborigin", tables.EnvoyTree + "/internal/contracts",
+		tables.EnvoyTree + "/internal/pglisten", tables.EnvoyTree + "/internal/cipher/oauthwire", tables.EnvoyTree + "/internal/explaintest",
+	} {
+		files[dir+"/"+path.Base(dir)+".go"] = "package " + path.Base(dir) + "\n"
+	}
+	return files
+}
+
 // prepareClaim is a move's preparation pull request, which is not a move: it adds a claim to a
 // module's note and runs write.
 func prepareClaim(t *testing.T, root, module, claim string) {
@@ -222,9 +279,8 @@ func prepareClaim(t *testing.T, root, module, claim string) {
 	mustWrite(t, root)
 }
 
-// prefixForm writes a deny list as INFRA-7175's plan first wrote one: each exact entry of a package
-// of the fixture's Go module as <path>$ and <path>/, with each such entry under another's prefix
-// entry dropped.
+// prefixForm writes a deny list with each exact entry of a package of the fixture's Go module as
+// <path>$ and <path>/, and each such entry under another's prefix entry dropped.
 func prefixForm(deny []string) []string {
 	var paths, out []string
 	for _, entry := range deny {
@@ -242,8 +298,7 @@ func prefixForm(deny []string) []string {
 	return out
 }
 
-// coveredDropped is a lint list in INFRA-7373's form: each pattern that another of the list covers
-// is dropped.
+// coveredDropped is a lint list with each pattern that another of the list covers dropped.
 func coveredDropped(text string) string {
 	patterns := listPatterns([]byte(text))
 	var kept []string
@@ -350,12 +405,12 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		requirePasses(t, check)
 	})
 
-	t.Run("row 7, row 5 with a list written in INFRA-7373's form", func(t *testing.T) {
+	t.Run("row 7, row 5 with a list whose covered patterns are dropped", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		editText(t, root, fixtureList, coveredDropped)
 		if list := outputs(t, root)[fixtureList]; strings.Contains(list, "./internal/dispatch/specgraph/...") {
-			t.Fatalf("the list in INFRA-7373's form is %q; want ./internal/dispatch/specgraph/... dropped as covered", list)
+			t.Fatalf("the list with covered patterns dropped is %q; want ./internal/dispatch/specgraph/... dropped as covered", list)
 		}
 		renameMap(t, root, specgraph, "internal/specgraph")
 		check, exact := checkBoth(t, root)
@@ -609,6 +664,44 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 			requireFailure(t, r, dispatchDir+"/asks/vendor/zzlib (claimed by dispatch-platform.md): the directory path has the element vendor")
 		}
 	})
+
+	t.Run("row 24, row 1 in a tree of the modules that prove's named rows need, which prove plants with no problem", func(t *testing.T) {
+		t.Parallel()
+		root := writeRepo(t, moduleRepo(namedRowModules(), namedRowFiles()))
+		mustWrite(t, root)
+		_, exact := checkBoth(t, root)
+		requirePasses(t, exact)
+		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
+		check, _ := checkBoth(t, root)
+		requirePasses(t, check)
+		gitIn(t, root, "init", "-q")
+		gitIn(t, root, "add", "-A")
+		p := mustProve(t, root)
+		if len(p.problems) > 0 {
+			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
+		}
+		for run := 1; run <= 2; run++ {
+			if problems := mustLoad(t, p, run); len(problems) > 0 {
+				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
+			}
+		}
+		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
+		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
+		for _, want := range []struct {
+			rel       string
+			refusedBy []string
+		}{{"zzprove/apip/zznest_platform", nil}, {"zzprove/apip", []string{orderPrefix + "identity"}}} {
+			name, imp := "identity to internal/dispatch/"+want.rel, own+want.rel
+			r := rowNamed(p, name)
+			if r == nil || r.Kind != kindNest || !slices.Equal(r.Imports, []string{imp}) {
+				t.Errorf("the named row %q is %+v; want a nest row that imports %s", name, r, imp)
+				continue
+			}
+			if !slices.Equal(r.Want[imp], want.refusedBy) || !slices.Equal(r.Expected(imp), want.refusedBy) {
+				t.Errorf("the named row %q has the literal %s and expects %s; want %s", name, verdict(r.Want[imp]), verdict(r.Expected(imp)), verdict(want.refusedBy))
+			}
+		}
+	})
 }
 
 // carryModules are the module notes of TestAPreparedCarryPassesCheck's fixture: projects holds one
@@ -688,7 +781,7 @@ func prepare(t *testing.T, root, destination string, lines ...string) {
 
 // carry is the tree that legion-carry makes from a go_decl_extract map: the files it writes, the
 // destination's file with the moved declarations among them, and the files that the extraction
-// empties, which it deletes (#6711's goextract.go, editSource). It runs no write.
+// empties, which it deletes. It runs no write.
 func carry(t *testing.T, root string, put map[string]string, emptied ...string) {
 	t.Helper()
 	putFiles(t, root, put)

@@ -116,6 +116,24 @@ func TestAStandardLibraryEntryMatchesNoDottedImport(t *testing.T) {
 	}
 }
 
+// TestARuleWithNoAllowEntryAllowsAsDepguardDoes holds a rule with deny entries and no allow entry
+// to depguard v2.2.1's importAllowed: strict refuses every import, the standard library's and a
+// third party's that no entry denies among them; original (also "") and lax refuse only a denied
+// one.
+func TestARuleWithNoAllowEntryAllowsAsDepguardDoes(t *testing.T) {
+	t.Parallel()
+	// Each import, and whether a deny entry matches it.
+	imports := map[string]bool{"fmt": false, "net/http": true, "github.com/other/kit": false, "github.com/jackc/pgx/v5": true}
+	for _, mode := range []string{"strict", "original", "", "lax"} {
+		r := compiled(t, rule{Name: "empty-allow", ListMode: mode, Files: []string{"**/*.go"}, Deny: []string{"github.com/jackc/pgx/", "net/http$"}})
+		for imp, denied := range imports {
+			if got, want := r.allows(imp), mode != "strict" && !denied; got != want {
+				t.Errorf("a rule of the list-mode %q with no allow entry that denies pgx and net/http allows %s: %v, want %v", mode, imp, got, want)
+			}
+		}
+	}
+}
+
 func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	t.Parallel()
 	events := tables.WireRoot + "/events"

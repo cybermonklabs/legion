@@ -2844,7 +2844,7 @@ On a pull request the script fetches the first parent with `.github/scripts/fetc
 `.github/scripts/dispatch-modules-mode.test.sh`, a harness of the test job, holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
 
 To change a module note, edit the note, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed.
-A pull request that adds a Dispatch package runs `write` too, since `check` names the package until it does.
+A pull request that adds or renames a Dispatch package, or any `*test` package anywhere in `packages/envoy`, runs `write` too, since `check` names the package, with `write` as the remedy, until it does: the test-support rule denies each package of test support in `packages/envoy`, whether a module holds it or not.
 Where a change keeps an import that a rule refuses, it adds a line for the import to `cmd/dispatch-modules/baseline.txt` and runs `write`: the line is `<importing package> <imported package> <rule> <issue key>`, with the importing package as its path under `packages/envoy`, the imported package as its path under `packages/envoy` where it is a package of this Go module and as its import path where it is not (such as `github.com/jackc/pgx/v5`, which `lib`'s order rule refuses), and the key of the issue that removes the import.
 The change that removes the import deletes its line and runs `write` again.
 

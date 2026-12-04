@@ -1,11 +1,9 @@
 package main
 
 // The files of testdata/golangci are the real executables' outputs, which prove's reader and
-// version rule must read. They were captured on 2026-12-03 in the Kubernetes Job
-// infra-dispatch-modules-fixtures-zbrnz of the builds namespace, in the official image golang:1.27.3
-// at the digest sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3
-// linux/amd64), with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0
-// installed by
+// version rule must read. They were captured in the official image golang:1.27.3 at the digest
+// sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3 linux/amd64),
+// with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0 installed by
 //
 //	GOBIN=/work/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 //
@@ -31,8 +29,8 @@ package main
 //
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
 // .custom-gcl.yml, in a checkout of cybermonklabs/legion at
-// bff7e8e4c6e1d78b4d97dd589098572fe5058f27 (INFRA-7373's branch head): prove takes a custom build
-// of GolangciVersion as well as the stock build, which the lint step passes by --golangci-lint.
+// bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
+// as the stock build, which the lint step passes by --golangci-lint.
 //
 // typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
 // TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config

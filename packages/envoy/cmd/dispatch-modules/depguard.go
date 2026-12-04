@@ -108,23 +108,21 @@ func (c compiledRule) matchesFile(name string) bool {
 }
 
 // allows is depguard's importAllowed for the rule's list mode: lax refuses an import that a deny
-// entry matches unless an allow entry longer than it matches too, strict refuses one that no allow
-// entry matches or that a deny entry matches unless the allow entry is longer, and original refuses
-// one that a deny entry matches or no allow entry does.
+// entry matches unless an allow entry longer than it matches too; strict refuses one that no allow
+// entry matches, so every import where the allow list is empty, and one that a deny entry matches
+// unless the allow entry is longer; and original refuses one that a deny entry matches, and, where
+// the allow list holds an entry, one that no allow entry matches.
 func (c compiledRule) allows(imp string) bool {
-	inAllowed, allowIdx := len(c.allow) == 0, -1
-	if !inAllowed {
-		inAllowed, allowIdx = inPrefixList(imp, c.allow)
-	}
+	inAllowed, allowIdx := inPrefixList(imp, c.allow)
 	inDenied, denyIdx := inPrefixList(imp, c.deny)
-	longerAllow := inAllowed && inDenied && allowIdx >= 0 && len(c.allow[allowIdx]) > len(c.deny[denyIdx])
+	longerAllow := inAllowed && inDenied && len(c.allow[allowIdx]) > len(c.deny[denyIdx])
 	switch c.listMode {
 	case "lax":
 		return !inDenied || longerAllow
 	case "strict":
 		return inAllowed && (!inDenied || longerAllow)
 	default:
-		return inAllowed && !inDenied
+		return (len(c.allow) == 0 || inAllowed) && !inDenied
 	}
 }
 

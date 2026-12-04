@@ -199,7 +199,7 @@ func (g *generator) rules() ([]rule, error) {
 // an existing non-test Go file: it denies, one exact entry each, the importable packages of every
 // module outside m's closure. rules drops it where it denies none.
 func (g *generator) orderRule(m string) (rule, bool) {
-	if len(g.held[m]) == 0 && !g.claimsSourceFile(m) {
+	if len(g.held[m]) == 0 && !claimsSourceFile(g.fsys, g.claims[m], m) {
 		return rule{}, false
 	}
 	closure := g.set.Closure(m)
@@ -254,22 +254,22 @@ func (g *generator) positiveFiles(m string) []string {
 	return files
 }
 
-// claimsSourceFile says whether m's file or glob claims name an existing non-test Go file under
-// packages/envoy.
-func (g *generator) claimsSourceFile(m string) bool {
-	for _, c := range g.claims[m] {
-		if _, ok := tables.EnvoyRel(c.Path); !ok {
+// claimsSourceFile says whether module's file or glob claims among claims name an existing non-test
+// Go file under packages/envoy, in fsys.
+func claimsSourceFile(fsys fs.FS, claims []tables.ModuleClaim, module string) bool {
+	for _, c := range claims {
+		if _, ok := tables.EnvoyRel(c.Path); !ok || c.Module != module {
 			continue
 		}
 		switch c.Kind {
 		case tables.FileClaim:
-			if tables.IsNonTestGo(path.Base(c.Path)) {
+			if tables.IsNonTestGo(c.Path) {
 				return true
 			}
 		case tables.GlobClaim:
-			matches, _ := fs.Glob(g.fsys, c.Path) // A glob claim holds no [ or \, so it is well formed.
+			matches, _ := fs.Glob(fsys, c.Path) // A glob claim holds no [ or \, so it is well formed.
 			for _, name := range matches {
-				if info, err := fs.Stat(g.fsys, name); err == nil && !info.IsDir() && tables.IsNonTestGo(path.Base(name)) {
+				if info, err := fs.Stat(fsys, name); err == nil && !info.IsDir() && tables.IsNonTestGo(name) {
 					return true
 				}
 			}
@@ -498,7 +498,6 @@ func baselineImportPath(fsys fs.FS, modulePath, imported string) string {
 	return imported
 }
 
-// importPath gives the import path of a directory under packages/envoy (envoyImportPath).
 func (g *generator) importPath(dir string) string { return envoyImportPath(g.modulePath, dir) }
 
 // envoyImportPath gives the import path of a directory under packages/envoy, whose Go module is

@@ -27,8 +27,8 @@ const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
 
-// outsidePaths are the 19 paths outside internal/dispatch of F-dispatch-server-233, under
-// packages/envoy: each is held by a module or is listed in shared-packages.txt, and not both.
+// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
+// module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchblocks", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",

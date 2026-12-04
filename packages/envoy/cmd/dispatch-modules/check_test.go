@@ -407,6 +407,20 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		}
 	})
 
+	t.Run("a new package of test support outside Dispatch with no write run", func(t *testing.T) {
+		t.Parallel()
+		files := checkFiles()
+		files[tables.EnvoyTree+"/internal/oldtest/oldtest.go"] = "package oldtest\n"
+		root := writeRepo(t, moduleRepo(checkModules(), files))
+		mustWrite(t, root)
+		putFiles(t, root, map[string]string{tables.EnvoyTree + "/internal/newtest/newtest.go": "package newtest\n"})
+		// check alone, as a pull request's lint step runs it: the failure names the package and the
+		// rule that lacks it, and the remedy.
+		check, _ := checkBoth(t, root)
+		requireFailure(t, check, "the package "+tables.EnvoyTree+"/internal/newtest has no entry "+fixtureMod+"/internal/newtest$ in the committed "+testSupportRule+"'s deny list",
+			"write has not run since the package was added", "\nthe remedy: "+remedy)
+	})
+
 	t.Run("outputs that write made", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
