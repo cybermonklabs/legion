@@ -1,0 +1,62 @@
+Planted inputs for `e2e/__tests__/census.test.ts`. Kept in a `.txt` file so the test itself holds
+no item of any census rule. Each section starts with `=== <name>` and runs to the next such line.
+=== clean-web-test
+import { expect, test } from "bun:test";
+test("ok", () => {
+  expect(1).toBe(1);
+});
+=== clean-web-support
+export const supportValue = 1;
+=== clean-e2e
+export const e2eValue = 1;
+=== clean-shell
+#!/usr/bin/env bash
+echo ok
+=== clean-proof-test
+import { expect, test } from "bun:test";
+test("proof ok", () => {
+  expect(1).toBe(1);
+});
+=== stopped-write-alpha
+import { stoppedWriteNote } from "./writes";
+export function useAlpha() {
+  return stoppedWriteNote("alpha");
+}
+=== stopped-write-beta
+import { stoppedWriteNote } from "./writes";
+export function useBeta() {
+  return stoppedWriteNote("beta");
+}
+=== stopped-write-alpha-shifted
+import { stoppedWriteNote } from "./writes";
+// An unrelated line inserted above the item.
+export function useAlpha() {
+  return stoppedWriteNote("alpha");
+}
+=== stopped-write-alpha-twice
+import { stoppedWriteNote } from "./writes";
+export function useTwice() {
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+}
+=== stopped-write-alpha-thrice
+import { stoppedWriteNote } from "./writes";
+export function useThrice() {
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+  stoppedWriteNote("alpha");
+}
+=== spyon-call-line
+spyOn(api, "getInbox");
+=== spyon-header
+import { spyOn } from "bun:test";
+const api = { getInbox: () => [] };
+=== going-answer-read
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+export const sourceText = readFileSync(join(import.meta.dir, "../src/lib-headless.ts"), "utf8");
+=== trivial-bun-test
+import { expect, test } from "bun:test";
+test("collected", () => {
+  expect(1).toBe(1);
+});
