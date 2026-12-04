@@ -1,0 +1,249 @@
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  FilterFn,
+  OnChangeFn,
+  SortingState,
+  Table,
+  TableOptions,
+} from "@tanstack/react-table";
+import { useState } from "react";
+
+import {
+  createHeadlessTable,
+  getCoreRowModel,
+  getFilteredRowModel,
+  getSortedRowModel,
+} from "./DataTable";
+import type { MarkdownTableRow, ParsedMarkdownTable } from "./markdown-table-cells";
+import type { MarkdownTableViewState } from "./markdown-table-state";
+
+/**
+ * The lazy model of a Markdown table's frame (INFRA-1722, R3, R4 and R8): a TanStack table over
+ * the table's rows, built through `DataTable.tsx`'s seam, the one place the library is imported
+ * as a value. A frame builds it only while its view is active or **Search and filter** is open,
+ * in the part of the frame it mounts only then (`MarkdownTableFrame.tsx`), so a page of tables at
+ * rest builds none and a resize builds none.
+ */
+
+/** A column with this many different values or fewer takes a list filter; one with more takes a
+ *  text filter (R4). */
+export const LIST_FILTER_LIMIT = 20;
+
+/** One collator for every sort: numbers in a text read as numbers, and case is not read (R3). */
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** A body row as the model holds it: its cells, and the same cells in lower case for the search
+ *  and the text filters. */
+export interface MarkdownTableModelRow extends MarkdownTableRow {
+  readonly lower: readonly string[];
+}
+
+/** What a frame reads of its model. */
+export interface MarkdownTableModel {
+  readonly table: Table<MarkdownTableModelRow>;
+  /** The body rows' indexes, in the order they show: filtered by the search and the filters,
+   *  then sorted. */
+  readonly order: readonly number[];
+  /** How many of the table's rows hold each value of each column, by the column's key, over
+   *  every row of the table whatever the search and the filters keep. An empty cell is no value. */
+  readonly counts: ReadonlyMap<string, ReadonlyMap<string, number>>;
+}
+
+/** What a model reads at each draw of its frame. */
+export interface MarkdownTableModelInput {
+  readonly parsed: ParsedMarkdownTable;
+  readonly view: MarkdownTableViewState;
+  /** Takes the filters a column filter set (`ColumnFilter`), every one of them by its column's
+   *  key, into the view. */
+  readonly onFiltersChange: (filters: MarkdownTableViewState["filters"]) => void;
+}
+
+let modelsBuilt = 0;
+
+/** How many models this page has built, for the test that holds a frame at rest to building
+ *  none (k-speed). It counts on across frames and rows: a reader takes the difference. */
+export function markdownTableModelsBuilt(): number {
+  return modelsBuilt;
+}
+
+/** The sort after a press on `column`'s sort control: A to Z, then Z to A, then the order of the
+ *  document. A press on another column sorts by it alone, from A to Z (R3). */
+export function nextSort(
+  sort: MarkdownTableViewState["sort"],
+  column: string
+): MarkdownTableViewState["sort"] {
+  if (sort === null || sort.column !== column) return { column, desc: false };
+  return sort.desc ? null : { column, desc: true };
+}
+
+/** The search: a row stays when each word typed, case ignored, is in some cell of it (R4). The
+ *  words are split once per search (`resolveFilterValue`), not once per row. */
+const searchRows: FilterFn<MarkdownTableModelRow> = (row, _column, words: readonly string[]) =>
+  words.every((word) => row.original.lower.some((cell) => cell.includes(word)));
+searchRows.resolveFilterValue = (search: string) =>
+  search.toLowerCase().split(/\s+/).filter(Boolean);
+
+/** How many different values each column holds, by its key, over every row (`counts`). */
+function countValues(parsed: ParsedMarkdownTable): Map<string, Map<string, number>> {
+  const counts = new Map<string, Map<string, number>>();
+  parsed.columns.forEach((column, index) => {
+    const values = new Map<string, number>();
+    for (const row of parsed.rows) {
+      const value = row.cells[index] ?? "";
+      if (value !== "") values.set(value, (values.get(value) ?? 0) + 1);
+    }
+    counts.set(column.key, values);
+  });
+  return counts;
+}
+
+/**
+ * The columns of the model: each sorts its cells by `collator`, an empty cell `undefined` and last
+ * in both directions, and filters by a list of values or by a text. A filter that is on keeps the
+ * kind it was made with, a list (an array of values) or a text, while a peer's change moves its
+ * column across `LIST_FILTER_LIMIT`; a column whose filter is off takes the kind its number of
+ * values gives.
+ */
+function columnsOf(
+  parsed: ParsedMarkdownTable,
+  textFilters: readonly boolean[]
+): ColumnDef<MarkdownTableModelRow, string | undefined>[] {
+  return parsed.columns.map((column, index) => {
+    const text = textFilters[index] === true;
+    const filterFn: FilterFn<MarkdownTableModelRow> = text
+      ? (row, _id, typed: string) =>
+          (row.original.lower[index] ?? "").includes(String(typed).toLowerCase())
+      : (row, _id, picks: readonly string[]) => picks.includes(row.original.cells[index] ?? "");
+    return {
+      accessorFn: (row) => (row.cells[index] === "" ? undefined : row.cells[index]),
+      // The search reads every cell of a row (`searchRows`), so one column carries it.
+      enableGlobalFilter: index === 0,
+      filterFn,
+      header: column.label,
+      id: column.key,
+      meta: text ? { text: true } : undefined,
+      sortingFn: (one, other, id) =>
+        collator.compare(one.getValue<string>(id), other.getValue<string>(id)),
+      sortUndefined: "last",
+    };
+  });
+}
+
+/**
+ * Builds one model, counted (`markdownTableModelsBuilt`), and answers the function a frame calls
+ * at each draw with what it reads now: the same TanStack table each time, its options set to the
+ * table's rows and the reader's view, as `useReactTable` sets them.
+ */
+export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => MarkdownTableModel {
+  modelsBuilt += 1;
+  const rowModels = {
+    getCoreRowModel: getCoreRowModel<MarkdownTableModelRow>(),
+    getFilteredRowModel: getFilteredRowModel<MarkdownTableModelRow>(),
+    getSortedRowModel: getSortedRowModel<MarkdownTableModelRow>(),
+  };
+  let table: Table<MarkdownTableModelRow> | undefined;
+  let readFrom: ParsedMarkdownTable | undefined;
+  let data: MarkdownTableModelRow[] = [];
+  let counts = new Map<string, Map<string, number>>();
+  let kinds = "";
+  let columns: ColumnDef<MarkdownTableModelRow, string | undefined>[] = [];
+  let changeFilters: MarkdownTableModelInput["onFiltersChange"] = () => {};
+  let filtersNow: MarkdownTableViewState["filters"] = {};
+  let shown: readonly number[] = [];
+
+  const onColumnFiltersChange: OnChangeFn<ColumnFiltersState> = (update) => {
+    const before = table?.getState().columnFilters ?? [];
+    const after = typeof update === "function" ? update(before) : update;
+    const shown = new Set(columns.map((column) => column.id));
+    changeFilters({
+      // A filter on a column the table no longer has stays the view's, as the model never saw it.
+      ...Object.fromEntries(Object.entries(filtersNow).filter(([key]) => !shown.has(key))),
+      ...Object.fromEntries(
+        after.map(({ id, value }) => [id, value as readonly string[] | string])
+      ),
+    });
+  };
+
+  return ({ onFiltersChange, parsed, view }) => {
+    changeFilters = onFiltersChange;
+    filtersNow = view.filters;
+    const reread = parsed !== readFrom;
+    if (reread) {
+      data = parsed.rows.map((row) => ({
+        ...row,
+        lower: row.cells.map((cell) => cell.toLowerCase()),
+      }));
+      counts = countValues(parsed);
+    }
+    const textFilters = parsed.columns.map((column) => {
+      const filter = view.filters[column.key];
+      return filter === undefined
+        ? (counts.get(column.key)?.size ?? 0) > LIST_FILTER_LIMIT
+        : typeof filter === "string";
+    });
+    const kindsNow = textFilters.map((text) => (text ? "t" : "l")).join("");
+    if (reread || kindsNow !== kinds) columns = columnsOf(parsed, textFilters);
+    readFrom = parsed;
+    kinds = kindsNow;
+
+    // The view's sort and filters on a column the table no longer has are left out: TanStack
+    // reports each such id as an error.
+    const keys = new Set(parsed.columns.map((column) => column.key));
+    const sorting: SortingState =
+      view.sort !== null && keys.has(view.sort.column)
+        ? [{ desc: view.sort.desc, id: view.sort.column }]
+        : [];
+    const columnFilters: ColumnFiltersState = Object.entries(view.filters)
+      .filter(([key]) => keys.has(key))
+      .map(([id, value]) => ({ id, value }));
+    const options: TableOptions<MarkdownTableModelRow> = {
+      ...rowModels,
+      columns,
+      data,
+      // Only the first column carries the search (`enableGlobalFilter`); TanStack's own test
+      // would leave a column whose first cell is empty out of it.
+      getColumnCanGlobalFilter: () => true,
+      globalFilterFn: searchRows,
+      onColumnFiltersChange,
+      state: { columnFilters, globalFilter: view.search, sorting },
+    };
+    if (table === undefined) {
+      table = createHeadlessTable(options);
+    } else {
+      const initial = table.initialState;
+      table.setOptions((previous) => ({
+        ...previous,
+        ...options,
+        state: { ...initial, ...options.state },
+      }));
+    }
+
+    const rows = table.getRowModel().rows;
+    const order = rows.map((row) => row.original.index);
+    // TanStack's `sortUndefined: "last"` answers that the first of two empty cells goes after the
+    // second, whichever comes first, so the empty cells it puts last are put back in the order of
+    // the document, as every other tie is.
+    const sorted = sorting[0];
+    if (sorted !== undefined) {
+      const firstEmpty = rows.findIndex((row) => row.getValue(sorted.id) === undefined);
+      if (firstEmpty !== -1) {
+        const empties = order.slice(firstEmpty).sort((one, other) => one - other);
+        order.splice(firstEmpty, empties.length, ...empties);
+      }
+    }
+    // The same rows in the same order of the same reading keep the array they had, so a frame
+    // shows its rows again only when what shows changed or the table was read again.
+    if (reread || order.length !== shown.length || order.some((index, at) => shown[at] !== index)) {
+      shown = order;
+    }
+    return { counts, order: shown, table };
+  };
+}
+
+/** The model of a frame whose view is active or open: built at the first draw of the component
+ *  that calls it, and read again at each draw. */
+export function useMarkdownTableModel(input: MarkdownTableModelInput): MarkdownTableModel {
+  const [model] = useState(createMarkdownTableModel);
+  return model(input);
+}

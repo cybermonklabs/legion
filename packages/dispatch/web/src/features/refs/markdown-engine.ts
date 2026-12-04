@@ -84,6 +84,10 @@ export interface MarkdownEngine {
    *  chunk the engine loads with, so the first route parses none of them
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
+  /** The headless editor's own Markdown writer (`HeadlessProofEditor.serializeMarkdown`): a
+   *  document of `schema` or `displaySchema` written back as GitHub-flavoured Markdown, as the
+   *  copy of a framed table's shown rows writes its `text/plain` (`markdown-table-copy.ts`). */
+  serializeMarkdown(doc: ProseMirrorNode): string;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
    *  the worker's answer, a document as `ProseMirrorNode.toJSON()` gives it, back into a document
    *  of this page's own schema, the one carrying its `renderBlock`. */

@@ -1,0 +1,50 @@
+import type { ParsedMarkdownTable } from "./markdown-table-cells";
+
+/**
+ * What a place that draws a Markdown table hands its frame (`MarkdownTableFrame.tsx`): the
+ * elements of the frame's DOM (the shape `markdown-table-dom-host.ts` builds for a painted post,
+ * and the editor's node views build for a document), what the frame reads at its first draw, and
+ * the two things only the place can do to its own rows. The frame draws its controls into these
+ * elements and keeps its view in the page's store (`markdown-table-state.ts`), never in them.
+ */
+export interface MarkdownTableFrameHost {
+  /** Unique per mounted table, for React keys. */
+  readonly id: string;
+  /** The key of the table's view in the store. */
+  readonly stateKey: string;
+  /** `[data-markdown-table-frame]`. */
+  readonly frame: HTMLElement;
+  /** `[data-markdown-table-bar]`, the line above the table. */
+  readonly bar: HTMLElement;
+  /** `[data-markdown-table-scroll]`, the box that scrolls sideways. */
+  readonly scrollBox: HTMLElement;
+  readonly table: HTMLTableElement;
+  /** The `<colgroup>` the frame writes a `<col>` per column into once a width changes. */
+  readonly colgroup: HTMLTableColElement;
+  /** Each header cell, with the slot its sort control and filter go in and the slot of the edge
+   *  a drag resizes its column by. */
+  readonly headers: readonly {
+    readonly cell: HTMLTableCellElement;
+    readonly controls: HTMLElement;
+    readonly resize: HTMLElement;
+  }[];
+  /** Each column's key and label (`markdownTableColumns`), cheap at the first draw. */
+  readonly columns: readonly { readonly key: string; readonly label: string }[];
+  /** How many body rows the table has, cheap at the first draw. */
+  readonly rowCount: number;
+  /** The table as the sort, the search and the filters read it; called only once one of them
+   *  needs it. */
+  readTable(): ParsedMarkdownTable;
+  /** Moves when the table's content changes: a peer's edit, a repaint. */
+  readonly revision: number;
+  /** A live editor that takes edits. */
+  readonly takesEdits: boolean;
+  /** Whether the frame owns the scroll box's tab stop: false inside a row of the new issue page,
+   *  whose `RowText` owns it. */
+  readonly ownsScrollStop: boolean;
+  /** Shows the body rows `order` names, in that order; null shows every row, in the order of the
+   *  document. */
+  showRows(order: readonly number[] | null): void;
+  /** Editor: protects the table from edits and hides its own body rows while a view is active. */
+  setActive(active: boolean): void;
+}

@@ -1,0 +1,100 @@
+import { useCallback, useSyncExternalStore } from "react";
+
+/**
+ * The view a reader makes of one Markdown table (INFRA-1722, R2 and R5): the widths they set,
+ * the sort, the search, the filters, and whether **Search and filter** is open. It is kept in the
+ * page, above any editor or painted post, keyed by a string the place that draws the table gives
+ * (the block id of a document's table; the post and the table's place in it), so it stays when
+ * the page builds the editor again or paints the post again. Nothing of it goes to the address,
+ * to `localStorage`, to `sessionStorage` or to the server: a reload starts every table afresh,
+ * and no other reader sees it.
+ */
+export interface MarkdownTableViewState {
+  /** The width, in CSS pixels, of each column the reader changed, by its key; a column at its
+   *  start width has none. */
+  readonly widths: Readonly<Record<string, number>>;
+  /** The one column the rows are sorted by, and whether from Z to A. */
+  readonly sort: { readonly column: string; readonly desc: boolean } | null;
+  readonly search: string;
+  /** Each filter that is on, by its column's key: the values picked from a list filter, or the
+   *  text typed in a text filter. The kind stays the one the filter was made with while it is on
+   *  (`markdown-table-model.ts`). */
+  readonly filters: Readonly<Record<string, readonly string[] | string>>;
+  /** Whether **Search and filter** is open. */
+  readonly open: boolean;
+}
+
+/** A table as it first shows: the start widths, the order of the document, every row. */
+export const EMPTY_TABLE_VIEW: MarkdownTableViewState = Object.freeze({
+  filters: Object.freeze({}),
+  open: false,
+  search: "",
+  sort: null,
+  widths: Object.freeze({}),
+});
+
+const views = new Map<string, MarkdownTableViewState>();
+const listeners = new Map<string, Set<() => void>>();
+
+/** Whether `view` is a table as it first shows. */
+function isEmptyView(view: MarkdownTableViewState): boolean {
+  return (
+    !view.open &&
+    view.sort === null &&
+    view.search === "" &&
+    Object.keys(view.filters).length === 0 &&
+    Object.keys(view.widths).length === 0
+  );
+}
+
+/** The view of the table `key` names, `EMPTY_TABLE_VIEW` for one nobody changed. */
+export function readTableView(key: string): MarkdownTableViewState {
+  return views.get(key) ?? EMPTY_TABLE_VIEW;
+}
+
+/** Changes the view of the table `key` names and tells its subscribers. A filter that holds
+ *  nothing is taken off, and a view that is back to `EMPTY_TABLE_VIEW` is deleted. */
+export function updateTableView(
+  key: string,
+  update: (view: MarkdownTableViewState) => MarkdownTableViewState
+): void {
+  const before = readTableView(key);
+  const changed = update(before);
+  if (changed === before) return;
+  const filters = Object.entries(changed.filters);
+  const kept = filters.filter(([, value]) => value.length > 0);
+  const next =
+    kept.length === filters.length ? changed : { ...changed, filters: Object.fromEntries(kept) };
+  if (isEmptyView(next)) views.delete(key);
+  else views.set(key, next);
+  for (const listener of [...(listeners.get(key) ?? [])]) listener();
+}
+
+/** Calls `listener` at each change of the view of the table `key` names, until the answer is
+ *  called. A key with no subscriber left keeps no set of them. */
+export function subscribeTableView(key: string, listener: () => void): () => void {
+  let set = listeners.get(key);
+  if (set === undefined) {
+    set = new Set();
+    listeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = listeners.get(key);
+    current?.delete(listener);
+    if (current?.size === 0) listeners.delete(key);
+  };
+}
+
+/** The view of the table `key` names, drawn again at each change of it. */
+export function useMarkdownTableView(key: string): MarkdownTableViewState {
+  const subscribe = useCallback((listener: () => void) => subscribeTableView(key, listener), [key]);
+  const read = useCallback(() => readTableView(key), [key]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** Whether `view` narrows or orders the rows, so the table takes no edits (R5): a sort, a search
+ *  of any word, or a filter is on. **Search and filter** open with none of them is not. */
+export function tableViewActive(view: MarkdownTableViewState): boolean {
+  return view.sort !== null || view.search.trim() !== "" || Object.keys(view.filters).length > 0;
+}

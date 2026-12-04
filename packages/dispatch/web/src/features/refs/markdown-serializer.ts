@@ -96,6 +96,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
+    serializeMarkdown: proof.serializeMarkdown,
     serializer: pictureSerializer(displaySchema),
     draw(tree) {
       try {
