@@ -565,6 +565,22 @@ type staleExcerptsSeams struct {
 // staleExcerptsSeamsKey is the context key withStaleExcerptsSeams stores seams under.
 type staleExcerptsSeamsKey struct{}
 
+// StaleExcerptsReport records what one call of MarkStaleExcerpts did across its batches: how many
+// non-empty batches it committed and how long the longest of them took.
+type StaleExcerptsReport struct {
+	Batches      int
+	LongestBatch time.Duration
+}
+
+// staleExcerptsReportKey is the context key WithStaleExcerptsReport stores a report under.
+type staleExcerptsReportKey struct{}
+
+// WithStaleExcerptsReport is ctx carrying report for the MarkStaleExcerpts called with it to
+// record its non-empty batch count and longest batch duration into.
+func WithStaleExcerptsReport(ctx context.Context, report *StaleExcerptsReport) context.Context {
+	return context.WithValue(ctx, staleExcerptsReportKey{}, report)
+}
+
 // withStaleExcerptsSeams is ctx carrying seams for the MarkStaleExcerpts called with it.
 func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
 	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
@@ -601,6 +617,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // recorded before its batch does not.
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
+	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := StaleExcerptsBatch
 	if seams.batch > 0 {
 		size = seams.batch
@@ -610,11 +627,18 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	// every document.
 	after := "00000000-0000-0000-0000-000000000000"
 	for {
+		started := time.Now()
 		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
 		owed += marked
+		if report != nil && len(documents) > 0 {
+			report.Batches++
+			if elapsed := time.Since(started); elapsed > report.LongestBatch {
+				report.LongestBatch = elapsed
+			}
+		}
 		if len(documents) > 0 && seams.between != nil {
 			seams.between(documents)
 		}
