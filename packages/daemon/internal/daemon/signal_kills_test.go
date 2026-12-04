@@ -122,12 +122,12 @@ type killReportKind struct {
 
 // Each kind of kill report an issue pod's launcher sends is kept once for the project, at the
 // report's own moment, with its cause and its mark, whatever its role is told: the memory guard's
-// kill of a role's process and of a process of no role, and the pod's kernel's kill of a role's
-// command, of a process that runs a role's session, and of a process of no role of either kind.
-// The report reaches the store through the holder's own fact path, twice, as a launcher that
-// lost the connection it wrote it on sends it again, and is one fact and one row. The role whose
-// connection carried a report of its own process is told once; a report of no role tells no role.
-// The kept kill is the one the kills signal reads in the hour after its moment.
+// kill of a role's process, of a role's own agent and of a process of no role, and the pod's
+// kernel's kill of a role's command, of a process that runs a role's session, and of a process of
+// no role of either kind. The report reaches the store through the holder's own fact path, twice,
+// as a launcher that lost the connection it wrote it on sends it again, and is one fact and one
+// row. The role whose connection carried a report of its own process is told once; a report of no
+// role tells no role. The kept kill is the one the kills signal reads in the hour after its moment.
 func TestSignalInputGuardKill(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -136,15 +136,21 @@ func TestSignalInputGuardKill(t *testing.T) {
 	}{
 		{"guard-kill/role", killReportKind{shimwire.MemoryKillCauseGuard, false}},
 		{"guard-kill/no-role", killReportKind{shimwire.MemoryKillCauseGuard, true}},
+		{"guard-agent/role", killReportKind{shimwire.MemoryKillCauseGuardAgent, false}},
 		{"kernel-kill/role-command", killReportKind{shimwire.MemoryKillCauseKernel, false}},
 		{"kernel-kill/role-session", killReportKind{shimwire.MemoryKillCauseKernelProtected, false}},
 		{"kernel-kill/no-role", killReportKind{shimwire.MemoryKillCauseKernel, true}},
 		{"kernel-kill/no-role-protected", killReportKind{shimwire.MemoryKillCauseKernelProtected, true}},
 	}
-	// Every cause the wire knows, of a role's process and of one of no role, has a row.
-	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected} {
+	// Every cause the wire knows, of a role's process and of one of no role, has a row, but for a
+	// role's own agent of no role, which the wire refuses (shimwire.LauncherMemoryKill.Validate).
+	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseGuardAgent,
+		shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected} {
 		for _, noRole := range []bool{false, true} {
 			kind := killReportKind{cause, noRole}
+			if cause == shimwire.MemoryKillCauseGuardAgent && noRole {
+				continue
+			}
 			if !slices.ContainsFunc(rows, func(row struct {
 				name string
 				kind killReportKind

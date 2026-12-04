@@ -41,7 +41,7 @@ create table memory_kills (
     guard    text        not null check (guard <> ''),
     sequence bigint      not null check (sequence >= 1),
     at       timestamptz not null,
-    cause    text        not null check (cause in ('', 'kernel', 'kernel-protected')),
+    cause    text        not null check (cause in ('', 'guard-agent', 'kernel', 'kernel-protected')),
     no_role  boolean     not null,
     primary key (project, guard, sequence)
 );

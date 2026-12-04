@@ -202,7 +202,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		// Sandbox, where that Sandbox owns the issue's kept volume, which each role's start in the
 		// pod records with the pod (launchers.recordKeptPod). It comes from the informer's Sandbox,
 		// so it costs no request.
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind), ""
+		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
 
@@ -248,13 +248,31 @@ func keptVolumeSince(s *sandbox) time.Time {
 // is told so, and the kills signal counts every kill the pod's lines name. The controller's
 // launcher is never told it: no kill of the controller's pod counts, and a report of no role there
 // has no reader.
-func (r *Runtime) launcherHelloAck(kind podKind) shimwire.LauncherHelloAck {
+//
+// Every issue pod's launcher is told too that this daemon reads the guard's report of a role's own
+// agent (AgentKills, shimwire.MemoryKillCauseGuardAgent), whatever the guard's settings, so a
+// gVisor issue pod's guard may end a role's grown agent where it would give a rise up, and that
+// role is told why; a microVM issue pod's launcher runs no guard and ignores it. The controller's
+// launcher is not told it, so the controller pod's guard, in either form, ends no agent.
+//
+// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+// (shimwire.LauncherHello.ActsAfterGiveUp) is handed the same block's settings at the act share
+// for such a launcher instead (earlierMemoryGuard, which configureProber builds): 85 where the
+// file sets no act share, since its guard reads nothing after a give-up while the reading stays at
+// or above the mark, where at 75 a busy pod rests, and the file's value where it sets one. The
+// hello moves no other member of the answer, and the controller pod's launcher is handed
+// controller_pod's settings whatever its hello says.
+func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
 	ack := shimwire.LauncherHelloAck{KernelKills: true}
 	switch kind.(type) {
 	case issuePod:
-		ack.MemoryGuard = r.memoryGuard
+		ack.MemoryGuard = r.earlierMemoryGuard
+		if hello.ActsAfterGiveUp {
+			ack.MemoryGuard = r.memoryGuard
+		}
 		ack.VolumeTrim = r.volumeTrim
 		ack.NoRoleKills = true
+		ack.AgentKills = true
 	case controllerPod:
 		ack.MemoryGuard = r.controllerMemoryGuard
 	}

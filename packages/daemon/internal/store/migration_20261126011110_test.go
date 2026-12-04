@@ -51,6 +51,7 @@ func TestTheMemoryKillsArriveWith20261126011110AndTheirWayBackLetsThemComeAgain(
 		{"LEGION", "guard-7f3a", 1, "", false},
 		{"LEGION", "guard-7f3a", 2, "kernel", true},
 		{"LEGION", "guard-9b1c", 1, "kernel-protected", false},
+		{"LEGION", "guard-9b1c", 2, "guard-agent", false},
 		{"ACME", "guard-7f3a", 1, "", true},
 	} {
 		if err := exec(kill, kept.project, kept.guard, kept.sequence, kept.cause, kept.noRole); err != nil {
@@ -84,6 +85,7 @@ func TestTheMemoryKillsArriveWith20261126011110AndTheirWayBackLetsThemComeAgain(
 	const kept = `select row(project, guard, sequence, cause, no_role)::text from memory_kills order by project, guard, sequence`
 	if got, want := rowsAsText(t, store, kept), []string{
 		`(ACME,guard-7f3a,1,"",t)`, `(LEGION,guard-7f3a,1,"",f)`, `(LEGION,guard-7f3a,2,kernel,t)`, `(LEGION,guard-9b1c,1,kernel-protected,f)`,
+		`(LEGION,guard-9b1c,2,guard-agent,f)`,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the kept kills = %v, want %v", got, want)
 	}
