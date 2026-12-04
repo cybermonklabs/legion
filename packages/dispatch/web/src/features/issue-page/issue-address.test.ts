@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 
 import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
+import { drawsDashboard } from "./address-preset";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -165,6 +166,34 @@ test("the issue's own address opens Dashboard unless it names a node or words, a
     expect(opened.preset, `${address} opens another view`).toBe(preset satisfies Preset);
     expect(opened.target, `${address} names another node`).toEqual(target);
     expect(opened.filter, `${address} narrows to other words`).toBe(filter);
+  }
+});
+
+// R9 of dispatch://INFRA-6276/spec: the new page's loader starts Dashboard's chunk beside its own
+// where the address it first renders at draws the Dashboard view (`IssuePage.tsx`,
+// `drawsDashboard`). An address that opens Dashboard and names a node beside it - a block, an ask
+// or a comment - draws the outline in the view's place (`slots/stage.tsx`), so it starts no
+// Dashboard load, and nor does an address that opens another view. Each row's answer is the one
+// the address itself gives the stage: Dashboard's preset, and no node named.
+test("an address draws Dashboard, and starts its chunk beside the outline's, only where it opens Dashboard and names no node", () => {
+  const own = { key: "CORE-1", kind: "issue" } as const;
+  const dashboard = { key: "CORE-1", kind: "dashboard" } as const;
+  for (const [address, route, search, hash, drawn] of [
+    ["/issues/CORE-1", own, "", "", true],
+    ["/issues/CORE-1/dashboard", dashboard, "", "", true],
+    ["/issues/CORE-1/dashboard?comment=comment-7", dashboard, "?comment=comment-7", "", false],
+    ["/issues/CORE-1/dashboard?ask=ask-9", dashboard, "?ask=ask-9", "", false],
+    ["/issues/CORE-1/dashboard#b-r3", dashboard, "", "#b-r3", false],
+    ["/issues/CORE-1#b-r3", own, "", "#b-r3", false],
+    ["/issues/CORE-1?q=routes", own, "?q=routes", "", false],
+    ["/issues/CORE-1/conversation", { key: "CORE-1", kind: "conversation" }, "", "", false],
+  ] as const) {
+    expect(drawsDashboard(route, search, hash), `${address} draws another view`).toBe(drawn);
+    const opened = issueAddress(route, search, hash, "spec");
+    expect(
+      opened.preset === "dashboard" && opened.target === undefined,
+      `${address} gives the stage another view`
+    ).toBe(drawn);
   }
 });
 

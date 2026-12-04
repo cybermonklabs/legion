@@ -21,11 +21,12 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // page's ink, as everything Dashboard draws inside it is (dispatch://INFRA-3940 R13).
   //
   // Dashboard's code is in the chunk of its own that today's page loads it from too, fetched only
-  // when the reader opens Dashboard (dispatch://INFRA-5702 R14). For an address that opens this
-  // view the chunk comes down beside the outline's own, and the outline waits for both
-  // (`IssuePage.tsx`), so Dashboard draws in this commit and its reads go out beside the outline's.
-  // Opened from another view, the chunk is asked for as the view mounts, and the view draws
-  // nothing until it has arrived (`dashboard-chunk.ts`).
+  // when the reader opens Dashboard (dispatch://INFRA-5702 R14). Where the new page first draws at
+  // an address that draws this view, the chunk comes down beside the outline's own, and the
+  // outline waits for both (`IssuePage.tsx`), so Dashboard draws in this commit and its reads go
+  // out beside the outline's. Every other opening - from another view, or at an address the reader
+  // goes to after the first - asks for the chunk as the view mounts, where no earlier opening has
+  // fetched it, and the view draws nothing until it has arrived (`dashboard-chunk.ts`).
   return (
     <div className={`mx-auto w-full max-w-[1000px] min-w-0 pb-6 ${pageInkText}`} data-dashboard="">
       <Suspense fallback={null}>

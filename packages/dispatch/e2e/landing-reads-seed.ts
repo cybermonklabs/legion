@@ -1229,8 +1229,8 @@ export function landingsOf(world: World): Landing[] {
       // wave. The landing above draws that way only where its timing falls so; held, the chunk
       // comes after the landing's answer on every run, and the landing measures whether the page
       // waits for Dashboard's chunk and sends Dashboard's reads beside its slots' own
-      // (`web/src/features/issue-page/IssuePage.tsx`). Its content, its own data and its bound of
-      // reads are the outline reader's landing's.
+      // (`web/src/features/issue-page/IssuePage.tsx`). Its content, its own data, its bound of
+      // reads and the rest of its preparation are the outline reader's landing's.
       ...outlineIssue,
       name: "issue page of an outline reader with Dashboard's chunk held",
       prepare: async (context) => {
@@ -1240,7 +1240,7 @@ export function landingsOf(world: World): Landing[] {
           await held.promise;
           await route.continue();
         });
-        await withIssuePage(context, "alice");
+        await outlineIssue.prepare?.(context);
       },
     },
     inboxThread("inbox opened on a comment thread", world.inboxComment),

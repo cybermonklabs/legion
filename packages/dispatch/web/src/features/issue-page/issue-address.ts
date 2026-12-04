@@ -2,7 +2,7 @@ import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatc
 
 import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { addressPreset, fragmentBlock } from "./address-preset";
+import { fragmentBlock, presetOf } from "./address-preset";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -176,8 +176,10 @@ export function issueAddress(
         : named
       : { id: documentItem.id, kind: "item" };
   // The view the address opens, by the one rule the issue page's chunk reads it by too
-  // (`address-preset.ts`).
-  const preset = addressPreset(route, search, hash);
+  // (`address-preset.ts`). Only the issue's own address reads whether a node is named, and there
+  // the route names none of its own, so `target` is a node exactly where a `#b-` block or an
+  // `?ask=` or `?comment=` item is named.
+  const preset = presetOf(route, target !== undefined, filter);
   return {
     document: outlineItem
       ? undefined
