@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/migrationid"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 func testDatabaseURL(t *testing.T) string {
@@ -1030,10 +1031,25 @@ func assertDatabaseObjectsAbsent(t *testing.T, ctx context.Context, pool *Pool, 
 }
 
 // migrateThrough applies every migration of the shipped set numbered up to maxVersion that the
-// database has not recorded.
+// database has not recorded, timed as a migrate span of t's on the store's database.
 func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 	t.Helper()
+	span := testdbcost.Start(t, "migrate", "store.migrateThrough", testdbcost.DB(store.Pool.Config().ConnConfig.Database))
 	migrateAbove(t, store, 0, maxVersion)
+	span.End(nil)
+}
+
+// migrateTimed applies every shipped migration to store (Migrate), timed as a migrate span of t's
+// under key on the store's database, and fails t where it cannot: what each helper that brings a
+// database of its own to the current schema runs.
+func migrateTimed(t *testing.T, key string, store *Store) {
+	t.Helper()
+	span := testdbcost.Start(t, "migrate", key, testdbcost.DB(store.Pool.Config().ConnConfig.Database))
+	err := store.Migrate(context.Background())
+	span.End(err)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 }
 
 // migrateAbove applies, in order, the migrations of the shipped set numbered above after and up
@@ -1123,7 +1139,9 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 // migratedTemplate is the name of the template migrated through version, which it builds when
 // this binary has none yet. It holds migratedTemplates' lock while it builds, so two tests never
-// build one twice and each build starts from every template built before it.
+// build one twice and each build starts from every template built before it. The build is timed as
+// a create span of t's, from its create until it is closed to connections, which names its size,
+// and its migrateAbove as a migrate span inside it.
 func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
 	migratedTemplates.Lock()
@@ -1138,11 +1156,13 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 		}
 	}
 	name := "dispatch_template_" + randomDatabaseSuffix(t)
-	statement := "create database " + name + " strategy file_copy"
+	from, source := "", "empty"
 	if base != "" {
-		statement = "create database " + name + " template " + base + " strategy file_copy"
+		from, source = " template "+base, "template"
 	}
-	adminExec(t, admin, statement)
+	create := testdbcost.Start(t, "create", "store.migratedTemplate", testdbcost.String("database", "template"),
+		testdbcost.String("from", source), testdbcost.DB(name))
+	adminExec(t, admin, "create database "+name+from+" strategy file_copy")
 	migratedTemplates.made = append(migratedTemplates.made, name)
 	adminExec(t, admin, testdb.WithoutJIT(name))
 	ctx := context.Background()
@@ -1153,23 +1173,40 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
+	migrate := testdbcost.Start(t, "migrate", "store.migratedTemplate", testdbcost.DB(name))
 	migrateAbove(t, database, baseVersion, version)
+	migrate.End(nil)
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
+	// The size is the span's alone, read only where it records: a read that fails leaves it out.
+	if create != nil {
+		if bytes, err := databaseSize(admin, name); err == nil {
+			create.Set(testdbcost.Int64("bytes", bytes))
+		}
+	}
 	adminExec(t, admin, "alter database "+name+" with allow_connections false")
+	create.End(nil)
 	migratedTemplates.byVersion[version] = name
 	return name
 }
 
 // openDatabaseCopy creates name as a copy of template's files (strategy file_copy, as
 // testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns a store on it.
+// The create and the drop are timed as spans of t's.
 func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
 	t.Helper()
+	create := testdbcost.Start(t, "create", "store.openDatabaseCopy", testdbcost.String("database", "test"),
+		testdbcost.String("from", "template"), testdbcost.DB(name))
 	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
 	// `with (force)` ends any backend still attached, as testdb.DatabaseOn's drop does.
-	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
+	t.Cleanup(func() {
+		drop := testdbcost.Start(t, "drop", "store.openDatabaseCopy", testdbcost.String("database", "test"), testdbcost.DB(name))
+		adminExec(t, admin, "drop database if exists "+name+" with (force)")
+		drop.End(nil)
+	})
 	adminExec(t, admin, testdb.WithoutJIT(name))
+	create.End(nil)
 	store, err := Open(context.Background(), databaseOn(admin, name))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
@@ -1205,6 +1242,20 @@ func execOnAdmin(admin url.URL, statement string) error {
 	return err
 }
 
+// databaseSize is the size of the database name (pg_database_size), read on a connection of its
+// own to the admin database: what each copy of a template copies.
+func databaseSize(admin url.URL, name string) (int64, error) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		return 0, fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
+	}
+	defer conn.Close(ctx)
+	var bytes int64
+	err = conn.QueryRow(ctx, "select pg_database_size($1)", name).Scan(&bytes)
+	return bytes, err
+}
+
 // storeTestParallelism is how many of this package's tests run at once when the command line names
 // no -parallel. Every test calls t.Parallel but those that change or measure something the whole
 // process or the server shares (the default logger, a package variable, openTestStore's one
@@ -1232,7 +1283,10 @@ func TestMain(m *testing.M) {
 		if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 			admin.Path = "/postgres"
 			for _, name := range made {
-				if err := execOnAdmin(*admin, "drop database if exists "+name+" with (force)"); err != nil {
+				drop := testdbcost.Start(nil, "drop", "store.TestMain", testdbcost.String("database", "template"), testdbcost.DB(name))
+				err := execOnAdmin(*admin, "drop database if exists "+name+" with (force)")
+				drop.End(err)
+				if err != nil {
 					fmt.Fprintf(os.Stderr, "drop template database %s: %v\n", name, err)
 					if code == 0 {
 						code = 1
@@ -1905,7 +1959,8 @@ func askThreadShape(t *testing.T, store *Store) map[string]commentThreadRow {
 }
 
 // applyMigrationFile runs one migration's statements the way the runner does: one transaction,
-// so an `on commit drop` temporary table lives exactly that long.
+// so an `on commit drop` temporary table lives exactly that long. The run is timed as the
+// migration it is (testdbcost.Migration).
 func applyMigrationFile(t *testing.T, store *Store, name string) {
 	t.Helper()
 	statements, err := migrationFiles.ReadFile("migrations/" + name)
@@ -1918,12 +1973,23 @@ func applyMigrationFile(t *testing.T, store *Store, name string) {
 		t.Fatalf("begin %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(statements)); err != nil {
+	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, migrationVersion(name), name, func() error {
+		_, err := tx.Exec(ctx, string(statements))
+		return err
+	}); err != nil {
 		t.Fatalf("apply %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s: %v", name, err)
 	}
+}
+
+// migrationVersion is the version a migration file's name begins with, which testdbcost.Migration
+// names a migration a test runs by itself with; 0 where it begins with no number.
+func migrationVersion(file string) int64 {
+	digits, _, _ := strings.Cut(file, "_")
+	version, _ := strconv.ParseInt(digits, 10, 64)
+	return version
 }
 
 // comments.reply_to carries no acyclicity constraint, so a comment can point at itself. The

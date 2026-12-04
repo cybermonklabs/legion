@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
@@ -45,6 +46,10 @@ import (
 // neither.
 // Every connect to adminURL here, and to the URL it returns, waits until the test binary's deadline
 // less testwait.Margin (WithConnectDeadline), whatever connect_timeout adminURL names.
+//
+// It times the create and the drop as testdbcost spans of t's (packages/envoy/testdbcost): the
+// create from before its connection until the turn of JIT off, and the drop in the cleanup. Neither
+// span sends a statement.
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
@@ -61,22 +66,37 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := ""
+	from, source := "", "empty"
 	if template != "" {
-		from = " template " + pgx.Identifier{template}.Sanitize()
+		from, source = " template "+pgx.Identifier{template}.Sanitize(), "template"
 	}
+	create := testdbcost.Start(t, "create", "testdb.DatabaseOn", testdbcost.String("database", "test"),
+		testdbcost.String("from", source), testdbcost.DB(name))
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-	adminExec(t, adminURL, server.Host, "create database "+name+from+" strategy file_copy")
-	// `with (force)` ends every backend attached to the database, which the drop needs because a
-	// database a connection still holds cannot be dropped. That covers a connection the test left
-	// open, so one leaked pool cannot keep a database on a shared server for the rest of the run.
-	// `if exists`, because a cleanup the test registered later runs first and may have dropped
-	// the database already: the cleanup of a role the test created there drops the database before
-	// the role, which nothing in the database then holds (internal/dispatch/store's
-	// dropRoleAfterTestDatabase).
-	t.Cleanup(func() { adminExec(t, adminURL, server.Host, "drop database if exists "+name+" with (force)") })
-	adminExec(t, adminURL, server.Host, WithoutJIT(name))
+	err = adminExec(adminURL, server.Host, "create database "+name+from+" strategy file_copy")
+	if err == nil {
+		// `with (force)` ends every backend attached to the database, which the drop needs because
+		// a database a connection still holds cannot be dropped. That covers a connection the test
+		// left open, so one leaked pool cannot keep a database on a shared server for the rest of
+		// the run. `if exists`, because a cleanup the test registered later runs first and may have
+		// dropped the database already: the cleanup of a role the test created there drops the
+		// database before the role, which nothing in the database then holds (internal/dispatch/store's
+		// dropRoleAfterTestDatabase).
+		t.Cleanup(func() {
+			drop := testdbcost.Start(t, "drop", "testdb.DatabaseOn", testdbcost.String("database", "test"), testdbcost.DB(name))
+			err := adminExec(adminURL, server.Host, "drop database if exists "+name+" with (force)")
+			drop.End(err)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		err = adminExec(adminURL, server.Host, WithoutJIT(name))
+	}
+	create.End(err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return DatabaseURL(*server, name, set...)
 }
 
@@ -250,18 +270,70 @@ func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
 }
 
-// adminExec runs one statement over a connection of its own to adminURL, failing t: neither
-// create database nor drop database may run inside a transaction or against the database it
-// names. host is that server's host, printed in place of adminURL, which carries a credential.
-func adminExec(t testing.TB, adminURL, host, statement string) {
-	t.Helper()
+// adminExec runs one statement over a connection of its own to adminURL: neither create database
+// nor drop database may run inside a transaction or against the database it names. host is that
+// server's host, which its error names in place of adminURL, which carries a credential.
+func adminExec(adminURL, host, statement string) error {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
-		t.Fatalf("connect to the Postgres server at %s: %v", host, err)
+		return fmt.Errorf("connect to the Postgres server at %s: %w", host, err)
 	}
 	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("%s on %s: %v", statement, host, err)
+		return fmt.Errorf("%s on %s: %w", statement, host, err)
 	}
+	return nil
+}
+
+// readingBound bounds a reading of a server's counters, connect included (ServerReading).
+const readingBound = 5 * time.Second
+
+// ServerReading reads the checkpoint counters of a Postgres server the test started itself, at
+// serverURL, and records them as phase through testdbcost.ServerReading: "before" once the server
+// takes connections, "after" before the test stops it, so the reader puts the checkpoints the test
+// made there on that server, by its instance id ("own:<testdbcost.InstanceID>"), never on the CI
+// service a job's variables name. It runs testdbcost's ProbeQuery, IdentityQuery and the
+// CountersQuery the probe chooses on a connection of its own, within readingBound. A reading it
+// could not take records its fixed reason (testdbcost.UnreadTimeout where the bound ran out,
+// UnreadConnectFailed for any other failure), under the server "own:unread" where the server
+// never named itself. It never fails t: no test's result depends on the record.
+func ServerReading(t testing.TB, serverURL, phase string) {
+	ctx, cancel := context.WithTimeout(context.Background(), readingBound)
+	defer cancel()
+	server, read := "own:unread", testdbcost.Counters{}
+	err := readCounters(ctx, serverURL, &read)
+	switch {
+	case err == nil:
+		server = "own:" + read.InstanceID
+	case ctx.Err() != nil:
+		read = testdbcost.Counters{Unread: testdbcost.UnreadTimeout}
+	default:
+		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed}
+	}
+	testdbcost.ServerReading(t, server, phase, read)
+}
+
+// readCounters fills read from the server at serverURL, as ServerReading says.
+func readCounters(ctx context.Context, serverURL string, read *testdbcost.Counters) error {
+	conn, err := pgx.Connect(ctx, serverURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+	var checkpointer, numDone bool
+	if err := conn.QueryRow(ctx, testdbcost.ProbeQuery).Scan(&read.ServerVersionNum, &checkpointer, &numDone); err != nil {
+		return err
+	}
+	var started, dataDir string
+	if err := conn.QueryRow(ctx, testdbcost.IdentityQuery).Scan(&read.SystemIdentifier, &started, &dataDir); err != nil {
+		return err
+	}
+	read.InstanceID = testdbcost.InstanceID(read.SystemIdentifier, started, dataDir)
+	read.Source = testdbcost.SourceBgwriter
+	if checkpointer {
+		read.Source = testdbcost.SourceCheckpointer
+	}
+	return conn.QueryRow(ctx, testdbcost.CountersQuery(checkpointer, numDone)).Scan(&read.NumTimed, &read.NumRequested,
+		&read.NumDone, &read.WriteTime, &read.SyncTime, &read.BuffersWritten, &read.StatsReset)
 }

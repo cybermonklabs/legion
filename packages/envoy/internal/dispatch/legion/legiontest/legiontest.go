@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // askNamespace is the uuid namespace every ask id this rig writes is derived under (askID), so
@@ -260,7 +261,8 @@ func Seed(t testing.TB, pool *store.Pool, spec Spec) Fixture {
 
 // Write writes the history spec names into pool's database and answers what it wrote. The
 // project's row is written where the project has none and kept where it has one, so the history
-// can join a project another history, or a person, made first.
+// can join a project another history, or a person, made first. The writes are timed as one seed
+// span (testdbcost) of no test's: Write has no t, and Seed, which has one, calls it.
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	if spec.Project == "" {
 		spec.Project = defaultProject
@@ -303,7 +305,10 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 			run.fixture.FirstFinished = *closed
 		}
 	}
-	if err := run.write(ctx, pool); err != nil {
+	seed := testdbcost.Start(nil, "seed", "legiontest.Write", testdbcost.DB(pool.Config().ConnConfig.Database))
+	err := run.write(ctx, pool)
+	seed.End(err)
+	if err != nil {
 		return Fixture{}, err
 	}
 	return run.fixture, nil

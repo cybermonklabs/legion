@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // How the corpus of production's counts the priorities read is measured and compared over is
@@ -159,7 +160,11 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("open the corpus's template: %w", err)
 	}
 	defer database.Pool.Close()
-	if err := database.Migrate(ctx); err != nil {
+	name := database.Pool.Config().ConnConfig.Database
+	migrate := testdbcost.Start(t, "migrate", "api.buildPrioritiesReadCorpus", testdbcost.DB(name))
+	err = database.Migrate(ctx)
+	migrate.End(err)
+	if err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
 	}
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
@@ -180,6 +185,9 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	for _, project := range readCorpusEmptyProjects {
 		projectRows = append(projectRows, seededProject(project, 0, at))
 	}
+	// The corpus's load, from the first row copied to the file's last statement, is the
+	// template's seed, timed as one.
+	seed := testdbcost.Start(t, "seed", "api.buildPrioritiesReadCorpus", testdbcost.DB(name))
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
 	copySeededRows(t, database, "issues", seededIssueColumns, issueRows)
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
@@ -189,6 +197,7 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	// them.
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
+		seed.End(err)
 		return fmt.Errorf("take the connection the corpus is written on: %w", err)
 	}
 	began := time.Now()
@@ -196,13 +205,16 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		`select set_config('priorities_read_corpus.projects', $1, false)`,
 		strings.Join(readCorpusProjects, ",")); err != nil {
 		connection.Release()
+		seed.End(err)
 		return fmt.Errorf("name the corpus's projects: %w", err)
 	}
 	if _, err := connection.Exec(ctx, prioritiesReadCorpusSQL); err != nil {
 		connection.Release()
+		seed.End(err)
 		return fmt.Errorf("write the corpus (testdata/priorities-read-corpus.sql): %w", err)
 	}
 	connection.Release()
+	seed.End(nil)
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
 	fillPriorityMembers(t, database)

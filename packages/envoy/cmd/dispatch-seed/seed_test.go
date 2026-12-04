@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -294,7 +295,10 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
+	if err := testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, 20261105014808, "20261105014808_comments_answers.down.sql", func() error {
+		_, err := database.Pool.Exec(context.Background(), string(rollback))
+		return err
+	}); err != nil {
 		t.Fatalf("restore the schema before comment answers: %v", err)
 	}
 	run := seedAtOnce(t, oldSchemaScale, database)[0]

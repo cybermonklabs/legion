@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/migrationtime"
 )
 
 // LockTimeout bounds every lock wait of every transactional migration a production runner applies,
@@ -566,10 +567,17 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // refusal of a Timeout that Postgres cannot take among them: the first Pin returns it before it
 // sets anything, so Exec runs no statement of the migration and starts no watch under such a
 // Timeout.
-func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+//
+// Once it has taken the migration on, past the refusal of a non-transactional one, Exec reports it
+// to migrationtime as it returns (reportMigration), whatever it returns: how long its pins, first
+// lock and statements took, and whether it failed. Every runner applies a transactional migration
+// through here, so each such migration is reported once whoever applies it.
+func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
+	start := time.Now()
+	defer func() { reportMigration(tx.Conn(), migration, start, err) }()
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -583,6 +591,22 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
 	}
 	return nil
+}
+
+// reportMigration reports one migration that conn applied, from start until now, to the
+// migrationtime observer: the database conn's configuration names, the migration's version and
+// name, and whether err says it failed. Where no observer is set, as in every production process,
+// it returns before it reads anything, so a runner pays one atomic load and allocates nothing
+// (TestReportingAMigrationWithNoObserverAllocatesNothing); conn.Config() is read only for an
+// observer, since pgx answers it with a copy of the configuration.
+func reportMigration(conn *pgx.Conn, migration Migration, start time.Time, err error) {
+	if !migrationtime.Observed() {
+		return
+	}
+	migrationtime.Report(migrationtime.Run{
+		Database: conn.Config().Database, Version: int64(migration.Version), Name: migration.Name,
+		Start: start, Seconds: time.Since(start).Seconds(), Failed: err != nil,
+	})
 }
 
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each

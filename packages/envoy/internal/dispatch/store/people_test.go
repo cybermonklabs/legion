@@ -137,9 +137,7 @@ func storePlainRefreshToken(t *testing.T, database *Store, email, token string) 
 func migratedEmptyStore(t *testing.T) *Store {
 	t.Helper()
 	database := openEmptyTestStore(t)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTimed(t, "store.migratedEmptyStore", database)
 	return database
 }
 

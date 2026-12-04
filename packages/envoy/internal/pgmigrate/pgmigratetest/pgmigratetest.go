@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // CheckEmbedsEveryFile reports an error unless embedded holds, in dir, every entry the directory
@@ -245,7 +246,13 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 			return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		// No store reports a migration this check applies by its own code, so it is timed here
+		// (testdbcost.Migration); a non-transactional one goes through ExecNonTransactional, which
+		// reports it.
+		if err := testdbcost.Migration(nil, conn.Config().Database, int64(migration.Version), migration.Name, func() error {
+			_, err := tx.Exec(ctx, migration.SQL)
+			return err
+		}); err != nil {
 			return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
 		}
 	}
@@ -360,7 +367,11 @@ func CheckCensusNamesTheMigrationsItReads(ctx context.Context, conn *pgx.Conn, f
 			if err != nil {
 				return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 			}
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			// Timed as auditMigrationLocks times its own (testdbcost.Migration).
+			if err := testdbcost.Migration(nil, conn.Config().Database, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			}); err != nil {
 				tx.Rollback(ctx)
 				return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
 			}

@@ -72,6 +72,8 @@ func databaseOn(t testing.TB, raw string) string {
 
 // containerURL starts Image, waits for Postgres to finish its first initialization and be ready
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
+// It reads the server's checkpoint counters once it is ready and again before the container ends
+// (testdb.ServerReading), so the checkpoints the test makes there are put on this server.
 func containerURL(t testing.TB) string {
 	t.Helper()
 	ctx := context.Background()
@@ -102,5 +104,9 @@ func containerURL(t testing.TB) string {
 	if err != nil {
 		t.Fatalf("Postgres endpoint: %v", err)
 	}
-	return "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable"
+	server := "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable"
+	testdb.ServerReading(t, server, "before")
+	// Registered after CleanupContainer's, so it runs before the container ends.
+	t.Cleanup(func() { testdb.ServerReading(t, server, "after") })
+	return server
 }

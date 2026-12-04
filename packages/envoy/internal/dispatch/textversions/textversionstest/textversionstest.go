@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // Project is the project SeedProject writes, which the issues of InsertIssue, and so of
@@ -41,21 +42,26 @@ const Issue = Project + "-1"
 // author is the user the events of these helpers name as their actor.
 var author = model.Actor{Kind: "user", ID: "alice"}
 
-// SeedProject writes project ACME.
+// SeedProject writes project ACME, timed as a seed span of t's (testdbcost).
 func SeedProject(t testing.TB, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(),
-		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project); err != nil {
+	seed := testdbcost.Start(t, "seed", "textversionstest.SeedProject", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	_, err := database.Pool.Exec(t.Context(),
+		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project)
+	seed.End(err)
+	if err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
 }
 
 // SeedIssue writes project ACME (SeedProject) and its issue ACME-1, Issue, with no primary
-// document (InsertIssue).
+// document (InsertIssue), timed as one seed span of t's (testdbcost).
 func SeedIssue(t testing.TB, database *store.Store) {
 	t.Helper()
+	seed := testdbcost.Start(t, "seed", "textversionstest.SeedIssue", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
 	SeedProject(t, database)
 	Commit(t, database, func(tx pgx.Tx) { InsertIssue(t, tx, 1, "Rotate the signing keys") })
+	seed.End(nil)
 }
 
 // Commit runs write in a transaction of its own on database and commits it, failing the test on
@@ -135,11 +141,13 @@ func OneEach(ids ...int64) []Written {
 // events appended through broker as the routes append them: one of every type a rule reads, each
 // changing the text it reads, so each starts one version, and two that start none, an
 // issue.updated that keeps the title and an issue.claimed, a type no rule reads. It answers each
-// event with the versions it starts.
+// event with the versions it starts. The writing is timed as a seed span of t's (testdbcost).
 func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n int) []Written {
 	t.Helper()
+	seed := testdbcost.Start(t, "seed", "textversionstest.WriteIssue", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
 	var written []Written
 	Commit(t, database, func(tx pgx.Tx) { written = writeIssue(t, tx, broker, n) })
+	seed.End(nil)
 	return written
 }
 

@@ -1,6 +1,7 @@
 package legionfacts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,8 +13,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
+
+// seedExec runs sql, a test's seed of the rows it plans over, on pool, timed as one seed span of
+// t's on the test's database (testdbcost), so the package's seed figure holds it.
+func seedExec(ctx context.Context, t *testing.T, pool *store.Pool, sql string, args ...any) error {
+	seed := testdbcost.Start(t, "seed", "legionfacts plans", testdbcost.DB(pool.Config().ConnConfig.Database))
+	_, err := pool.Exec(ctx, sql, args...)
+	seed.End(err)
+	return err
+}
 
 // TestReadClosedInReadsTheClosedFactsIndex: ReadClosedIn's statement, as it sends it (wideSelect
 // and closedInWhere), reads one project's issues closed in a window through issue_facts_closed
@@ -26,7 +38,7 @@ func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(days => n % 365 + 10),
 		       case when n % 10 <> 0 then $1::timestamptz - make_interval(days => n % 365) end
@@ -109,7 +121,7 @@ func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const running = "legion-envoy-running"
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee)
 		select project, project, 'alice' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build)
@@ -152,7 +164,7 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const running = "legion-envoy-running"
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee)
 		select project, project, 'alice' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build)
@@ -212,7 +224,7 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at, root_key, tree_depth, bars)
 		select project, project || '-' || n, now() - make_interval(days => n % 365 + 1),
 		       case when n % 3 <> 0 then now() - make_interval(days => n % 365) end,
@@ -424,7 +436,7 @@ func absent[V any](keys []string, set map[string]V) []string {
 func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee) values ('FILE', 'Filings', 'alice'), ('FOTH', 'Other', 'alice');
 		insert into issue_filings (issue_key, project_key, filed_at, filer_role, filer_issue, class)
 		select project || '-' || n, project, now() - make_interval(hours => n),
@@ -470,7 +482,7 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee) values ('FC', 'FC', 'alice');
 		insert into issues (key, project_key, number, title, status, rank, created_by)
 		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}');
@@ -539,7 +551,7 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at, merged_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(hours => n + 10),
 		       case when n % 10 <> 0 then $1::timestamptz - make_interval(hours => n) end,
@@ -549,7 +561,7 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 	`, now); err != nil {
 		t.Fatalf("seed the facts: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee) values ('FC', 'FC', 'alice');
 		insert into issues (key, project_key, number, title, status, rank, created_by)
 		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}');
@@ -626,7 +638,7 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const issues, build = 80000, "legion-envoy-running"
-	if _, err := pool.Exec(ctx, `
+	if err := seedExec(ctx, t, pool, `
 		insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
 		insert into issues (key, project_key, number, title, status, rank, created_by)
 		select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'

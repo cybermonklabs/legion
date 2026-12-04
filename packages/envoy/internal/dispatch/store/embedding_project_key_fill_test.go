@@ -135,9 +135,7 @@ func fillProgressEvery(t *testing.T, every time.Duration) {
 func openFillTestStore(t *testing.T, issues int) (*Store, int64) {
 	t.Helper()
 	database := openEmptyTestStore(t)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTimed(t, "store.openFillTestStore", database)
 	return database, seedUnlabelledEmbeddings(t, database, issues)
 }
 

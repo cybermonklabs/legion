@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // The first and the last of the stored priority membership's migrations: the table with its
@@ -118,8 +119,10 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		}
 		applied := make(chan error, 1)
 		go func() {
-			_, err := tx.Exec(ctx, text)
-			applied <- err
+			applied <- testdbcost.Migration(t, runner.Config().Database, migrationVersion(spec.file), spec.file, func() error {
+				_, err := tx.Exec(ctx, text)
+				return err
+			})
 		}()
 		ended := testwait.Until(t, spec.file+" to end its statements or wait for a lock", func() (bool, bool) {
 			if len(applied) == 1 {

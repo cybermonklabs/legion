@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -942,26 +943,33 @@ func loopTestDB(t *testing.T) *pgxpool.Pool {
 
 // loopTestDBAt is that database with its URL, for a test that opens a second pool on it: a
 // session setting the database carries (search_path) reaches the sessions opened after it alone.
+// Its create and each drop are timed as spans of t's.
 func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	ctx := context.Background()
-	admin, err := testpool.NewPool(ctx, loopTestPG(t))
-	if err != nil {
-		t.Fatalf("open the test server: %v", err)
-	}
-	defer admin.Close()
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		t.Fatal(err)
 	}
 	name := "loopseed_test_" + hex.EncodeToString(suffix[:])
+	create := testdbcost.Start(t, "create", "loadtest.loopTestDBAt", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name))
+	admin, err := testpool.NewPool(ctx, loopTestPG(t))
+	if err != nil {
+		t.Fatalf("open the test server: %v", err)
+	}
+	defer admin.Close()
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create the test database: %v", err)
 	}
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
-		_, _ = admin.Exec(ctx, "drop database "+name+" with (force)")
+		create.End(err)
+		drop := testdbcost.Start(t, "drop", "loadtest.loopTestDBAt", testdbcost.String("database", "test"), testdbcost.DB(name))
+		_, dropped := admin.Exec(ctx, "drop database "+name+" with (force)")
+		drop.End(dropped)
 		t.Fatalf("turn JIT off on the test database: %v", err)
 	}
+	create.End(nil)
 	u, err := url.Parse(loopTestPG(t))
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
@@ -975,13 +983,17 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	t.Cleanup(func() {
 		pool.Close()
+		drop := testdbcost.Start(t, "drop", "loadtest.loopTestDBAt", testdbcost.String("database", "test"), testdbcost.DB(name))
 		dropper, err := testpool.NewPool(context.Background(), loopTestPG(t))
 		if err != nil {
+			drop.End(err)
 			t.Errorf("open the test server to drop %s: %v", name, err)
 			return
 		}
 		defer dropper.Close()
-		if _, err := dropper.Exec(context.Background(), "drop database "+name+" with (force)"); err != nil {
+		_, err = dropper.Exec(context.Background(), "drop database "+name+" with (force)")
+		drop.End(err)
+		if err != nil {
 			t.Errorf("drop the test database: %v", err)
 		}
 	})

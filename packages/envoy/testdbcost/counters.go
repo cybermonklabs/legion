@@ -82,10 +82,11 @@ func InstanceID(systemID, postmasterStart, dataDir string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// ServerReading records one reading of a server the test started itself, its phase "after" it
-// started or "before" it stops: a "server_reading" line of key "own_server" that names server,
-// "own:<InstanceID>", and holds read, and that says it failed when read is Unread. The test runs
-// CountersQuery with its own client and hands the typed values here.
+// ServerReading records one reading of a server the test started itself, its phase "before" for
+// the reading taken right after the server starts, before the test's work, and "after" for the one
+// taken right before the test stops it: a "server_reading" line of key "own_server" that names
+// server, "own:<InstanceID>", and holds read, and that says it failed when read is Unread. The test
+// runs CountersQuery with its own client and hands the typed values here.
 func ServerReading(t testing.TB, server, phase string, read Counters) {
 	dir := directory()
 	if dir == "" {

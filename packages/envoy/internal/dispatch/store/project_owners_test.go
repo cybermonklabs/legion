@@ -182,9 +182,7 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 func openMigratedProjectStore(t *testing.T) *Store {
 	t.Helper()
 	store := openEmptyTestStore(t)
-	if err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTimed(t, "store.openMigratedProjectStore", store)
 	return store
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 func embeddedMigrations(t *testing.T) int {
@@ -90,8 +91,15 @@ func newLogin(t *testing.T, server url.URL, prefix string) url.URL {
 				t.Errorf("list the databases the login %s owns: %v", role, err)
 			}
 			for _, name := range owned {
+				kind := "test"
+				if strings.HasPrefix(name, "broker_template_") {
+					kind = "template"
+				}
+				drop := testdbcost.Start(t, "drop", "cipher.storetest.newLogin", testdbcost.String("database", kind), testdbcost.DB(name))
 				statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"
-				if _, err := owner.Exec(ctx, statement); err != nil {
+				_, err := owner.Exec(ctx, statement)
+				drop.End(err)
+				if err != nil {
 					t.Errorf("%s: %v", statement, err)
 				}
 			}

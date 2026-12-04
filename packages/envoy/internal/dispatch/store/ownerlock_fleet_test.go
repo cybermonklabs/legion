@@ -45,9 +45,7 @@ func openFleetStore(t *testing.T) (*Store, fleetOwners) {
 	t.Helper()
 	s := openEmptyTestStore(t)
 	ctx := context.Background()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTimed(t, "store.openFleetStore", s)
 	if _, err := s.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FLT', 'Fleet', 'alice@example.com');
 		insert into issues (key, number, project_key, rank, title, created_by) values
