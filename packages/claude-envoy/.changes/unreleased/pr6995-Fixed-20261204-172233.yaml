@@ -5,6 +5,8 @@ body: |-
     summaries. Replay keeps their order. The view leaves out system prompts, private paths and
     hook commands, raw attachment data, and task bookkeeping. It marks attachment text that
     exceeds the stream's text limit.
+    Claude Code poll events that enter the conversation appear in order with a notice that
+    Claude Code saved no text for them. The view hides transport markers and raw poll data.
     The mod keeps the original input and step times when it sends them in a batch. Clearing a
     conversation under a fixed Envoy ID replaces the history in both the live view and replay.
     Envoy cards in Legion panes show the sender and their words once, live and on replay,

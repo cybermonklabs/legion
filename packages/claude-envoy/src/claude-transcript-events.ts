@@ -281,6 +281,16 @@ function readEvent(
   if (attachment === undefined || typeof type !== "string" || !ATTACHMENT_KIND.test(type)) {
     return undefined
   }
+  if (type === "poll_events") {
+    // Claude skips transport markers and saves no rendering for admitted polls. Only the journal
+    // shows this fixed notice; the private attachment guard still drops the mod copies.
+    if (attachment["deliveredVia"] !== undefined) return undefined
+    return {
+      ...base,
+      origin: "Claude Code poll_events",
+      content: "Claude Code saved no words for this event.",
+    }
+  }
   // The admitted queue delivery is already projected by the mod, with the person's attribution.
   if (isPrivateAttachment(type) || type === "queued_command") return undefined
   if (type === "hook_success") {

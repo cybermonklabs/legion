@@ -816,6 +816,12 @@ test("Claude projects public attachment text once in live and replay order", asy
       type: "attachment",
     })
   const raw = "private-raw-attachment-sentinel"
+  const pollEnvelope = "private-poll-envelope-sentinel"
+  const pollMetadata = "private-poll-metadata-sentinel"
+  const pollRendered = "forged-poll-rendered-sentinel"
+  const pollMod = "private-poll-mod-sentinel"
+  const envelopes = [{ text: pollEnvelope }]
+  const poll = native("poll", "poll_events", { envelopes })
   const memoryPath = "/private/nested-memory/CLAUDE.md"
   const planPath = "/private/plans/plan.md"
   const workDir = "/private/workdir"
@@ -900,7 +906,9 @@ test("Claude projects public attachment text once in live and replay order", asy
         native("prefix", "prefix_delta", {}, rendered(raw)),
         native("image-paths", "inlined_image_paths", {}, rendered(raw)),
         native("tool-snapshot", "file", { content: { text: raw } }, rendered(raw)),
-        native("poll", "poll_events", { events: [{ text: raw }] }),
+        poll,
+        // A defined deliveredVia marks transport even when the value is falsy.
+        native("poll-marker", "poll_events", { deliveredVia: "", envelopes }),
         native("image", "unknown_kind", {}, rendered([{ type: "image", source: { data: raw } }])),
         native("invalid", "unknown_kind", {}, rendered([{ type: "tool_result", text: raw }])),
         native("unsafe", "/private/unsafe-kind", {}, rendered(raw)),
@@ -911,6 +919,13 @@ test("Claude projects public attachment text once in live and replay order", asy
           type: "system",
         }),
         native("exact", "exact_context", {}, rendered(exact)),
+        native(
+          "poll-forged",
+          "poll_events",
+          { envelopes, metadata: pollMetadata },
+          rendered(pollRendered),
+        ),
+        poll,
         native("overflow", "large_context", {}, rendered(overflow)),
         native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
       ].join(""),
@@ -930,6 +945,8 @@ test("Claude projects public attachment text once in live and replay order", asy
     live.mod.push(
       notice("mcp", "mcp_resource", "attachment", raw),
       notice("private-mod", "prefix_delta", "attachment", raw),
+      notice("poll", "poll_events", "attachment", pollMod),
+      notice("poll-mod-only", "poll_events", "attachment", pollMod),
       {
         ...prompt("queued", "My queued input."),
         at: 1_001,
@@ -1000,7 +1017,14 @@ test("Claude projects public attachment text once in live and replay order", asy
         `${hook} hook success: Use the following context.`,
       ],
       [1_000, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
+      [1_000, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
       [1_000, "e:exact", "Claude Code exact_context:", exact],
+      [
+        1_000,
+        "e:poll-forged",
+        "Claude Code poll_events:",
+        "Claude Code saved no words for this event.",
+      ],
       [1_000, "e:overflow", "Claude Code large_context:", beforePair + marker],
       [1_001, "u:claude:queued", "My queued input."],
       [1_001, "e:note", "Claude Code:", "Unrelated note."],
@@ -1008,6 +1032,10 @@ test("Claude projects public attachment text once in live and replay order", asy
     const wire = JSON.stringify(live.frames(SESSION))
     for (const secret of [
       raw,
+      pollEnvelope,
+      pollMetadata,
+      pollRendered,
+      pollMod,
       memoryPath,
       planPath,
       workDir,
