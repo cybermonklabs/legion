@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -33,7 +32,7 @@ const passOutlastsItsBound = bus.RequestTimeout + 5*time.Second
 // pass that starts while a socket write of the publisher takes no byte waits behind that write with
 // the lease connection held, and the pool's close at shutdown (closePool) waits for every
 // connection in use for as long as the database answers. The shutdown must still end by its exit
-// deadline, so the two NATS closes fit inside stopGrace (dispatch://LINUX-2554/spec#b-r-exit-bounded).
+// deadline, so the two NATS closes fit inside stopGrace.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
 	// Not parallel: it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 	testnats.RequireSocketQueues(t)
@@ -79,8 +78,8 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	case <-time.After(passOutlastsItsBound):
 	}
 	testnats.RequireLockHeld(t, publisher.Connection())
-	if !leaseHeld(t, database, cireconcile.Lease) {
-		t.Fatal("the CI reconcile pass runs with its lease not held")
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, cireconcile.Lease); err != nil || !held {
+		t.Fatalf("the CI reconcile pass's lease held = %t, %v; want it held while the pass runs", held, err)
 	}
 	t.Logf("the CI reconcile pass waits behind the stalled write under its lease:\n%s", traceOf(pass))
 
@@ -130,21 +129,4 @@ func traceOf(id uint64) string {
 		}
 	}
 	return ""
-}
-
-// leaseHeld reports whether a session of this test's database holds the duty lease name
-// (duty.Exclusive's pg_try_advisory_lock on the lease namespace and hashtext(name)).
-func leaseHeld(t *testing.T, database *store.Store, name string) bool {
-	t.Helper()
-	var held bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (
-			select 1 from pg_locks
-			where locktype = 'advisory' and granted and objsubid = 2
-			  and database = (select oid from pg_database where datname = current_database())
-			  and objid = ((hashtext($1)::bigint + 4294967296) % 4294967296)::oid
-		)`, name).Scan(&held); err != nil {
-		t.Fatalf("read whether the %s lease is held: %v", name, err)
-	}
-	return held
 }
