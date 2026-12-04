@@ -212,11 +212,8 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
 // plan the group passed over, at this first step, among them). The default steps cannot be refused
 // as an owner's version is, so an agent NameAgents left with no name, one whose name a key holds,
-// is stored with none. Its step runs all the same: a start reads the name of the claim that runs
-// the step (record.PlaceAgent), which is its role's in this release, and not the name the step
-// holds, so the design news of the step's worker is kept on the record of its role's name, never
-// on the issue's own, the key owner's. On an issue whose plans name no key, each step is named for
-// its role.
+// is stored with none (a start reads the name record.PlaceAgent gives, not the stored one). On an
+// issue whose plans name no key, each step is named for its role.
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",

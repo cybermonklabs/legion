@@ -77,9 +77,9 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
 			key, agent, issue.Running, architect)
 	}
-	if got, held := agentVersions(t, pool, key, key, architect); !held || !reflect.DeepEqual(got, took3) {
+	if got, held := holderRecords(t, pool, key, key)[architect]; !held || !reflect.DeepEqual(got.Versions, took3) {
 		t.Fatalf("the record of %s's architect after the move into accepting = %v (held %t), want its own at %v: the issue's own record",
-			key, got, held, took3)
+			key, got.Versions, held, took3)
 	}
 }
 

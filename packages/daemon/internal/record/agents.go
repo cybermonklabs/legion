@@ -44,10 +44,7 @@ import (
 // (UnnamedAgents, workflow's versionRefusal); a task the version keeps keeps its stored steps and
 // their names, one stored with no name among them. The project's default steps cannot be refused,
 // so their write stores such an agent with no name (workflow's defaultRows), as a row a daemon of
-// the release before wrote is stored, and pass 3 gives no step the empty name of such a row. Such
-// a step runs all the same: a start reads the name of the claim that runs its step (PlaceAgent),
-// its role's own in this release, and not the name stored here, so its worker's design news is
-// kept on the record of its role's name, never on the issue's own.
+// the release before wrote is stored, and pass 3 gives no step the empty name of such a row.
 //
 // On an issue whose plans name no key but the owner's, every step with no key is named for its
 // role: pass 3 finds the name its place had, which pass 4 gave it for its role, and pass 4 names

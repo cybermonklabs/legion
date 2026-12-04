@@ -910,12 +910,9 @@ func (i Issue) WorkingPhase() phase.Phase {
 // retro and merging at the merge. Role is the role that works the place: at a step the worker of
 // the phase its role runs as (phase.RoleFor of that phase: the architect at the owner's
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
-// implementer at a retro and the merger at a merge. Agent is the name of the agent whose claim does
-// the work (PlaceAgent): none for a step of the key owner, whose claim is the issue's own
-// architect's (OwnerClaim) and names no agent of the issue, and at every other place Role's own
-// name, as the role's own claim token names it (claim.Agent), since this release runs each such
-// place on its role's own claim, whatever name the plan gives the step's agent (PlanStep.AgentName).
-// Whether a step is held is its issue's hold (Issue.Hold), which holds each step the issue runs.
+// implementer at a retro and the merger at a merge. Agent is the name of the agent that works the
+// place, by PlaceAgent's rule. Whether a step is held is its issue's hold (Issue.Hold), which holds
+// each step the issue runs.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -986,17 +983,15 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	return step
 }
 
-// PlaceAgent is the name of the agent that works a place of a task whose phase is at, as
-// RunningStep.Agent names it: the name of the claim that runs the place, by which the record of
-// what that agent took of the design is kept (DesignTold.Agent), and not the name the plan gives
-// the agent of the place's step (PlanStep.AgentName). This release runs every place on its role's
-// own claim (workflow's stepClaim), so the name is that role's, as its claim token names it
-// (claim.Agent): the role of at, and at phase.Step the step's own role (roleAt), at every place a
-// plan step works (planned), whatever name the step holds or lacks, and at every place none does —
-// the merge, a retro no step of the type implementation runs, every place of a run with no plan
-// rows. A step of the key owner names none: it runs on the claim of the issue's own architect
-// (OwnerClaim), which names no agent of the issue. A release that runs a step on a claim other
-// than its role's own changes this rule with it, so the name keeps following the claim.
+// PlaceAgent is the name of the agent that works a place of a task whose phase is at: the name
+// RunningStep.Agent holds, under which the record of what that agent took of the design is kept
+// (DesignTold.Agent). It is the one rule of that name. A planned step of the key owner gives none,
+// so its record is the issue's own: it runs on the claim of the issue's own architect (OwnerClaim).
+// Every other place gives the role that works it (roleAt: the role of at, or at phase.Step the
+// step's own role, a role the deployment defines), which in this release is the name the claim
+// that runs it ends in: its role's own claim (workflow's stepClaim), and at accepting, where the
+// role is the architect, OwnerClaim. The name the plan gives the step's agent (PlanStep.AgentName)
+// is not read.
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 	if planned && step.PlanAgent().Owner() {
 		return ""
