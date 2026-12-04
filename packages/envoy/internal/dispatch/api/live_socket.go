@@ -37,8 +37,9 @@ import (
 //     (liveSocketAge), or when the rotate test hook asks, so no socket holds one of the browser's
 //     connections indefinitely: the page reopens at once and resumes every subscription. It closes
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
-//     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
-//     judged again;
+//     assertion (whileCallerResolves, errCredentialExpired), and once a broker-issued token's
+//     check has no answer from the broker one check past the verifier's kept answer
+//     (callerStillResolves), and the reopened socket's fresh credential is judged again;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
 //     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
 //     offers Reload, which a socket refused before the upgrade could not tell it;

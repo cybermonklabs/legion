@@ -16,7 +16,7 @@ body: |-
   Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
   (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
   `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
-  (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveUntil` for broker tokens without
+  (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
   spending the source address's rate bucket and writing no frame after the cancel.
 
   `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
