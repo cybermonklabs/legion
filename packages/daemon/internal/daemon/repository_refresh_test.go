@@ -1095,8 +1095,19 @@ func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	if !strings.Contains(prepared.RepositoryRefusal, "the review App is not installed on zeta/tools") {
 		t.Fatalf("%s's prepared refusal = %q, want the review App zeta/tools lacks", z.Key, prepared.RepositoryRefusal)
 	}
-	installs.setMissing(false, "review zeta/tools")
+	// GitHub serves zeta/tools at no moment before serveAndRecover. The refresher reads zeta/tools
+	// again on its backoff while its review App is missing (badLive), asking for the implement App
+	// before the review App (readInstallations), and a read made across the two changes below would
+	// record on zeta/tools, its implement App answered before the outage and its review App after
+	// the install, or, having met the review App missing, drop the unread mark the delivery leaves
+	// (readAnswered). So the outage begins while the review App is still missing, and the App is
+	// installed only once a refresher read has met the outage: the refresher's reads of one
+	// repository run one after another, so every read begun before the outage has ended by then.
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
+	testwait.Eventually(t, "a refresher read of zeta/tools meeting the outage", func() bool {
+		return strings.Contains(w.repositories.entryOf("zeta/tools").readError, "the implement App's installation on zeta/tools could not be read")
+	})
+	installs.setMissing(false, "review zeta/tools")
 	deliver(t, w, client, issue(handed, "zeta/tools", "todo", true, "", 1))
 	if !w.repositoryUnread("zeta/tools") {
 		t.Fatal("zeta/tools is not unread after the preparation whose installation read failed")
