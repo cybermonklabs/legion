@@ -166,11 +166,11 @@ export interface ClaudeAgentStream {
   /** Record what `event` says on `subject`, which is where the publisher sends its frames. An
    *  event that is no message of the conversation records nothing. */
   readonly record: (subject: string, event: ModEvent) => void
-  /** Indexed reads reapply the body rules, but check this process's claims on metadata first. */
+  /** Project the row's content after the caller checks its claims. */
   readonly appendMessages: (
     event: AppendEvent,
     at: number,
-    mode?: "metadata" | "indexed",
+    mode?: "metadata",
   ) => Iterable<ClaudeStreamMessage>
   /** The claims made by this process can change after a native row has been indexed. */
   readonly canShowNativeAppend: (
@@ -383,17 +383,34 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
   }
 
-  const appendVisible = (uuid: string, isMeta: boolean, visible: boolean | undefined): boolean =>
-    visible !== false && (!isMeta || visible === true || deps.appendedRow?.(uuid) === true)
-  const appendClaimed = (uuid: string, door: AppendEvent["door"]): boolean =>
-    (door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) ||
-    (door === "command" && deps.runsCommandRow?.(uuid) === true)
+  // Claimed unread prompts quote turns the viewer already has. Claimed command echoes name
+  // what Claude ran (e.g. /usage), not what the person sent (e.g. /cost). The claim is by UUID:
+  // matching the prompt's words would also hide a person's message quoting the same prompt.
+  const appendVisibility = (
+    uuid: string,
+    door: AppendEvent["door"],
+    isMeta: boolean,
+    visible?: boolean,
+  ): "claimed" | "visible" | undefined => {
+    if (
+      (door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) ||
+      (door === "command" && deps.runsCommandRow?.(uuid) === true)
+    ) {
+      return "claimed"
+    }
+    // Only show a meta row we appended as part of the conversation (e.g. a card delivered
+    // mid-turn), not another mod's context.
+    if (visible !== false && (!isMeta || visible === true || deps.appendedRow?.(uuid) === true)) {
+      return "visible"
+    }
+    return undefined
+  }
 
   /** Project a non-response row the same way from the hook or native transcript. */
   function* appendMessages(
     event: AppendEvent,
     at: number,
-    mode?: "metadata" | "indexed",
+    mode?: "metadata",
   ): Iterable<ClaudeStreamMessage> {
     const { door, message, origin, uuid } = event
     if (door === "response") return
@@ -404,38 +421,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       tag: uuid,
       timestamp: at,
     })
-    // A row Claude Code marks `isMeta` is one the person does not see as typed
-    // (`ModAppendMessage.isMeta`), so drawing it attributes to a person something they never
-    // wrote - unless this session appended the row itself, which is the one `isMeta` row the
-    // page must show. Measured on live Claude Code 2.1.310 (INFRA-1026):
-    //
-    //   - a row `$.session.append` writes carries `isMeta: true` (the engine sets it,
-    //     `hooks/claude-mod.d.ts`, `SessionAppendArgs`): the card this server delivers into a
-    //     running turn is such a row, and it is all such a card ever becomes, so dropped it
-    //     leaves the viewer an answer to a message they never saw. It reaches this mapper
-    //     because the mod reports the rows it appends itself - Claude Code does not re-enter a
-    //     mod's own `session.append` hook for them (`hooks/mod.ts`) - and `appendedRow` names
-    //     it by the uuid the session claimed from the stamp the mod put on that report
-    //     (`ModEvent`'s `wrote`, `./mod-session`). A rule
-    //     keeping every `isMeta` row of a `plugin` origin cannot stand in for the claim: the
-    //     engine gives another installed mod's appended rows `{"kind":"plugin","name":"<that
-    //     mod>"}` (`/legion/scratch/tmp/infra-1026-spike/logs`, where `spike-mod2` and
-    //     `spike-mod3p` name themselves), so it drew that mod's model-facing context as the
-    //     person's own words (INFRA-1026 review, round ten);
-    //   - a `/rename` typed at a terminal left, behind its echo and its
-    //     `<local-command-stdout>` row, a `type: "user"` row carrying `isMeta: true` and
-    //     `origin.kind` `engine` whose whole text is `<system-reminder> The user named this
-    //     session "…". …</system-reminder>`, which the live view drew as the person's own
-    //     message - model-facing XML under their name;
-    //   - the `<local-command-caveat>` row of a command run carries `isMeta: true`, and no
-    //     session appended it: this rule is what the view draws nothing of it by, and the
-    //     bookkeeping rule of the `command` door below covers the same row where a build
-    //     leaves the mark off (`./claude-rows`, `isCommandBookkeeping`);
-    //   - a line the person types while a turn runs is not marked at all: it arrives
-    //     `origin composer`, `type: "attachment"`, `name: "queued_command"` and no `isMeta`,
-    //     so it reaches the reader this rule leaves untouched (`./claude-rows`,
-    //     `claudeMidTurnMessage`).
-    if (mode === undefined && !appendVisible(uuid, message.isMeta === true, undefined)) return
     // Claude Code's own note of where it put a picture's bytes, which it writes beside the
     // message that carried the picture (`./claude-rows`, `isPictureAttachmentRow`). Nobody wrote
     // it, and published it draws a second user row for the one message the person sent: measured
@@ -444,16 +429,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // companion of the prompt that carried the picture and no door of its own.
     if (isPictureAttachmentRow(message.content)) return
     if (door === "prompt") {
-      // The prompt at the rows a turn never read is drawn nowhere: it quotes rows this view has
-      // already drawn and would show a viewer each of those messages twice
-      // (`../hooks/mod-protocol`, `unreadRowPrompt`). The session claims the row Claude Code
-      // wrote for it by uuid, as a command run claims its echo row (`runsUnreadPrompt`). Read
-      // instead off the prompt's
-      // wording, the rule dropped any card carrying those words - a review of this code, or a
-      // message quoting one - which reaches the model and is drawn for nobody (INFRA-1026
-      // review, round ten). Every other prompt row is drawn: a person's own, and the card an
-      // idle session is handed, which is that card and reaches the conversation nowhere else.
-      if (mode === undefined && appendClaimed(uuid, door)) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and
       // no person sent it.
@@ -494,12 +469,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       const line = claudeEchoedCommandLine(message.content)
       if (line !== undefined) {
         if (isPane && isPaneSeededRename(line)) return
-        // The echo of a command this session ran for a person is not drawn at all: it is the
-        // command Claude Code ran rather than the one the person sent, and their own line
-        // reaches the page as the message Dispatch stored, which the Agents page shows beside
-        // this stream. Drawn, a `/cost` the person sent put `/cost` and `/usage` in front of
-        // them as two messages of theirs, measured live on 2.1.310 (INFRA-1026).
-        if (mode === undefined && appendClaimed(uuid, door)) return
         yield row("user", [{ text: line, type: "text" }])
         return
       }
@@ -529,6 +498,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     const at = Math.max(now(), allocated + 1)
+    const visibility = appendVisibility(uuid, event.door, event.message.isMeta === true)
+    if (visibility === "claimed") {
+      // Keep the claim after the live session's bounded claim set is gone.
+      deps.noteRow?.({ at, uuid, visible: false })
+      return
+    }
+    if (visibility !== "visible") return
     let visible = false
     for (const message of appendMessages(event, at)) {
       visible = true
@@ -540,15 +516,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         message.role === "user" ? deps.tagFor?.(uuid) : undefined,
       )
     }
-    if (visible || deps.runsCommandRow?.(uuid) === true || deps.runsUnreadPrompt?.(uuid) === true) {
-      deps.noteRow?.({ at, uuid, visible })
-    }
+    if (visible) deps.noteRow?.({ at, uuid, visible })
   }
 
   return {
     appendMessages,
     canShowNativeAppend: (uuid, door, isMeta, visible) =>
-      appendVisible(uuid, isMeta, visible) && !appendClaimed(uuid, door),
+      appendVisibility(uuid, door, isMeta, visible) === "visible",
     record(subject: string, event: ModEvent): void {
       if (event.kind === "step") recordStep(subject, event)
       else if (event.kind === "append") recordAppend(subject, event)

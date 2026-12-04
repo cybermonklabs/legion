@@ -343,13 +343,22 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
     publisher.noteViewer()
     viewerAttached = true
+    const reader = transcript
     const attempt = restoreTranscript()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     if (!wantsReplay || arming) return bare
-    // No successful replay while native history is missing: Dispatch will try on the next watch.
-    return attempt === undefined
-      ? JSON.stringify(publisher.replay(forSession))
-      : attempt.then((ok) => (ok ? JSON.stringify(publisher.replay(forSession)) : undefined))
+    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
+    return attempt.then((ok) => {
+      // A /clear can change the native session without changing the control subject.
+      if (transcript !== reader) return undefined
+      const replay = publisher.replay(forSession)
+      if (!ok && replay.earlier === null) {
+        // The ring has no cursor, but a failed restore cannot say there are no earlier turns.
+        const { earlier: _, ...ring } = replay
+        return JSON.stringify(ring)
+      }
+      return JSON.stringify(replay)
+    })
   }
 
   /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the

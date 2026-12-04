@@ -1,7 +1,8 @@
-import { createHash, type Hash } from "node:crypto"
+import { createHash } from "node:crypto"
 import { constants, type Stats } from "node:fs"
-import { appendFile, type FileHandle, mkdir, open, stat } from "node:fs/promises"
+import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
+import { AGENT_STREAM_LIMITS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -14,7 +15,7 @@ import {
   partOf,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage, isCommandBookkeeping } from "./claude-rows"
-import { findClaudeTranscript } from "./claude-session"
+import { findClaudeTranscript, isNativeClaudeSessionId } from "./claude-session"
 
 interface TranscriptOptions {
   readonly configDir: string
@@ -52,9 +53,24 @@ interface RowRange {
   readonly bytes: number
 }
 
+const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK
+const ANNOTATION_WRITE_FLAGS =
+  constants.O_WRONLY |
+  constants.O_APPEND |
+  constants.O_CREAT |
+  constants.O_NOFOLLOW |
+  constants.O_NONBLOCK
+const ANCHOR_BYTES = 4 * 1024
+const ANNOTATION_SUFFIX = ".envoy-stream.jsonl"
+
+interface ByteAnchor {
+  readonly start: number
+  readonly data: Buffer
+}
+
 interface FileVersion {
   readonly stamp: Stats
-  readonly signature: string
+  readonly anchors: readonly ByteAnchor[]
 }
 
 interface JsonlIndex<Row> extends FileVersion {
@@ -74,17 +90,29 @@ async function bytesAt(file: FileHandle, { start, bytes }: RowRange): Promise<Bu
   return buffer
 }
 
-/** Keep offsets across an append only if all the bytes they index are unchanged. */
-async function hashPrefix(file: FileHandle, size: number): Promise<Hash> {
-  const hash = createHash("sha256")
-  const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size))
-  for (let offset = 0; offset < size; ) {
-    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
-    if (bytesRead === 0) throw new Error("the transcript ended during a read")
-    hash.update(buffer.subarray(0, bytesRead))
-    offset += bytesRead
+/** Appends are the steady path. Sample the head, middle and old end to detect common
+ * rewrites without re-reading the prefix. These samples cannot prove the whole prefix matched. */
+async function captureAnchors(file: FileHandle, size: number): Promise<ByteAnchor[]> {
+  const bytes = Math.min(size, ANCHOR_BYTES * 3)
+  if (bytes === 0) return []
+  if (size === bytes) return [{ data: await bytesAt(file, { bytes, start: 0 }), start: 0 }]
+  const end = size - ANCHOR_BYTES
+  const anchors: ByteAnchor[] = []
+  for (const start of [0, Math.floor(end / 2), end]) {
+    anchors.push({ data: await bytesAt(file, { bytes: ANCHOR_BYTES, start }), start })
   }
-  return hash
+  return anchors
+}
+
+async function matchesAnchors(file: FileHandle, anchors: readonly ByteAnchor[]): Promise<boolean> {
+  for (const { start, data } of anchors) {
+    if (!data.equals(await bytesAt(file, { bytes: data.length, start }))) return false
+  }
+  return true
+}
+
+function rowDigest(body: Buffer): string {
+  return createHash("sha256").update(body).digest("base64")
 }
 
 function sameFile(left: Stats, right: Stats): boolean {
@@ -100,20 +128,21 @@ function sameSizeAndTimes(left: Stats, right: Stats): boolean {
 /** A snapshot stays readable during an append, but not after replacement or truncation. */
 async function stillCurrent(
   path: string,
-  { stamp, signature }: FileVersion,
+  { stamp, anchors }: FileVersion,
   file?: FileHandle,
+  previous?: FileVersion,
 ): Promise<boolean> {
   const current = await stat(path)
   if (!sameFile(current, stamp)) return false
   if (sameSizeAndTimes(current, stamp)) return true
   if (current.size <= stamp.size) return false
-  const handle = file ?? (await open(path, constants.O_RDONLY | constants.O_NONBLOCK))
+  const handle = file ?? (await open(path, READ_FLAGS))
   try {
     if (file === undefined && !sameFile(await handle.stat(), stamp)) return false
-    const hash = await hashPrefix(handle, stamp.size)
-    if (hash.digest("base64") !== signature) return false
+    if (!(await matchesAnchors(handle, anchors))) return false
+    if (previous !== undefined && !(await matchesAnchors(handle, previous.anchors))) return false
     const after = await stat(path)
-    // The hash covers the original cutoff, so an append during the hash is also fine.
+    // The anchors are within the captured cutoff, so growth during the check is fine.
     if (!sameFile(after, current)) return false
     return after.size > current.size || sameSizeAndTimes(after, current)
   } finally {
@@ -134,28 +163,24 @@ function parseRow(line: string): JsonObject | undefined {
 async function refreshIndex<Row>(
   path: string,
   cached: JsonlIndex<Row> | undefined,
-  describe: (data: JsonObject, range: RowRange) => readonly [string, Row] | undefined,
+  describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
 ): Promise<JsonlIndex<Row>> {
   // The mod writes regular files. Do not wait for a writer if a path now names a pipe.
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  const file = await open(path, READ_FLAGS)
   try {
     const stamp = await file.stat()
     if (!stamp.isFile()) throw new Error("the transcript is not a regular file")
     let previous: JsonlIndex<Row> | undefined
-    let hash = createHash("sha256")
     if (cached !== undefined && sameFile(stamp, cached.stamp)) {
       if (sameSizeAndTimes(stamp, cached.stamp)) {
         if (await stillCurrent(path, cached, file)) return cached
         throw new Error("the transcript changed during indexing")
       }
-      if (stamp.size > cached.stamp.size) {
-        const prefix = await hashPrefix(file, cached.stamp.size)
-        if (prefix.copy().digest("base64") === cached.signature) {
-          previous = cached
-          hash = prefix
-        }
+      if (stamp.size > cached.stamp.size && (await matchesAnchors(file, cached.anchors))) {
+        previous = cached
       }
     }
+    const anchors = await captureAnchors(file, stamp.size)
     const updates = new Map<string, Row>()
     let leaf = previous?.leaf
     let complete = previous?.complete ?? 0
@@ -171,21 +196,17 @@ async function refreshIndex<Row>(
         )
         if (bytesRead === 0) break
         const chunk = buffer.subarray(0, bytesRead)
-        hash.update(chunk)
         let from = 0
         for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
           const range = { bytes: offset + end - complete, start: complete }
           complete = offset + end + 1
           // A split line is fetched once when its newline arrives. No raw tail is retained or
           // scanned again as another chunk (or a later append) extends it.
-          const line =
-            range.start < offset
-              ? (await bytesAt(file, range)).toString("utf8")
-              : buffer.toString("utf8", from, end)
+          const body = range.start < offset ? await bytesAt(file, range) : chunk.subarray(from, end)
           from = end + 1
-          const data = parseRow(line)
+          const data = parseRow(body.toString("utf8"))
           if (data === undefined) continue
-          const row = describe(data, range)
+          const row = describe(data, range, body)
           if (row === undefined) continue
           updates.set(row[0], row[1])
           leaf = row[0]
@@ -193,15 +214,15 @@ async function refreshIndex<Row>(
         offset += bytesRead
       }
     }
-    const signature = hash.digest("base64")
-    if (offset !== stamp.size || !(await stillCurrent(path, { stamp, signature }, file))) {
+    const version = { anchors, stamp }
+    if (offset !== stamp.size || !(await stillCurrent(path, version, file, previous))) {
       throw new Error("the transcript changed during indexing")
     }
     // Readers take their own message metadata before an await; no reader keeps this map.
     const rows = previous?.rows
-    if (rows === undefined) return { complete, leaf, rows: updates, signature, stamp }
+    if (rows === undefined) return { ...version, complete, leaf, rows: updates }
     for (const [uuid, row] of updates) rows.set(uuid, row)
-    return { complete, leaf, rows, signature, stamp }
+    return { ...version, complete, leaf, rows }
   } finally {
     await file.close()
   }
@@ -230,6 +251,7 @@ interface IndexedAppend {
 
 interface NativeRow extends RowRange {
   readonly uuid: string
+  readonly digest: string
   readonly at: number
   readonly parent: string | undefined
   readonly assistant?: IndexedAssistant
@@ -356,6 +378,7 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
 function describeNativeRow(
   data: JsonObject,
   range: RowRange,
+  body: Buffer,
   options: TranscriptOptions,
 ): readonly [string, NativeRow] | undefined {
   const { isSidechain, parentUuid, logicalParentUuid, timestamp, type, uuid } = data
@@ -386,7 +409,7 @@ function describeNativeRow(
       : typeof logicalParentUuid === "string"
         ? logicalParentUuid
         : undefined
-  const row = { ...range, at, parent, uuid }
+  const row = { ...range, at, digest: rowDigest(body), parent, uuid }
   if (type === "assistant") {
     const assistant = describeAssistant(data)
     return [uuid, assistant === undefined ? row : { ...row, assistant }]
@@ -563,8 +586,13 @@ function transcriptMessages(
   return messages
 }
 
-async function readRow(file: FileHandle, range: RowRange): Promise<JsonObject> {
-  const data = parseRow((await bytesAt(file, range)).toString("utf8"))
+class IndexedRowChanged extends Error {}
+
+async function readRow(file: FileHandle, row: NativeRow): Promise<JsonObject> {
+  const body = await bytesAt(file, row)
+  // An edit outside the sampled ranges must not send a changed body under old metadata.
+  if (rowDigest(body) !== row.digest) throw new IndexedRowChanged()
+  const data = parseRow(body.toString("utf8"))
   if (data === undefined) throw new Error("an indexed row could not be read")
   return data
 }
@@ -642,7 +670,7 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
     }
-    for (const body of options.appendMessages(event, timestamp, "indexed")) {
+    for (const body of options.appendMessages(event, timestamp)) {
       return body
     }
     throw new Error("an indexed append no longer produces a message")
@@ -663,38 +691,96 @@ function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity
   ]
 }
 
+/** Best effort, and only for our regular annotation files whose native owner is absent. */
+export async function pruneClaudeTranscriptAnnotations(configDir: string): Promise<void> {
+  const projects = join(configDir, "projects")
+  const entries = await readdir(projects, { withFileTypes: true })
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.startsWith(".") || !entry.name.endsWith(ANNOTATION_SUFFIX)) {
+      continue
+    }
+    const sessionId = entry.name.slice(1, -ANNOTATION_SUFFIX.length)
+    if (!isNativeClaudeSessionId(sessionId)) continue
+    const index = join(projects, entry.name)
+    try {
+      const before = await lstat(index)
+      if (!before.isFile()) continue
+      if ((await findClaudeTranscript(configDir, sessionId, true)) !== undefined) continue
+      const after = await lstat(index)
+      if (sameFile(before, after) && sameSizeAndTimes(before, after)) await unlink(index)
+    } catch {
+      // The owner could not be checked or the sidecar changed during cleanup. Leave it alone.
+    }
+  }
+}
+
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
   const { configDir, sessionId } = options
   const projects = join(configDir, "projects")
   // No text, provider request IDs, or model inputs are written here. One annotation per native
   // row reconciles the ID sent before Claude Code had assigned the response a transcript UUID.
-  const index = join(projects, `.${sessionId}.envoy-stream.jsonl`)
+  const index = join(projects, `.${sessionId}${ANNOTATION_SUFFIX}`)
+  void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<TranscriptRead | undefined> | undefined
-  let prepared = false
   let seenTranscript = false
   let path: string | undefined
   let native: JsonlIndex<NativeRow> | undefined
   let identities: JsonlIndex<ClaudeRowIdentity> | undefined
 
+  async function locateTranscript(): Promise<string | undefined> {
+    if (path !== undefined) return path
+    const found = await findClaudeTranscript(configDir, sessionId, true)
+    path ??= found
+    return path
+  }
+
   const flush = async (): Promise<void> => {
     const batch = pending
     pending = new Map()
     writing = batch
+    let waitingForOwner = false
     try {
-      if (!prepared) {
-        await mkdir(projects, { mode: 0o700, recursive: true })
-        prepared = true
+      const source = await locateTranscript()
+      const owner =
+        source === undefined
+          ? undefined
+          : await stat(source).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error
+              if (path === source) path = undefined
+              return undefined
+            })
+      if (owner === undefined) {
+        waitingForOwner = true
+      } else {
+        if (!owner.isFile()) throw new Error("the native transcript is not a regular file")
+        const lines = [...batch.values()].map((entry) => JSON.stringify(entry)).join("\n")
+        const file = await open(index, ANNOTATION_WRITE_FLAGS, 0o600)
+        try {
+          await file.writeFile(`${lines}\n`)
+        } finally {
+          await file.close()
+        }
       }
-      const lines = [...batch.values()].map((entry) => JSON.stringify(entry)).join("\n")
-      await appendFile(index, `${lines}\n`, { mode: 0o600 })
     } catch {
       options.warn("the live view could not write this Claude session's row identities")
     } finally {
       writing = undefined
     }
-    if (pending.size > 0) void flush()
+    const moreArrived = pending.size > 0
+    if (waitingForOwner) {
+      // The mod reports session.append before the host writes it. Keep the latest replay's
+      // identities until another row or a reader sees the native transcript; do not spin.
+      for (const [uuid, identity] of pending) batch.set(uuid, identity)
+      while (batch.size > AGENT_STREAM_LIMITS.historyMessages) {
+        const oldest = batch.keys().next()
+        if (oldest.done) break
+        batch.delete(oldest.value)
+      }
+      pending = batch
+    }
+    if (moreArrived) void flush()
   }
 
   const warnRead = (error: unknown): undefined => {
@@ -705,8 +791,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   }
 
   async function read(): Promise<TranscriptRead | undefined> {
-    path ??= await findClaudeTranscript(configDir, sessionId, true)
-    const source = path
+    const source = await locateTranscript()
     if (source === undefined) {
       if (seenTranscript) throw new Error("the native transcript is missing")
       return {
@@ -718,10 +803,12 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       }
     }
     seenTranscript = true
-    const snapshot = await refreshIndex(source, native, (data, range) =>
-      describeNativeRow(data, range, options),
+    if (writing === undefined && pending.size > 0) void flush()
+    const snapshot = await refreshIndex(source, native, (data, range, body) =>
+      describeNativeRow(data, range, body, options),
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") path = undefined
+      native = undefined
       throw error
     })
     native = snapshot
@@ -734,6 +821,11 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (failure.code !== "ENOENT" || identities !== undefined) throw error
     }
     const annotations = identities
+    const rejectSnapshot = (): undefined => {
+      // A later read may already have rebuilt its offsets on a different file version.
+      if (native?.rows === snapshot.rows) native = undefined
+      return undefined
+    }
     return {
       dispatchMessageIdOf: (message) =>
         message.tag === undefined ? undefined : options.tagFor?.(message.tag),
@@ -748,19 +840,24 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       ),
       async withMessageBodies(use) {
         try {
-          const file = await open(source, constants.O_RDONLY | constants.O_NONBLOCK)
+          const file = await open(source, READ_FLAGS)
           try {
-            if (!sameFile(await file.stat(), snapshot.stamp)) return undefined
-            if (!(await stillCurrent(source, snapshot, file))) return undefined
+            if (
+              !sameFile(await file.stat(), snapshot.stamp) ||
+              !(await stillCurrent(source, snapshot, file))
+            ) {
+              return rejectSnapshot()
+            }
             const result = await use(indexedBodies(file, options))
             if (annotations !== undefined && !(await stillCurrent(index, annotations))) {
               return undefined
             }
-            return (await stillCurrent(source, snapshot, file)) ? result : undefined
+            return (await stillCurrent(source, snapshot, file)) ? result : rejectSnapshot()
           } finally {
             await file.close()
           }
         } catch (error) {
+          if (error instanceof IndexedRowChanged) return rejectSnapshot()
           return warnRead(error)
         }
       },
@@ -769,7 +866,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
 
   return {
     noteRow(identity) {
-      if (!/^[\w-]+$/.test(sessionId)) return
+      if (!isNativeClaudeSessionId(sessionId)) return
       pending.set(identity.uuid, identity)
       // A concurrent transcript read must also see rows whose identity is still on its way to disk.
       if (writing === undefined) void flush()

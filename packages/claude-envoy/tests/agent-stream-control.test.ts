@@ -6,8 +6,8 @@
  * The mod is a fake here: the events it sends and the answers its `$` calls give are the two
  * things this exercises, and the real one is driven over a socket by `./mod-link.test.ts`.
  */
-import { expect, test } from "bun:test"
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_PROBE,
@@ -31,6 +31,7 @@ import { controlSubscription } from "../src/control-subscription"
 import type { ModLink } from "../src/mod-link"
 import { FakeNats, waitFor } from "./channel-session-harness"
 
+const { appendFile, mkdir, readFile, rename, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
 const temp = temporaryDirectories("claude-live-history-")
@@ -875,7 +876,7 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
   }
 })
 
-test("an attached viewer retries a failed native restore without reconnecting", async () => {
+test("a failed native restore replays the live ring and a later watch retries it", async () => {
   const configDir = temp()
   const projects = join(configDir, "projects")
   const project = join(projects, "-workspace")
@@ -887,25 +888,26 @@ test("an attached viewer retries a failed native restore without reconnecting", 
     transcript: { configDir, sessionId: SESSION },
   })
   try {
+    live.mod.push(prompt("current", "a prompt during the outage"))
+    await settle()
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.failed-restore")
     await waitFor(
-      async () => live.warnings.some((warning) => warning.includes("session's transcript")),
-      "the failed native transcript read",
+      async () => live.answered("_INBOX.failed-restore") !== undefined,
+      "the ring replay after a failed native restore",
     )
+    expect(live.warnings.some((warning) => warning.includes("session's transcript"))).toBe(true)
+    const fallback = live.answered("_INBOX.failed-restore")
+    expect(fallback?.earlier).toBeUndefined()
+    expect(conversationFrames(fallback?.frames ?? []).map(({ message }) => message.id)).toEqual([
+      "u:current",
+    ])
     await live.control(SESSION, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.working")
     await waitFor(
       async () => live.answered("_INBOX.working") !== undefined,
       "the probe behind the failed replay",
     )
-    expect(live.answered("_INBOX.failed-restore")).toBeUndefined()
-
-    live.mod.push(prompt("current", "a prompt during the outage"))
-    await waitFor(
-      async () =>
-        conversationFrames(live.frames(SESSION)).some(({ message }) => message.id === "u:current"),
-      "the live prompt while the transcript cannot be read",
-    )
+    expect(live.answered("_INBOX.failed-restore")).toEqual(fallback)
 
     await rename(projects, join(configDir, "blocked-projects"))
     await mkdir(project, { recursive: true })
@@ -929,8 +931,70 @@ test("an attached viewer retries a failed native restore without reconnecting", 
         ({ message }) => message.id,
       ),
     ).toEqual(["u:prior", "u:current"])
-    expect(live.answered("_INBOX.failed-restore")).toBeUndefined()
+    expect(live.answered("_INBOX.failed-restore")).toEqual(fallback)
   } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a replay waiting on an old native restore cannot answer after a clear on a fixed route", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const previousPath = join(project, `${SESSION}.jsonl`)
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  await mkdir(project, { recursive: true })
+  await writeFile(previousPath, "")
+  const row = {
+    message: { content: [{ text: "the new native session", type: "text" }], role: "user" },
+    parentUuid: null,
+    sessionId: CLEARED,
+    timestamp: new Date(at).toISOString(),
+    type: "user",
+    uuid: "new",
+  }
+  await writeFile(join(project, `${CLEARED}.jsonl`), `${JSON.stringify(row)}\n`)
+
+  const openingOld = Promise.withResolvers<void>()
+  const releaseOld = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === previousPath) {
+      openingOld.resolve()
+      await releaseOld.promise
+      throw new Error("the old transcript could not be opened")
+    }
+    return realOpen(...args)
+  })
+  const route = "fixed-envoy-route"
+  const live = running(undefined, route, {
+    followsSessionId: false,
+    now: () => at + 1_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(route, watchRequest)
+    await openingOld.promise
+    await live.control(route, replayRequest, "_INBOX.stale")
+    live.mod.moveSession(CLEARED)
+    await live.control(route, replayRequest, "_INBOX.new")
+    await waitFor(async () => live.answered("_INBOX.new") !== undefined, "the new native replay")
+    expect(
+      conversationFrames(live.answered("_INBOX.new")?.frames ?? []).map(
+        ({ message }) => message.id,
+      ),
+    ).toEqual(["u:new"])
+
+    releaseOld.resolve()
+    await waitFor(
+      async () => live.warnings.some((warning) => warning.includes("the old transcript")),
+      "the old native read to finish",
+    )
+    await settle()
+    expect(live.answered("_INBOX.stale")).toBeUndefined()
+  } finally {
+    releaseOld.resolve()
+    opens.mockRestore()
     live.runner.stop()
     live.mod.close()
   }

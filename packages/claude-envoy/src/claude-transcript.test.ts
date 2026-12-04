@@ -1,12 +1,14 @@
-import { expect, test } from "bun:test"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
+import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
-import { createClaudeTranscript } from "./claude-transcript"
+import { createClaudeTranscript, pruneClaudeTranscriptAnnotations } from "./claude-transcript"
 
+const { appendFile, mkdir, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const MODEL = "claude-sonnet-5"
 const temp = temporaryDirectories("claude-transcript-")
@@ -348,3 +350,279 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
     tag: "large",
   })
 })
+
+test("same-size rewrites, replacement and truncation invalidate native offsets", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const first = `${JSON.stringify(user("one", null, "first"))}\n`
+  const second = `${JSON.stringify(user("two", null, "again"))}\n`
+  const third = `${JSON.stringify(user("new", null, "third"))}\n`
+  expect(second.length).toBe(first.length)
+  expect(third.length).toBe(first.length)
+  await writeFile(path, first)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const beforeRewrite = await source.read()
+  expect([...(beforeRewrite?.messages ?? [])]).toMatchObject([{ tag: "one" }])
+  await writeFile(path, second)
+  await fs.utimes(path, new Date(AT), new Date(AT))
+  expect(await beforeRewrite?.withMessageBodies(async () => "stale")).toBeUndefined()
+
+  const beforeReplacement = await source.read()
+  expect([...(beforeReplacement?.messages ?? [])]).toMatchObject([{ tag: "two" }])
+  const replacement = join(project, "replacement")
+  await writeFile(replacement, third)
+  await fs.rename(replacement, path)
+  expect(await beforeReplacement?.withMessageBodies(async () => "stale")).toBeUndefined()
+
+  const beforeTruncation = await source.read()
+  expect([...(beforeTruncation?.messages ?? [])]).toMatchObject([{ tag: "new" }])
+  await fs.truncate(path, 0)
+  expect(await beforeTruncation?.withMessageBodies(async () => "stale")).toBeUndefined()
+  expect(Array.from((await source.read())?.messages ?? [])).toEqual([])
+})
+
+test("an indexed body changed between the anchors is rejected and indexed again", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const filler = `${JSON.stringify({ type: "api-request", synthetic: "x".repeat(16_000) })}\n`
+  const original = `${JSON.stringify(user("first", null, "original body"))}\n`
+  const rewritten = `${JSON.stringify(user("first", null, "rewritten one"))}\n`
+  expect(rewritten.length).toBe(original.length)
+  await writeFile(path, `${filler}${original}${filler.repeat(4)}`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const snapshot = await source.read()
+  const [first] = [...(snapshot?.messages ?? [])]
+  if (snapshot === undefined || first === undefined) throw new Error("Expected the original row")
+  const file = await fs.open(path, "r+")
+  try {
+    await file.write(rewritten, filler.length)
+  } finally {
+    await file.close()
+  }
+  // Make the version look like an append to the bounded old-byte checks.
+  await appendFile(path, filler)
+  expect(await snapshot.withMessageBodies((body) => body(first))).toBeUndefined()
+  const updated = await source.read()
+  const [row] = [...(updated?.messages ?? [])]
+  if (updated === undefined || row === undefined) throw new Error("Expected the rewritten row")
+  expect(await updated.withMessageBodies((body) => body(row))).toMatchObject({
+    content: [text("rewritten one")],
+    tag: "first",
+  })
+})
+
+test("the annotation sweep removes only indexes with a missing native transcript", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const project = join(projects, "-workspace")
+  await mkdir(project, { recursive: true })
+  const kept = join(projects, `.${SESSION}.envoy-stream.jsonl`)
+  const orphan = join(projects, ".orphan.envoy-stream.jsonl")
+  const uncertain = join(projects, ".uncertain.envoy-stream.jsonl")
+  const unrelated = join(projects, ".other.jsonl")
+  const similar = join(projects, ".directory.envoy-stream.jsonl")
+  const nativePath = join(project, `${SESSION}.jsonl`)
+  const row = `${JSON.stringify(user("first", null, "native text"))}\n`
+  const annotation = `${JSON.stringify({ at: AT + 42, uuid: "first", visible: true })}\n`
+  await Promise.all([
+    writeFile(nativePath, row),
+    writeFile(kept, annotation),
+    writeFile(orphan, annotation),
+    writeFile(uncertain, annotation),
+    writeFile(unrelated, "unrelated"),
+    mkdir(similar),
+    // An exact transcript path that is not a regular file is a read failure, not absence.
+    mkdir(join(project, "uncertain.jsonl")),
+  ])
+
+  await pruneClaudeTranscriptAnnotations(configDir)
+
+  await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" })
+  expect(await fs.readFile(kept, "utf8")).toBe(annotation)
+  expect(await fs.readFile(uncertain, "utf8")).toBe(annotation)
+  expect(await fs.readFile(unrelated, "utf8")).toBe("unrelated")
+  expect(await fs.readFile(nativePath, "utf8")).toBe(row)
+  expect((await fs.stat(similar)).isDirectory()).toBe(true)
+})
+
+test("a row reported before its native transcript exists keeps its live identity", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const project = join(projects, "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  const index = join(projects, `.${SESSION}.envoy-stream.jsonl`)
+  await mkdir(project, { recursive: true })
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const options = {
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning: string) => {
+      throw new Error(warning)
+    },
+  }
+  const source = createClaudeTranscript(options)
+  const missing = Promise.withResolvers<void>()
+  const realStat = fs.stat
+  const observeMissing = async (...args: Parameters<typeof realStat>) => {
+    try {
+      return await realStat(...args)
+    } catch (error) {
+      if (args[0] === path) missing.resolve()
+      throw error
+    }
+  }
+  // The wrapper forwards every overload unchanged.
+  const stats = spyOn(fs, "stat").mockImplementation(observeMissing as typeof realStat)
+  try {
+    source.noteRow({ at: AT + 42, uuid: "first", visible: true })
+    await missing.promise
+    // Let the rejected lookup finish before the host writes the first row.
+    await nextTurn()
+    await expect(fs.stat(index)).rejects.toMatchObject({ code: "ENOENT" })
+  } finally {
+    stats.mockRestore()
+  }
+  await writeFile(path, `${JSON.stringify(user("first", null, "native text"))}\n`)
+  const stored = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await realOpen(...args)
+    if (args[0] === index) {
+      const write = file.writeFile.bind(file)
+      file.writeFile = async (...input) => {
+        await write(...input)
+        stored.resolve()
+      }
+    }
+    return file
+  })
+  try {
+    const firstRead = await source.read()
+    expect(Array.from(firstRead?.messages ?? [])).toMatchObject([
+      { tag: "first", timestamp: AT + 42 },
+    ])
+    await stored.promise
+    const resumed = await createClaudeTranscript(options).read()
+    expect(Array.from(resumed?.messages ?? [])).toMatchObject([
+      { tag: "first", timestamp: AT + 42 },
+    ])
+  } finally {
+    opens.mockRestore()
+  }
+})
+
+test("a warm history page from a 512 MiB Claude transcript meets the replay deadline during an append", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const first = `${JSON.stringify(user("first", null, "older turn, before the native tail"))}\n`
+  const request = `${JSON.stringify({ type: "api-request", synthetic: "x".repeat(8_192) })}\n`
+  const batch = Buffer.from(request.repeat(128))
+  const fixtureBytes = 512 * 1024 * 1024
+  const tail = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+    JSON.stringify(
+      user(`tail-${index}`, index === 0 ? "first" : `tail-${index - 1}`, "recent turn"),
+    ),
+  )
+  const file = await fs.open(path, "w")
+  try {
+    await file.writeFile(first)
+    for (let bytes = first.length; bytes < fixtureBytes; bytes += batch.length) {
+      await file.writeFile(batch)
+    }
+    await file.writeFile(`${tail.join("\n")}\n`)
+  } finally {
+    await file.close()
+  }
+  expect((await fs.stat(path)).size).toBeGreaterThan(fixtureBytes)
+
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  publisher.attachHistory(SESSION, source)
+  const warm = await source.read()
+  if (warm === undefined) throw new Error("Expected the native transcript")
+  expect(await publisher.restoreHistory(warm, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  const { earlier } = publisher.replay(SESSION)
+  if (typeof earlier !== "string") throw new Error("Expected a cursor before the native tail")
+  // The timed refresh must extend the index, not take the unchanged-file fast path.
+  await appendFile(path, request)
+
+  const atBodyRead = Promise.withResolvers<boolean>()
+  let overlapped = false
+  const writer = atBodyRead.promise.then(async (isReading) => {
+    if (!isReading) return
+    await appendFile(path, request)
+    overlapped = true
+  })
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    const read = opened.read.bind(opened)
+    // The selected row starts at zero. Only its exact body read uses this length;
+    // neither the file anchors nor index extension issue that read.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      if (position === 0 && length === first.length - 1) {
+        atBodyRead.resolve(true)
+        await writer
+      }
+      return read(buffer, offset, length, position)
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    const start = performance.now()
+    const page = await publisher.history(SESSION, earlier)
+    const elapsed = performance.now() - start
+    expect(overlapped).toBe(true)
+    expect(page?.frames).toMatchObject([
+      {
+        kind: "message",
+        message: { id: "u:first", parts: [text("older turn, before the native tail")] },
+      },
+    ])
+    expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  } finally {
+    opens.mockRestore()
+    atBodyRead.resolve(false)
+    await writer
+  }
+}, 120_000)

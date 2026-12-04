@@ -302,7 +302,9 @@ test("two prompts stamped in one millisecond keep separate slots", () => {
 })
 
 test("a person's message shows as their own, and the prompt pointing at a row it left shows nothing", () => {
+  const annotations: ClaudeRowIdentity[] = []
   const live = harness({
+    noteRow: (row) => void annotations.push(row),
     // The session claims the row of the prompt it submitted at the row that turn never read
     // (`../src/mod-session`, `runsUnreadPrompt`), which is how this view knows the row from a
     // person's own prompt.
@@ -332,6 +334,10 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
   // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
+  expect(annotations).toMatchObject([
+    { uuid: "row-sent", visible: true },
+    { uuid: "row-nudge", visible: false },
+  ])
 })
 
 // An Envoy card reaches the conversation in one of two shapes, and the view draws each of them
