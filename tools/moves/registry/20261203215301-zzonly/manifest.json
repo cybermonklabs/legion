@@ -1,0 +1,15 @@
+{
+  "id": "20261203215301-zzonly",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/internal/dispatch/zzancestor/only"],
+  "destinations": ["packages/envoy/internal/zzonly"],
+  "non_go_targets": [
+    ".dispatch/architecture/dispatch-checks.md",
+    "packages/envoy/.golangci-boundaries.yml",
+    "packages/envoy/internal/dispatch/tables/lint-packages.txt",
+    "packages/envoy/cmd/dispatch-modules/baseline.txt"
+  ],
+  "symbols": { "internal/dispatch/zzancestor/only": "internal/zzonly" },
+  "reads": ["packages/envoy/**", ".dispatch/**"],
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-checks.md"]
+}
