@@ -51,3 +51,33 @@ test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or h
   expect(projected).toBeDefined();
   expect(projected?.origin).not.toBe(GENERIC);
 });
+
+// Kinds that real sessions in `legion_linux_sessions` and `legion_infra_sessions` hold, each with a
+// known producer: Oh My Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`),
+// `memory-backend/recall-entry.ts` (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts`
+// (`todo-error-reminder`), and Legion's `packages/pi-legion/src/cyber-policy-ladder.ts`
+// (`CYBER_POLICY_RETRY_ENTRY`). The kind names the sender, so the row names it too.
+for (const customType of [
+  "model-fallback-notice",
+  "memory-recall",
+  "todo-error-reminder",
+  "legion-cyber-policy-retry",
+]) {
+  test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
+    const projected = transcriptMessage({
+      content: `Fixture words for ${customType}.`,
+      customType,
+      display: false,
+      id: "6a1f0c2e",
+      parentId: "5e1f0a21",
+      timestamp: "2026-12-04T07:30:00.000Z",
+      type: "custom_message",
+    }) as Projected;
+
+    expect(projected).toBeDefined();
+    expect(projected?.origin).not.toBe(GENERIC);
+    expect(JSON.stringify(projected?.content ?? null)).toContain(
+      `Fixture words for ${customType}.`
+    );
+  });
+}
