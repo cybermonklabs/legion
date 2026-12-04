@@ -20,6 +20,7 @@ import (
 // one whose bucket never opened, which only wakes the retry and arms it (armRepairWithin) and
 // answers nil. The test holds repairMu as the retry's attempt would.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// open is the store and the connection its Rewatch is handed.
@@ -74,6 +75,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			known, conn := tc.open(t)
 			known.repairMu.Lock()
 			var unlocked bool

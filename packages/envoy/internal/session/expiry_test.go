@@ -113,6 +113,7 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 // removing entries, for the race detector. Every read answers an entry that was written, and once
 // the writes stop every entry, lastSeen record and fence leaves at its deadline.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
+	t.Parallel()
 	const ttl = 20 * time.Millisecond
 	r := newTestRegistry(ttl)
 	ids := make([]string, 40)
@@ -169,6 +170,8 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 			}
 		})
 	}
+	// A span of time that is the test's subject: the window in which the writer, the readers and the
+	// 20 ms expiry race on the real scheduler.
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
 	wg.Wait()
@@ -193,6 +196,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 // while a fake clock fires the expiry timer, so the callback waits. The test then writes the
 // session's next heartbeat as the watcher would. The callback must find the newer entry and keep it.
 func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.T) {
+	t.Parallel()
 	const ttl = time.Minute
 	fake := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
@@ -247,6 +251,7 @@ func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.
 // absent, with no LastSeen answer; the fence leaves at the next completed read of the bucket, not
 // at the record's deadline, and a replay after that stays absent on its age alone (decodeLocked).
 func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
+	t.Parallel()
 	const ttl = 100 * time.Millisecond
 	r := newTestRegistry(ttl)
 	// The live window is this registry's TTL, as production's is the bucket's maximum age today,
@@ -293,6 +298,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 // each wave and lets the other half expire, and then waits: one TTL after the last of them left,
 // the registry holds no entry, lastSeen record, fence or deadline for any of them (R3).
 func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
+	t.Parallel()
 	const ttl = 50 * time.Millisecond
 	r := newTestRegistry(ttl)
 	revision := uint64(0)
@@ -327,8 +333,10 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 // TestNonPositiveTTLNeverRemovesOrSchedules writes, ages and deletes sessions in registries whose
 // TTL is zero or negative: nothing expires, nothing is scheduled, and a delete keeps its fence.
 func TestNonPositiveTTLNeverRemovesOrSchedules(t *testing.T) {
+	t.Parallel()
 	for _, ttl := range []time.Duration{0, -time.Second} {
 		t.Run(ttl.String(), func(t *testing.T) {
+			t.Parallel()
 			fake := clocktest.New(time.Now())
 			r := newTestRegistry(ttl)
 			r.now, r.clock = fake.Now, fake
@@ -373,6 +381,7 @@ func TestNonPositiveTTLNeverRemovesOrSchedules(t *testing.T) {
 // row holds (heldClock), so "within the retention" is the row's own clock, however long the
 // machine takes between two lines.
 func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
+	t.Parallel()
 	const (
 		ttl       = 50 * time.Millisecond
 		retention = time.Second
@@ -435,6 +444,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 // record is still kept one TTL, and the fence stays until a completed read of the bucket drops it.
 // The registry reads a clock the row holds (heldClock), as the row above does.
 func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
+	t.Parallel()
 	const ttl = 500 * time.Millisecond
 	clock := &heldClock{now: time.Now()}
 	r := newTestRegistry(ttl)
@@ -484,6 +494,7 @@ func rowDeadline(r *SessionRegistry, id string) (time.Time, bool) {
 // moment the record was written, and a cut that puts a row's deadline in the past takes the row
 // at once through the expiry timer, which keeps its last heartbeat as any other expiry does.
 func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
+	t.Parallel()
 	const id = "ses_maxage"
 	r := newTestRegistry(time.Hour)
 	r.lastSeenRetention = time.Minute
