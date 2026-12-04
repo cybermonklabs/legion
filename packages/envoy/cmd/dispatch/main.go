@@ -3276,7 +3276,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
 // ships a type migration takes no process of the previous build out of service. Nothing
 // here waits on the shared pool, and each probe bounds its own wait
-// (store.healthProbeTimeout, files.healthTimeout), which records why a probe that answers late is
+// (store.healthProbeTimeout, files.HealthTimeout), which records why a probe that answers late is
 // as bad as one that never answers. The database and file-store probes run side by side: each
 // takes up to two seconds, and one after the other they would take four, past the three-second
 // prober (the compose healthcheck and the deploy script). A probe that fails while the database is

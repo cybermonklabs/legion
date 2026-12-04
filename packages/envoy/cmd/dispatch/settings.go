@@ -372,14 +372,15 @@ var settings = []setting{
 	{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
 		Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
 			" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +
-			"optional `next` parameter gives the return path on the same origin. Dispatch refuses startup unless " +
-			"`DISPATCH_IDENTITY` is `cookie` and all `DISPATCH_SIGNIN_*` settings are unset. The listen address " +
-			"must be a loopback IP literal, from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD`. The dashboard " +
-			"origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `127.0.0.1`, `[::1]` or `localhost`. " +
+			"optional `next` parameter gives the return path on the same origin. " +
+			"Dispatch exits with status 1 if any of these startup requirements are not met. " +
+			"`DISPATCH_IDENTITY` must be `cookie` and all `DISPATCH_SIGNIN_*` settings must be unset. " +
+			"The listen address from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD` must use a loopback IP literal. " +
+			"The dashboard origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `localhost` or a loopback IP literal such as `127.0.0.1` or `[::1]`. " +
 			"Every `DATABASE_URL` host must be loopback or a Unix socket. `DISPATCH_SIGNING_KEY` must be unset. " +
-			"Startup refuses `ENVOY_ALLOW_REMOTE_NATS=1` while NATS is enabled. Both `ENVOY_URL` and " +
-			"`DISPATCH_AGENT_SECRETS_URL`, when set, must name loopback hosts. Dispatch refuses an App private " +
-			"key from `app.json` even with a loopback GitHub base. If an App private key is configured, it " +
+			"`ENVOY_ALLOW_REMOTE_NATS=1` is not allowed while NATS is enabled. `ENVOY_URL` must name a loopback host. " +
+			"If set, `DISPATCH_AGENT_SECRETS_URL` must also name a loopback host. An App private key cannot come " +
+			"from `app.json`, even with a loopback GitHub base. If an App private key is configured, it " +
 			"must come from `DISPATCH_APP_PEM_B64` and `DISPATCH_GITHUB_API_BASE` must name a loopback host. " +
 			"A local signed-in " +
 			"caller can ask Dispatch to probe or import repositories and to read GitHub as the configured App. " +
