@@ -1,8 +1,8 @@
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import {
-  type FakeSession,
   getSentMessages,
+  type SessionSeed,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -26,7 +26,7 @@ import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   // The E7b retry assertion resends a steer-mode comment and expects it to succeed - a
   // real live session normally advertises steer, so the fixture must too.
   capabilities: ["aside", "btw", "steer"],

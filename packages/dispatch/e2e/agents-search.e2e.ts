@@ -2,10 +2,10 @@ import {
   agentFilter,
   agentGroupToggle,
   agentRow,
-  type FakeSession,
   openAgentFilters,
   openAgents,
   pickAgentFilter,
+  type SessionSeed,
   setLiveSessions,
   shownAgentRows,
   toggleAgentGroup,
@@ -16,7 +16,7 @@ import { asUser } from "./users";
 
 // Three sessions with no field in common, so a match on one field never comes from another: the
 // title, directory and machine each carry a word the other two sessions lack.
-const scrum: FakeSession = {
+const scrum: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/scrum-bot",
   machine_id: "build-host",
@@ -24,7 +24,7 @@ const scrum: FakeSession = {
   session_id: "019a1c11-6d4b-7e8a-bf39-4a1b5c8d9e11",
   title: "Scrum planning",
 };
-const release: FakeSession = {
+const release: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/release-writer",
   machine_id: "release-host",
@@ -32,7 +32,7 @@ const release: FakeSession = {
   session_id: "019a1c12-7e5c-7f9b-8a4a-5b2c6d9e0f12",
   title: "Release notes",
 };
-const archivist: FakeSession = {
+const archivist: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/archive",
   machine_id: "archive-host",
@@ -157,7 +157,7 @@ test("the query survives a reload through the page's address, / focuses the box 
 
 // Unseen for 45 minutes and with nothing waiting on the reader, so it sits under `Quiet`; the
 // time is this spec's own, evaluated when the worker reaches it.
-const stale: FakeSession = {
+const stale: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/ledger",
   last_seen: Date.now() - 45 * 60_000,
@@ -167,7 +167,7 @@ const stale: FakeSession = {
   title: "Ledger reconciler",
 };
 // Live but never heard from in Dispatch, so it sits under `Idle`.
-const silent: FakeSession = {
+const silent: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/quiet",
   machine_id: "quiet-host",

@@ -3,10 +3,10 @@ import { shortSessionId } from "@legion/contracts";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   BROADCAST_REFUSED,
-  type FakeSession,
   getSentMessages,
   QUEUED,
   refuseBroadcasts,
+  type SessionSeed,
   setLiveSessions,
   setSessionRecord,
   setSessionSendState,
@@ -29,7 +29,7 @@ import { asUser } from "./users";
  * word.
  */
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   machine_id: "queued-host",
@@ -38,7 +38,7 @@ const planner: FakeSession = {
   title: "Planner",
 };
 
-const observer: FakeSession = {
+const observer: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/observer",
   machine_id: "queued-host",

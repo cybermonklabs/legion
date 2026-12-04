@@ -1,4 +1,4 @@
-/** The access tokens e2e/fake-broker.ts answers at the secrets broker's RFC 7662 introspection
+/** The access tokens the Go fake broker (`packages/envoy/cipherfake`) answers at the secrets broker's RFC 7662 introspection
  *  route (`POST /v1/oauth/introspect`), which Dispatch asks about every token a caller presents
  *  under the DPoP scheme (packages/envoy/internal/ciphertoken). A real broker's tokens are opaque
  *  and its answer comes from the row each is stored in; a token of the fake carries its answer
@@ -23,26 +23,9 @@ export interface FakeIntrospection {
 }
 
 /** What starts every token the fake answers live. */
-export const fakeBrokerTokenPrefix = "fake-broker-token.";
+const fakeBrokerTokenPrefix = "fake-broker-token.";
 
 /** A token the fake answers `answer` for. */
 export function fakeBrokerToken(answer: FakeIntrospection): string {
   return fakeBrokerTokenPrefix + Buffer.from(JSON.stringify(answer)).toString("base64url");
-}
-
-/** What the fake answers for `token`: the answer it carries, or not live for a token of any other
- *  shape, as a token the broker never issued is. */
-export function fakeBrokerAnswer(token: string): FakeIntrospection {
-  if (!token.startsWith(fakeBrokerTokenPrefix)) return { active: false };
-  try {
-    const answer: unknown = JSON.parse(
-      Buffer.from(token.slice(fakeBrokerTokenPrefix.length), "base64url").toString("utf8")
-    );
-    if (typeof answer === "object" && answer !== null && !Array.isArray(answer)) {
-      return answer as FakeIntrospection;
-    }
-  } catch {
-    // A token that does not decode was never one of the fake's.
-  }
-  return { active: false };
 }

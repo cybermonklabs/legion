@@ -5,9 +5,9 @@ import {
   agentGroupToggle,
   BROADCAST_REFUSED,
   broadcastSends,
-  type FakeSession,
   getSentMessages,
   refuseBroadcasts,
+  type SessionSeed,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -32,7 +32,7 @@ import { asUser } from "./users";
 // computed when this module is imported ages with the whole suite, and a session ten minutes
 // "old" falls under `Quiet` rather than under the group this spec reads - which is how long a
 // full run takes to reach here.
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   machine_id: "build-host",
@@ -40,7 +40,7 @@ const planner: FakeSession = {
   session_id: sessionIds.planner,
   title: "Planner",
 };
-const tester: FakeSession = {
+const tester: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/tester",
   machine_id: "build-host",
@@ -48,7 +48,7 @@ const tester: FakeSession = {
   session_id: sessionIds.tester,
   title: "Tester",
 };
-const reviewer: FakeSession = {
+const reviewer: SessionSeed = {
   capabilities: ["aside"],
   dir: "/workspaces/reviewer",
   machine_id: "review-host",
@@ -59,7 +59,7 @@ const reviewer: FakeSession = {
 
 // A third session for the order proof and the race below: it advertises both modes, so the
 // browser includes it in the first send and only the server can exclude it in the second.
-const observer: FakeSession = {
+const observer: SessionSeed = {
   capabilities: ["btw", "steer"],
   dir: "/workspaces/observer",
   machine_id: "build-host",

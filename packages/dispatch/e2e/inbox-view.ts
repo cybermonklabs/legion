@@ -7,8 +7,9 @@
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.
  */
+
+import type { InboxRow, IssuePriority } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { InboxRow, IssuePriority } from "../web/src/api/types";
 
 import { setLiveSessions } from "./agents";
 import {

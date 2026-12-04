@@ -1,6 +1,6 @@
 import {
-  type FakeSession,
   getSentMessages,
+  type SessionSeed,
   setInterests,
   setLiveSessions,
   setSessionSendStatus,
@@ -62,7 +62,7 @@ function threadReply(page: Page, root: Locator, text: string) {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/w/legion",
   last_seen: 1_700_000_000_000,

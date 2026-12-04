@@ -1,4 +1,4 @@
-import type { Ask, Issue } from "../web/src/api/types";
+import type { Ask, Issue } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,

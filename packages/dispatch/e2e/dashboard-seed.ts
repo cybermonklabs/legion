@@ -7,12 +7,12 @@
  *  Legion state as the sampler writes it, and answers what the rows read back. */
 
 import { randomUUID } from "node:crypto";
+import type { Actor } from "@legion/contracts";
 import {
   LEGION_CLAIM_STATES,
   type LegionClaimState,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
-import type { Actor } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {

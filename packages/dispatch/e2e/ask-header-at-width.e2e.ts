@@ -4,7 +4,7 @@
  *  headers are drawn inside the live document, whose Yjs socket no recording replays. */
 import { devices, expect, type Locator, test } from "@playwright/test";
 
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -227,11 +227,11 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
 
 /** The session whose ask the card rows leave waiting on the reader, under a name short enough to
  *  draw whole on a phone's line. */
-const shortPlanner: FakeSession = { ...planner, title: "Planner" };
+const shortPlanner: SessionSeed = { ...planner, title: "Planner" };
 
 /** The long-titled session whose ask the card rows hand back to it: its name is the turn an
  *  agent holds, the one part of the card's line that gives up width. */
-const ledger: FakeSession = {
+const ledger: SessionSeed = {
   ...planner,
   dir: "/workspaces/ledger",
   session_id: sessionIds.tester,

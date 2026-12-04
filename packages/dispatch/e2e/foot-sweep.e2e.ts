@@ -40,8 +40,8 @@
  *  none of them. None carries `@phone` either: each row sets every size it reads itself, the
  *  phone sizes included, so the `iphone` project would read the same sizes again. */
 import {
-  type FakeSession,
   listedSession,
+  type SessionSeed,
   seedUnreadReply,
   setLiveSessions,
   setSessionLive,
@@ -668,7 +668,7 @@ test("the floats leave the foot of the Inbox clear in every combination at seven
 async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<void> {
   /** A live session whose conversation is at the stream's limit. Its id is a UUID, which
    *  Dispatch's agent routes require. */
-  const live: FakeSession = {
+  const live: SessionSeed = {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/foot-sweep",
     last_seen: Date.now() - 5_000,

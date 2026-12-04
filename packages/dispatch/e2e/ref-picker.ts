@@ -1,5 +1,5 @@
+import type { Artifact, SearchResult } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { Artifact, SearchResult } from "../web/src/api/types";
 import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 

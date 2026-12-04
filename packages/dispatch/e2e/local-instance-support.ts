@@ -10,7 +10,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Ask, InboxRow } from "../web/src/api/types";
+import type { Ask, InboxRow } from "@legion/contracts";
 import { splitDatabaseUrl } from "./pg-url";
 
 export class Interrupted extends Error {}

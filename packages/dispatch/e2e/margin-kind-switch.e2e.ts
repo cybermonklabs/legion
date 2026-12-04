@@ -1,4 +1,4 @@
-import type { Comment } from "../web/src/api/types";
+import type { Comment } from "@legion/contracts";
 
 import { createComment, createIssue, createProject, getAsk, listComments } from "./api";
 import {

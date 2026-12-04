@@ -1,7 +1,8 @@
+import type { RecordResponse } from "@legion/contracts";
 import type { Browser } from "@playwright/test";
-import type { RecordResponse } from "../web/src/api/types";
-import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
 import {
+  type FakeMachineLogin,
+  type FakeSignIn,
   fakeBrokerDecisions,
   setBrokerDeviceGrant,
   setMachineLogins,
@@ -17,7 +18,7 @@ const typedCode = "wxyz4321";
 /** The machine login `agent-secrets machine login` opened, as the broker's lookup answers it:
  *  waiting on alice, who is the only person it admits. Its deadline is an hour after this run
  *  starts, since the broker reads a login whose deadline passed as expired and refuses its
- *  decision (e2e/fake-broker.ts does too). */
+ *  decision (packages/envoy/cipherfake does too). */
 const pendingLogin: RecordResponse = {
   approver: "alice",
   decided: null,

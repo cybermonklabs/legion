@@ -1,8 +1,8 @@
 import {
   agentGroupToggle,
   agentRow,
-  type FakeSession,
   openAgents,
+  type SessionSeed,
   setLiveSessions,
   shownAgentRows,
 } from "./agents";
@@ -54,7 +54,7 @@ function title(index: number): string {
 /** The six hundred live sessions. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages; with
  *  no Dispatch activity at all, every one of them is `Idle`. */
-function workers(): FakeSession[] {
+function workers(): SessionSeed[] {
   const seen = Date.now() - 5_000;
   return Array.from({ length: COUNT }, (_, index) => ({
     capabilities: ["aside", "btw"],

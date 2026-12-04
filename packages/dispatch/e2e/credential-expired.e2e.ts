@@ -1,7 +1,7 @@
-import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,
   expiredMachineLogin,
+  type FakePendingRequest,
   setMachineLogins,
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
@@ -14,7 +14,7 @@ import { withAlice } from "./users";
  * stays in its approver's Inbox, marked expired, until somebody dismisses it. The broker refuses
  * every decision of such a request, so its row leads to no decision page, and nothing waits on
  * the person, so "Needs you" leaves it out. Each row reads the list Dispatch relays from the fake
- * broker (e2e/fake-broker.ts), which lists the pending rows before the expired ones and drops a
+ * broker (packages/envoy/cipherfake), which lists the pending rows before the expired ones and drops a
  * row once Dispatch relays its dismissal; the reload after a Dismiss reads that list again, so a
  * row still gone then is gone at the broker and not only on the page.
  *

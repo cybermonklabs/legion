@@ -9,7 +9,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";
+import { getBusEvents, getSentMessages, type SessionSeed, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -76,7 +76,7 @@ export const ANCHOR = "The anchor paragraph sits here.";
 /** The session the picker lists, which also writes on the host so its Agents row is in the open
  *  list rather than behind the quiet fold. It holds no role, so the picker draws no Roles row
  *  and the three rows below are the whole list. */
-export const SESSION: FakeSession = {
+export const SESSION: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/zephyr",
   machine_id: "box-zephyr",

@@ -1,4 +1,4 @@
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import {
   createAsk,
   createIssue,

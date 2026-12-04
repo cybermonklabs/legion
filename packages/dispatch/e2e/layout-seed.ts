@@ -45,10 +45,10 @@
  *  seeded as the suite seeds them elsewhere: the fake GitHub's repositories
  *  (`e2e/fake-github-helpers.ts`), the fake Envoy's sessions and interests (`e2e/agents.ts`). */
 
+import type { Actor } from "@legion/contracts";
 import { expect } from "@playwright/test";
-import type { Actor } from "../web/src/api/types";
 
-import { type FakeSession, setInterests, setLiveSessions } from "./agents";
+import { type SessionSeed, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -180,7 +180,7 @@ const MACHINE = workspaceSessions[0]?.machine_id ?? "";
  *  a marked `roles` list holds while closed, which the Agents row requires it to mark. The last
  *  sits in a window whose name, with no space in it, is wider than a phone's strip of picks, so
  *  the machine page's pick must end it in an ellipsis inside the strip. */
-const stressSessions: FakeSession[] = Array.from({ length: 12 }, (_, index) => ({
+const stressSessions: SessionSeed[] = Array.from({ length: 12 }, (_, index) => ({
   capabilities: ["aside", "btw", "steer"],
   dir: `/workspaces/legion/INFRA-5200-layout-rule-worktree-${index + 1}`,
   machine_id: MACHINE,
@@ -219,7 +219,7 @@ const stressSessions: FakeSession[] = Array.from({ length: 12 }, (_, index) => (
  *  `/machines` lists that machine (`machines/MachinesPage.tsx` lists every host of the agent
  *  list), so a re-recorded `machines` row draws one machine more, and no machine page draws it
  *  in a pane. */
-const excludedLongSession: FakeSession = {
+const excludedLongSession: SessionSeed = {
   capabilities: ["steer"],
   dir: "/workspaces/legion/INFRA-5200-layout-rule-excluded",
   machine_id: "layout-stress-steer-host",
@@ -229,14 +229,14 @@ const excludedLongSession: FakeSession = {
     "Legion reviewer · INFRA-5200 · a session whose title runs long enough to fill the broadcast composer's chip at a tablet width",
 };
 
-function sessionActor(session: FakeSession): { actor: Actor; as: "agent" } {
+function sessionActor(session: SessionSeed): { actor: Actor; as: "agent" } {
   return {
     actor: { id: session.session_id, kind: "session", origin: { session_title: session.title } },
     as: "agent",
   };
 }
 
-function stressSession(index: number): FakeSession {
+function stressSession(index: number): SessionSeed {
   const session = stressSessions[index];
   if (session === undefined) throw new Error(`seedLayoutStress: no stress session ${index}`);
   return session;

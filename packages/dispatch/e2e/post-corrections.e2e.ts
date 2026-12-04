@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -63,7 +63,7 @@ const spec = "The quick brown fox jumps over the lazy dog.";
 
 /** The session whose messages the Conversation rows write, and which answers the margin's
  *  thread: live, so a send to it has a listener. */
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   roles: [],
   session_id: "e2e-corrections-planner",

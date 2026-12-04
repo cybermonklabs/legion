@@ -1,7 +1,11 @@
-import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
+import {
+  DISPATCH_WRITING_BOXES,
+  type DispatchWritingBox,
+  type Issue,
+  type SearchResult,
+} from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
-import type { Issue, SearchResult } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";

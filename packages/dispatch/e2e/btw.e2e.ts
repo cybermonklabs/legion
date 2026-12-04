@@ -1,10 +1,10 @@
-import { type FakeSession, setLiveSessions, setSessionSendStatus } from "./agents";
+import { type SessionSeed, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, listComments } from "./api";
 import { selectMention } from "./mention";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/w/legion",
   last_seen: 1_700_000_000_000,
@@ -78,7 +78,7 @@ test("/btw without a surviving mention remains verbatim and never sends delivery
 });
 
 test("an unsupported selected mode warns but does not prevent Send", async ({ browser }) => {
-  const offline: FakeSession = { ...planner, capabilities: [], session_id: "s2", title: "worker" };
+  const offline: SessionSeed = { ...planner, capabilities: [], session_id: "s2", title: "worker" };
   await setLiveSessions([offline]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Unadvertised delivery" });
@@ -105,7 +105,7 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
   browser,
 }) => {
   // No `last_seen`: the fixture stamps one, so the session lists as live rather than inactive.
-  const worker: FakeSession = {
+  const worker: SessionSeed = {
     capabilities: ["aside", "btw", "steer"],
     dir: "/w/legion",
     machine_id: "e2e",

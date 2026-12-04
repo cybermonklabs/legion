@@ -96,7 +96,7 @@ function collectedFiles(root: string, relative: string): string[] {
 test("the scan reads every test file of the directory, wherever it stands", () => {
   const collected = collectedFiles(e2eDirectory, "__tests__").sort();
   expect(scannedFiles).toEqual(collected);
-  expect(scannedFiles).toContain("__tests__/fake-envoy.test.ts");
+  expect(scannedFiles).toContain("__tests__/plain-http-proxy.test.ts");
 });
 
 // The controls of `fixtures/` are left out because no name there carries a `test` or `spec`

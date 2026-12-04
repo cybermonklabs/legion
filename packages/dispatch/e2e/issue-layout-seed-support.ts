@@ -4,7 +4,7 @@
 // baseline differ from each other only by size in. The gaps between what the page is specified to
 // draw and what today's model holds are recorded in `issue-layout-seed.ts`'s doc comment.
 
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {

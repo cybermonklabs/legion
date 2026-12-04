@@ -15,12 +15,12 @@ import {
   agentFilter,
   agentGroupToggle,
   agentRow,
-  type FakeSession,
   getSentMessages,
   issueSearchIn,
   pickAgentFilter,
   plannerSession,
   reviewerSession,
+  type SessionSeed,
   seedAgents,
   setLiveSessions,
   shownAgentRows,
@@ -1080,7 +1080,7 @@ function keptAgent(
   machine: string,
   role: string,
   silentFor = 5_000
-): FakeSession {
+): SessionSeed {
   return {
     capabilities: ["aside", "btw"],
     dir: `/srv/${title.toLowerCase()}`,
@@ -1105,7 +1105,7 @@ function live(
   machine: string,
   role: string,
   silentFor = 5_000
-): FakeSession {
+): SessionSeed {
   return {
     capabilities: ["aside", "btw"],
     dir: `/srv/${title.toLowerCase()}`,
@@ -3063,7 +3063,7 @@ test("the Delivery page's measures table keeps the height of its rows from befor
 test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
-  const pinnedAgent = (sessionId: string, title: string): FakeSession => ({
+  const pinnedAgent = (sessionId: string, title: string): SessionSeed => ({
     capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/${title.toLowerCase()}`,
     last_seen: Date.now() - 5_000,

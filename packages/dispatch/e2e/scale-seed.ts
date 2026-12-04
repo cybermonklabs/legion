@@ -56,7 +56,7 @@
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
  */
 
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import {
   createAsk,
   createIssue,

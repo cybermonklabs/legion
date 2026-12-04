@@ -1,7 +1,9 @@
 import {
+  type Actor,
   AGENT_STREAM_LIMITS,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type GatedStep,
   type InboxThreadKind,
   type paths,
 } from "@legion/contracts";
@@ -20,7 +22,6 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";

@@ -1,6 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import type { Locator, Page } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";

@@ -1,8 +1,21 @@
 import { test } from "@playwright/test";
 
-import type { FakeEmbedCall, FakeEmbedCalls } from "./fake-embedder";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { harnessPorts } from "./harness-ports";
+
+/** One call the fake embedder answered (`embedtest.BedrockCall`): its input type as the server
+ *  named it (`search_query` for a search's own query, `search_document` for the text of an
+ *  indexed item) and the texts it carried. */
+export interface FakeEmbedCall {
+  readonly input_type: string;
+  readonly texts: readonly string[];
+}
+
+/** What `GET /__fixture/calls` answers (`embedtest.BedrockCalls`): every call since the last
+ *  reset, oldest first. */
+interface FakeEmbedCalls {
+  readonly calls: readonly FakeEmbedCall[];
+}
 
 function fixtureURL(path: string): string {
   return `http://127.0.0.1:${harnessPorts().fakeEmbedder.port}${path}`;
@@ -21,7 +34,7 @@ async function fixtureWrite(path: string, body: unknown): Promise<void> {
 
 /** Replaces the marker groups the fake embedder reads wholesale. Every text holding a word of
  *  one group is embedded as that group, so a query and the item a row means it to find take one
- *  vector and nothing else comes near either (`e2e/fake-embedder.ts`). The row that seeds them
+ *  vector and nothing else comes near either (`packages/envoy/internal/dispatch/embed/embedtest`). The row that seeds them
  *  is skipped where this run's server embeds nowhere (`e2e/harness-embedder.ts`). */
 export async function setEmbedMarkers(markers: readonly (readonly string[])[]): Promise<void> {
   test.skip(

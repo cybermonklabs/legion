@@ -1,4 +1,4 @@
-import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
+import { getSentMessages, type SessionSeed, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
@@ -73,7 +73,7 @@ const MENU_ROWS = [
 /** The live session whose commands the composer completes. `last_seen` is taken when the row
  *  seeds, never at this module's scope, which a worker evaluates once and every later spec of
  *  that worker ages. */
-function completionSession(): FakeSession {
+function completionSession(): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/completion",

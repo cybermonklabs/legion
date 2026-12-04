@@ -8,6 +8,7 @@ interface FakeGithubRepo {
   readonly pull_requests?: string;
   readonly installation_id: number;
   readonly files?: Record<string, string>;
+  readonly branches?: readonly string[];
   readonly pulls?: Record<
     string,
     {
@@ -17,6 +18,7 @@ interface FakeGithubRepo {
       title: string;
       body?: string;
       head_ref?: string;
+      head_repo?: string;
       base_ref?: string;
       updated_at?: string;
       merged_at?: string;
@@ -37,7 +39,7 @@ interface FakeGithubRepo {
       status: string;
     }[]
   >;
-  readonly check_run_faults?: Record<string, { status: number } | { hold_ms: number }>;
+  readonly check_run_faults?: Record<string, { status: number } | { hold: true }>;
   readonly workflow_runs?: Record<
     string,
     readonly { check_suite_id: number; event: string; id: number; name: string }[]
@@ -59,7 +61,8 @@ interface FakeGithubRepo {
  * CI proves, which takes a run's `completed_at`, `html_url` and `output` (each
  * answered as GitHub answers a run that has none when unset), and
  * `check_run_faults` (keyed by commit sha) makes that commit's check-runs read
- * answer `{status}` or wait `{hold_ms}` before answering. `commits` names the
+ * answer `{status}` or hold the read open (`{hold: true}`) until a reseed or
+ * stop releases it. `commits` names the
  * commits the repository holds with nothing else attached to them, beside the
  * commits those fields imply: a result is refused `400 RESULT_COMMIT_UNKNOWN` at
  * any other 40-hex commit, so a row recording one names it here. A deployed server

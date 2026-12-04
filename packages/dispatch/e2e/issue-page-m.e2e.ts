@@ -6,9 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
-
-import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import {
+  type DispatchEvent,
+  HANDOFF_BODIES_MAX_IDS,
+  type IssueAskThreadRow,
+  type LegionRole,
+  roleToken,
+} from "@legion/contracts";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";

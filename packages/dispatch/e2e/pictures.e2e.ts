@@ -1,4 +1,4 @@
-import type { ArtifactUploadResponse } from "../web/src/api/types";
+import type { ArtifactUploadResponse } from "@legion/contracts";
 import {
   REF_PREVIEW_CLOSE_DELAY_MS,
   REF_PREVIEW_OPEN_DELAY_MS,

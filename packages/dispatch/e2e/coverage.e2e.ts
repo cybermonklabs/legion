@@ -1,4 +1,4 @@
-import type { RequirementCoverage } from "../web/src/api/types";
+import type { RequirementCoverage } from "@legion/contracts";
 
 import {
   createIssue,

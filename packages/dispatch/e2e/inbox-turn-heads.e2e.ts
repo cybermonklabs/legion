@@ -1,7 +1,7 @@
 /** Each head reads what the server answers for the messages of a thread the row wrote: the issue
  *  or project document each is on, the issue's title and the author's session title, and the
  *  issue page's Conversation reads the same ask back: a read of the row's own write. */
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { createArtifactComment, createIssue, createProject, createProjectDocument } from "./api";
 import { literal } from "./dashboard-support";
 import {
@@ -44,7 +44,7 @@ test("a thread turn on an issue names that issue's key, titled by the issue, bes
   const other = await createIssue({ project: "CORE", title: "Mirror snapshot" });
   const issue = await createIssue({ project: "CORE", title: "Replay budget" });
   // The session works on the other issue and titles itself by it, as an agent does.
-  const keyed: FakeSession = {
+  const keyed: SessionSeed = {
     ...THREAD_SESSION,
     session_id: sessionIds.reviewer,
     title: `${other.key}: Investigate the mirror snapshot`,

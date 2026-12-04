@@ -10,7 +10,7 @@
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { putAgentState, seedAgentStreamConversations } from "./api";
 import { frontLiveView } from "./live-views";
 
@@ -33,7 +33,7 @@ export const COST_RIG_TURNS = AGENT_STREAM_LIMITS.historyMessages;
 
 /** A live session for the rail to pin. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function costRig(index: number): FakeSession {
+function costRig(index: number): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/cost-${index + 1}`,

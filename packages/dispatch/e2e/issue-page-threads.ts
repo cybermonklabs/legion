@@ -16,28 +16,26 @@
 
 import { randomUUID } from "node:crypto";
 import type {
+  Actor,
+  Agent,
   AskThreadPage,
   CommentThreadPage,
+  CommentWithTrees,
   DispatchEvent,
   IssueCollaborators,
   MessageThreadPage,
+  MessageWithTrees,
+  MyReplyRow,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  MessageWithTrees,
-  MyReplyRow,
-} from "../web/src/api/types";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
+import { legionAgentEntry, type SessionSeed, setLegionAgents, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -928,7 +926,7 @@ export async function seedThreads(
 
 /** The planner as a live session holding its role, which takes every delivery mode, as the
  *  fake Envoy registry lists it (`setLiveSessions`). */
-export const LIVE_PLANNER: FakeSession = {
+export const LIVE_PLANNER: SessionSeed = {
   capabilities: ["steer", "aside", "btw"],
   dir: "/workspaces/planner",
   roles: ["planner"],

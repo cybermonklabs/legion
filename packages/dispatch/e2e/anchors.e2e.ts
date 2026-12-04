@@ -1,4 +1,4 @@
-import type { Comment } from "../web/src/api/types";
+import type { Comment } from "@legion/contracts";
 
 import { createIssue, createProject, listComments } from "./api";
 import { barAction, deleteEditorText, documentEditor, selectEditorText } from "./editor";

@@ -1,6 +1,6 @@
 import {
-  type FakeSession,
   getSentMessages,
+  type SessionSeed,
   setLiveSessions,
   setSessionSendStatus,
   setSessionStopped,
@@ -54,7 +54,7 @@ const PROBE = { intervals: [50, 50, 100, 100, 250] };
 
 /** A live session of the row's own: the relay's replay and responder are process-global, so a
  *  session another row seeded would carry that row's frames into this one. */
-function liveSession(row: number): FakeSession {
+function liveSession(row: number): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/settings",

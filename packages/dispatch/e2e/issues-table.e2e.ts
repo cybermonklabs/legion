@@ -1,8 +1,8 @@
-import type { Issue } from "../web/src/api/types";
+import type { Issue } from "@legion/contracts";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
-  type FakeSession,
   listedSession,
+  type SessionSeed,
   seedUnreadReply,
   setLiveSessions,
   setSessionLive,
@@ -896,7 +896,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   };
   /** A live session whose conversation is at the stream's limit. Its id is a UUID, which
    *  Dispatch's agent routes require. */
-  const live: FakeSession = {
+  const live: SessionSeed = {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/foot",
     last_seen: Date.now() - 5_000,

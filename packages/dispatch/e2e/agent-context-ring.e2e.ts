@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
@@ -33,7 +33,7 @@ const CLEARED_ID = "01a0e812-0003-7000-8000-000000000005";
 
 /** A live session for a row to open. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function session(sessionID: string, title: string, dir = "/workspaces/context"): FakeSession {
+function session(sessionID: string, title: string, dir = "/workspaces/context"): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir,

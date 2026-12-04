@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   baseUrl,
   createAgentMessage,
@@ -65,7 +65,7 @@ const asker = {
 
 /** The live session the person writes to: the target of the seed's one-off message, and of the
  *  message the command's token sends. */
-const worker: FakeSession = {
+const worker: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/w/inbox-cli",
   machine_id: "e2e-inbox-cli",

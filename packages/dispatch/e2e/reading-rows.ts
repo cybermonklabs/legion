@@ -2,11 +2,11 @@ import {
   DISPATCH_READING_FORMS,
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
+  type Issue,
 } from "@legion/contracts";
 import { expect, type Locator, test } from "@playwright/test";
 
-import type { Issue } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   createComment,
   createIssue,
@@ -81,7 +81,7 @@ const READING_COMMENT = "The cache warms at start-up.";
  *  (`e2e/prefix-links.e2e.ts`). */
 const SHORT_ID = 8;
 
-const readingSession: FakeSession = {
+const readingSession: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reading",
   machine_id: "box-reading",

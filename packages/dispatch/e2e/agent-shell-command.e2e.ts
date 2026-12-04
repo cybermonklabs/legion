@@ -1,4 +1,4 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import { createAgentMessage, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, test } from "./test";
@@ -69,7 +69,7 @@ function livePath(sessionID: string): string {
 
 /** The live session the person talks to. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function shellSession(): FakeSession {
+function shellSession(): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/shell",

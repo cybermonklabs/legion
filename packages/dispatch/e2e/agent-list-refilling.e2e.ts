@@ -1,7 +1,7 @@
 import {
   agentRow,
-  type FakeSession,
   pollAgentListEvery,
+  type SessionSeed,
   setInterests,
   setListsState,
   setLiveSessions,
@@ -60,7 +60,7 @@ const POLL_TIMEOUT = 30_000;
 const PLANNER_ROLE = "refill-planner";
 const DOCUMENT_SLUG = "refill-notes";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/refill-planner",
   machine_id: "box-refill",
@@ -72,7 +72,7 @@ const planner: FakeSession = {
  *  name is its words and the line under them, and a role's line names the session holding it,
  *  so the session's name alone matches both (`e2e/ref-picker.ts`). */
 const plannerRow = new RegExp(`^${planner.title.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`);
-const watcher: FakeSession = {
+const watcher: SessionSeed = {
   dir: "/srv/refill-watcher",
   machine_id: "box-refill",
   session_id: "refill-watcher-session",
@@ -87,7 +87,7 @@ interface RefillFixture {
 /** One issue routed to the planner's role with an open ask the planner wrote (so the planner
  *  follows it), one project document, and the watcher subscribed to both. `sessions` is what the
  *  listener's list names while it answers. */
-async function seedRefillFixture(sessions: FakeSession[]): Promise<RefillFixture> {
+async function seedRefillFixture(sessions: SessionSeed[]): Promise<RefillFixture> {
   await setLiveSessions(sessions);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Refilling route" });

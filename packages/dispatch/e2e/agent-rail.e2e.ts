@@ -1,4 +1,4 @@
-import { agentRow, type FakeSession, setLiveSessions } from "./agents";
+import { agentRow, type SessionSeed, setLiveSessions } from "./agents";
 import { createAgentMessage, getAgentStates, putAgentState, replyToMessageDelivery } from "./api";
 import {
   closeRail,
@@ -36,7 +36,7 @@ const NO_PINS_TEXT = "Pin an agent on the Agents page, or in its live view, to k
 
 /** A live session for the rail to list. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
-function agent(sessionId: string, title: string): FakeSession {
+function agent(sessionId: string, title: string): SessionSeed {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: `/workspaces/${title.toLowerCase()}`,
@@ -49,7 +49,7 @@ function agent(sessionId: string, title: string): FakeSession {
 }
 
 /** The three sessions the rail rows pick from: two pinned and one not, in most rows. */
-function railSessions(): FakeSession[] {
+function railSessions(): SessionSeed[] {
   return [agent(ALPHA, "Alpha"), agent(BETA, "Beta"), agent(GAMMA, "Gamma")];
 }
 

@@ -2,7 +2,7 @@
  *  and a status or title written after load must reach the open comment, the live editor and the
  *  new issue page's rows through the server's event feed. */
 
-import type { Issue } from "../web/src/api/types";
+import type { Issue } from "@legion/contracts";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
 import {
   createAsk,

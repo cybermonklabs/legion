@@ -1,6 +1,5 @@
+import type { Actor, IssueDecisions } from "@legion/contracts";
 import type { Locator, Page } from "@playwright/test";
-
-import type { Actor, IssueDecisions } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";

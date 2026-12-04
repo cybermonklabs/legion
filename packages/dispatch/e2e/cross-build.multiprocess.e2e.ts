@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
+import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import {
   baseUrl,

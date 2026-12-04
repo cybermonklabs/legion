@@ -1,10 +1,10 @@
-import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
+import { getSentMessages, type SessionSeed, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, patchIssue } from "./api";
 import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const planner: FakeSession = {
+const planner: SessionSeed = {
   capabilities: ["aside", "btw"],
   dir: "/w/legion",
   last_seen: 1_700_000_000_000,
@@ -13,7 +13,7 @@ const planner: FakeSession = {
   session_id: "A",
   title: "planner",
 };
-const worker: FakeSession = {
+const worker: SessionSeed = {
   capabilities: ["steer"],
   dir: "/w/worker",
   last_seen: 1_699_000_000_000,

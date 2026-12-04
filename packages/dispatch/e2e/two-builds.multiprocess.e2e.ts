@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type SessionSeed, setLiveSessions } from "./agents";
 import {
   baseUrl,
   createBroadcast,
@@ -103,7 +103,7 @@ const machine = "two-builds-host";
  *  this window hold those at any drawing wider than 192 px. */
 const windowLayout = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
 
-const session: FakeSession = {
+const session: SessionSeed = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/two-builds",
   machine_id: machine,
