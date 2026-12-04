@@ -4289,7 +4289,7 @@ func setHeadingID(id string) func(*pmdoc.Node) *pmdoc.Node {
 func labelOrderedListItems(node *pmdoc.Node) *pmdoc.Node {
 	if node.Type == "ordered_list" {
 		list, _ := node.Attrs.Core.(pmdoc.OrderedListAttrs)
-		start := list.Order.IntOr(1)
+		start := pmdoc.IntOr(list.Order, 1)
 		for index, item := range node.Children {
 			attrs, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
 			attrs.Label = pmdoc.Some(fmt.Sprintf("%d.", start+index))

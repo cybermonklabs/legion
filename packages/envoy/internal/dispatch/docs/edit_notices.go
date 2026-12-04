@@ -426,19 +426,9 @@ func stripListSpread(node *pmdoc.Node) {
 	switch node.Type {
 	case "bullet_list", "ordered_list":
 		if listItemHoldsTypedBlock(node) {
-			switch list := node.Attrs.Core.(type) {
-			case pmdoc.BulletListAttrs:
-				list.Spread = pmdoc.Attr[bool]{}
-				node.Attrs.Core = list
-			case pmdoc.OrderedListAttrs:
-				list.Spread = pmdoc.Attr[bool]{}
-				node.Attrs.Core = list
-			}
+			node.ClearListSpread()
 			for _, item := range node.Children {
-				if attrs, ok := item.Attrs.Core.(pmdoc.ListItemAttrs); ok {
-					attrs.Spread = pmdoc.Attr[bool]{}
-					item.Attrs.Core = attrs
-				}
+				item.ClearListSpread()
 			}
 		}
 	}

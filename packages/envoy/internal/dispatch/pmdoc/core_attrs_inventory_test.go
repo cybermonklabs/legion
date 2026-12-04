@@ -24,7 +24,6 @@ func TestEveryCoreNodeAndMarkAttributeTheEditorDeclaresIsTyped(t *testing.T) {
 	if err := json.Unmarshal(raw, &editor); err != nil {
 		t.Fatal(err)
 	}
-	// These are all the entries the base omitted, including the types that share a struct.
 	omittedNodes := map[string]map[string]any{
 		"heading":             {"id": "", "level": 1.0},
 		"code_block":          {"language": ""},

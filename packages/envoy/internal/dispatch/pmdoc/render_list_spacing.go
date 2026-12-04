@@ -261,7 +261,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 	case "heading":
 		return !holdsHardBreak(block.Children)
 	case "bullet_list", "ordered_list":
-		if block.Type == "ordered_list" && attrsOf[OrderedListAttrs](block.Attrs.Core).Order.IntOr(1) != 1 {
+		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
 		return !holdsOnlyAnEmptyParagraph(block.Children[0])
@@ -307,7 +307,7 @@ func continuesTable(block *Node) bool {
 	case "heading":
 		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
-		return attrsOf[OrderedListAttrs](block.Attrs.Core).Order.IntOr(1) != 1
+		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}
 	return false
 }

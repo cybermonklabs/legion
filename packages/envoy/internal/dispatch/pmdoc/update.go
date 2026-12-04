@@ -375,14 +375,21 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 func equalYElementAttrs(raw map[string]any, node *Node) bool {
 	a := node.Attrs
 	wantID, wantIDHeld := a.BlockID.Get()
-	rawID, idHeld := raw[BlockIDAttr].(string)
+	rawIDValue := raw[BlockIDAttr]
+	rawID, idHeld := rawIDValue.(string)
 	if wantIDHeld != idHeld || wantID != rawID {
 		return false
 	}
-	skipID := idHeld || raw[BlockIDAttr] == nil
+	skipID := idHeld || rawIDValue == nil
 	if typ, typed := typedBlock(node.Type); typed {
+		if skipID {
+			rawIDValue = nil
+		}
+		if !sameCarriedValue(rawIDValue, a.carried[BlockIDAttr]) {
+			return false
+		}
 		for name, value := range raw {
-			if skipID && name == BlockIDAttr {
+			if name == BlockIDAttr {
 				continue
 			}
 			if !equalYBlockValue(typ.Attributes.Get(name), value, a.Block[name]) {
@@ -390,11 +397,16 @@ func equalYElementAttrs(raw map[string]any, node *Node) bool {
 			}
 		}
 		for name, value := range a.Block {
-			if value != nil && (raw[name] == nil || skipID && name == BlockIDAttr) {
+			if value != nil && raw[name] == nil {
 				return false
 			}
 		}
-		return sameAttrMap(a.carried, nil, nil, sameCarriedValue)
+		for name := range a.carried {
+			if name != BlockIDAttr {
+				return false
+			}
+		}
+		return true
 	}
 	if c, ok := nodeAttrCodecs[node.Type]; ok {
 		return c.matches(raw, a.Core, a.carried, true, skipID)

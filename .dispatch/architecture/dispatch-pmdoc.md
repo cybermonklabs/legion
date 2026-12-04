@@ -7,7 +7,7 @@ paths: [packages/envoy/internal/dispatch/pmdoc]
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). The package `pmdoc` imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`. It also imports `internal/contracts`, the Go package of the `contracts` component, for the size limit of a markdown document (`MaxDocumentBytes`).
 
 Core nodes and marks use typed attribute fields (`attrs.go`).
-A node's `Attrs{BlockID, Core, Block, carried}` holds its id, its core fields or typed block values, and any unrecognized core attributes.
+A node's `Attrs{BlockID, Core, Block, carried}` holds its id, its core fields or typed block values, and any carried attributes.
 A mark's `MarkAttrs` holds its core fields and any unrecognized attributes.
 An `Attr[T]` distinguishes an absent field, an explicit null and a held value.
 The tree stores each core number as a `float64`, including each width in a table cell's `colwidth`.
@@ -18,15 +18,16 @@ The private `carried` map preserves attributes that this build does not declare 
 It keeps those values in the form Yjs supplied so the encoders can write them back without converting them.
 When a transform replaces a typed field, it removes any carried value with the same name.
 Typed blocks keep their values in `BlockValues` instead, so validation can still refuse an attribute the installed manifest does not declare.
+A malformed non-string `blockId` stays in `carried` on both core and typed blocks; on a typed block, validation refuses it as outside the schema.
 Each core field's declaration gives its JSON name, the editor default, whether display JSON omits that default, and any live Yjs value for none.
 
 A heading's `level` is typed only for an integer from 1 to 6.
-An ordered list's `order` is typed only for an integer from 0 to 999,999,999, excluding negative zero.
+An ordered list's `order` is typed only for an integer from 0 to 999,999,999.
 When later list items reach the largest marker, the renderer repeats it: CommonMark sets the start from the first marker alone.
 The decoder keeps other values unchanged in `carried`, and readers use the default of 1 for either field.
-`Read` does not refuse a malformed value: one collaborator's write must not make a document unreadable.
+`Read` does not refuse those malformed numbers: one collaborator's write must not make a document unreadable.
 Table spans remain typed numbers: the renderer already caps `colspan` at 1,000 and `rowspan` at the remaining rows, within a shared budget of 100,000 added cells.
-`IntOr` saturates spans outside the Go `int` range and uses the caller's default for NaN.
+`IntOr` uses the caller's default for NaN, +Inf and -Inf, and saturates a finite value outside the Go `int` range.
 The server preserves `colwidth` but does not use the entries to size a table.
 
 `genviews` reads the `ask` and `check` entries in `schema/blocks.json` and writes `AskView` and `CheckView` to `block_views_generated.go`.

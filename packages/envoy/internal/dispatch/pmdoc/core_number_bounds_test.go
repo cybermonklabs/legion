@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -74,30 +75,92 @@ func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 // -9223372036854775808.
 func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 	t.Parallel()
-	for _, order := range []any{-4, int64(1) << 40, math.NaN(), math.Inf(1)} {
-		t.Run(fmt.Sprint(order), func(t *testing.T) {
-			tree, err := yjsTreeOf(t, "ordered_list", map[string]any{"order": order})
+	for _, row := range []struct {
+		order any
+		want  int
+	}{
+		{math.Copysign(0, -1), 0},
+		{-4, 1},
+		{int64(1) << 40, 1},
+		{math.NaN(), 1},
+		{math.Inf(1), 1},
+	} {
+		t.Run(fmt.Sprint(row.order), func(t *testing.T) {
+			tree, err := yjsTreeOf(t, "ordered_list", map[string]any{"order": row.order})
 			if err != nil {
-				return // refused as outside the schema, so never rendered
+				t.Fatal(err)
 			}
 			const firstItemText = 3 // One opening token each for the list, item, and paragraph.
 			marker, ok := MarkerAt(tree, firstItemText)
 			if !ok || marker.Kind != MarkerOrdered {
-				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", order, marker, ok)
+				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", row.order, marker, ok)
 			}
-			if marker.Number != 1 {
-				t.Fatalf("a Yjs order of %v reaches the renderer as %d; CommonMark holds 0 to 999999999, so this order reads as the default 1", order, marker.Number)
+			if marker.Number != row.want {
+				t.Fatalf("a Yjs order of %v reads as %d, want %d", row.order, marker.Number, row.want)
 			}
 			markdown, err := Render(tree)
 			if err != nil {
-				t.Fatalf("render an ordered list whose Yjs order is %v: %v", order, err)
+				t.Fatalf("render an ordered list whose Yjs order is %v: %v", row.order, err)
+			}
+			if prefix := fmt.Sprintf("%d. ", row.want); !strings.HasPrefix(markdown, prefix) {
+				t.Fatalf("a Yjs order of %v renders %q, want prefix %q", row.order, markdown, prefix)
 			}
 			reread, err := Parse(markdown)
 			if err != nil {
 				t.Fatalf("parse %q: %v", markdown, err)
 			}
 			if got := reread.Children[0].Type; got != "ordered_list" {
-				t.Errorf("an ordered list whose Yjs order is %v renders %q, which reads back as a %s", order, markdown, got)
+				t.Errorf("an ordered list whose Yjs order is %v renders %q, which reads back as a %s", row.order, markdown, got)
+			}
+		})
+	}
+}
+
+func TestATableCellWithANonfiniteColspanRendersOneColumn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		span float64
+		want int
+	}{
+		{"positive infinity", math.Inf(1), 1},
+		{"negative infinity", math.Inf(-1), 1},
+		{"NaN", math.NaN(), 1},
+		{"large finite", 1 << 40, maxColspan},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc := crdt.New()
+			frag := doc.GetXmlFragment("prosemirror")
+			table := crdt.NewYXmlElement("table")
+			for i, kind := range []struct{ row, cell string }{
+				{"table_header_row", "table_header"},
+				{"table_row", "table_cell"},
+			} {
+				yrow := crdt.NewYXmlElement(kind.row)
+				cell := crdt.NewYXmlElement(kind.cell)
+				if i == 1 {
+					cell.SetAttributeValue(nil, "colspan", row.span)
+				}
+				paragraph := crdt.NewYXmlElement("paragraph")
+				text := crdt.NewYXmlText()
+				text.Insert(nil, 0, "cell", nil)
+				paragraph.InsertText(nil, 0, text)
+				cell.InsertElement(nil, 0, paragraph)
+				yrow.InsertElement(nil, 0, cell)
+				table.InsertElement(nil, i, yrow)
+			}
+			doc.Transact(func(txn *crdt.Transaction) { frag.InsertElement(txn, 0, table) })
+			tree, err := Read(frag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, err := Render(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n")
+			if got := strings.Count(lines[len(lines)-1], "|") - 1; got != row.want {
+				t.Fatalf("a Yjs colspan of %v renders %d columns, want %d", row.span, got, row.want)
 			}
 		})
 	}

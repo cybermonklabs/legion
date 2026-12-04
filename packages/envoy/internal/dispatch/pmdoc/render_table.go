@@ -276,11 +276,11 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			fill(0)
 			column := len(cells)
 			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
-			columns := max(1, min(spans.Colspan.IntOr(1), maxColspan, limit-column))
+			columns := max(1, min(IntOr(spans.Colspan, 1), maxColspan, limit-column))
 			// A rowspan past the last row covers nothing more, and without this clamp it indexes
 			// lastCovered past its end: the panic is recovered, so every render of the table fails
 			// and its document gets no version.
-			rows := min(max(1, spans.Rowspan.IntOr(1)), len(table.Children)-rowIndex)
+			rows := min(max(1, IntOr(spans.Rowspan, 1)), len(table.Children)-rowIndex)
 			cells = append(cells, cell)
 			tail := min(columns-1, r.spanBudget)
 			r.spanBudget -= tail

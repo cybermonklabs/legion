@@ -569,7 +569,7 @@ func (r *renderer) list(n *Node, prefix string) {
 	other := r.otherListMarker
 	start := 1
 	if n.Type == "ordered_list" {
-		start = attrsOf[OrderedListAttrs](n.Attrs.Core).Order.IntOr(1)
+		start = IntOr(attrsOf[OrderedListAttrs](n.Attrs.Core).Order, 1)
 	}
 	readsLoose := loosenessReadsSpread(n)
 	for index, item := range n.Children {

@@ -302,7 +302,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	if err := undeclaredAttributes(n.Type, n.Attrs.Block, typ.Attributes); err != nil {
 		return err
 	}
-	if _, malformed := n.Attrs.Block[BlockIDAttr]; malformed || n.Attrs.BlockID.state == attrNull {
+	if _, malformed := n.Attrs.carried[BlockIDAttr]; malformed || n.Attrs.BlockID.state == attrNull {
 		return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
 	}
 	for name, value := range n.Attrs.Block {

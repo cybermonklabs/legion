@@ -145,7 +145,7 @@ func closingColons(n *Node, column int) int {
 			}
 		case "blockquote", "footnote_definition":
 		case "bullet_list", "ordered_list":
-			start := attrsOf[OrderedListAttrs](node.Attrs.Core).Order.IntOr(1)
+			start := IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 			for index, item := range node.Children {
 				marker := 2
 				if node.Type == "ordered_list" {

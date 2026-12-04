@@ -425,7 +425,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 			continue
 		}
 		heading, _ := node.Attrs.Core.(pmdoc.HeadingAttrs)
-		level := heading.Level.IntOr(0)
+		level := pmdoc.IntOr(heading.Level, 0)
 		if level < 1 || level > 2 {
 			continue
 		}

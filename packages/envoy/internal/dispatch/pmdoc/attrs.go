@@ -39,20 +39,20 @@ func (a Attr[T]) Or(def T) T {
 	return def
 }
 
-// IntOr truncates fractions and saturates at the int bounds. NaN reads as the default.
-func (a Attr[T]) IntOr(def int) int {
-	if v, ok := any(a.value).(float64); ok && a.state == attrHeld {
-		switch {
-		case math.IsNaN(v):
-			return def
-		case v >= float64(math.MaxInt):
-			return math.MaxInt
-		case v <= float64(math.MinInt):
-			return math.MinInt
-		}
+// IntOr truncates fractions and saturates finite values at the int bounds.
+// An absent, null or non-finite value reads as the default.
+func IntOr(a Attr[float64], def int) int {
+	v, ok := a.Get()
+	switch {
+	case !ok || math.IsNaN(v) || math.IsInf(v, 0):
+		return def
+	case v >= float64(math.MaxInt):
+		return math.MaxInt
+	case v <= float64(math.MinInt):
+		return math.MinInt
+	default:
 		return int(v)
 	}
-	return def
 }
 
 // BlockValues holds a typed block's values as declared by the installed manifest.
@@ -62,7 +62,7 @@ type BlockValues map[string]any
 type carriedAttrs map[string]any
 
 // Attrs holds a node's identity, its core fields or typed block values, and any
-// core values this build does not understand but must write back unchanged.
+// unrecognized core attributes or malformed known values it must write back unchanged.
 type Attrs struct {
 	BlockID Attr[string] `attr:"blockId"`
 	Core    CoreAttrs
@@ -435,7 +435,7 @@ const maxOrderedListNumber = 999_999_999
 
 func coreListOrder(v any) (float64, bool) {
 	n, ok := coreNumber(v)
-	return n, ok && !math.Signbit(n) && n <= maxOrderedListNumber && math.Trunc(n) == n
+	return n, ok && n >= 0 && n <= maxOrderedListNumber && math.Trunc(n) == n
 }
 
 func coreWidths(v any) ([]float64, bool) {
@@ -890,17 +890,7 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs 
 		case nil:
 			out.BlockID = Null[string]()
 		default:
-			if typed {
-				if out.Block == nil {
-					out.Block = make(BlockValues, 1)
-				}
-				if own {
-					v = ownedValue(v)
-				}
-				out.Block[BlockIDAttr] = v // validation refuses a non-string id
-			} else {
-				carry(&out.carried, BlockIDAttr, v, own)
-			}
+			carry(&out.carried, BlockIDAttr, v, own)
 		}
 	}
 	return out
@@ -1281,6 +1271,10 @@ func listSpread(n *Node) Attr[bool] {
 	}
 	return Attr[bool]{}
 }
+
+// ClearListSpread removes the spread attribute of a list or list item,
+// including a malformed value read from Yjs.
+func (n *Node) ClearListSpread() { setListSpread(n, Attr[bool]{}) }
 
 func setListSpread(n *Node, spread Attr[bool]) {
 	switch n.Type {

@@ -26,7 +26,7 @@ const attributeCapturePath = "testdata/attribute-encodings.json"
 // Run this command in a git-archive copy of the base commit.
 const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
-// Run this command in a copy of the head with the existing base capture.
+// Run this command in a copy of the revision to capture, with the existing fixture.
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
 type attributeEncodingCapture struct {
@@ -96,11 +96,20 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 	}
 
+	var capturedBuilt map[string]bool
+	if partial {
+		capturedBuilt = make(map[string]bool)
+		for _, row := range capture.Inputs {
+			if row.Source == "in-memory-ygo" {
+				capturedBuilt[row.Name] = true
+			}
+		}
+	}
 	built := builtAttributeInputs()
 	trees := make(map[string]*Node, len(built))
 	for _, input := range built {
 		trees[input.name] = readAttributeTree(t, input.doc)
-		if path != "" && !partial {
+		if path != "" && (!partial || selected[input.name] && !capturedBuilt[input.name]) {
 			ref := attributeEncodingRef{Source: "in-memory-ygo", Name: input.name}
 			capture.Inputs = append(capture.Inputs, attributeEncodingInput{attributeEncodingRef: ref})
 		}
@@ -188,7 +197,6 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			for _, field := range slices.Sorted(maps.Keys(input.Fields)) {
 				// D4 bounds full JSON for the int64 spans at 2^53 and 2^53+1 and the 1.5 colspan.
 				// Keep comparing their number, token and equality without pinning the source form.
-				// dispatch://INFRA-7440/comment/662681b9-6dc0-4991-bfa4-c9eba1380b7c
 				if input.Source == "in-memory-ygo" && field == "full_json" &&
 					slices.Contains([]string{"colspan-2^53", "colspan-2^53+1", "colspan-fraction"}, input.Name) {
 					continue
@@ -508,6 +516,14 @@ func builtAttributeInputs() []builtAttributeInput {
 	item := element("list_item", map[string]any{"label": "•", "listType": "bullet", "spread": false})
 	item.InsertElement(nil, 0, paragraph(nil, nil))
 	list.InsertElement(nil, 0, item)
+	ordered := element("ordered_list", map[string]any{"order": math.Copysign(0, -1)})
+	orderedItem := element("list_item", map[string]any{"label": "0.", "listType": "ordered", "spread": false})
+	orderedParagraph := element("paragraph", nil)
+	orderedText := crdt.NewYXmlText()
+	orderedText.Insert(nil, 0, "a", nil)
+	orderedParagraph.InsertText(nil, 0, orderedText)
+	orderedItem.InsertElement(nil, 0, orderedParagraph)
+	ordered.InsertElement(nil, 0, orderedItem)
 	inline := element("paragraph", nil)
 	inline.InsertElement(nil, 0, element("image", map[string]any{"blockId": "inline-id", "src": "image.png", "alt": "image"}))
 	carried := map[string]any{"futureNumber": int64(5), "futureList": []any{"a", int64(1)}, "futureObject": map[string]any{"nested": true}}
@@ -539,6 +555,7 @@ func builtAttributeInputs() []builtAttributeInput {
 	add("carried-paragraph", "", false, paragraph(carried, nil))
 	add("carried-record-mark", "", false, paragraph(nil, crdt.Attributes{"proofComment": mark}))
 	add("inline-block-id", "", false, inline)
+	add("order-negative-zero", "", false, ordered)
 	return inputs
 }
 

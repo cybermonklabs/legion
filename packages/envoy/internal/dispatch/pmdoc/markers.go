@@ -79,7 +79,7 @@ func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 }
 
 func HeadingLevel(node *Node) int {
-	return attrsOf[HeadingAttrs](node.Attrs.Core).Level.IntOr(1)
+	return IntOr(attrsOf[HeadingAttrs](node.Attrs.Core).Level, 1)
 }
 
 func textblockMarker(doc, node *Node, path []int) BlockMarker {
@@ -104,7 +104,7 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	other := otherListMarkers(nodeAtPath(doc, path[:len(path)-3]).Children)[path[len(path)-3]]
 	switch list.Type {
 	case "ordered_list":
-		start := attrsOf[OrderedListAttrs](list.Attrs.Core).Order.IntOr(1)
+		start := IntOr(attrsOf[OrderedListAttrs](list.Attrs.Core).Order, 1)
 		return BlockMarker{Kind: MarkerOrdered, Number: orderedListNumber(start, item), Other: other}
 	case "bullet_list":
 		return BlockMarker{Kind: MarkerBullet, Other: other}
