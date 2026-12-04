@@ -117,7 +117,8 @@ SKILL_REBUILD_PG_PASS_FILE=/path/to/pgpass \
 List the libpq service names to search, in lookup order, separated by commas.
 The search uses the same read-only `psql` path as `rebuild.ts`.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` and `SKILL_REBUILD_PG_PASS_FILE` to the libpq files for the read-only account.
-It reads Dispatch with `dispatch` and GitHub with `gh`, paging pull comparisons, check runs, and statuses.
+It reads Dispatch with `dispatch` and GitHub with `gh`, paging pull comparisons and the check-run and status lists used for replay.
+To choose a CI variant, it reads only the first 100 check runs at the source commit.
 Replay records the head's CI at the cut and the diff between the recorded base and head.
 Base rules and protection come from the recorded turn when available.
 Otherwise the search reads current policy and marks it as such in `case-facts.jsonl` and the record counts.

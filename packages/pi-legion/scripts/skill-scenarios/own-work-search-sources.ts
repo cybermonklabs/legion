@@ -5,7 +5,13 @@ import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type { z } from "zod";
 import { parseGhApi } from "./gh-api";
 import { type Finding, repository, type Step, uuid } from "./own-work-search-model";
-import { readSessionStore } from "./rebuild";
+import {
+  readSessionStore,
+  type SessionStoreEnvironment,
+  SessionStoreFailure,
+  type SessionStoreVariable,
+  sessionStoreServiceName,
+} from "./rebuild";
 import type { GhRoute } from "./scored-runs-contracts";
 
 export type Pull = {
@@ -41,12 +47,12 @@ type Commit = { sha: string; commit: { message: string } };
 export type Compare = { total_commits: number; commits: Commit[]; files?: { filename: string }[] };
 type SessionStores = {
   services: string[];
-  env: { PATH?: string; PGSERVICEFILE: string; PGPASSFILE: string };
+  env: SessionStoreEnvironment;
 };
 
 export function sessionStores(env: NodeJS.ProcessEnv): SessionStores {
   const services = env.OWN_WORK_SESSION_STORES?.trim().split(/\s*,\s*/) ?? [];
-  if (!services.length || services.some((service) => !/^[a-zA-Z0-9_.-]+$/.test(service)))
+  if (!services.length || services.some((service) => !sessionStoreServiceName.test(service)))
     throw new Error("OWN_WORK_SESSION_STORES must name comma-separated libpq services");
   const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
   const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
@@ -107,7 +113,7 @@ function transientRead(diagnostic: string) {
     /^(?:BROKER_TOKEN_RATE_LIMITED|OVERLOADED|EDIT_QUEUE_FULL|DATABASE_BUSY|REQUEST_TIMEOUT|SEARCH_BUSY|INTERNAL|BROKER_UNAVAILABLE|UPSTREAM_UNREACHABLE|GITHUB_UNREADABLE):/.test(
       diagnostic.trimStart()
     ) ||
-    /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (?:reset|refused)|(?:i\/o|TLS handshake|connection) timeout|timed out|socket hang up|temporary failure in name resolution|unexpected end of JSON input|unexpected EOF)\b/i.test(
+    /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (?:reset|refused|lost|to server was lost)|server closed the connection unexpectedly|could not receive data from server|(?:i\/o|TLS handshake|connection) timeout|timed out|socket hang up|temporary failure in name resolution|unexpected end of JSON input|unexpected EOF)\b/i.test(
       diagnostic
     )
   );
@@ -196,7 +202,8 @@ export class Sources {
       } catch (error) {
         const backoff = readBackoffMs[retry];
         const diagnostic =
-          error instanceof ReadFailure
+          error instanceof ReadFailure ||
+          (error instanceof SessionStoreFailure && error.status === 2)
             ? error.stderr
             : error instanceof GraphQLRateLimit
               ? error.message
@@ -375,22 +382,25 @@ export class Sources {
 
   private async sessionQuery<T>(
     service: string,
-    parameter: "session_path" | "session_suffix",
+    parameter: SessionStoreVariable,
     value: string,
     query: string,
-    env: SessionStores["env"],
+    env: SessionStoreEnvironment,
     consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
   ): Promise<T> {
     const args = ["psql", `service=${service}`, `${parameter}=${value}`];
-    let result: T;
-    try {
-      result = await readSessionStore(service, parameter, value, query, env, consume);
-    } catch (error) {
-      await this.log(args, { stdin: query }, 1, String(error));
-      throw error;
-    }
-    await this.log(args, { stdin: query }, 0, "");
-    return result;
+    return this.retryRead(async () => {
+      let result: T;
+      try {
+        result = await readSessionStore(service, parameter, value, query, env, consume);
+      } catch (error) {
+        const code = error instanceof SessionStoreFailure ? error.status : 1;
+        await this.log(args, { stdin: query }, code, String(error));
+        throw error;
+      }
+      await this.log(args, { stdin: query }, 0, "");
+      return result;
+    });
   }
 }
 

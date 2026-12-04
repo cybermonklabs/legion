@@ -40,6 +40,20 @@ type Timeline = {
   committer?: { date?: string };
 };
 
+type PullDetails = Pull & {
+  body: string | null;
+  head: Pull["head"] & { repo?: { full_name?: string } | null };
+};
+type GitHubFormat = "object" | "pages" | "flattened" | "cached-pages" | "text";
+export type GitHubAnswer<T> = { value: T } | { failure: { status: number; stderr: string } };
+type TimedAnswer<T> = GitHubAnswer<T> & { at: string };
+
+export type CheckBlock = {
+  id: string;
+  type: string;
+  attributes?: { name: string; value: string; kind: string }[];
+};
+
 export class SearchIndex {
   private readonly pulls = new Map<number, Pull>();
   private readonly openNumbers = new Set<number>();
@@ -117,15 +131,51 @@ export class SearchIndex {
       html_url: string;
     }>(`issues/${number}/comments?per_page=100`)
   );
-  readonly pullNow = memo(async (number: number) => {
-    const { updated_at, body, head } = await this.sources.gh<{
-      updated_at: string;
-      body: string | null;
-      head?: { repo?: { full_name?: string } | null };
-    }>(`pulls/${number}`);
+  readonly pull = memo((number: number) => this.sources.gh<PullDetails>(`pulls/${number}`));
+  readonly pullNow = async (number: number) => {
+    const { updated_at, body, head } = await this.pull(number);
     return { updated_at, body, headRepo: head?.repo?.full_name };
-  });
-  readonly pull = memo((number: number) => this.sources.gh<Pull>(`pulls/${number}`));
+  };
+  readonly verificationBlocks = memo((route: string) => this.sources.dispatch<CheckBlock[]>(route));
+
+  private async readGitHubSnapshot(key: string): Promise<TimedAnswer<unknown>> {
+    const [format, route = "", accept] = key.split("\0");
+    const at = new Date().toISOString();
+    try {
+      let value: unknown;
+      if (format === "text")
+        value = await this.sources.githubRead(route, {
+          headers: accept ? [`Accept: ${accept}`] : [],
+        });
+      else if (format === "pages") value = await this.sources.githubObjectPages(route);
+      else if (format === "flattened")
+        value = (await this.sources.githubObjectPages<unknown[]>(route)).flat();
+      else if (format === "cached-pages") value = await this.sources.githubPages(route);
+      else value = await this.sources.gh(route);
+      return { at, value };
+    } catch (error) {
+      const status =
+        error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
+      if (!status) throw error;
+      return { at, failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
+    }
+  }
+
+  private readonly policyReads = memo((key: string) => this.readGitHubSnapshot(key));
+  private readonly headReads = memo((key: string) => this.readGitHubSnapshot(key));
+  // A diff or patch can be large; keep one batch's worth of both.
+  private readonly mediaReads = memo((key: string) => this.readGitHubSnapshot(key), 8);
+
+  github<T>(route: string, format: GitHubFormat, accept = "") {
+    const cache =
+      format === "text"
+        ? this.mediaReads
+        : format === "object" || format === "flattened"
+          ? this.policyReads
+          : this.headReads;
+    // The route, format and media type identify the wire shape selected by the caller.
+    return cache(`${format}\0${route}\0${accept}`) as Promise<TimedAnswer<T>>;
+  }
   readonly handoffs = memo((issue: string) =>
     this.sources.dispatch<HandoffSummary[] | null>(handoffListPath(issue))
   );

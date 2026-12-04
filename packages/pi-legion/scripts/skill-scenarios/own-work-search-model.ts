@@ -5,6 +5,7 @@ import { RebuildCase } from "./rebuild";
 import { nonEmpty, OwnWorkCheck, type OwnWorkEvidence } from "./scored-runs-contracts";
 
 export const repository = "cybermonklabs/legion";
+export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 const dayMs = 86_400_000;
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const searchMaxDays = 90;

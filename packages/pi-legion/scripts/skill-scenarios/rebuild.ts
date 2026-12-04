@@ -583,7 +583,24 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+export type SessionStoreEnvironment = { PATH?: string; PGSERVICEFILE: string; PGPASSFILE: string };
+export type SessionStoreVariable = "session_path" | "session_suffix";
+export const sessionStoreServiceName = /^[a-zA-Z0-9_.-]+$/;
+
+export class SessionStoreFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly stderr: string
+  ) {
+    // libpq diagnostics can name connection details. Keep them for classification, not output.
+    super(`the read-only session store query failed (psql exit ${status})`);
+  }
+}
+
+async function sessionStoreRead(
+  sessionPath: string,
+  env: SessionStoreEnvironment
+): Promise<string> {
   return readSessionStore("rebuild", "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
     new Response(stdout).text()
   );
@@ -592,13 +609,13 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
 /** Read a session store via a named libpq service, without inheriting PG connection settings. */
 export async function readSessionStore<T>(
   service: string,
-  parameter: "session_path" | "session_suffix",
+  parameter: SessionStoreVariable,
   value: string,
   query: string,
-  env: Environment,
+  env: SessionStoreEnvironment,
   consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
 ): Promise<T> {
-  if (!/^[a-zA-Z0-9_.-]+$/.test(service)) throw new Error("Invalid session store service name");
+  if (!sessionStoreServiceName.test(service)) throw new Error("Invalid session store service name");
   const proc = Bun.spawn(
     [
       "psql",
@@ -623,19 +640,23 @@ export async function readSessionStore<T>(
       env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
       stdin: new Blob([query]),
       stdout: "pipe",
-      stderr: "ignore",
+      stderr: "pipe",
     }
   );
-  try {
-    const [status, result] = await Promise.all([proc.exited, consume(proc.stdout)]);
-    if (status !== 0)
-      throw new Error(`the read-only session store query failed (psql exit ${status})`);
-    return result;
-  } catch (error) {
-    proc.kill();
-    await proc.exited;
-    throw error;
-  }
+  const [status, diagnostic, result] = await Promise.all([
+    proc.exited,
+    new Response(proc.stderr).text(),
+    consume(proc.stdout).then(
+      (value) => ({ value }),
+      async (error: unknown) => {
+        await proc.stdout.cancel().catch(() => {});
+        return { error };
+      }
+    ),
+  ]);
+  if (status !== 0) throw new SessionStoreFailure(status, diagnostic);
+  if ("error" in result) throw result.error;
+  return result.value;
 }
 
 async function checked(

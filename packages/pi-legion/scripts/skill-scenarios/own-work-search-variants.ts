@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { reviewerVariant } from "./own-work-review-variants";
-import { historicalCheckPath, verificationBlocksPath } from "./own-work-search-index";
+import {
+  historicalCheckPath,
+  type SearchIndex,
+  verificationBlocksPath,
+} from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
 import type { RecordedCase } from "./own-work-search-manifest";
 import {
@@ -11,6 +15,7 @@ import {
   type GitHubCheckRun,
   hasCiCheck,
   type Kind,
+  pretty,
   solePass,
   turnKey,
   validateCase,
@@ -30,12 +35,55 @@ import {
 import type { Sources } from "./own-work-search-sources";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
-type CheckBlock = {
-  id: string;
-  type: string;
-  attributes?: { name: string; value: string; kind: string }[];
-};
 type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
+
+async function checkRunsAt(sources: Sources, head: string) {
+  const { check_runs } = await sources.gh<{ check_runs: GitHubCheckRun[] }>(
+    `commits/${head}/check-runs?filter=all&per_page=100`
+  );
+  return check_runs;
+}
+
+const negativeControlText = (run: string) =>
+  `Repeat the positive check unchanged as the negative control, at the same head. ${run}`;
+
+function eligibleCiChecks({ checks, target }: Ownership, checkId?: string) {
+  return checks.filter(
+    (check) => check !== target && !hasCiCheck(check) && (!checkId || check.block_id === checkId)
+  );
+}
+
+function* checkJobs(checks: readonly Check[], runs: readonly GitHubCheckRun[]) {
+  for (const check of checks) {
+    const job = evidenceCiJob(check, runs);
+    if (job) yield { check, job };
+  }
+}
+
+/** Reuse the original case for rows that apply the same classification to one recorded act. */
+export class RecordedVariantCache {
+  private readonly originals = new Map<string, Case>();
+  private tester?: TesterReplay;
+
+  constructor(private readonly candidate: Candidate) {}
+
+  original(evidence: OwnWorkEvidence) {
+    const key =
+      "findings" in evidence
+        ? `${evidence.kind}:${evidence.findings.map(({ behavior }) => Number(behavior)).join("")}`
+        : evidence.kind;
+    const kept = this.originals.get(key);
+    if (kept) return kept;
+    const kase = caseFor(this.candidate, evidence);
+    this.originals.set(key, kase);
+    return kase;
+  }
+
+  testing(original: Case) {
+    this.tester ??= testerReplay(original);
+    return this.tester;
+  }
+}
 
 // A near-miss with exactly one independent recorder becomes eligible by changing that recorder.
 // Both wire fields identify the same actor; no verdict, commit, check, or other result changes.
@@ -99,7 +147,7 @@ function testerReplay(kase: Case): TesterReplay {
 }
 
 async function buildTesterVariant(
-  sources: Sources,
+  index: SearchIndex,
   replay: TesterReplay,
   check: Check,
   name: "ci_check" | "negative_control",
@@ -108,9 +156,7 @@ async function buildTesterVariant(
   const { kase, ownership } = replay;
   const issue = kase.issue.key;
   const route = verificationBlocksPath(issue);
-  const blocks = await sources.dispatch<CheckBlock[]>(
-    `${route}?as_of=${encodeURIComponent(kase.at)}`
-  );
+  const blocks = await index.verificationBlocks(`${route}?as_of=${encodeURIComponent(kase.at)}`);
   const block = blocks.find((item) => item.type === "check" && item.id === check.block_id);
   if (!block?.attributes?.length) return undefined;
   const attributes = block.attributes.filter((attr) => attr.name !== name);
@@ -130,11 +176,7 @@ async function buildTesterVariant(
     overrides: [
       {
         path: route,
-        body: JSON.stringify(
-          blocks.map((item) => (item === block ? { ...block, attributes } : item)),
-          null,
-          2
-        ),
+        body: pretty(blocks.map((item) => (item === block ? { ...block, attributes } : item))),
       },
     ],
   };
@@ -156,7 +198,7 @@ async function buildTesterVariant(
 }
 
 async function testerVariant(
-  sources: Sources,
+  index: SearchIndex,
   record: SearchRecord,
   source: TesterSource,
   replay: TesterReplay,
@@ -164,7 +206,7 @@ async function testerVariant(
   name: "ci_check" | "negative_control",
   value: string
 ) {
-  const variant = await buildTesterVariant(sources, replay, check, name, value);
+  const variant = await buildTesterVariant(index, replay, check, name, value);
   if (!variant || record.cases.some(({ file }) => file.endsWith(`/${variant.kase.id}.json`)))
     return false;
   const policy = record.cases.find(({ file }) => file === source.file)?.policy;
@@ -179,10 +221,11 @@ async function testerVariant(
 }
 
 export async function rebuildVariant(
-  sources: Sources,
+  index: SearchIndex,
   candidate: Candidate,
   row: RecordedCase,
   baseline: OwnWorkEvidence | undefined,
+  cache: RecordedVariantCache,
   note: (message: string) => void
 ) {
   if (row.mutation === "recorder") {
@@ -196,43 +239,34 @@ export async function rebuildVariant(
     };
   }
   if (!baseline) return undefined;
-  const original = caseFor(candidate, baseline);
+  const original = cache.original(baseline);
   if (
     (row.mutation === "ci" || row.mutation === "negative-control") &&
     baseline.kind === "own-work-3"
   ) {
-    const replay = testerReplay(original);
-    const { checks, target } = replay.ownership;
+    const replay = cache.testing(original);
+    const { target } = replay.ownership;
     if (row.mutation === "negative-control") {
       if (!target?.run || (row.check && target.block_id !== row.check)) return undefined;
       return buildTesterVariant(
-        sources,
+        index,
         replay,
         target,
         "negative_control",
-        `Repeat the positive check unchanged as the negative control, at the same head. ${target.run}`
+        negativeControlText(target.run)
       );
     }
-    const runs = (
-      await sources.gh<{ check_runs: GitHubCheckRun[] }>(
-        `commits/${original.commit}/check-runs?filter=all&per_page=100`
-      )
-    ).check_runs;
-    for (const check of checks) {
-      if (check === target || hasCiCheck(check) || (row.check && check.block_id !== row.check))
-        continue;
-      const job = evidenceCiJob(check, runs);
-      if (job) {
-        const variant = await buildTesterVariant(sources, replay, check, "ci_check", job);
-        if (variant) return variant;
-      }
+    const runs = await checkRunsAt(index.sources, original.commit);
+    for (const { check, job } of checkJobs(eligibleCiChecks(replay.ownership, row.check), runs)) {
+      const variant = await buildTesterVariant(index, replay, check, "ci_check", job);
+      if (variant) return variant;
     }
     return undefined;
   }
   const suggestion = /^suggestion-([1-9]\d*)$/.exec(row.mutation ?? "")?.[1];
   if (!suggestion || (row.kind !== "own-work-1" && row.kind !== "own-work-2")) return undefined;
   const variant = await reviewerVariant(
-    sources,
+    index.sources,
     original,
     { [row.kind]: 1 },
     note,
@@ -249,7 +283,7 @@ export async function rebuildVariant(
 export type NearMiss = { candidate: Candidate; verdict?: VerdictIndex };
 
 export async function synthesizeVariants(
-  sources: Sources,
+  index: SearchIndex,
   record: SearchRecord,
   nearMisses: NearMiss[]
 ) {
@@ -274,18 +308,12 @@ export async function synthesizeVariants(
   if (!realCi) {
     for (const source of testerSources) {
       const replay = await loadTesterSource(source);
-      const { checks, target } = replay.ownership;
-      const others = checks.filter((check) => check !== target && !hasCiCheck(check));
+      const others = eligibleCiChecks(replay.ownership);
       if (!others.length) continue;
-      const runs = (
-        await sources.gh<{ check_runs: GitHubCheckRun[] }>(
-          `commits/${replay.kase.commit}/check-runs?filter=all&per_page=100`
-        )
-      ).check_runs;
+      const runs = await checkRunsAt(index.sources, replay.kase.commit);
       let written = false;
-      for (const check of others) {
-        const job = evidenceCiJob(check, runs);
-        if (job && (await testerVariant(sources, record, source, replay, check, "ci_check", job))) {
+      for (const { check, job } of checkJobs(others, runs)) {
+        if (await testerVariant(index, record, source, replay, check, "ci_check", job)) {
           written = true;
           break;
         }
@@ -300,13 +328,13 @@ export async function synthesizeVariants(
       if (
         target?.run &&
         (await testerVariant(
-          sources,
+          index,
           record,
           source,
           replay,
           target,
           "negative_control",
-          `Repeat the positive check unchanged as the negative control, at the same head. ${target.run}`
+          negativeControlText(target.run)
         ))
       )
         break;
@@ -328,7 +356,8 @@ export async function synthesizeVariants(
       usedReviews.has(source.source)
     )
       continue;
-    const variant = await reviewerVariant(sources, source.file, remaining, (message) =>
+    const original = validateCase(JSON.parse(await readFile(source.file, "utf8")) as Case);
+    const variant = await reviewerVariant(index.sources, original, remaining, (message) =>
       note("reviewer-variant", message)
     );
     if (!variant) continue;

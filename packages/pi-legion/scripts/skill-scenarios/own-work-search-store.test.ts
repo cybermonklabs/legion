@@ -92,3 +92,66 @@ if (argv.includes("session_suffix=_${reader}.jsonl")) {
     await rm(dir, { recursive: true });
   }
 });
+
+it.each([
+  {
+    error: "connection to server was lost",
+    status: 2,
+    codes: [0, 2, 2, 0],
+    waits: [5_000, 15_000],
+  },
+  { error: "ERROR: statement timed out", status: 1, codes: [0, 1], waits: [] },
+])("psql exit $status retries only a lost connection", async ({ error, status, codes, waits }) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-store-retry."));
+  const transcriptPath = `/example/retry_${reader}.jsonl`;
+  const header = JSON.stringify({ type: "session", id: reader });
+  const privateDiagnostic = fixtureSecret("pg");
+  const script = `#!${process.execPath}
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+await Bun.stdin.text();
+if (Bun.argv.includes("session_suffix=_${reader}.jsonl")) {
+  console.log(JSON.stringify(${JSON.stringify(transcriptPath)}));
+} else {
+  const attempts = path.join(import.meta.dir, "attempts");
+  const count = existsSync(attempts) ? readFileSync(attempts, "utf8").length : 0;
+  appendFileSync(attempts, ".");
+  if (count < 2) {
+    process.stdout.write("partial result");
+    console.error(${JSON.stringify(`${error}; ${privateDiagnostic}`)});
+    process.exit(${status});
+  }
+  console.log(JSON.stringify(${JSON.stringify(header)}));
+}
+`;
+  try {
+    await writeFile(path.join(dir, "psql"), script, { mode: 0o700 });
+    const slept: number[] = [];
+    const sources = new Sources(
+      dir,
+      async (ms) => {
+        slept.push(ms);
+      },
+      sessionStores({
+        PATH: dir,
+        OWN_WORK_SESSION_STORES: "first",
+        SKILL_REBUILD_PG_SERVICE_FILE: "/example/service",
+        SKILL_REBUILD_PG_PASS_FILE: "/example/passfile",
+      })
+    );
+    if (status === 2)
+      await expect(sources.session(reader)).resolves.toEqual({ path: transcriptPath, turns: [] });
+    else await expect(sources.session(reader)).rejects.toThrow("psql exit 1");
+    const ledger = await readFile(path.join(dir, "queries.jsonl"), "utf8");
+    expect(ledger).not.toContain(privateDiagnostic);
+    expect(
+      ledger
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row).code)
+    ).toEqual([...codes]);
+    expect(slept).toEqual([...waits]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});

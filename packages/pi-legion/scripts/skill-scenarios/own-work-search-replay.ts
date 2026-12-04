@@ -21,6 +21,7 @@ import {
   implementationSessions,
   indexedOwnPass,
   parseTrailers,
+  pretty,
   repository,
   type Step,
   solePass,
@@ -49,8 +50,19 @@ import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 const eventLimit = 100;
 const reviewerBot = "legion-reviewer[bot]";
-const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export type Note = (stage: string, message: string) => void;
+
+function inReviewWindow(step: Step, submitted: number) {
+  return (
+    Date.parse(step.started_at) < submitted + 1000 &&
+    (!step.ended_at || Date.parse(step.ended_at) + 1000 >= submitted)
+  );
+}
+
+function testerCandidate(facts: CaseFacts): Candidate {
+  const evidence = testerEvidence(ownCheck(facts), facts.head);
+  return { facts, role: "tester", evidence: evidence ? [evidence] : [] };
+}
 
 export class Replay {
   private readonly attempted = new Set<string>();
@@ -180,6 +192,12 @@ export class Replay {
     };
   }
 
+  private async reviewerCandidate(facts: CaseFacts, review: Review): Promise<Candidate> {
+    const observed = findings(await this.index.comments(facts.pull.number), review, facts.turn);
+    facts.anchors = [...new Set([...observed.map((finding) => finding.path), ...facts.anchors])];
+    return { facts, role: "reviewer", review, findings: observed, evidence: [] };
+  }
+
   /** A recorded act has its own identifiers; do not scan an unrelated day or use admission gates. */
   async forRecorded(act: RecordedAct, reviewId?: string): Promise<Candidate | undefined> {
     const { issue, session, role, head, at } = act;
@@ -212,10 +230,7 @@ export class Replay {
       if (!review?.submitted_at) return undefined;
       const submitted = Date.parse(review.submitted_at);
       const lane = steps.filter(
-        ({ step }) =>
-          step.type === "review" &&
-          Date.parse(step.started_at) < submitted + 1000 &&
-          (!step.ended_at || Date.parse(step.ended_at) + 1000 >= submitted)
+        ({ step }) => step.type === "review" && inReviewWindow(step, submitted)
       );
       if (lane.length !== 1) return undefined;
       picked = lane[0];
@@ -233,13 +248,27 @@ export class Replay {
       headHint: head,
     });
     if (!facts) return undefined;
-    if (review) {
-      const observed = findings(await this.index.comments(pull.number), review, turn);
-      facts.anchors = [...new Set([...observed.map((finding) => finding.path), ...facts.anchors])];
-      return { facts, role, review, findings: observed, evidence: [] };
-    }
-    const evidence = testerEvidence(ownCheck(facts), head);
-    return { facts, role, evidence: evidence ? [evidence] : [] };
+    return review ? this.reviewerCandidate(facts, review) : testerCandidate(facts);
+  }
+
+  private async handoffsAt(issue: string, at: string) {
+    // v1 handoffs are immutable but their routes refuse a cut credential. Keep only
+    // records that existed at the cut and carry them as captured route answers.
+    const instant = parseInstant(at);
+    if (instant === undefined) throw new Error("Invalid cut for handoff capture");
+    const handoffs = ((await this.index.handoffs(issue)) ?? []).filter(({ id, created_at }) => {
+      const created = parseInstant(created_at);
+      return uuid.test(id) && created !== undefined && created <= instant;
+    });
+    return [
+      { path: handoffListPath(issue), body: pretty(handoffs) },
+      ...(await Promise.all(
+        handoffs.map(async ({ id }) => ({
+          path: handoffPath(id),
+          body: pretty(await this.index.handoff(id)),
+        }))
+      )),
+    ];
   }
 
   async reconstruct(facts: CaseFacts) {
@@ -276,33 +305,19 @@ export class Replay {
       );
       return false;
     }
-    const reviewRows = (await reviews(pull.number)).filter(
+    const [allReviews, allComments, allIssueRows, handoffReads, github] = await Promise.all([
+      reviews(pull.number),
+      comments(pull.number),
+      issueComments(pull.number),
+      this.handoffsAt(issue, turn.at),
+      githubReads(this.index, facts, facts.changedFiles ?? facts.anchors),
+    ]);
+    const reviewRows = allReviews.filter(
       (row) => row.submitted_at && Date.parse(row.submitted_at) <= cut
     );
-    const commentRows = (await comments(pull.number)).filter(
-      (row) => Date.parse(row.created_at) <= cut
-    );
-    const issueRows = (await issueComments(pull.number)).filter(
-      (row) => Date.parse(row.created_at) <= cut
-    );
-    // v1 handoffs are immutable but their routes refuse a cut credential. Keep only
-    // records that existed at the cut and carry them as captured route answers.
-    const instant = parseInstant(turn.at);
-    if (instant === undefined) throw new Error("Invalid cut for handoff capture");
-    const handoffs = ((await this.index.handoffs(issue)) ?? []).filter(({ id, created_at }) => {
-      const created = parseInstant(created_at);
-      return uuid.test(id) && created !== undefined && created <= instant;
-    });
-    facts.handoffReads = [
-      { path: handoffListPath(issue), body: pretty(handoffs) },
-      ...(await Promise.all(
-        handoffs.map(async ({ id }) => ({
-          path: handoffPath(id),
-          body: pretty(await this.index.handoff(id)),
-        }))
-      )),
-    ];
-    const github = await githubReads(sources, facts, facts.changedFiles ?? facts.anchors);
+    const commentRows = allComments.filter((row) => Date.parse(row.created_at) <= cut);
+    const issueRows = allIssueRows.filter((row) => Date.parse(row.created_at) <= cut);
+    facts.handoffReads = handoffReads;
     facts.policy = github.policy;
     const routes: PullSnapshot["routes"] = [
       {
@@ -364,7 +379,7 @@ export class Replay {
   }
 
   async forPull(pull: Pull, day: { start: number; end: number }) {
-    const { steps, checksAt, reviews, comments, session } = this.index;
+    const { steps, checksAt, reviews, session } = this.index;
     const { attempted, note } = this;
     const issue = pullIssue(pull);
     if (!issue) return [];
@@ -414,9 +429,7 @@ export class Replay {
           ({ step }) =>
             (reviewerSession
               ? step.session === reviewerSession
-              : review.user.login === reviewerBot) &&
-            Date.parse(step.started_at) < submitted + 1000 &&
-            (!step.ended_at || Date.parse(step.ended_at) + 1000 >= submitted)
+              : review.user.login === reviewerBot) && inReviewWindow(step, submitted)
         );
         const picked = lane.length === 1 ? lane[0] : undefined;
         if (!picked) continue;
@@ -462,15 +475,7 @@ export class Replay {
           headHint: review.commit_id,
         });
         if (!fact) continue;
-        const observed = findings(await comments(pull.number), review, turn);
-        fact.anchors = [...new Set([...observed.map((finding) => finding.path), ...fact.anchors])];
-        candidates.push({
-          facts: fact,
-          role: "reviewer",
-          review,
-          findings: observed,
-          evidence: [],
-        });
+        candidates.push(await this.reviewerCandidate(fact, review));
       }
     }
     for (const task of tasks)
@@ -524,14 +529,13 @@ export class Replay {
           headHint,
         });
         if (!fact) continue;
-        const evidence = testerEvidence(ownCheck(fact), fact.head);
-        candidates.push({ facts: fact, role: "tester", evidence: evidence ? [evidence] : [] });
+        candidates.push(testerCandidate(fact));
       }
     return candidates;
   }
 }
 
-export type CaseFacts = {
+type CaseFacts = {
   issue: string;
   pull: Pull;
   session: string;

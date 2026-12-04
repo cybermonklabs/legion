@@ -19,7 +19,12 @@ import {
 import { minimum, SearchRecord } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
-import { alternateRecorder, type NearMiss, synthesizeVariants } from "./own-work-search-variants";
+import {
+  alternateRecorder,
+  type NearMiss,
+  RecordedVariantCache,
+  synthesizeVariants,
+} from "./own-work-search-variants";
 import { checkoutAbove } from "./production-dispatch";
 
 const judgeLimit = 4;
@@ -40,17 +45,13 @@ async function privateOutput(dir: string) {
 }
 
 type SearchOptions = {
-  sources?: Sources;
+  sources: Sources;
   judge?: Judge;
   previous?: readonly RecordedCase[];
 };
 
-export async function search(dir: string, date: string, options: SearchOptions = {}) {
-  const {
-    previous,
-    sources = new Sources(dir, Bun.sleep, sessionStores(process.env)),
-    judge = new Judge(dir),
-  } = options;
+export async function search(dir: string, date: string, options: SearchOptions) {
+  const { previous, sources, judge = new Judge(dir) } = options;
   const maxDays = previous ? 1 : searchMaxDays;
   const dates = [...days(date, maxDays)];
   const listed = groupRecordedCases(previous ?? []);
@@ -116,11 +117,18 @@ export async function search(dir: string, date: string, options: SearchOptions =
             if (prior) {
               try {
                 if (!(await replay.reconstruct(facts))) continue;
+                const cache = new RecordedVariantCache(candidate);
                 for (const row of prior) {
                   if (found.has(row.file)) continue;
                   try {
-                    const rebuilt = await buildRecordedCase(sources, candidate, row, record.note);
-                    if (!rebuilt || `${rebuilt.kase.id}.json` !== row.file) continue;
+                    const rebuilt = await buildRecordedCase(
+                      index,
+                      candidate,
+                      row,
+                      cache,
+                      record.note
+                    );
+                    if (!rebuilt) continue;
                     await record.writeCase(rebuilt.kase, rebuilt.details);
                     found.add(row.file);
                     if (!row.mutation) {
@@ -188,7 +196,7 @@ export async function search(dir: string, date: string, options: SearchOptions =
     }
     // A refresh rediscovers real acts and reuses the record's variants, rather
     // than selecting a different source turn for a recorded variant.
-    if (!previous) await synthesizeVariants(sources, record, nearMisses);
+    if (!previous) await synthesizeVariants(index, record, nearMisses);
   } catch (error) {
     await record.stopped();
     throw error;
