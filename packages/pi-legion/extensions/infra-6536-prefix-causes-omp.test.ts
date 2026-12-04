@@ -49,7 +49,12 @@ import {
 // session's next relaunch continues. L3 is the cyber_policy ladder's filter, which began only once
 // the claim registered, after a relaunched session's card had run a request that carried the
 // ladder's messages. L7 is the recreated-workspace notice after Oh My Pi's recovery of an empty
-// `length` stop took its saved copy off the branch, across the session's next relaunch.
+// `length` stop took its saved copy off the branch, across the session's next relaunch. O7a–O7c
+// are Anthropic `tool_choice` handling: a forced choice that falls back to `auto` on a model that
+// takes no forced choices (`claude-opus-5-5`), a no-tools turn with no provider-run tool attached,
+// and a caller's forced choice on a model that takes forced choices (`claude-opus-5`). O13a is a
+// handoff right after a run with no provider-run tool attached: the first handoff request keeps
+// the run's system prompt and thinking settings and sends no `tool_choice`.
 //
 // The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
@@ -967,6 +972,298 @@ test.skipIf(skip)(
       firstDifference: undefined,
       noticeBefore: [RECREATED_PROMPTS[0]],
       noticeAfter: [RECREATED_PROMPTS[0]],
+    });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** The hidden reminder Oh My Pi appends to a warm Anthropic turn that takes no tool call when
+ *  no provider-run tool is attached (`toolFreeTurnPrompt`, packages/agent/src/agent-loop.ts). */
+const NO_TOOL_REMINDER = "Tools disabled for this reply";
+
+/** What Anthropic keys the cached messages on besides the tools, system blocks and messages:
+ *  `tool_choice`, `thinking` and `output_config`. */
+function messagesCacheSettings(request: Request): {
+  readonly tool_choice: unknown;
+  readonly thinking: unknown;
+  readonly output_config: unknown;
+} {
+  return {
+    tool_choice: request.body.tool_choice,
+    thinking: request.body.thinking,
+    output_config: request.body.output_config,
+  };
+}
+
+/** `request`'s body with only its `tools` and `system` parts, for checking that a request kept
+ *  the cached tools and system prompt bytes (`firstRequestDifference`). */
+function toolsAndSystem(request: Request): Record<string, unknown> {
+  return { tools: request.body.tools, system: request.body.system };
+}
+
+/** The wire names of the tools sent in `request`. */
+function toolNamesIn(request: Request): string[] {
+  const tools: unknown[] = Array.isArray(request.body.tools) ? request.body.tools : [];
+  return tools.flatMap((tool) =>
+    typeof tool === "object" && tool !== null && "name" in tool && typeof tool.name === "string"
+      ? [tool.name]
+      : []
+  );
+}
+
+/** The wire name of `name` in `request`'s tool list: `name` itself, or its escaped form
+ *  (`<prefix>_<name>`) on a provider whose compat escapes built-in tool names (`umans`). */
+function wireToolName(request: Request, name: string): string {
+  const names = toolNamesIn(request);
+  const found = names.find((wire) => wire === name || wire.endsWith(`_${name}`));
+  if (found === undefined) {
+    throw new Error(`the request carries no tool named ${name}: [${names.join(", ")}]`);
+  }
+  return found;
+}
+
+/** O7's file, which O7b, O7c and O7d read, and a line of it that proves the forced `read` ran. */
+const O7_FILE = "o7-notes.md";
+const O7_LINE = "The line O7 reads from disk.";
+const O7_NEXT_PROMPT = "Go on after the O7 step.";
+
+// Proves that `/force:read` on a model that does not take forced tool choices (`claude-opus-5-5`)
+// falls back to omitting `tool_choice` instead of sending an explicit `{type: "auto"}`, and that
+// the next request keeps the prefix and cache settings. No text reply is treated as the forced
+// tool's success. Fails at the release base because `buildParams` rewrites the unsupported forced
+// choice to `tool_choice: {type: "auto"}` on the forced request (and sends `tool_choice: {type:
+// "none"}` on the following request).
+test.skipIf(skip)(
+  "K1 O7a: a forced tool choice that falls back to auto sends no tool_choice, and the next request keeps the prefix",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const frames: object[] = [];
+    const { pane } = await prefixPane({
+      providers: gatewayProvider(MODEL),
+      onFrame: (frame) => frames.push(frame),
+      prompt: () => [],
+      whileUp: async (rpc) => {
+        await setThinkingLevel(rpc, frames, "high");
+        await promptThenSettle(rpc, frames, "Answer the first O7a task.");
+        await promptThenSettle(rpc, frames, `/force:read Read ${O7_FILE}.`);
+        await promptThenSettle(rpc, frames, O7_NEXT_PROMPT);
+      },
+      reply: (_request, nth) => streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+
+    const main = pane.main();
+    expect(main).toHaveLength(3);
+    const [before, forced, next] = main as [Request, Request, Request];
+    expect(before.body.tool_choice).toBeUndefined();
+    expect({
+      forced: {
+        firstDifference: describeDifference(firstRequestDifference(before.body, forced.body)),
+        settings: messagesCacheSettings(forced),
+      },
+      next: {
+        firstDifference: describeDifference(firstRequestDifference(forced.body, next.body)),
+        settings: messagesCacheSettings(next),
+      },
+    }).toEqual({
+      forced: {
+        firstDifference: undefined,
+        settings: messagesCacheSettings(before),
+      },
+      next: {
+        firstDifference: undefined,
+        settings: messagesCacheSettings(before),
+      },
+    });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Proves that a warm turn taking no tool call (the second turn of `/force:read`, whose queued
+// directive is `"none"`), with no provider-run tool attached, omits `tool_choice`, asks for no
+// tool call in its messages, does not run a tool call its reply streams anyway, and the next
+// request keeps the prefix and cache settings. Fails at the release base because the no-tools
+// turn sends `tool_choice: {type: "none"}` (and runs the streamed tool call).
+test.skipIf(skip)(
+  "K1 O7b: a turn that takes no tool call, with no provider-run tool attached, sends no tool_choice, and the next request keeps the prefix",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const frames: object[] = [];
+    const { pane } = await prefixPane({
+      providers: gatewayProvider(MODEL),
+      prepare: ({ workspace }) => writeFile(path.join(workspace, O7_FILE), `${O7_LINE}\n`),
+      onFrame: (frame) => frames.push(frame),
+      prompt: () => [],
+      whileUp: async (rpc) => {
+        await setThinkingLevel(rpc, frames, "high");
+        await promptThenSettle(rpc, frames, "Answer the first O7b task.");
+        await promptThenSettle(rpc, frames, `/force:read Read ${O7_FILE}.`);
+        await promptThenSettle(rpc, frames, O7_NEXT_PROMPT);
+      },
+      reply: (request, nth) =>
+        nth === 2 || nth === 3
+          ? streamed([call(wireToolName(request, "read"), { path: O7_FILE })], `msg_${nth}`)
+          : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+
+    const main = pane.main();
+    const warm = main[0];
+    const before = main[1];
+    const noTools = main[2];
+    const next = main.find((request) => newestMessage(request.body).includes(O7_NEXT_PROMPT));
+    if (warm === undefined || before === undefined || noTools === undefined || next === undefined) {
+      throw new Error(`expected warm, before, no-tools and next requests; got ${main.length}`);
+    }
+    expect(warm.body.tool_choice).toBeUndefined();
+    expect({
+      requestCount: main.length,
+      noTools: {
+        hasReminder: newestMessage(noTools.body).includes(NO_TOOL_REMINDER),
+        firstDifference: describeDifference(firstRequestDifference(before.body, noTools.body)),
+        settings: messagesCacheSettings(noTools),
+      },
+      next: {
+        firstDifference: describeDifference(firstRequestDifference(noTools.body, next.body)),
+        settings: messagesCacheSettings(next),
+      },
+    }).toEqual({
+      requestCount: 4,
+      noTools: {
+        hasReminder: true,
+        firstDifference: undefined,
+        settings: messagesCacheSettings(warm),
+      },
+      next: {
+        firstDifference: undefined,
+        settings: messagesCacheSettings(warm),
+      },
+    });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Proves the kept setting for a caller's forced tool choice (`/force:read`) on a thinking model
+// that takes forced choices (`claude-opus-5`): the forced request goes out with the named
+// `tool_choice` and thinking off, keeps the cached tools and system bytes, and its tool runs;
+// the request after it (the second turn of `/force:read`, whose directive is `"none"`) continues
+// the request before the forced one with its original cache settings. Fails at the release base
+// on the request after the forced one (which sends `tool_choice: {type: "none"}`), not on the
+// forced request.
+test.skipIf(skip)(
+  "K1 O7c: after a caller's forced tool choice, the forced request keeps the tools and system bytes and its tool runs, and the request after it continues the request before the forced one",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const frames: object[] = [];
+    const { pane } = await prefixPane({
+      providers: gatewayProvider(UNBOUND_MODEL),
+      prepare: ({ workspace }) => writeFile(path.join(workspace, O7_FILE), `${O7_LINE}\n`),
+      onFrame: (frame) => frames.push(frame),
+      prompt: () => [],
+      whileUp: async (rpc) => {
+        await setThinkingLevel(rpc, frames, "high");
+        await promptThenSettle(rpc, frames, "Answer the first O7c task.");
+        await promptThenSettle(rpc, frames, `/force:read Read ${O7_FILE}.`);
+      },
+      reply: (request, nth) =>
+        nth === 2
+          ? streamed([call(wireToolName(request, "read"), { path: O7_FILE })], `msg_${nth}`)
+          : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+
+    const main = pane.main();
+    expect(main).toHaveLength(3);
+    const [before, forced, after] = main as [Request, Request, Request];
+    // Precondition: the request before the forced one thinks and sends no tool_choice.
+    expect(before.body.tool_choice).toBeUndefined();
+    expect(before.body.output_config).toEqual({ effort: "high" });
+    const forcedReadResult = toolResultsIn(after)[0];
+    // The forced request keeps tools and system bytes, sends the named tool_choice with thinking
+    // off, and its `read` ran (its result carries the file's line on the next request).
+    expect({
+      toolsAndSystemDifference: describeDifference(
+        firstRequestDifference(toolsAndSystem(before), toolsAndSystem(forced))
+      ),
+      settings: messagesCacheSettings(forced),
+      forcedReadRan:
+        forcedReadResult !== undefined &&
+        !forcedReadResult.is_error &&
+        forcedReadResult.text.includes(O7_LINE),
+    }).toEqual({
+      toolsAndSystemDifference: undefined,
+      settings: {
+        tool_choice: { type: "tool", name: "read" },
+        thinking: undefined,
+        output_config: { effort: "low" },
+      },
+      forcedReadRan: true,
+    });
+    // The request after the forced one continues the request before the forced one with the same
+    // cache settings (no tool_choice, thinking back on at high effort).
+    expect({
+      firstDifference: describeDifference(firstRequestDifference(before.body, after.body)),
+      settings: messagesCacheSettings(after),
+    }).toEqual({
+      firstDifference: undefined,
+      settings: messagesCacheSettings(before),
+    });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Proves O13's fixed first handoff request when no provider-run tool is attached: right after a
+// run, the outgoing first handoff request keeps the run's tools, system prompt, messages prefix
+// and thinking settings, and sends no `tool_choice`. Fails at the release base naming the first
+// differing byte in the system prompt (and sending `tool_choice: {type: "none"}`).
+test.skipIf(skip)(
+  "K1 O13a: a handoff right after a run, with no provider-run tool attached, sends the run's system prompt, thinking settings and no tool_choice",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const frames: object[] = [];
+    const { pane } = await prefixPane({
+      providers: gatewayProvider(MODEL),
+      config: O14_CONFIG,
+      onFrame: (frame) => frames.push(frame),
+      prompt: () => [],
+      answer: (url, body) => {
+        if (url.pathname !== "/anthropic/v1/messages") return undefined;
+        const request: Request = { path: url.pathname, body };
+        if (isHandoffRequest(request)) {
+          return streamed([{ type: "text", text: HANDOFF_DOCUMENT }], "msg_handoff");
+        }
+        return undefined;
+      },
+      whileUp: async (rpc) => {
+        await setThinkingLevel(rpc, frames, "high");
+        await promptThenSettle(rpc, frames, ARCHIVED_TASK);
+        const handedOff = frames.length;
+        rpc.send({ type: "handoff" });
+        const answered = await until("omp to answer the handoff", () =>
+          handoffAnswer(frames.slice(handedOff))
+        );
+        if (answered.success !== true) {
+          throw new Error(`omp refused the handoff: ${JSON.stringify(answered)}`);
+        }
+      },
+      reply: (_request, nth) => streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+
+    const main = pane.main();
+    const handoffRequests = main.filter(isHandoffRequest);
+    const before = main.filter((request) => !isHandoffRequest(request)).at(-1);
+    const firstHandoff = handoffRequests[0];
+    if (before === undefined || firstHandoff === undefined) {
+      throw new Error(`expected a live request and a handoff request; got ${main.length}`);
+    }
+    // Precondition: the run's last request thinks at high effort and sends no tool_choice.
+    expect(before.body.tool_choice).toBeUndefined();
+    expect(before.body.output_config).toEqual({ effort: "high" });
+    expect({
+      handoffRequests: handoffRequests.length,
+      firstDifference: describeDifference(firstRequestDifference(before.body, firstHandoff.body)),
+      settings: messagesCacheSettings(firstHandoff),
+    }).toEqual({
+      handoffRequests: 1,
+      firstDifference: undefined,
+      settings: messagesCacheSettings(before),
     });
   },
   COLD_PANE_GUARD_MS
