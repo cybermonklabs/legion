@@ -439,3 +439,24 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
 >;
+
+/** `issue.pull_request_closed`: Dispatch closed a pull request and posted the GitHub comment
+ *  named here. The event goes on the attributed issue. `status` is the issue's status at the
+ *  close; `since` is when the issue entered that status, or the pull request's GitHub update
+ *  time for the `idle` rule. */
+export const IssuePullRequestClosedEventPayloadSchema = z
+  .strictObject({
+    repo: z.string(),
+    number: z.number().int(),
+    url: z.string(),
+    rule: z.enum(["done", "backlog", "idle"]),
+    status: z.string(),
+    since: z.iso.datetime(),
+    comment_id: z.number().int(),
+    comment_url: z.string(),
+  })
+  .readonly();
+
+export type IssuePullRequestClosedEventPayload = z.output<
+  typeof IssuePullRequestClosedEventPayloadSchema
+>;
