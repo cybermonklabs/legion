@@ -211,7 +211,7 @@ export interface AskBlockFacts {
  * The ask the server reads for a block, keyed by the block's id. Mostly its row (`ask`): the
  * block's own ask on its document, or, for a copy of an ask on another document of the same owner
  * (the same block id, asking the same), that source ask and the `dispatch://` address of the
- * document it is on (`copiedFrom`), from `GET /api/v1/issues/{key}/asks` or a project document's
+ * document it is on (`copiedFrom`), from `GET /api/v2/issues/{key}/asks` or a project document's
  * asks (`servedAskOf`). Otherwise what the document's live text answers for the block in its
  * `asks` member, or, from a Dispatch of the release before, which sends none, renders on the
  * block's opening line (`rendered`, `liveAskOf`): a copy on a project document reads its source
@@ -359,10 +359,10 @@ export function servedAskOf(
 
 /**
  * The ask the block `blockId` shows, as `markdown`, a document's live text (`GET
- * /api/v1/artifacts/{id}/text`) from a Dispatch of the release before, renders it on the block's
- * opening line: that server writes there, from the store, the state, answer, answerer and time of
- * the block's own ask, or of the ask on another document of the owner the block is a copy of,
- * with that ask's id and document (`copied_from`, `copied_from_document`). A Dispatch of this
+ * /api/v2/artifacts/{id}?include=text`) from a Dispatch of the release before, renders it on the
+ * block's opening line: that server writes there, from the store, the state, answer, answerer and
+ * time of the block's own ask, or of the ask on another document of the owner the block is a copy
+ * of, with that ask's id and document (`copied_from`, `copied_from_document`). A Dispatch of this
  * release writes none of them into the text and answers them in its `asks` (`liveAskOf`). Only a
  * real opener of the block counts, as the CLI reads one (`askOpenerLines`, `askOpeners`), and its
  * attributes are read as the CLI reads them (`askOpenerAttributes`): a line that quotes the opener
@@ -381,13 +381,13 @@ export function renderedAskOf(
 
 /**
  * The ask the block `blockId` shows in `text`, a document's live text (`GET
- * /api/v1/artifacts/{id}/text`): the entry of its `asks` member for the block, which the server
- * reads from the block's own ask, or from the ask on another document of the owner the block is a
- * copy of, with that ask's id and document. It is where a copy on a project document reads its
- * source, which no read the page makes lists. A Dispatch of the release before sends no `asks`
- * and renders the same on the block's opening line, which is read instead (`renderedAskOf`).
- * Undefined where the text has no entry for the block with a state - a block no ask stands
- * behind yet - or more than one entry for it.
+ * /api/v2/artifacts/{id}?include=text`): the entry of its `asks` member for the block, which the
+ * server reads from the block's own ask, or from the ask on another document of the owner the
+ * block is a copy of, with that ask's id and document. It is where a copy on a project document
+ * reads its source, which no read the page makes lists. A Dispatch of the release before sends no
+ * `asks` and renders the same on the block's opening line, which is read instead
+ * (`renderedAskOf`). Undefined where the text has no entry for the block with a state - a block no
+ * ask stands behind yet - or more than one entry for it.
  */
 export function liveAskOf(
   text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,

@@ -13,6 +13,39 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+Every API request goes to `/api/v2`, through the paths and types `@legion/contracts/dispatch-api-v2`
+generates from `packages/contracts/schemas/dispatch-openapi-v2.json`. Every write sends an
+`Idempotency-Key` and retries under it, `PUT` and `DELETE` included, and a list the page shows whole
+is read page by page until it holds the list's `total` (`web/src/api/whole-list.ts`). A list that
+can change while it is read is read at one instant where its route answers `as_of` and a cut serves
+the read: the first page at the present, and every later page at the instant that answer names in
+`Dispatch-As-Of`; where the first answer names no instant, as a Dispatch that names none answers,
+every page is read at the present by key. Each of its rows is kept once by its key, and the read
+starts again, three times at most, when a key repeats, when a later page's `total` differs from the
+first page's, when the rows kept differ in number from `total`, or when a later page at the instant
+names in `Dispatch-As-Of-Absent` a member that the read's views draw or is refused its `as_of` (`400
+AS_OF_NOT_SERVED`, `400 INVALID_AS_OF`, or `400 QUERY_KEY_UNKNOWN` naming `as_of` in its `key`, as a
+Dispatch that takes no `as_of` refuses it); the read then takes the whole list again at the present
+with no `as_of`. After the third read again the page shows its read error with Retry. A
+`QUERY_KEY_UNKNOWN` that names another key is no such refusal. A page that leaves out only members
+no view of the read draws is kept. The census of reads at an instant
+(`web/src/api/whole-list-census.ts`) names those members for each read, and the type of the read's
+rows holds, of the members a cut can leave out, only the ones its entry names, so a view that starts
+to draw another fails `tsc` until the entry names it. A list whose cut leaves out a member the views
+draw of every row, as the issue list's `route_status`, is read by key at the present. The agents
+list is read by position on its session id (`after`) and sorted by the page. A Dispatch that takes
+no `after` answers a page that sends none, the first page among them, newest heartbeat first, and
+refuses an `after` (`400 QUERY_KEY_UNKNOWN` naming `after`), so the read checks each page: its
+session ids ascend, and the first id of each later page sorts after the `after` that page sent (a
+first page shorter than its `limit` holds the whole list, and needs no check). A page that fails the
+check, or whose `after` is refused, makes the read take the whole list again by offset at the
+present, keeping each session once by its key, and that read counts toward the three. The census of
+whole-list reads in `web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
+deprecated and ends at the instant a deployment sets in `DISPATCH_API_V1_END`. The one `/api/v1`
+request left replays a write a build before it saved, to the path it was first sent to and under its
+own key; once the deployment has ended `/api/v1`, that replay is answered `410`, dropped, and the
+page says the write was not saved.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -27,7 +60,7 @@ is coarse. A touch screen is a coarse pointer. With only a mouse, each control k
 by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
-It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
+It reads that document's token when the person chooses the file to upload, from the owner's list of documents read at that name (`GET /api/v2/issues/{key}/artifacts?include=text&slug=<name>` or, for a project's own document, `GET /api/v2/projects/{key}/artifacts?issue=none&include=text&slug=<name>`, whose `slug` takes a slug or a filename), and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
@@ -60,8 +93,8 @@ its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+showed that it passed. Every stack writes its servers' output to a log
+directory of its own, and a run of one stack copies it to the run's stderr too.
 
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
@@ -78,6 +111,9 @@ package's other e2e scripts run `build:contracts` first, every CI job that runs
 the suite carries a `Build contracts for dispatch e2e` step
 (`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
 yourself needs `bun run build:contracts` once.
+The driver (`e2e/api.ts`, `e2e/seed.ts`), the specs and the acceptance drivers below call
+`/api/v2` for every request they make themselves, the test hooks at `/api/v2/_test/…`, and the
+stubbed recordings hold `/api/v2` answers checked against `dispatch-openapi-v2.json`.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
@@ -94,18 +130,22 @@ harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
 refuses any other `Host`. The server process has no caller Home or XDG
 directory and receives no inherited `DISPATCH_*`, `ENVOY_*` or `NATS_*`
 variable, so neither a shell setting nor `~/.config/legion/envoy.json` /
-`~/.local/share/dispatch` can redirect it. There are two ways in from outside.
+`~/.local/share/dispatch` can redirect it. There are three ways in from outside.
 One is the broker switch below: a URL in `DISPATCH_E2E_AGENT_SECRETS_URL`, with the token
 of a ServiceAccount that broker lists in
 `DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, points the server's credential
 requests at a broker the caller runs, as the secrets broker's docs rig
 (`docs/site/media/broker/rig.sh`) does with the token its local issuer
-(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
+(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The second is
 `DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+The third is `DISPATCH_API_V1_END`, which reaches the server under its own name where it is set, so
+a stack started to prove the end of `/api/v1` (`DISPATCH_API_V1_END=<a past time> bun run
+dispatch:local`) answers every `/api/v1` path `410 API_V1_ENDED`; a run that names none starts a
+server with no end.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -384,6 +424,23 @@ A does, and signs cookies with the run's shared key, so no run names a port for 
 global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` splits each browser
 context, its page from one build and its API, sockets and `/auth` from the other.
 
+With B the release before this one, the spec also holds the rollout window: this build's page on
+B's server, where B knows no member, query key or route that this build's server adds. Each of
+its rows reads B's first answer and branches on it, so it keeps passing once that release carries
+them: Details' history reads with `exclude_types` and shows its read error with Retry where B
+answers `400 QUERY_KEY_UNKNOWN`; a Dispatch sign-in approved from the machine-login page is
+refused `400 SCOPES_REQUIRED` by the fake broker where B drops `scopes`, and a second press with
+the API pinned to A, under a key of its own, approves it (`e2e/fake-broker.ts` keeps each
+decision it received, which `fakeBrokerDecisions` reads); Threads shows its older-build line where
+B answers the thread routes `404 NO_ROUTE`. Where B serves what the row reads, the row holds the
+plain path instead.
+
+In the first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`), B serves no `/api/v2` at all. The
+harness reads A's agents alone before the run and the proxy sends every `/_test/` call to A alone,
+and the direction in which this build's page uses B's server asserts what matters there: the page
+says a new release is in progress, and no `POST`, `PUT`, `PATCH` or `DELETE` of it reached B (the
+proxy's `/_proxy/requests`), and through A the database holds nothing written after the seed.
+
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
@@ -550,23 +607,24 @@ the container, its anonymous data volume and every database in it.
 ## Acceptance drivers
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
-agent sees it, through the HTTP API and the real `dispatch` CLI
+agent sees it, through the HTTP API's `/api/v2` and the real `dispatch` CLI, which still calls
+`/api/v1`
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling
 shell's Dispatch URL, token file and Envoy configuration never reach it). It covers a comment
 citing a block and the block's backlinks, a deleted and restored block, a pinned block reference
-that changes and is removed, `GET /api/v1/block-links` between the blocks of two documents, each
+that changes and is removed, `GET /api/v2/block-links` between the blocks of two documents, each
 block's changed version, every block `part_of` its document, a link in a list item, the six facts
 every node carries (`made_by`, `made_at`, `changed_by`, `changed_at`, `parent`, `parent_version`)
 for an issue, a document, a file, a picture, a block, a removed pinned block, an ask, a comment, a
 message, a session and a component, read by its own reference, as an edge's other end and on the
-`Node:` line of `dispatch read`, and the older `GET /api/v1/artifacts/{id}/references` route. It
+`Node:` line of `dispatch read`, and the `GET /api/v2/artifacts/{id}/references` route. It
 also covers the blocks of comments and messages: a mention in a comment starts at the comment's
 block holding it, a node of kind `block`, id `comment/<uuid>#b<n>`, whose `parent` is the comment
 (A10);
 a comment or message reply that names a block (`--reply-to <comment>#b-b2`,
 `--in-reply-to <message>#b-b2`) is a `replies_to` edge to that block, and `dispatch read` quotes it
 (A7); the facts of a comment's and a message's block (A11); a block's id kept through a person's
-move, reword, split, deletion and restore over `PATCH /api/v1/comments/{id}` with carried ids, and
+move, reword, split, deletion and restore over `PATCH /api/v2/comments/{id}` with carried ids, and
 a body holding block HTML read back byte for byte (A13); and a link pinned to a comment's block that
 reads `changed`, then `removed` (A15). It also reads the bounds the server owns and no client
 carries: a comment and a message of 48,000 characters taken and read back whole, a paragraph of
@@ -591,7 +649,8 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
     fails;
   - `existing` reads the first project whose architecture holds a component with a parent, and
     writes nothing to it; a server with none is a `FAIL`;
-  - `none` proves `GET /api/v1/settings/architecture-sources` is `[]` and prints
+  - `none` proves that no project of the server has an architecture source
+    (`GET /api/v2/projects/{key}/architecture-sources` lists none for any project) and prints
     `PASS: R12 component: this server has no architecture source, so it holds no component node`;
     a source present is a `FAIL` naming `COMPONENT_SOURCE=existing`.
 - `DEV_SIGNIN_LOGIN`, optional, a login the server's dev sign-in route (`/auth/_dev/signin`) signs
@@ -599,7 +658,7 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
   the `person` scope, and is its author's alone, so the A13 and A15 comment sections sign that person in with a
   cookie jar, write the comments that person edits, and send each edit with the dashboard's origin.
   Unset, each of those two sections prints one
-  `SKIP: … PATCH /api/v1/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; …`
+  `SKIP: … PATCH /api/v2/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; …`
   line, and every other section runs.
 
 It writes two issues in `PROJECT`: the first holds the spec, comments, messages and the documents
@@ -624,7 +683,7 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
 
 `e2e/acceptance/verification.sh` drives the verification rules the same way, through the HTTP API
 and the same real CLI. It covers a `plan_task` and a `check` that serve a spec's `requirement`, and
-the `serves` and `needs` edges `GET /api/v1/references` lists for them; every attribute a `check`
+the `serves` and `needs` edges `GET /api/v2/references` lists for them; every attribute a `check`
 carries, read back on the head of `dispatch read --ref`; the refusals a pointer earns — a block no
 document holds, a block of an issue in another tree, a `needs` naming a block outside its own plan
 — and a `when` the schema does not know, each `400 INVALID_MARKDOWN` naming the pointer or the
@@ -656,7 +715,7 @@ optional ones:
 - `DEV_SIGNIN_LOGIN`, as `block-graph.sh` takes it. Recording a review is a person's write alone,
   so the two review sections sign that person in with a cookie jar and answer the approval requests
   the script opened; unset, each prints one
-  `SKIP: review …: DEV_SIGNIN_LOGIN is unset; POST /api/v1/artifacts/{id}/reviews needs a person's …`
+  `SKIP: review …: DEV_SIGNIN_LOGIN is unset; POST /api/v2/artifacts/{id}/reviews needs a person's …`
   line and every other section runs.
 
 One rule governs every result the script records, beside the refusals above.
@@ -665,7 +724,7 @@ It asks the issue's own repository first, and reads the links only where GitHub 
 Where a read of a linked pull request or of a linked repository does not answer and no repository is shown to hold the commit, it refuses the result `502 GITHUB_UNREADABLE`, and where its own read of the issue's links fails, it answers a server error, `500 INTERNAL`; either way it stores nothing, and the caller records the result again.
 One record reads at most 10 linked pull requests, each distinct repository once, and a refusal says how many links the bound left unread.
 The script links no pull request to any issue it writes, so no linked repository is asked about any result it records.
-Only GitHub's `422 No commit found for SHA` refuses, and the script reads `PROJECT`'s default repository once, in its setup (`default_repo` on `GET /api/v1/projects`), to know which of two runs it is.
+Only GitHub's `422 No commit found for SHA` refuses, and the script reads `PROJECT`'s default repository once, in its setup (`default_repository` on `GET /api/v2/projects`), to know which of two runs it is.
 Where `PROJECT` has no default repository, every result recorded outside the reading section is stored because the check's issue resolves to no repository, which is never asked about; inside the section, each stored result names a commit it seeded its fake GitHub with, and the one commit it seeds nothing with is the refusal it drives.
 Where `PROJECT` already has one, every issue the script writes resolves to that repository, so the setup reads that repository's default-branch head from GitHub with `gh` and every result is recorded at that head: no check stands down, and the run prints no `SKIP` for a recorded result.
 A repository `gh` cannot read fails the run, naming it.
@@ -674,7 +733,7 @@ Every other check runs either way, the `result` section's two refusals among the
 
 Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 script gives its own session the tester role of each issue it records a result on, through
-`PUT /api/v1/issues/{key}/role-holders` as the Legion daemon of `PROJECT` (`hold_roles` in
+`PUT /api/v2/issues/{key}/role-holder-set` as the Legion daemon of `PROJECT` (`hold_roles` in
 `e2e/acceptance/lib.sh`). The shared bearer may write that only on a server with
 `DISPATCH_LEGION_STATUS_SCOPE` off and a `PROJECT` with proven sessions off, as on the local
 harness; elsewhere the write is refused `403` and the run fails there.
@@ -767,8 +826,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
-issue's documents), it counts the document as not indexed when `GET /api/v1/artifacts/{id}/blocks`
-lists blocks while `GET /api/v1/references?to=<document>&kind=part_of` lists none, and prints
+issue's documents), it counts the document as not indexed when
+`GET /api/v2/artifacts/{id}?include=blocks` lists blocks while
+`GET /api/v2/references?to=<document>&kind=part_of` lists none, and prints
 `documents=<n> indexed=<n> not_indexed=<n>`, then each not-indexed document's reference. A document
 with no blocks counts as indexed, since it owes no nodes.
 
@@ -814,12 +874,14 @@ DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e DISPATCH_URL=http:/
 `e2e/acceptance/priority-list-production.sh` is the driver of the check `c-both-plans-production`:
 it measures how long production's server takes to answer the issue list filtered by a priority, as
 the p90 of the access log's `elapsed_ms` over 200 reads of each of three requests.
-The three are the page of 50 (`page`), `&open=true` (`open`) and the whole list (`whole`) of the
+Each request is one page: the check is the time the server takes to answer one request, never the time to read the list whole, and no request here reads a list to its end, since `/api/v2` pages every list.
+The three are the page of 50 (`page`, `limit=50`), the open page of 250 (`open`, `open=true` and `limit=250`) and the page of 250 (`wide`, `limit=250`), `/api/v2/issues`' biggest page, each of the
 priority with the most open issues.
+The one list the script reads to its end is `GET /api/v2/priorities`, to pick that priority, read page by page as the dashboard reads such a list (by key).
 The script sends them itself, one at a time, 200 of each form in turn, each with the User-Agent
 `priority-list-production/<probe id>/<form>`, and stops after 21 reads of one form took over
 1,000 ms by curl's clock.
-It then reads their lines back from the deployment's container logs with `gcloud logging read`,
+It then reads their lines back from the deployment's container logs with `gcloud logging read` (those of route `/api/v2/issues`, and of `/api/v1/issues` too, where a probe an earlier look sent while that was the route it read is replayed),
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
@@ -879,12 +941,12 @@ stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms` over three hours of production's own reads of
-`GET /api/v1/priorities`.
-It sends no read of the priorities itself: it reads the lines of that route back from the
+`GET /api/v2/priorities`, and of `GET /api/v1/priorities` while both are served.
+It sends no read of the priorities itself: it reads the lines of those routes back from the
 deployment's container logs with `gcloud logging read`, and keeps those of `method=GET` and
 `status=200`.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
-forms apart: a line below 2,048 bytes is the summary (`?summary=true`, two counts and no row), and
+forms apart: a line below 2,048 bytes is the summary (`?summary=true` of `/api/v1`, `?limit=0` of `/api/v2`: the counts and no row), and
 one at or above it is the full read.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
@@ -1091,7 +1153,7 @@ OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt
   bash outside-path-reach.sh
 ```
 
-It asks the origin for `/healthz` (200) and for `/api/v1/projects` with no credential (401, with
+It asks the origin for `/healthz` (200) and for `/api/v2/projects` with no credential (401, with
 Dispatch's own `NO_IDENTITY` refusal), then probes the origin's own host and port and every target
 in five rounds started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
@@ -1179,7 +1241,7 @@ disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,
-`e2e:deployed` puts a session in that fake and requires the server's `GET /api/v1/agents` to list
+`e2e:deployed` puts a session in that fake and requires the server's `GET /api/v2/agents` to list
 it, so a server reading another Envoy listener refuses the run instead of answering it from the
 wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook starts only the
 fake Envoy and the plain-HTTP proxy, the latter on a

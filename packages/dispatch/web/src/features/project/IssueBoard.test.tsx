@@ -30,9 +30,10 @@ import type {
   DispatchEvent,
   Issue,
   IssueSummary,
+  Marks,
   StatusChangeAnswer,
-  UserState,
 } from "../../api/types";
+import { marksOf } from "../agents/marks-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -102,7 +103,7 @@ const issues: IssueSummary[] = [
 ];
 
 function renderBoard(
-  state: UserState = {},
+  state: Marks = {},
   showEdges?: boolean,
   list: IssueSummary[] = issues,
   initialEntry = "/projects/CORE",
@@ -198,10 +199,12 @@ test("the whole card is the drag activator: no Reorder button, no status pill, s
 });
 
 test("board cards show the unread dot when events are newer than the viewer's last read", async () => {
-  const { cleanup } = renderBoard({
-    "CORE-1": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
-    "CORE-2": { dismissed: [], last_read_seq: 2, pinned: false, seq: 0 },
-  });
+  const { cleanup } = renderBoard(
+    marksOf("issue", {
+      "CORE-1": { last_read_seq: 1, pinned: false, pinned_items: [], seq: 0 },
+      "CORE-2": { last_read_seq: 2, pinned: false, pinned_items: [], seq: 0 },
+    })
+  );
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
     const unread = within(board).getByRole("article", { name: "CORE-2 Ship the work" });
@@ -1342,11 +1345,11 @@ test("the control row's search hides board cards, counts the visible column, and
 
 test("Needs you and Unread from the URL keep only matching cards on the board", async () => {
   const { cleanup } = renderBoard(
-    {
-      "CORE-1": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
-      "CORE-2": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
-      "CORE-3": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
-    },
+    marksOf("issue", {
+      "CORE-1": { last_read_seq: 1, pinned: false, seq: 0 },
+      "CORE-2": { last_read_seq: 1, pinned: false, seq: 0 },
+      "CORE-3": { last_read_seq: 1, pinned: false, seq: 0 },
+    }),
     undefined,
     [
       issue({ key: "CORE-1", last_seq: 4, open_asks: 1, status: "todo", title: "Wanted" }),
@@ -1434,7 +1437,7 @@ async function pickOption(picker: "Labels", option: string): Promise<void> {
 
 function renderControlRow(
   list: IssueSummary[],
-  state: UserState = {},
+  state: Marks = {},
   initialEntry = "/projects/CORE",
   login = "alice"
 ) {
@@ -1491,10 +1494,10 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
       issue({ key: "CORE-1", last_seq: 4, title: "Unread" }),
       issue({ key: "CORE-2", last_seq: 3, title: "Read" }),
     ],
-    {
-      "CORE-1": { dismissed: [], last_read_seq: 3, pinned: false, seq: 0 },
-      "CORE-2": { dismissed: [], last_read_seq: 3, pinned: false, seq: 0 },
-    }
+    marksOf("issue", {
+      "CORE-1": { last_read_seq: 3, pinned: false, seq: 0 },
+      "CORE-2": { last_read_seq: 3, pinned: false, seq: 0 },
+    })
   );
 
   try {
@@ -1523,11 +1526,11 @@ test("label chips send every selection to the API and retain only AND matches", 
     await openFilters();
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: ["CORE"] })
     );
     await pickOption("Labels", "docs");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: ["CORE"] })
     );
     // The board draws the labelled list once that request has answered, not when it is made.
     expect(await screen.findByText("Guidance")).toBeTruthy();
@@ -1555,7 +1558,7 @@ test("restores every filter from the URL and writes changes back to it", async (
     await screen.findByText("Guidance");
     await openFilters();
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: ["CORE"] })
     );
     await user.click(screen.getByRole("button", { name: "Labels · 1" }));
     expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
@@ -1563,7 +1566,7 @@ test("restores every filter from the URL and writes changes back to it", async (
 
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: ["CORE"] })
     );
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs&label=frontend");
 
@@ -1889,7 +1892,7 @@ test("a move the reader stopped says it may have been made, not that it failed",
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, issues);
   const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const hook = renderMoves(queryClient);

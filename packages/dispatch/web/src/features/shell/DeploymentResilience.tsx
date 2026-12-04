@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
+import type { Json200, Op, PathsOf } from "../../api/paths";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -32,9 +33,11 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-// GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
-// answering process serves, and the entry chunks of the builds every live server process serves.
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+// GET /api/v2/dashboard-builds answers one `{entry, serving}` per build a live server process
+// serves: its entry chunk, and whether the answering process serves it.
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds" satisfies PathsOf<"get">;
+
+type DashboardBuilds = Json200<Op<typeof DASHBOARD_BUILDS_PATH, "get">>;
 
 // The Navigation API, as much of it as this module uses: TypeScript's DOM library does not declare
 // it yet, and a browser without it leaves `window.navigation` undefined.
@@ -77,13 +80,15 @@ async function deploymentChanged(): Promise<boolean> {
   if (response.status !== 200) {
     return false;
   }
-  const { live } = (await response.json()) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
+  const { items, total } = (await response.json()) as Partial<DashboardBuilds>;
+  if (!Array.isArray(items) || total !== 1 || items.length !== 1) {
     return false;
   }
-  const [newest] = live;
+  const [newest] = items;
   return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
+    typeof newest?.entry === "string" &&
+    DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) &&
+    newest.entry !== running
   );
 }
 

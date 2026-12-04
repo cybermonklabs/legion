@@ -11,7 +11,7 @@ import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
@@ -24,6 +24,7 @@ import {
 import {
   issueHasParentOrOpenChild,
   type ParentStatusMove,
+  type StatusChangeInput,
   type StatusMove,
   type StatusMoveEnd,
   useParentStatusMove,
@@ -300,12 +301,12 @@ test("checking: the dry run answers no route after the client's retries, so noth
   jest.useFakeTimers();
   const attempts: string[] = [];
   answerRequests(
-    http.post("/api/v1/issues/:key/status-change", ({ params }) => {
+    http.patch("/api/v2/issues/:key", ({ params }) => {
       attempts.push(String(params.key));
       return Response.json(
         {
           code: "NOT_FOUND",
-          error: "no route for POST /api/v1/issues/ACME-4/status-change",
+          error: "no route for PATCH /api/v2/issues/ACME-4",
         },
         { status: 404 }
       );

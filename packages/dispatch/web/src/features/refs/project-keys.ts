@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { projectsQuery } from "../../api/queries";
-import type { Project } from "../../api/types";
+import type { ProjectV2 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 
 /**
  * Which bare issue keys a reader of a text asks Dispatch about. A word of prose shaped like an
  * issue key - `UTF-16`, `SHA-256` - names an issue only where its prefix is a project. Where the
- * page already holds its project list (the sidebar reads it, `GET /api/v1/projects`, every
+ * page already holds its project list (the sidebar reads it, `GET /api/v2/projects`, every
  * project there is), a key of no project is asked nothing and stays the words written; where it
  * holds none yet, every key is asked, since only its read can say. The one rule for both readers
  * of a text: a rendered body's (`useTextReferences`) and its plain-text projection's
@@ -15,7 +15,7 @@ import { issueProject } from "../../lib/issue-key";
  */
 
 /** The keys of a project list. */
-function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
+function projectKeys(projects: readonly ProjectV2[]): ReadonlySet<string> {
   return new Set(projects.map((project) => project.key));
 }
 

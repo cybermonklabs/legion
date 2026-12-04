@@ -19,23 +19,21 @@ import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-key
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { type AnswerAskInput, ApiError, api } from "../../api/client";
 import type {
   Actor,
-  AnswerAskInput,
   ArchitectureSource,
-  Artifact,
-  ArtifactApproval,
+  ArtifactApprovalWithTrees,
   ArtifactReview,
-  Ask,
-  AskRead,
+  ArtifactV2,
+  AskV2,
+  AskWithThread,
   ClaimHolderLiveness,
   Comment,
   Issue,
   IssueClaim,
   IssueComponents,
   IssueDetails,
-  UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -75,6 +73,7 @@ import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
+import type { IssueState } from "../issue/pins";
 import { RepoControl } from "../issue/RepoControl";
 import {
   RouteReachUnknownMarker,
@@ -87,6 +86,7 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
+import { referencesRead, withThread } from "../refs/reference-fixture";
 import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -118,7 +118,6 @@ import {
   settleReads,
   specRequest,
   splitToken,
-  threadOf,
   tokens,
   undraw,
   VERIFICATION_ID,
@@ -139,11 +138,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function specEntry(approval?: ArtifactApproval): StepEntry {
+function specEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function decisionsEntry(approval?: ArtifactApproval): StepEntry {
+function decisionsEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
   return {
     document: doc(DECISIONS_ID, "decisions.md", approval),
     label: "Decisions",
@@ -151,7 +150,7 @@ function decisionsEntry(approval?: ArtifactApproval): StepEntry {
   };
 }
 
-function verificationEntry(approval?: ArtifactApproval): StepEntry {
+function verificationEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -195,6 +194,7 @@ interface Stubs {
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listArtifactVersions: Mock<typeof api.listArtifactVersions>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
@@ -228,26 +228,27 @@ beforeEach(() => {
       },
     ]),
     getArtifactText: spyOn(api, "getArtifactText").mockResolvedValue({
+      ...specDocument,
       markdown: "The live document",
       token: "sha256:spec-text",
-      version: null,
       unsettled: true,
     }),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
-      artifact_id: id,
-      read_at: null,
-      version: null,
+      id,
+      kind: "document",
     })),
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
       document: null,
+      items: [],
+      limit: 50,
+      offset: 0,
       open_questions: [],
+      total: 0,
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    getReferences: spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
-      node: graphNode({ id: "ask-1", kind: "ask" }),
-    }),
+    getReferences: spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+    ),
     githubRest: spyOn(api, "githubRest").mockImplementation(async (path) => {
       const answer = (body: unknown) =>
         new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -282,6 +283,8 @@ beforeEach(() => {
       listed(LIVE_SESSION, "Implementer"),
       listed(STALLED_SESSION, "Reviewer", "unresponsive"),
     ]),
+    // The spec is the live text alone, with no stored version (`specDocument`).
+    listArtifactVersions: spyOn(api, "listArtifactVersions").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -293,9 +296,10 @@ beforeEach(() => {
       { login: "bob@example.com" },
     ]),
     putDocumentRead: spyOn(api, "putDocumentRead").mockImplementation(async (id, version) => ({
-      artifact_id: id,
+      id,
+      kind: "document",
       read_at: "2026-09-09T00:00:00Z",
-      version,
+      read_version: version,
     })),
     whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
       event_head: "0",
@@ -1843,9 +1847,7 @@ test("author names a session by its title and never by its short id", async () =
         <UnreachableRouteMarker
           issue={{
             route: `session:${NAMELESS_SESSION}`,
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
         />
       </div>
@@ -2481,9 +2483,7 @@ test("the default shapes keep their recorded class strings", async () => {
         <UnreachableRouteMarker
           issue={{
             route: "role:architect",
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
         />
       </div>
@@ -3045,31 +3045,29 @@ test("the default shapes keep their recorded class strings", async () => {
     blockAsk("ask-b2", "b-2", "Which region?"),
   ]);
   stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
+    id,
+    kind: "document",
     read_at: "2026-09-09T00:00:00Z",
-    version: 1,
+    read_version: 1,
   }));
   stubs.getReferences.mockImplementation(async (_reference, options) =>
     options?.kind === "part_of"
-      ? {
-          edges: [
-            {
-              created_at: "2026-09-10T00:00:00Z",
-              direction: "in",
-              excerpt: { block_id: "block-1", text: "The live document" },
-              kind: "part_of",
-              node: graphNode({
-                block_id: "block-1",
-                changed_version: 2,
-                id: "CORE-1/spec#block-1",
-                kind: "block",
-              }),
-              source_seq: null,
-            },
-          ],
-          node: graphNode({ id: specDocument.id, kind: "artifact" }),
-        }
-      : { edges: [], node: graphNode({ id: "ask-1", kind: "ask" }) }
+      ? referencesRead(graphNode({ id: specDocument.id, kind: "artifact" }), [
+          {
+            created_at: "2026-09-10T00:00:00Z",
+            direction: "in",
+            excerpt: { block_id: "block-1", text: "The live document" },
+            kind: "part_of",
+            node: graphNode({
+              block_id: "block-1",
+              changed_version: 2,
+              id: "CORE-1/spec#block-1",
+              kind: "block",
+            }),
+            source_seq: null,
+          },
+        ])
+      : referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
   );
   const decisions = draw(proofDocument(), "outside");
   try {
@@ -3094,15 +3092,8 @@ test("the default shapes keep their recorded class strings", async () => {
     undraw(decisions);
   }
   stubs.listIssueAsks.mockResolvedValue([]);
-  stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
-    read_at: null,
-    version: null,
-  }));
-  stubs.getReferences.mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
+  stubs.getDocumentRead.mockImplementation(async (id) => ({ id, kind: "document" }));
+  stubs.getReferences.mockResolvedValue(referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
   // Every read of the document's text is refused, not the first alone: a load that reads the
   // text more than once, as one that reads it before it connects and again when it admits the
   // document does, meets the same refusal each time.
@@ -3168,8 +3159,8 @@ test("the default shapes keep their recorded class strings", async () => {
   const questionCard = draw(
     <AskCard
       ask={question}
-      getAskThread={async () => threadOf(question)}
-      initialThread={threadOf(question)}
+      getAskThread={async () => withThread(question)}
+      initialThread={withThread(question)}
     />,
     "outside"
   );
@@ -3268,15 +3259,15 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="agent's turn">
         <AskCard
           ask={agentsTurn}
-          getAskThread={async () => threadOf(agentsTurn)}
-          initialThread={threadOf(agentsTurn)}
+          getAskThread={async () => withThread(agentsTurn)}
+          initialThread={withThread(agentsTurn)}
         />
       </div>
       <div data-case="unsent">
         <AskCard
           ask={closed}
-          getAskThread={async () => threadOf(closed)}
-          initialThread={threadOf(closed)}
+          getAskThread={async () => withThread(closed)}
+          initialThread={withThread(closed)}
         />
       </div>
     </>,
@@ -3313,7 +3304,9 @@ test("the default shapes keep their recorded class strings", async () => {
   const approval = openAsk({
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+      ],
       name: "spec.md",
       requested_version: 12,
       version: 12,
@@ -3328,8 +3321,8 @@ test("the default shapes keep their recorded class strings", async () => {
   const approvalCard = draw(
     <AskCard
       ask={approval}
-      getAskThread={async () => threadOf(approval)}
-      initialThread={threadOf(approval)}
+      getAskThread={async () => withThread(approval)}
+      initialThread={withThread(approval)}
       variant="compact"
     />,
     "outside"
@@ -3363,8 +3356,8 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="decision">
         <AskCard
           ask={decision}
-          getAskThread={async () => threadOf(decision)}
-          initialThread={threadOf(decision)}
+          getAskThread={async () => withThread(decision)}
+          initialThread={withThread(decision)}
         />
       </div>
       <div data-case="edited">
@@ -3373,15 +3366,15 @@ test("the default shapes keep their recorded class strings", async () => {
             throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
           }}
           ask={edited}
-          getAskThread={async () => threadOf(edited)}
-          initialThread={threadOf(edited)}
+          getAskThread={async () => withThread(edited)}
+          initialThread={withThread(edited)}
         />
       </div>
       <div data-case="changing">
         <AskCard
           ask={recorded}
-          getAskThread={async () => threadOf(recorded)}
-          initialThread={threadOf(recorded)}
+          getAskThread={async () => withThread(recorded)}
+          initialThread={withThread(recorded)}
           mode="change"
         />
       </div>
@@ -3438,9 +3431,7 @@ test("outside NoTooltips a labelled CopyButton's words and a route marker's rout
         <UnreachableRouteMarker
           issue={{
             route: "role:architect",
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
           showRoute
         />
@@ -4429,7 +4420,7 @@ function ReadApprovalChip({ id }: { id: string }): ReactNode {
 }
 
 /** The spec as the chip's read answers it before the reader reviews it: awaiting their approval. */
-function awaitingSpec(): Artifact {
+function awaitingSpec(): ArtifactV2 {
   return doc(SPEC_ID, "spec.md", { latest_version: 2, state: "awaiting", waiting_on: "human" });
 }
 
@@ -5590,9 +5581,9 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           }
 
           answerReread({
+            ...specDocument,
             markdown: "The live document",
             token: "sha256:spec-text",
-            version: null,
             unsettled: true,
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
@@ -5628,7 +5619,7 @@ const fieldIssue: IssueDetails = {
   status: "todo",
 };
 
-const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const fieldState: IssueState = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
 
 /** The identity block's editor of `field`, open as the page opens it: on the drafts of the
  *  page's `useIssueHeaderWrites`, and closed by its `onClose`, which `onClose` here is told of. */
@@ -6048,7 +6039,7 @@ test("the route and parent editors name their box without drawing the row's labe
 type CardScope = BoundFunctions<typeof queries>;
 
 /** The reader's answer to `ask`, as Dispatch answers the write that `sent` it. */
-function answeredWith(ask: Ask, sent: AnswerAskInput | undefined): Ask {
+function answeredWith(ask: AskV2, sent: AnswerAskInput | undefined): AskV2 {
   return {
     ...ask,
     answer: {
@@ -6063,7 +6054,7 @@ function answeredWith(ask: Ask, sent: AnswerAskInput | undefined): Ask {
 
 /** The reader's answer to the case's question, recorded, which a card drawn to change it seeds
  *  its form with. */
-const RECORDED_ANSWER: Partial<Ask> = {
+const RECORDED_ANSWER: Partial<AskV2> = {
   answer: { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: "First note", user: "alice" },
   state: "answered",
 };
@@ -6074,7 +6065,7 @@ interface AskCardControl {
   /** The control, as its case names it. */
   readonly name: string;
   /** What the card's question holds besides `openAsk`'s. */
-  readonly ask?: Partial<Ask>;
+  readonly ask?: Partial<AskV2>;
   /** Whether the card is drawn changing the reader's recorded answer (`mode="change"`). */
   readonly changing?: boolean;
   /** The write the press sends. */
@@ -6310,18 +6301,18 @@ function expectAskControlFree(control: HTMLElement): void {
 function AskRow({
   ask,
   changing = false,
-  getAskThread = async () => threadOf(ask),
+  getAskThread = async () => withThread(ask),
 }: {
-  ask: Ask;
+  ask: AskV2;
   changing?: boolean;
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string) => Promise<AskWithThread>;
 }): ReactNode {
   return (
     <div data-testid="ask-row" tabIndex={-1}>
       <AskCard
         ask={ask}
         getAskThread={getAskThread}
-        initialThread={threadOf(ask)}
+        initialThread={withThread(ask)}
         mode={changing ? "change" : "answer"}
       />
     </div>
@@ -6351,7 +6342,7 @@ for (const control of ASK_CARD_CONTROLS) {
       for (const write of ["lands", "fails"] as const) {
         const unemulate = emulateChromiumFocusFixup();
         const ask = openAsk({ ...control.ask, id: `ask-${surface}-${write}` });
-        const answered = Promise.withResolvers<Ask>();
+        const answered = Promise.withResolvers<AskV2>();
         const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
         const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
@@ -6425,7 +6416,7 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-${surface}` });
-    const answered = Promise.withResolvers<Ask>();
+    const answered = Promise.withResolvers<AskV2>();
     const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
     const view = draw(
       <>
@@ -6462,11 +6453,11 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
 /** The reads of an ask's thread a case answers itself (`read`): until `landHeld` holds `read`,
  *  each answers the open ask's read at once. */
 interface AskReads {
-  readonly read: Mock<() => Promise<AskRead>>;
+  readonly read: Mock<() => Promise<AskWithThread>>;
 }
 
-function askReads(ask: Ask): AskReads {
-  return { read: mock(async () => threadOf(ask)) };
+function askReads(ask: AskV2): AskReads {
+  return { read: mock(async () => withThread(ask)) };
 }
 
 /** Each element the focus lands on from `start` until `stop`. */
@@ -6521,7 +6512,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
     const focus = recordFocusMoves();
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
-    const answered = Promise.withResolvers<Ask>();
+    const answered = Promise.withResolvers<AskV2>();
     const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
@@ -6563,7 +6554,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(answeredWith(ask, answerAsk.mock.calls[0]?.[1])));
+      answerReread(withThread(answeredWith(ask, answerAsk.mock.calls[0]?.[1])));
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
@@ -6640,7 +6631,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(ask));
+      answerReread(withThread(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
       expect(askBack.hasAttribute("disabled")).toBe(false);
@@ -6712,7 +6703,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(ask));
+      answerReread(withThread(ask));
       await waitFor(() => expect(instead.isConnected).toBe(false));
       await settleReads();
       expect(anyway.isConnected).toBe(false);
@@ -6740,7 +6731,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
     const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
-    const answered = Promise.withResolvers<Ask>();
+    const answered = Promise.withResolvers<AskV2>();
     const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
@@ -6763,7 +6754,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
         await settleReads();
         expect(answerAsk).not.toHaveBeenCalled();
         expect(answer.getAttribute("aria-disabled")).toBe("true");
-        answerReread(threadOf(ask));
+        answerReread(withThread(ask));
         await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
         await settleReads();
         await user.click(answer);
@@ -6775,7 +6766,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
         expect(answerBoxOf(scope).hasAttribute("readonly")).toBe(false);
         await user.click(answer);
         await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-        answerReread(threadOf(ask));
+        answerReread(withThread(ask));
         await settleReads();
       }
       expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({ selected: ["Ship"] });
@@ -6824,7 +6815,11 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   const typed = "y".repeat(200);
   const open = openAsk({ id: "ask-unsent-inside" });
   const openCard = draw(
-    <AskCard ask={open} getAskThread={async () => threadOf(open)} initialThread={threadOf(open)} />,
+    <AskCard
+      ask={open}
+      getAskThread={async () => withThread(open)}
+      initialThread={withThread(open)}
+    />,
     "inside"
   );
   try {
@@ -6847,8 +6842,8 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   const closedCard = draw(
     <AskCard
       ask={closed}
-      getAskThread={async () => threadOf(closed)}
-      initialThread={threadOf(closed)}
+      getAskThread={async () => withThread(closed)}
+      initialThread={withThread(closed)}
     />,
     "inside"
   );

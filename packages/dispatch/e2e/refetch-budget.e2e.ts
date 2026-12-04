@@ -20,6 +20,7 @@ import {
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -43,7 +44,7 @@ const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as con
  *  it neither starts nor resets either timer. A window that spans a tick holds that tick's read,
  *  which no write sent: two runs of the status writes row counted one against the move to done,
  *  the credential list once and the registry once. */
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents"];
+const TIMED_POLLS: readonly string[] = ["/api/v2/credential-requests", "/api/v2/agents"];
 
 /** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
@@ -112,7 +113,8 @@ interface Traffic {
   /** Path and query of each GET under `/api/` since the last `reset`, but a poll a page whose
    *  polls are tagged (`tagTimedPolls`) sent on its own timer. */
   readonly gets: string[];
-  /** How many times `GET /api/v1/issues/<key>` (the full issue, not its summary) was sent. */
+  /** How many times `GET /api/v2/issues/<key>?include=…` (the full issue, not its summary, which
+   *  includes nothing) was sent. */
   issueReads(key: string): number;
   /** Whether no request has been in flight for `ms`. */
   quietFor(ms: number): boolean;
@@ -132,8 +134,8 @@ function watchTraffic(page: Page): Traffic {
     const timedPoll =
       request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
     if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
-    const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
-    if (issue !== undefined) {
+    const issue = /^\/api\/v2\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (issue !== undefined && url.searchParams.has("include")) {
       const key = decodeURIComponent(issue);
       issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
     }
@@ -185,7 +187,7 @@ async function drainRefreshWindow(page: Page, traffic: Traffic): Promise<void> {
 /**
  * The event barrier, which needs nothing but the page and the API at either commit. Once the
  * header shows the open issue's current `title` (its first load landed), bob writes a new title,
- * again every 2 s, until the page has read `GET /api/v1/issues/<key>` once more than its loads so
+ * again every 2 s, until the page has read `GET /api/v2/issues/<key>` once more than its loads so
  * far and the header shows the new title. Both can only happen after the page's event feed
  * delivered the write and the page handled it, so past this the feed is subscribed and every
  * event written before the barrier's has been handled. Returns the title it left.
@@ -301,7 +303,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
   // Three bare session references besides: two sessions that ended, which Dispatch holds a
   // record of (a message sent to each) and the registry no longer lists, and one id no agent ever
   // held. Each one the registry does not list is asked about in the page's one batched read
-  // (`GET /api/v1/agents/known`), which a page reading once per session would exceed.
+  // (`GET /api/v2/known-sessions`), which a page reading once per session would exceed.
   const ended = [crypto.randomUUID(), crypto.randomUUID()];
   for (const session of ended) {
     await createAgentMessage(session, { body: "Before you go: the hand-off.", delivery: "aside" });
@@ -347,7 +349,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     // The page asked about every session the registry does not list in one read, whatever their
     // number: three here.
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();
@@ -363,7 +365,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -417,7 +419,7 @@ async function seedCitations() {
 
 /** The reads of each of `issues`' summaries among `gets`, sorted. */
 function summaryReads(gets: readonly string[], issues: readonly { key: string }[]): string[] {
-  const paths = new Set(issues.map(({ key }) => `/api/v1/issues/${key}/summary`));
+  const paths = new Set(issues.map(({ key }) => `/api/v2/issues/${key}`));
   return gets.filter((get) => paths.has(get)).sort();
 }
 
@@ -468,7 +470,7 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`
     );
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
-      targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
+      targets.map(({ key }) => `/api/v2/issues/${key}`).sort()
     );
     expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
       FIRST_LOAD_GETS
@@ -531,7 +533,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => get.startsWith("/api/v2/issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -587,7 +589,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     ).toHaveCount(1);
     await drainRefreshWindow(page, traffic);
     expect(summaryReads(traffic.gets, [fresh]), "summary reads of the newly cited issue").toEqual([
-      `/api/v1/issues/${fresh.key}/summary`,
+      `/api/v2/issues/${fresh.key}`,
     ]);
   } finally {
     await alice.close();
@@ -642,10 +644,10 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     const reads = {
-      inbox: (url: URL) => url.pathname === "/api/v1/inbox",
+      inbox: inboxRead,
       pinned: (url: URL) =>
-        url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
-      projects: (url: URL) => url.pathname === "/api/v1/projects",
+        url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true",
+      projects: (url: URL) => url.pathname === "/api/v2/projects",
     };
     type Read = keyof typeof reads;
     const sent: Record<Read, number> = { inbox: 0, pinned: 0, projects: 0 };
@@ -721,7 +723,7 @@ test("pin: a pin from another tab shows in this tab's sidebar within 2 s with on
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
+        url.pathname === "/api/v2/issues" &&
         url.searchParams.get("pinned") === "true"
       ) {
         pinnedReads += 1;
@@ -766,7 +768,7 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
     const traffic = watchTraffic(page);
     let repliesReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/me/replies") {
+      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v2/me/threads") {
         repliesReads += 1;
       }
     });
@@ -841,9 +843,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let inboxReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
-        inboxReads += 1;
-      }
+      if (request.method() === "GET" && inboxRead(new URL(request.url()))) inboxReads += 1;
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
@@ -866,7 +866,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -906,9 +906,7 @@ test("project default: a project's default moved between two other people reads 
     const traffic = watchTraffic(page);
     let inboxReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
-        inboxReads += 1;
-      }
+      if (request.method() === "GET" && inboxRead(new URL(request.url()))) inboxReads += 1;
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
@@ -927,7 +925,7 @@ test("project default: a project's default moved between two other people reads 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
@@ -940,7 +938,7 @@ test("project default: a project's default moved between two other people reads 
     // 1. Her list holds the question on CORE's issue nobody holds, whose person moves from bob
     // to carol: one read of it, and no more.
     const core = await counted(
-      () => putProjectDefaultAssignee("CORE", { assignee: "carol" }, { as: "user", login: "bob" }),
+      () => putProjectDefaultAssignee("CORE", "carol", { as: "user", login: "bob" }),
       "CORE"
     );
     expect(
@@ -954,7 +952,7 @@ test("project default: a project's default moved between two other people reads 
 
     // 2. Her list holds no question of OPS: nothing in it moves, and she reads nothing.
     const ops = await counted(
-      () => putProjectDefaultAssignee("OPS", { assignee: "bob" }, { as: "user", login: "carol" }),
+      () => putProjectDefaultAssignee("OPS", "bob", { as: "user", login: "carol" }),
       "OPS"
     );
     expect(
@@ -990,7 +988,7 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
+        url.pathname === "/api/v2/issues" &&
         url.searchParams.get("project") === "CORE"
       ) {
         listReads += 1;
@@ -1079,9 +1077,9 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() !== "GET") return;
-      if (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE")
+      if (url.pathname === "/api/v2/issues" && url.searchParams.get("project") === "CORE")
         projectReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) projectReads += 1;
+      if (/^\/api\/v2\/issues\/CORE-\d+$/.test(url.pathname)) projectReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");

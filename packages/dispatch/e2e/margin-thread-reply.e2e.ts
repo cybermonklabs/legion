@@ -37,12 +37,12 @@ async function seed(title: string) {
     anchor: { artifact: "spec", quote: "quick" },
     body: "On quick",
   });
-  return { comments: `**/api/v1/issues/${issue.key}/comments`, first, issueKey: issue.key, second };
+  return { comments: `**/api/v2/issues/${issue.key}/comments`, first, issueKey: issue.key, second };
 }
 
 /** The refusal `refusePosts` hands the reply, once the page has it. */
 function refusal(page: Page, issueKey: string) {
-  return answeredPost(page, `/api/v1/issues/${issueKey}/comments`, WRITE_REFUSED.status);
+  return answeredPost(page, `/api/v2/issues/${issueKey}/comments`, WRITE_REFUSED.status);
 }
 
 /** Opens a margin thread, expanded beside the document. */
@@ -173,7 +173,7 @@ test("Cancel reply keeps a margin thread's refused reply, and the card's Reply b
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const path = `/api/v1/issues/${issueKey}/comments`;
+    const path = `/api/v2/issues/${issueKey}/comments`;
     const posts = watchWrites(page, "POST", path);
     await openSpec(page, issueKey, spec);
     const card = await openThread(page, first.id);

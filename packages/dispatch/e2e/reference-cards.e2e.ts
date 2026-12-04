@@ -82,7 +82,7 @@ const FORMS: readonly Form[] = [
   // A card whose target is missing shows the address as it was written.
   {
     href: () => "/issues/CORE-999999",
-    missing: "/api/v1/issues/CORE-999999/summary",
+    missing: "/api/v2/issues/CORE-999999",
     name: "a dashboard address whose issue is missing",
     reference: () => missingIssue,
     title: () => missingIssue,
@@ -136,7 +136,9 @@ async function seedReplies(world: ReferenceWorld, bodies: readonly string[]): Pr
   for (const body of bodies) {
     await createComment(world.host.key, { ask_id: ask.id, body }, referenceAgent);
   }
-  expect(((await getAsk(ask.id)).replies ?? []).map((reply) => reply.body)).toEqual([...bodies]);
+  expect(((await getAsk(ask.id)).thread.replies ?? []).map((reply) => reply.body)).toEqual([
+    ...bodies,
+  ]);
   const comments: string[] = [];
   for (const body of bodies) {
     comments.push((await createComment(world.host.key, { body }, referenceAgent)).id);
@@ -262,7 +264,7 @@ test("a reply made only of two issues and an ask draws each inline and no card, 
   const ask = `dispatch://${world.host.key}/ask/${question.id}`;
   // An ask's address reads as its citation, which names its asker: whoever wrote the question
   // block, a session by the title its write carries and a person by their login.
-  const asker = (await getAsk(question.id)).ask.author;
+  const asker = (await getAsk(question.id)).author;
   const citation = `${world.host.key} · question by ${asker.origin?.session_title ?? asker.id}`;
   const other = `dispatch://${world.other.key}`;
   const several = `${world.target.key} ${other} ${ask}`;

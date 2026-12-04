@@ -7,13 +7,9 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Message,
-  UserAgentState,
-  UserAgentStateInput,
-  UserAgentStates,
-} from "../../api/types";
+import type { AgentMarkV2Input, Marks, MarkV2, Message } from "../../api/types";
 import { writesOf } from "../writes/write-store";
+import { markOf, marksOf } from "./marks-fixture";
 import { storeAgentState, totalUnreadReplies, useMarkShownRepliesRead } from "./unread";
 
 // An API older than the unread count answers a session's state with its Clear alone. The badge
@@ -23,12 +19,9 @@ test("the unread total counts a state with no unread count as none", () => {
   // talks to sends one; a server older than the count answers a session's Clear alone, which a
   // browser of this build still meets while two builds are up, so the key is dropped from the
   // value rather than set to anything.
-  const old: UserAgentState = { cleared_before: "2026-09-27T20:00:00Z", unread_replies: 0 };
+  const old = markOf("agent", "old", { cleared_before: "2026-09-27T20:00:00Z", unread_replies: 0 });
   Reflect.deleteProperty(old, "unread_replies");
-  const states: UserAgentStates = {
-    old,
-    s1: { unread_replies: 2 },
-  };
+  const states = { ...marksOf("agent", { s1: { unread_replies: 2 } }), old };
   expect(totalUnreadReplies(states)).toBe(2);
 });
 
@@ -38,20 +31,21 @@ test("the unread total counts a state with no unread count as none", () => {
 // again, after the reader opened the conversation, until some later read answered.
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { promise: older, resolve: answerOlder } = Promise.withResolvers<UserAgentStates>();
+  const { promise: older, resolve: answerOlder } = Promise.withResolvers<Marks>();
   const read = queryClient
     .fetchQuery({ queryFn: () => older, queryKey: userAgentStateQuery().queryKey })
     .catch(() => undefined);
 
-  storeAgentState(queryClient, "planner-session", {
-    read_through: "2026-09-14T01:05:00Z",
-    unread_replies: 0,
-  });
-  answerOlder({ "planner-session": { unread_replies: 1 } });
+  storeAgentState(
+    queryClient,
+    "planner-session",
+    markOf("agent", "planner-session", { read_through: "2026-09-14T01:05:00Z", unread_replies: 0 })
+  );
+  answerOlder(marksOf("agent", { "planner-session": { unread_replies: 1 } }));
   await read;
 
   expect(
-    queryClient.getQueryData<UserAgentStates>(userAgentStateQuery().queryKey)?.["planner-session"]
+    queryClient.getQueryData<Marks>(userAgentStateQuery().queryKey)?.["planner-session"]
       ?.unread_replies
   ).toBe(0);
 });
@@ -59,9 +53,12 @@ test("a read asked before a mark answered does not put back the unread count the
 /** Each session's unread count as a test writes it: `{ A: 1 }` is session A with one reply unread. */
 type Counts = Readonly<Record<string, number>>;
 
-function statesOf(counts: Counts): UserAgentStates {
-  return Object.fromEntries(
-    Object.entries(counts).map(([session, unread]) => [session, { unread_replies: unread }])
+function statesOf(counts: Counts): Marks {
+  return marksOf(
+    "agent",
+    Object.fromEntries(
+      Object.entries(counts).map(([session, unread]) => [session, { unread_replies: unread }])
+    )
   );
 }
 
@@ -79,7 +76,7 @@ function agentStatesServed(initial: Counts) {
     queryFn: () => {
       requests += 1;
       const answer = statesOf(held);
-      const { promise, resolve } = Promise.withResolvers<UserAgentStates>();
+      const { promise, resolve } = Promise.withResolvers<Marks>();
       out.push(() => resolve(answer));
       return promise;
     },
@@ -101,9 +98,9 @@ function agentStatesServed(initial: Counts) {
     },
     counts: (): Counts =>
       Object.fromEntries(
-        Object.entries(
-          queryClient.getQueryData<UserAgentStates>(userAgentStateQuery().queryKey) ?? {}
-        ).map(([session, state]) => [session, state.unread_replies])
+        Object.entries(queryClient.getQueryData<Marks>(userAgentStateQuery().queryKey) ?? {}).map(
+          ([session, state]) => [session, state.unread_replies ?? 0]
+        )
       ),
     queryClient,
     requests: () => requests,
@@ -131,7 +128,7 @@ test("a mark's answer that cancels a read asks again, so another session's new r
     // The reader opens A's conversation while that read is out: the mark reaches the server, and
     // its answer is put into the query.
     served.serverHolds({ A: 0, B: 1 });
-    storeAgentState(served.queryClient, "A", { unread_replies: 0 });
+    storeAgentState(served.queryClient, "A", markOf("agent", "A", { unread_replies: 0 }));
     expect(served.counts()).toEqual({ A: 0, B: 0 });
 
     await served.answerAll();
@@ -150,7 +147,7 @@ test("a mark's answer that lands during the first load leaves every other sessio
   try {
     expect(served.requests()).toBe(1);
     served.serverHolds({ A: 0, B: 1, C: 2 });
-    storeAgentState(served.queryClient, "A", { unread_replies: 0 });
+    storeAgentState(served.queryClient, "A", markOf("agent", "A", { unread_replies: 0 }));
     expect(served.counts()).toEqual({ A: 0 });
 
     await served.answerAll();
@@ -183,16 +180,16 @@ function reply(id: string): Message {
  *  counts 2 of the session's replies unread and answers every PUT with `put`, and runs `row` on
  *  it. Every PUT body is recorded in `sent`, in the order it was sent. */
 async function withShownReplies(
-  put: (body: UserAgentStateInput) => Promise<UserAgentState>,
+  put: (body: AgentMarkV2Input) => Promise<MarkV2>,
   row: (page: ShownReplies) => Promise<void>
 ): Promise<void> {
-  let states: UserAgentStates = { [SESSION]: { unread_replies: 2 } };
-  const sent: UserAgentStateInput[] = [];
+  let states = marksOf("agent", { [SESSION]: { unread_replies: 2 } });
+  const sent: AgentMarkV2Input[] = [];
   const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(async () => states);
   const putAgentState = answerAgentStates().mockImplementation(async (session, body, bounds) => {
     // As `api.putAgentState` does, the request is told to `sent` before anything goes out: a
     // mark waiting its turn is planned there, and nothing past it runs (`Writes`).
-    bounds.sent?.({ body, method: "PUT", path: `/api/v1/me/agents/${session}/state` });
+    bounds.sent?.({ body, method: "PATCH", path: `/api/v2/me/marks/agent/${session}` });
     sent.push(body);
     return put(body);
   });
@@ -216,7 +213,7 @@ async function withShownReplies(
       sent,
       settled,
       async countBecomes(unread: number) {
-        states = { [SESSION]: { unread_replies: unread } };
+        states = marksOf("agent", { [SESSION]: { unread_replies: unread } });
         await act(() =>
           queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey })
         );
@@ -244,7 +241,7 @@ async function withShownReplies(
 interface ShownReplies {
   readonly hook: { rerender(props: { replies: Message[] }): void };
   readonly queryClient: QueryClient;
-  readonly sent: UserAgentStateInput[];
+  readonly sent: AgentMarkV2Input[];
   /** Waits until the store holds no mark still out. */
   settled(): Promise<void>;
   /** The session's unread count moves, as the refetch a `user_agent_state.updated` event causes
@@ -268,7 +265,7 @@ test("a superseded mark that is refused sends nothing more", async () => {
         throw refusal;
       }
       // The session has another unread reply this page does not show, so the count stays up.
-      return { unread_replies: 1 };
+      return markOf("agent", SESSION, { unread_replies: 1 });
     },
     async (page) => {
       try {
@@ -298,7 +295,7 @@ test("the current mark that is refused is sent again when the count changes", as
     async () => {
       refusals -= 1;
       if (refusals >= 0) throw refusal;
-      return { unread_replies: 0 };
+      return markOf("agent", SESSION, { unread_replies: 0 });
     },
     async (page) => {
       await waitFor(() => expect(page.sent).toHaveLength(1));

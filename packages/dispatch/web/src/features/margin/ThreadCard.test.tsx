@@ -21,6 +21,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { marginReplySendKey } from "./margin-context";
+import { issue as issueFixture } from "./margin-fixture";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
 
@@ -881,7 +882,8 @@ for (const order of ["oldest", "newest"] as const) {
 /** Each issue's summary as these rows read it: CORE-2 and CORE-3, both in progress. */
 function answerIssueSummaries() {
   return spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
+    ...issueFixture,
+    artifacts: [],
     key,
     project: "CORE",
     status: "in_progress",

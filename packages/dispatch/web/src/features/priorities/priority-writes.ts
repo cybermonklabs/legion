@@ -554,7 +554,7 @@ export function usePriorityWrites(
   // The priorities as the page reads them, which this only watches: the page's own read fetches
   // them.
   const read = useQuery({ ...prioritiesQuery(), enabled: false });
-  const stored = read.data?.priorities;
+  const stored = read.data?.items;
   // How many reads of the priorities had answered when the read the page draws now did, its own
   // among them: a field took that read's text in, so it holds past every write of its chain whose
   // landing that read is counted past (`aheadOf`, `ChainedWrite.landed`). A page drawn while a
@@ -578,7 +578,6 @@ export function usePriorityWrites(
     detail: (input: CreatePriorityInput) => input.title,
     kind: newPriorityWrite,
     label: (input) => `New priority “${input.title}”`,
-    method: "POST",
     write: (input, bounds) => api.createPriority(input, bounds),
     onSettled: () => void refresh(),
   });

@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { AskV2, AskWriteV2 } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -33,7 +33,6 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -102,11 +101,11 @@ export interface AskBodyProps {
   /** The ask as the caller holds it. An Inbox row's carries its document and its issue's
    *  assignee, which no read of the ask does; what the body draws is the form's fresher
    *  `displayedAsk`. */
-  ask: OwnedAsk;
+  ask: AskV2;
   /** A session asker's name as a control of the caller's: the card's toggle of its copy
    *  handles. Without it the name is the agent alone. */
   askerControl?: (name: ReactNode) => ReactNode;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -310,7 +309,7 @@ export function AskBody({
     urgencyWord && (urgency === "blocking" || urgency === "high")
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
-  const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
+  const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.thread.replies ?? []).at(-1));
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
   // instead filled with the ink, and Cancel its header control's rule and muted words. Answer,

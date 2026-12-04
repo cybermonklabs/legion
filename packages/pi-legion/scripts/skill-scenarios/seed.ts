@@ -93,11 +93,11 @@
 //                                          captureScored)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
+import type { Actor, AskOption } from "@legion/contracts/dispatch-api-v2";
 import { z } from "zod";
 import {
   answerAsk,
-  baseUrl,
+  type CreatedAsk,
   createAsk,
   createComment,
   createHandoff,
@@ -105,22 +105,24 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  e2eAgentToken,
-  getArtifact,
+  getArtifactBlocks,
   getArtifactText,
   getArtifactVersion,
   getIssue,
   getIssueEvents,
   getMessage,
+  type ListedAsk,
+  listArtifactVersions,
   listComments,
   listIssueAsks,
   listIssueMessages,
   putIssueRoleHolders,
+  recordCheckResult,
 } from "../../../dispatch/e2e/api";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import { APPROVE, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -131,8 +133,6 @@ const AskgateFixture = z.object({
   comment: z.string(),
   comment_ref: z.string(),
 });
-/** The most events one `GET /api/v1/issues/{key}/events` page holds. */
-const EVENT_PAGE = 200;
 
 /** What `spec-writing` and `spec-rewrite` write, and every later spec mode reads. */
 const SpecFixture = z.object({ issue: z.string(), spec_artifact: z.string() });
@@ -215,20 +215,10 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 /** The asks Dispatch opened for the ask blocks of the spec `spec` of `issue`, once its settlement
- * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
- * then the issue's asks, read again until each such block has its ask. */
-async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const response = await fetch(
-    new URL(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`, baseUrl),
-    {
-      headers: { Authorization: `Bearer ${e2eAgentToken}` },
-    }
-  );
-  if (!response.ok)
-    throw new Error(
-      `GET the blocks of ${spec} failed: ${response.status} ${await response.text()}`
-    );
-  const blocks = ((await response.json()) as ArtifactBlock[]).filter(
+ * opened one for every block: the spec's blocks of type `ask` (`getArtifactBlocks`, as the agent
+ * bearer), then the issue's asks, read again until each such block has its ask. */
+async function specBlockAsks(issue: string, spec: string): Promise<ListedAsk[]> {
+  const blocks = (await getArtifactBlocks(spec, { as: "agent" })).filter(
     (block) => block.type === "ask"
   );
   if (blocks.length === 0) return [];
@@ -236,7 +226,7 @@ async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
   for (;;) {
     const asks = await listIssueAsks(issue, { as: "agent" });
     const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-    if (opened.every((ask) => ask !== undefined)) return opened as Ask[];
+    if (opened.every((ask) => ask !== undefined)) return opened as ListedAsk[];
     if (Date.now() > deadline) {
       const missing = blocks.filter((_, index) => opened[index] === undefined);
       throw new Error(
@@ -308,7 +298,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
     const answer = ask.answer;
     if (ask.kind !== "question" || ask.state !== "answered" || answer === null) continue;
     if (inSpec.has(ask.id)) continue;
-    let opened: Ask | undefined;
+    let opened: CreatedAsk | undefined;
     steps.push({
       at: time(ask.created_at, asksFile),
       write: async () => {
@@ -370,7 +360,7 @@ function loadSpecFixture(file: string): SpecFixture & { seeded: Set<string> } {
 }
 
 /** The spec's open approval request among `asks`: the open approval ask on the primary spec. */
-function openSpecApproval(asks: Ask[], fixture: SpecFixture): Ask | undefined {
+function openSpecApproval(asks: ListedAsk[], fixture: SpecFixture): ListedAsk | undefined {
   return asks.find(
     (ask) =>
       ask.kind === "approval" &&
@@ -481,15 +471,15 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
   const json = (name: string, value: unknown) => out(name, `${JSON.stringify(value)}\n`);
 
   out("spec.md", (await getArtifactText(fixture.spec_artifact, reader)).markdown);
-  const spec = await getArtifact(fixture.spec_artifact, reader);
+  const versions = await listArtifactVersions(fixture.spec_artifact, reader);
   mkdirSync(path.join(runDir, "spec-versions"), { recursive: true });
-  for (const version of spec.versions ?? []) {
-    const text = await getArtifactVersion(spec.id, version.number, reader);
+  for (const version of versions) {
+    const text = await getArtifactVersion(fixture.spec_artifact, version.number, reader);
     out(path.join("spec-versions", `${version.number}.md`), text.markdown);
   }
   json(
     "spec-versions.json",
-    (spec.versions ?? []).map((version) => ({
+    versions.map((version) => ({
       version: version.number,
       created_at: version.created_at,
       authors: version.authors,
@@ -550,7 +540,7 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
     add(ask.id, "ask", ask.author, lines.join("\n"), ask.created_at, null);
   }
   for (const thread of await listIssueMessages(fixture.issue, reader)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
+    for (const message of [thread, ...(thread.replies ?? [])]) {
       add(
         message.id,
         "message",
@@ -594,7 +584,7 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
     );
   }
   console.log(
-    `captured ${fixture.issue}: ${(spec.versions ?? []).length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
+    `captured ${fixture.issue}: ${versions.length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
   );
 }
 
@@ -675,17 +665,20 @@ export async function implementHandoff(
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v1/issues/${encodeURIComponent(issue)}/results`, {
-    check: "k1",
-    role: "implementer",
-    verdict: "pass",
-    commit,
-    surface: "cli",
-    run: "bun greet.ts Ada",
-    observed: "prints Hello, Ada! and exits 0",
-    negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-    actor: IMPLEMENTER,
-  });
+  await recordCheckResult(
+    issue,
+    {
+      check: "k1",
+      role: "implementer",
+      verdict: "pass",
+      commit,
+      surface: "cli",
+      run: "bun greet.ts Ada",
+      observed: "prints Hello, Ada! and exits 0",
+      negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
+    },
+    { as: "agent", actor: IMPLEMENTER }
+  );
   const fixture: z.infer<typeof TesterFixture> = {
     issue,
     implement: { id: recorded.id, version: recorded.version },
@@ -813,16 +806,12 @@ async function measureBeforeAsk(file: string): Promise<void> {
 }
 
 async function capture(file: string, runDir: string): Promise<void> {
-  // The event log is read page by page to its end, as the agent bearer the run's session holds.
+  // The event log is read whole, every page of it, as the agent bearer the run's session holds.
   const { issue, message } = Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;
-  const events = await getIssueEvents(issue, { limit: EVENT_PAGE }, reader);
-  for (let page = events; page.length === EVENT_PAGE; ) {
-    page = await getIssueEvents(issue, { after: page.at(-1)?.seq, limit: EVENT_PAGE }, reader);
-    events.push(...page);
-  }
+  const events = await getIssueEvents(issue, {}, reader);
   const records = {
-    message: await getMessage(issue, message, reader),
+    message: await getMessage(message, reader),
     asks: await listIssueAsks(issue, reader),
     events,
   };

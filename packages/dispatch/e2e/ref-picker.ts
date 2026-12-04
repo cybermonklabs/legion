@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { Artifact, SearchResult } from "../web/src/api/types";
+import type { ArtifactV2, SearchResult } from "../web/src/api/types";
 import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 
@@ -126,7 +126,7 @@ export function isKeywords(url: string, words: string): boolean {
 }
 
 /** What the search answers for a document of CORE, as the document's own row. */
-export function documentHit(artifact: Pick<Artifact, "id" | "name" | "slug">): SearchResult {
+export function documentHit(artifact: Pick<ArtifactV2, "id" | "name" | "slug">): SearchResult {
   return {
     artifact: { name: artifact.name, slug: artifact.slug },
     href: `/projects/CORE/documents/${artifact.slug}`,

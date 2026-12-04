@@ -240,11 +240,11 @@ test("the preload's last afterEach fails a row on its request and its act messag
   const reports = {
     [`${leaking} > another fails on its request and its act message in one report`]: {
       component: "CountAnotherRowLeaves",
-      request: "GET /api/v1/nothing-answers/another",
+      request: "GET /api/v2/nothing-answers/another",
     },
     [`${leaking} > one fails on its request and its act message in one report`]: {
       component: "CountOneRowLeaves",
-      request: "GET /api/v1/nothing-answers/one",
+      request: "GET /api/v2/nothing-answers/one",
     },
   };
   // Neither `(unnamed)` nor the row that leaves nothing: every row started clean, and that row

@@ -17,11 +17,11 @@ import type {
   BroadcastRead,
   Message,
   MessageDelivery,
-  UserAgentStates,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields } from "./delivery-fixture";
+import { type MarkFields, markOf, marksOf } from "./marks-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -93,7 +93,7 @@ function broadcast(deliveries: MessageDelivery[]): BroadcastRead {
 function renderBroadcast(
   read: BroadcastRead,
   state?: { excluded: readonly BroadcastExclusion[] },
-  agentState: UserAgentStates = {},
+  agentState: Readonly<Record<string, MarkFields>> = {},
   markRefused = false
 ) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
@@ -101,12 +101,16 @@ function renderBroadcast(
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
     attempt({ attempt: 2, state: "sent" })
   );
-  const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
+  const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(
+    marksOf("agent", agentState)
+  );
   const putAgentState = markRefused
     ? answerAgentStates().mockRejectedValue(
         new ApiError(400, { code: "STATE_INPUT", error: "an old server's refusal" })
       )
-    : answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+    : answerAgentStates().mockResolvedValue(
+        markOf("agent", "planner-session", { unread_replies: 0 })
+      );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>

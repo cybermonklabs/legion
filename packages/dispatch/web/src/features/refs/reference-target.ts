@@ -18,18 +18,18 @@ import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
-  Artifact,
   ArtifactText,
+  ArtifactV2,
   ArtifactVersionContent,
-  AskRead,
-  CommentRead,
+  AskV2,
+  AskWithThread,
+  CommentReadV2,
   DisplayTree,
-  GraphReferences,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-  MessageRead,
-  ReferenceQuestions,
+  IssueReadV2,
+  MessageReadV2,
+  ReferencesV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import {
@@ -257,9 +257,9 @@ export function useReferenceQuery<
 }
 
 /** What a reference to an issue, or to one of its documents, shows: the issue's title and status
- *  and each document's name, kind, latest version and whether it is the spec
- *  (`GET /issues/{key}/summary`). Fetched again only by an event that can change it, or on focus
- *  after it failed. */
+ *  and each document's name, kind, latest version and whether it is the spec (the issue's own
+ *  read with nothing included, `GET /api/v2/issues/{key}`). Fetched again only by an event that
+ *  can change it, or on focus after it failed. */
 export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
@@ -268,23 +268,24 @@ export const issueSummaryQuery = (key: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** What a reference to a project document shows: its name, kind and latest version
- *  (`GET /projects/{key}/artifacts/{slug}/summary`). Fetched again only by an event that can
- *  change it, or on focus after it failed. */
+/** What a reference to a project document shows: its name, kind and latest version (its row of
+ *  `GET /api/v2/projects/{key}/artifacts?issue=none&slug=`). Fetched again only by an event that
+ *  can change it, or on focus after it failed. */
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    queryFn: () => api.getProjectArtifact(project ?? "", slug ?? ""),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
 /** One issue message and its replies, as the Conversation's landing, a reference and the hover
- *  card read it. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
+ *  card read it. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone;
+ *  keyed by its issue too, which every refresh of the issue's messages names. */
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
+    queryFn: () => api.getMessage(id ?? ""),
   });
 
 /** An artifact of an agent's conversation, by its session and slug. */
@@ -337,7 +338,7 @@ export const architectureQuery = (project: string | undefined) =>
     queryFn: () => api.getArchitecture(project ?? ""),
   });
 
-/** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
+/** `GET /api/v2/references?to=<reference>`: the node a reference names and the edges pointing at
  *  it, read by the Referenced by panel and, for a block, by the reference's title and card. */
 export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
@@ -358,13 +359,13 @@ export const blockQuery = (reference: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** `GET /api/v1/references/questions?kind=&id=` for one source: the server's own question map
- *  for that source's text (`refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap`
- *  for the questions that document's latest version declares) - the one map the page and the
- *  reference graph share. Keyed by the source, so two texts of one source read it once. A text
- *  reads it to learn which document it belongs to, and draws its `#id`s from that document's own
- *  read (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves
- *  its `#id`s as plain text, so the read is not retried. Events keep it fresh (`EVENT_FRESH`,
+/** `GET /api/v2/asks?source=<kind>:<id>` for one source: the server's own question map for that
+ *  source's text (`refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap` for the
+ *  questions that document's latest version declares) - the one map the page and the reference
+ *  graph share. Keyed by the source, so two texts of one source read it once. A text reads it to
+ *  learn which document it belongs to, and draws its `#id`s from that document's own read
+ *  (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves its
+ *  `#id`s as plain text, so the read is not retried. Events keep it fresh (`EVENT_FRESH`,
  *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
  *  read again; a document's own read, which every text bound to it draws from, is read again by a
  *  version of the document and by an ask event of its block asks or of an ask its map holds; and
@@ -398,7 +399,7 @@ export const questionsQuery = (source: TextSource | undefined) =>
 export function useQuestionMap(
   source: TextSource | undefined,
   enabled: boolean
-): ReferenceQuestions | undefined {
+): WholeList<"/api/v2/asks"> | undefined {
   const sourceRead = useReferenceQuery(
     enabled && source !== undefined ? questionsQuery(source) : undefined
   );
@@ -412,47 +413,33 @@ export function useQuestionMap(
 }
 
 /** The question map of a read's answer: each question block id its document declares to the
- *  `dispatch://` reference of the ask settled for it, as the server writes that address. A
- *  block whose ask has no address - an ask on an agent conversation's document - is left out,
- *  since no reference names it. Undefined until the read answers. */
+ *  `dispatch://` reference of the ask settled for it (the row's `question_block_id` and `ref`), as
+ *  the server writes that address. A block whose ask has no address - an ask on an agent
+ *  conversation's document - is left out, since no reference names it. Undefined until the read
+ *  answers. */
 export function questionReferences(
-  answer: ReferenceQuestions | undefined
+  answer: { readonly items: readonly AskV2[] } | undefined
 ): Readonly<Record<string, string>> | undefined {
   if (answer === undefined) {
     return undefined;
   }
   const questions: Record<string, string> = {};
-  for (const question of answer.questions ?? []) {
-    if (question.reference !== "") {
-      questions[question.block_id] = question.reference;
+  for (const question of answer.items) {
+    if (question.ref !== "" && question.question_block_id !== undefined) {
+      questions[question.question_block_id] = question.ref;
     }
   }
   return questions;
 }
 
-/** The document a reference names, as much of it as a reference shows: an issue summary's
- *  document, a project document's summary, or an agent conversation's artifact cut to the same
- *  fields. `latest_version` is its greatest version number, null when it has none. */
-export type ReferenceArtifact = Pick<
-  IssueReferenceSummaryDocument,
-  "id" | "kind" | "latest_version" | "name"
->;
+/** The document a reference names, as much of it as a reference shows: a document row of an
+ *  issue's read, a project document's row, or an agent conversation's artifact, each cut to the
+ *  same fields. `latest_version` is its greatest version number, null when it has none. */
+export type ReferenceArtifact = Pick<ArtifactV2, "id" | "kind" | "latest_version" | "name">;
 
-/** An agent conversation's artifact as a `ReferenceArtifact`; its versions are in number order. */
-function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
-  return {
-    id: artifact.id,
-    kind: artifact.kind,
-    latest_version: (artifact.versions ?? []).at(-1)?.number ?? null,
-    name: artifact.name,
-  };
-}
-
-/** The issue's spec among an issue summary's documents, or undefined until the summary is read. */
-export function summarySpec(
-  summary: IssueReferenceSummary | undefined
-): IssueReferenceSummaryDocument | undefined {
-  return (summary?.documents ?? []).find((document) => document.primary);
+/** The issue's spec among an issue read's documents, or undefined until the read answers. */
+export function summarySpec(summary: IssueReadV2 | undefined): ArtifactV2 | undefined {
+  return (summary?.artifacts ?? []).find((document) => document.primary);
 }
 
 /** The block a route names, as the reference its graph read is keyed by; undefined for a route
@@ -473,15 +460,15 @@ function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | u
  * save where the read answers that a block of a comment or message is gone: that post's own
  * read is then `comment` or `message`, whose mark says whether its author deleted it. */
 export interface ReferenceData {
-  readonly issue: IssueReferenceSummary | undefined;
+  readonly issue: IssueReadV2 | undefined;
   readonly artifact: ReferenceArtifact | undefined;
   readonly markdown: string | undefined;
   /** The reading Go made of `markdown`, which a card draws. */
   readonly markdownTree: DisplayTree | undefined;
-  readonly ask: AskRead | undefined;
-  readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
-  readonly block: GraphReferences | undefined;
+  readonly ask: AskWithThread | undefined;
+  readonly comment: CommentReadV2 | undefined;
+  readonly message: MessageReadV2 | undefined;
+  readonly block: ReferencesV2 | undefined;
   /** The component a component reference names, once its project's architecture is read: the
    *  one record behind that kind, and what gives the reference the component's own title. */
   readonly component: ArchitectureComponentRead | undefined;
@@ -565,10 +552,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       const query = agentArtifactQuery(route.session, route.slug);
       void queryClient.prefetchQuery(query).then(() => {
         const artifact = queryClient.getQueryData(query.queryKey);
-        warmText(
-          artifact === undefined ? undefined : agentReferenceArtifact(artifact),
-          route.version
-        );
+        warmText(artifact, route.version);
       });
       return;
     }
@@ -600,7 +584,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       const query = issueSummaryQuery(route.key);
       void queryClient.prefetchQuery(query).then(() => {
         warmText(
-          artifactAtAddress(queryClient.getQueryData(query.queryKey)?.documents, route.slug),
+          artifactAtAddress(queryClient.getQueryData(query.queryKey)?.artifacts, route.slug),
           route.version
         );
       });
@@ -627,7 +611,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
  *  under: a block by its block id, every other record by its own. A read that answered nothing
  *  names nothing, and the reference stays as the text wrote it. */
 export function resolvedPrefixItems(
-  answer: GraphReferences | undefined
+  answer: ReferencesV2 | undefined
 ): Readonly<Record<string, string>> {
   const node = answer?.node;
   const reference = node?.ref;
@@ -643,13 +627,13 @@ export function resolvedPrefixItems(
  *  and that read, for a caller that also shows what an ambiguous prefix matched. */
 export interface WholeRouteRead {
   readonly prefix: string | undefined;
-  readonly resolution: UseQueryResult<GraphReferences>;
+  readonly resolution: UseQueryResult<ReferencesV2>;
   readonly route: DispatchReferenceRoute | undefined;
 }
 
 /**
  * `route` with every id it writes short replaced by the whole id it names, which one graph read
- * of the reference as written answers (`GET /api/v1/references?to=…`, which the server resolves
+ * of the reference as written answers (`GET /api/v2/references?to=…`, which the server resolves
  * within the owner the reference names). A route that writes every id whole - every reference a
  * page or a node gave - is answered as it stands and reads nothing extra. One whose short id
  * names nothing yet, or nothing at all, is `undefined`, so the record behind it is read under
@@ -769,10 +753,7 @@ export function useReferenceData(
   const sessionArtifact = useReferenceQuery(
     agentArtifact === undefined
       ? undefined
-      : {
-          ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
-          select: agentReferenceArtifact,
-        }
+      : agentArtifactQuery(agentArtifact.session, agentArtifact.slug)
   );
   const artifact: ReferenceArtifact | undefined =
     document !== undefined
@@ -780,7 +761,7 @@ export function useReferenceData(
       : agentArtifact !== undefined
         ? sessionArtifact?.data
         : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
+          ? artifactAtAddress(issue?.data?.artifacts, route.slug)
           : undefined;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
@@ -844,7 +825,7 @@ export function useReferenceData(
   );
   const roleKnown =
     roleHeld ||
-    (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
+    (roleRoute !== undefined && recordedRoles(collaborators?.data?.items).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
     !roleKnown &&
@@ -864,8 +845,8 @@ export function useReferenceData(
     goneBlockPost === undefined
       ? undefined
       : goneBlockPost.kind === "comment"
-        ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        ? comment?.data
+        : messageQueryResult?.data;
   const blockDeletion =
     goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post);
   // A block a delete took with its comment or message is no missing target: the post stands,
@@ -944,7 +925,7 @@ export function useBlockDocument(
     case "spec":
       return summarySpec(issue.data);
     case "artifact":
-      return artifactAtAddress(issue.data?.documents, named.slug);
+      return artifactAtAddress(issue.data?.artifacts, named.slug);
     default:
       return undefined;
   }
@@ -952,13 +933,13 @@ export function useBlockDocument(
 
 /** The text a block reference shows: the text the pinned version held for a pinned reference, the
  *  block's current text otherwise. */
-export function blockText(node: GraphReferences["node"]): string | undefined {
+export function blockText(node: ReferencesV2["node"]): string | undefined {
   return node.pin === undefined ? node.text : node.pin.text;
 }
 
 /** The reading Go made of the text `blockText` answers, which a reference's title and card draw
  *  rather than parsing the block's markdown again. */
-export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
+export function blockTextTree(node: ReferencesV2["node"]): DisplayTree | undefined {
   return node.pin === undefined ? node.text_tree : node.pin.text_tree;
 }
 
@@ -1016,20 +997,20 @@ export function useReferenceTarget(
   let authoredTree: DisplayTree | undefined;
   switch (kind) {
     case "ask":
-      authored = ask?.ask.question;
-      authoredTree = ask?.ask.question_tree;
+      authored = ask?.question;
+      authoredTree = ask?.question_tree;
       break;
     case "comment":
-      authored = comment?.comment.body;
-      authoredTree = comment?.comment.body_tree;
+      authored = comment?.body;
+      authoredTree = comment?.body_tree;
       break;
     case "block":
       authored = block === undefined ? undefined : blockText(block.node);
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.body;
+      authoredTree = message?.body_tree;
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
@@ -1040,12 +1021,11 @@ export function useReferenceTarget(
   // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
-  const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+  const post = kind === "comment" ? comment : kind === "message" ? message : undefined;
   const deleted = kind === "block" ? blockDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
   const author =
-    kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
+    kind === "ask" ? ask?.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
   const cited =
     route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
 
@@ -1055,8 +1035,8 @@ export function useReferenceTarget(
     // description, which the cards under a message reference render formatted.
     shown = {
       title: headline?.text,
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.body,
+      descriptionTree: message?.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {
@@ -1168,10 +1148,10 @@ function useCitedPost(
  * and any other its question part, whose id no read names. Undefined until the ask is read, when
  * the part reads as a question (`postCitation`).
  */
-function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
+function askPartType(ask: AskWithThread | undefined, part: string): AskPartType | undefined {
   if (ask === undefined) return undefined;
-  if (ask.ask.answer?.id === part) return "answer";
-  return (ask.ask.options ?? []).some((option) => option.id === part) ? "option" : "question";
+  if (ask.answer?.id === part) return "answer";
+  return (ask.options ?? []).some((option) => option.id === part) ? "option" : "question";
 }
 
 /** What a link to a reference says in place of the words its author wrote, once the target is
@@ -1262,12 +1242,12 @@ export function useReferenceLabel(
  *  version, since a document or another file is no picture the browser can draw. */
 function picturePath(
   named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
+  artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
   const version = named.version ?? artifact?.latest_version;
   return artifact?.kind !== "image" || !version
     ? undefined
-    : artifactVersionPath(named.owner, named.slug, version);
+    : artifactVersionPath(artifact.id, version);
 }
 
 /** Calls `onPicture` with the picture path a summary's data gives, now and whenever the summary
@@ -1314,7 +1294,7 @@ export function watchPicturePath(
     return observePicturePath(
       queryClient,
       agentArtifactQuery(route.session, route.slug),
-      agentReferenceArtifact,
+      (artifact) => artifact,
       named,
       onPicture
     );
@@ -1323,7 +1303,7 @@ export function watchPicturePath(
     return observePicturePath(
       queryClient,
       issueSummaryQuery(route.key),
-      (summary) => artifactAtAddress(summary.documents, route.slug),
+      (summary) => artifactAtAddress(summary.artifacts, route.slug),
       named,
       onPicture
     );

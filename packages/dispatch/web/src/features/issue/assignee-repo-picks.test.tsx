@@ -17,7 +17,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type { Issue, IssueDetails, Project, UpdateIssueInput } from "../../api/types";
+import type { Issue, IssueDetails, PatchIssueV2Input, ProjectV2 } from "../../api/types";
 import { writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { RepoControl } from "./RepoControl";
@@ -34,10 +34,10 @@ const details: IssueDetails = { ...issueDetails, ...issue };
 const detailKey = issueQuery(issue.key).queryKey;
 
 /** CORE, whose default repository, acme/widgets, is the one repository the box suggests. */
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "acme/widgets",
+    default_repository: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",
@@ -54,7 +54,7 @@ const projects: Project[] = [
 function dispatch() {
   const held = Promise.withResolvers<void>();
   let stored = issue;
-  const store = (input: UpdateIssueInput): Issue => {
+  const store = (input: PatchIssueV2Input): Issue => {
     const repo = input.repo === undefined ? {} : { resolved_repo: input.repo ?? "acme/widgets" };
     stored = { ...stored, ...input, ...repo, last_seq: stored.last_seq + 1 } as Issue;
     return stored;

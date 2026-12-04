@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -18,7 +19,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -30,22 +31,25 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import type {
   Agent,
   ArtifactText,
+  ArtifactV2,
   ArtifactVersionText,
-  Ask,
-  GraphReferences,
   InboxRow,
   IssueCoverage,
   IssueDetails,
-  IssueReferences,
-  Project,
+  IssueReachV2,
+  IssueSummary,
+  ProjectV2,
   Subscriber,
-  UserIssueState,
+  Version,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
+import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import type { ConnectionCallbacks } from "../doc/connection";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, askWithThread, documentRow, referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuePage } from "./IssuePage";
 
@@ -56,12 +60,14 @@ beforeAll(async () => {
 });
 
 const issue = {
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  holder_state: null,
-  last_seen: null,
-  takeable_at: null,
+  reach: {
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    holder_state: null,
+    last_seen: null,
+    takeable_at: null,
+  },
   advances: [],
   advances_revision: 0,
   artifacts: [
@@ -72,12 +78,16 @@ const issue = {
       issue_key: "CORE-1",
       project: "CORE",
       kind: "doc",
+      latest_version: null,
+      latest_version_at: null,
+      latest_version_size: null,
       name: "spec.md",
       primary: true,
       ref_key: "CORE-1/spec",
       session_id: null,
       slug: "spec",
-      versions: [],
+      unsettled: null,
+      version_count: 0,
     },
   ],
   children: [],
@@ -115,7 +125,7 @@ const issue = {
   updated_at: "2026-09-09T00:00:00Z",
   verification_artifact_id: "",
   // `satisfies`, not an annotation: the tests below read `issue.artifacts[0]` and spread the
-  // list, which the route table's `Artifact[] | null` would not let them.
+  // list, which the route table's `ArtifactV2[] | null` would not let them.
 } satisfies IssueDetails;
 
 const itemComment = {
@@ -172,31 +182,42 @@ function listedAgent(sessionId: string, title: string): Agent {
   };
 }
 
-const openIssueAsk: Ask = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
+const openIssueAsk = askRow({
   author: { id: "session-1", kind: "session" },
-  block_id: null,
   created_at: "2026-09-10T00:00:00Z",
-  edited_at: null,
   id: "ask-open",
-  issue_key: "CORE-1",
-  kind: "question",
-  multiple: false,
-  opened_event_id: 1,
-  options: [],
   question: "Should this ship?",
-  state: "open",
   waiting_on: "human",
-  urgency: "med",
-};
+});
+
+/** A document's live text as its own read answers it (`include=text`): the document with its
+ *  markdown, the token a write of it goes under and the version it stands on. */
+function liveText(
+  text: Pick<ArtifactText, "markdown" | "token" | "unsettled" | "version">,
+  document: ArtifactV2 = issue.artifacts[0]
+): ArtifactText {
+  return { ...document, ...text };
+}
 
 function issueWithExternalLink(url: string): IssueDetails {
   return { ...issue, external_links: [{ url }] };
+}
+
+/** The issue routed to `role:sre`, with what the listener judged of that route's reach. */
+function routedIssue(reach: Partial<IssueReachV2>): IssueDetails {
+  return { ...issue, reach: { ...issue.reach, ...reach }, route: "role:sre" };
+}
+
+/** The issue as a list of issues answers it (`api.listIssues`): its own fields, with no open
+ *  ask, and its route's reach beside them. */
+function listedIssue(details: IssueDetails): IssueSummary {
+  return {
+    ...details,
+    open_asks: 0,
+    route_holder: details.reach.route_holder,
+    route_status: details.reach.route_status,
+    route_status_reason: details.reach.route_status_reason,
+  };
 }
 
 /** The issue the file's stub is answering for, so the handlers below hand a panel that re-reads
@@ -207,7 +228,7 @@ function stubIssuePage(
   nextIssue: IssueDetails,
   inbox: InboxRow[] = [],
   subscribers: Subscriber[] = [],
-  state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+  state: MarkFields = { last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []
 ): () => void {
   const originalGetIssue = api.getIssue;
@@ -225,7 +246,7 @@ function stubIssuePage(
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
   api.getInbox = async () => inbox;
-  api.getMyState = async () => ({ "CORE-1": state });
+  api.getMyState = async () => marksOf("issue", { "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
   // it asks the ask list for each thread, where the margin reads the same route without one.
@@ -268,8 +289,8 @@ function stubIssuePage(
  */
 function answerIssuePageReads(): void {
   answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+    http.get("/api/v2/projects/:key/architecture-sources", () => Response.json(emptyPage)),
+    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
         has_plan: false,
@@ -278,46 +299,65 @@ function answerIssuePageReads(): void {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
+    http.get("/api/v2/issues/:key/artifacts", () => Response.json(emptyPage)),
+    http.get("/api/v2/issues/:key/references", () =>
+      Response.json(emptyPage satisfies WholeList<"/api/v2/issues/{key}/references">)
     ),
-    http.get("/api/v1/references", ({ request }) =>
-      Response.json({
-        edges: [],
-        node: graphNode({
-          id: new URL(request.url).searchParams.get("to") ?? "",
-          kind: "artifact",
-        }),
-      } satisfies GraphReferences)
+    http.get("/api/v2/references", ({ request }) =>
+      Response.json(
+        referencesRead(
+          graphNode({ id: new URL(request.url).searchParams.get("to") ?? "", kind: "artifact" })
+        )
+      )
     ),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({
+    // A document's live text (`include=text`) as a document with no version answers it; every
+    // other read of the record falls through to the record handler below.
+    http.get("/api/v2/artifacts/:id", ({ params, request }) => {
+      const include = new URL(request.url).searchParams
+        .getAll("include")
+        .flatMap((value) => value.split(","));
+      const document = (stubbedIssue.artifacts ?? []).find((each) => each.id === params.id);
+      if (!include.includes("text") || document === undefined) return undefined;
+      return Response.json({
+        ...document,
         markdown: "",
         token: "sha256:empty",
-        version: null,
         unsettled: true,
-      } satisfies ArtifactText)
-    ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
+      } satisfies ArtifactText);
+    }),
+    // A document's versions as a document holding none; a test whose document holds some
+    // answers them itself (`answerVersions`).
+    http.get("/api/v2/artifacts/:id/versions", () => Response.json(emptyPage)),
+    http.get("/api/v2/artifacts/:id/versions/:number", ({ params }) =>
       Response.json({
         authors: [],
         created_at: "2026-09-09T00:00:00Z",
         markdown: "",
         named: false,
-        number: Number(params.version),
+        number: Number(params.number),
         summary: null,
       } satisfies ArtifactVersionText)
     ),
     // The document the page re-reads is the one the stubbed issue carries.
     artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
     ...decisionsAndReadMarkHandlers()
+  );
+}
+
+/** `GET /api/v2/artifacts/{id}/versions` for the rest of this test: each document's versions by
+ *  its id, a document it does not name holding none. A document's own read carries only its
+ *  latest version's number; the page reads the history from this list. */
+function answerVersions(versionsOf: Readonly<Record<string, Version[]>>): void {
+  answerRequests(
+    http.get("/api/v2/artifacts/:id/versions", ({ params }) => {
+      const items = versionsOf[String(params.id)] ?? [];
+      return Response.json({
+        items,
+        limit: 50,
+        offset: 0,
+        total: items.length,
+      } satisfies WholeList<"/api/v2/artifacts/{id}/versions">);
+    })
   );
 }
 
@@ -476,7 +516,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   // Details, which a reader may keep closed.
   const stateRow = async () => screen.findByTestId("issue-state-actions");
 
-  const unheld = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
+  const unheld = stubIssuePage(routedIssue({ route_status: "no_holder" }));
   const unheldView = renderIssuePage();
   try {
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
@@ -487,12 +527,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     unheld();
   }
 
-  const live = stubIssuePage({
-    ...issue,
-    route: "role:sre",
-    route_status: "live",
-    route_holder: "ses-sre",
-  });
+  const live = stubIssuePage(routedIssue({ route_status: "live", route_holder: "ses-sre" }));
   const liveView = renderIssuePage();
   try {
     const row = await stateRow();
@@ -503,12 +538,9 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     live();
   }
 
-  const unjudged = stubIssuePage({
-    ...issue,
-    route: "role:sre",
-    route_status: "unknown",
-    route_status_reason: "unreachable",
-  });
+  const unjudged = stubIssuePage(
+    routedIssue({ route_status: "unknown", route_status_reason: "unreachable" })
+  );
   const unjudgedView = renderIssuePage();
   try {
     const row = await stateRow();
@@ -522,12 +554,9 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 
   // A listener that is refilling its agent list says so: the route is unknown for that reason,
   // never unheld.
-  const refilling = stubIssuePage({
-    ...issue,
-    route: "role:sre",
-    route_status: "unknown",
-    route_status_reason: "refilling",
-  });
+  const refilling = stubIssuePage(
+    routedIssue({ route_status: "unknown", route_status_reason: "refilling" })
+  );
   const refillingView = renderIssuePage();
   try {
     const row = await stateRow();
@@ -646,8 +675,31 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const priorities = spyOn(api, "listPriorities").mockResolvedValue({
-    priorities: [{ id: "priority-1", order: 1, project: "CORE", title: "Ship the layout rule" }],
-  } as never);
+    items: [
+      {
+        description: "",
+        id: "priority-1",
+        made_at: "2026-11-01T00:00:00Z",
+        made_by: { id: "alice", kind: "user" },
+        owner: "CORE controller",
+        rank: "priority-1",
+        state: "live",
+        title: "Ship the layout rule",
+        work: {
+          by_status: {},
+          claimed: 0,
+          closed_last_7_days: 0,
+          newest_event_at: null,
+          open_asks: 0,
+        },
+      },
+    ],
+    limit: 50,
+    offset: 0,
+    priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+    total: 1,
+    work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
     advances: [{ id: "priority-1", inherited: false }],
@@ -679,7 +731,7 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
 // open or closed.
 test("IssuePage hides the route's warning only while a route save is in flight, and shows it again when the save is refused", async () => {
   const user = userEvent.setup();
-  const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
+  const restore = stubIssuePage(routedIssue({ route_status: "no_holder" }));
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
@@ -719,7 +771,7 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
 // for the route the read brings.
 test("IssuePage hides the route's warnings after a save with no answer until the issue is read again", async () => {
   const user = userEvent.setup();
-  const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
+  const restore = stubIssuePage(routedIssue({ route_status: "no_holder" }));
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new AnswerNotKeptError(IDEMPOTENCY_ANSWER_NOT_KEPT, 200, "Dispatch did not keep the answer")
   );
@@ -743,7 +795,11 @@ test("IssuePage hides the route's warnings after a save with no answer until the
     );
     expect(within(stateRow).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
 
-    reread.resolve({ ...issue, last_seq: 251, route: "role:other", route_status: "no_holder" });
+    reread.resolve({
+      ...routedIssue({ route_status: "no_holder" }),
+      last_seq: 251,
+      route: "role:other",
+    });
     await waitFor(() =>
       expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
         "role:other"
@@ -760,7 +816,7 @@ test("IssuePage hides the route's warnings after a save with no answer until the
 // as Cancel does: the header shows the saved route's warning again, and nothing is written.
 test("IssuePage's Details, closed over a route edit not saved, gives the edit up and shows the route's warning again", async () => {
   const user = userEvent.setup();
-  const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
+  const restore = stubIssuePage(routedIssue({ route_status: "no_holder" }));
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
   const view = renderIssuePage();
   try {
@@ -805,12 +861,9 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
 test("IssuePage's header marks an unresponsive route holder apart from an unheld and a refilling route", async () => {
   const stateRow = async () => screen.findByTestId("issue-state-actions");
 
-  const stalled = stubIssuePage({
-    ...issue,
-    route: "role:sre",
-    route_status: "holder_unresponsive",
-    route_holder: "ses-sre",
-  });
+  const stalled = stubIssuePage(
+    routedIssue({ route_status: "holder_unresponsive", route_holder: "ses-sre" })
+  );
   const stalledView = renderIssuePage();
   try {
     const row = await stateRow();
@@ -831,7 +884,7 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
     { route_status: "no_holder" } as const,
     { route_status: "unknown", route_status_reason: "refilling" } as const,
   ]) {
-    const other = stubIssuePage({ ...issue, route: "role:sre", ...reach });
+    const other = stubIssuePage(routedIssue(reach));
     const otherView = renderIssuePage();
     try {
       expect(
@@ -963,16 +1016,16 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend", "backend"], open_asks: 0 },
-    { ...issue, key: "CORE-3", labels: ["docs"], open_asks: 0 },
+    listedIssue(labeledIssue),
+    listedIssue({ ...issue, key: "CORE-2", labels: ["frontend", "backend"] }),
+    listedIssue({ ...issue, key: "CORE-3", labels: ["docs"] }),
   ]);
   const view = renderIssuePage();
 
   try {
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: "CORE" }));
+    await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: ["CORE"] }));
     expect(screen.getByRole("option", { name: "bug" })).toHaveAttribute("aria-selected", "true");
     // "frontend" is a label of the project's list, which the picker draws once that request has
     // answered, not when it is made; "bug" is the issue's own and is drawn at once.
@@ -998,8 +1051,8 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend"], open_asks: 0 },
+    listedIssue(labeledIssue),
+    listedIssue({ ...issue, key: "CORE-2", labels: ["frontend"] }),
   ]);
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...labeledIssue,
@@ -1036,9 +1089,7 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([listedIssue(labeledIssue)]);
   // The test holds the answer until the save shows as in flight. Before the answer lands, the
   // closed editor shows the issue's old labels. A check made then passes with any answer.
   const save = Promise.withResolvers<IssueDetails>();
@@ -1083,9 +1134,7 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug", "api"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([listedIssue(labeledIssue)]);
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1116,9 +1165,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([listedIssue(labeledIssue)]);
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1546,23 +1593,10 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
 test("IssuePage opens the Spec tab and leaves open asks out of the main column", async () => {
   const restore = stubIssuePage(issue, [
     {
-      ...openIssueAsk,
-      last_reply: null,
-      priority: issue.priority,
+      ...askWithThread(openIssueAsk),
+      mark: { id: openIssueAsk.id, kind: "ask", snoozed_until: null },
       priority_from: issue.priority_from,
       resolved_priority: issue.resolved_priority,
-      snoozed_until: null,
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
     },
   ]);
   const view = renderIssuePage("/issues/CORE-1");
@@ -1603,9 +1637,12 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
     document: null,
+    items: [],
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 0,
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -1628,7 +1665,7 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
 test("IssuePage opens the Steps tab with the t e chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+  const steps = spyOn(api, "listSteps").mockResolvedValue([]);
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
@@ -1654,7 +1691,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const restore = stubIssuePage(issue);
-    const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
+    const steps = spyOn(api, "listSteps").mockResolvedValue([]);
     const view = renderIssuePage("/issues/CORE-1/steps");
     try {
       await tick(0);
@@ -1683,10 +1720,12 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
     issue_key: "CORE-1",
+    items: [],
     legion_registry: "ok",
-    people: [],
+    limit: 50,
+    offset: 0,
+    total: 0,
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -1707,9 +1746,9 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
 
 test("IssuePage renders a not-found view for an unrecognized tab suffix without fetching the issue", async () => {
   const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-  });
+  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue(
+    marksOf("issue", { "CORE-1": { last_read_seq: 0, pinned: false, seq: 0 } })
+  );
   const view = renderIssuePage("/issues/CORE-1/not-a-tab");
 
   try {
@@ -1731,9 +1770,9 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
 // reads no issue for them.
 test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
   const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-  });
+  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue(
+    marksOf("issue", { "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 } })
+  );
   try {
     for (const path of [
       "/issues/CORE-1/threads",
@@ -1764,12 +1803,14 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...issue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "The mounted specification",
-    version: 1,
-    unsettled: false,
-    token: "sha256:mounted-specification",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "The mounted specification",
+      version: 1,
+      unsettled: false,
+      token: "sha256:mounted-specification",
+    })
+  );
   const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
 
   try {
@@ -1838,12 +1879,16 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
         issue_key: "CORE-2",
         project: "CORE",
         kind: "doc",
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
         name: "spec.md",
         primary: true,
         ref_key: "CORE-2/spec",
         session_id: null,
         slug: "spec",
-        versions: [],
+        unsettled: null,
+        version_count: 0,
       },
     ],
     key: "CORE-2",
@@ -1870,10 +1915,11 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   try {
     api.getIssue = async (key: string) => (key === "CORE-2" ? secondIssue : issue);
     api.getInbox = async () => [];
-    api.getMyState = async () => ({
-      "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-      "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-    });
+    api.getMyState = async () =>
+      marksOf("issue", {
+        "CORE-1": { last_read_seq: 0, pinned: false, seq: 0 },
+        "CORE-2": { last_read_seq: 0, pinned: false, seq: 0 },
+      });
     api.getIssueEvents = async () => [];
     api.getIssueSubscribers = async () => [];
     // A signed-in reader's page reads the issue's asks, for whose turn it is.
@@ -1941,12 +1987,14 @@ test("IssuePage highlights a historical quote from its comment deep link", async
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...primaryArtifact,
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "SQLite is local",
-    version: 1,
-    unsettled: false,
-    token: "sha256:sqlite-local",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "SQLite is local",
+      version: 1,
+      unsettled: false,
+      token: "sha256:sqlite-local",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -2019,12 +2067,14 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...primaryArtifact,
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "SQLite and SQLite",
-    version: 1,
-    unsettled: false,
-    token: "sha256:sqlite",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "SQLite and SQLite",
+      version: 1,
+      unsettled: false,
+      token: "sha256:sqlite",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -2081,21 +2131,20 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
 });
 
 test("IssuePage renders an image artifact in the Artifacts tab", async () => {
-  const imageArtifact = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "image" as const,
+    kind: "image",
+    latest_version_at: "2026-09-09T01:00:00Z",
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    versions: [
+  });
+  answerVersions({
+    [imageArtifact.id]: [
       {
-        authors: [{ id: "alice", kind: "user" as const }],
+        authors: [{ id: "alice", kind: "user" }],
         created_at: "2026-09-09T01:00:00Z",
         mime: "image/png",
         named: false,
@@ -2105,13 +2154,13 @@ test("IssuePage renders an image artifact in the Artifacts tab", async () => {
         summary: null,
       },
     ],
-  };
+  });
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png");
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
-    expect(screen.getByRole("img", { name: "diagram.png version 1" })).not.toBeNull();
+    expect(await screen.findByRole("img", { name: "diagram.png version 1" })).not.toBeNull();
     expect(screen.getByTestId("artifact-header").className).toContain("ring-2");
   } finally {
     view.unmount();
@@ -2121,21 +2170,20 @@ test("IssuePage renders an image artifact in the Artifacts tab", async () => {
 
 test("IssuePage does not mount an image as the hidden Spec document", async () => {
   const user = userEvent.setup();
-  const imageArtifact = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "image" as const,
+    kind: "image",
+    latest_version_at: "2026-09-09T01:00:00Z",
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    versions: [
+  });
+  answerVersions({
+    [imageArtifact.id]: [
       {
-        authors: [{ id: "alice", kind: "user" as const }],
+        authors: [{ id: "alice", kind: "user" }],
         created_at: "2026-09-09T01:00:00Z",
         mime: "image/png",
         named: false,
@@ -2145,14 +2193,16 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
         summary: null,
       },
     ],
-  };
-  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
   });
+  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
 
   try {
@@ -2171,21 +2221,19 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
 
 test("IssuePage opens a non-spec document at its version route", async () => {
   const user = userEvent.setup();
-  const documentArtifact = {
+  const documentArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-design",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "doc" as const,
+    latest_version_at: "2026-09-09T01:00:00Z",
     name: "design.md",
-    primary: false,
     ref_key: "CORE-1/design",
-    session_id: null,
     slug: "design",
-    versions: [
+  });
+  answerVersions({
+    [documentArtifact.id]: [
       {
-        authors: [{ id: "alice", kind: "user" as const }],
+        authors: [{ id: "alice", kind: "user" }],
         created_at: "2026-09-09T01:00:00Z",
         mime: "text/markdown",
         named: true,
@@ -2195,17 +2243,22 @@ test("IssuePage opens a non-spec document at its version route", async () => {
         summary: "Initial design",
       },
     ],
-  };
+  });
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...documentArtifact,
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Design",
-    version: 1,
-    unsettled: false,
-    token: "sha256:design",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText(
+      {
+        markdown: "# Design",
+        version: 1,
+        unsettled: false,
+        token: "sha256:design",
+      },
+      documentArtifact
+    )
+  );
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
 
   try {
@@ -2228,21 +2281,20 @@ test("IssuePage opens a non-spec document at its version route", async () => {
 });
 
 test("IssuePage shows an unavailable image version instead of the latest image", async () => {
-  const imageArtifact = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "image" as const,
+    kind: "image",
+    latest_version_at: "2026-09-09T01:00:00Z",
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    versions: [
+  });
+  answerVersions({
+    [imageArtifact.id]: [
       {
-        authors: [{ id: "alice", kind: "user" as const }],
+        authors: [{ id: "alice", kind: "user" }],
         created_at: "2026-09-09T01:00:00Z",
         mime: "image/png",
         named: false,
@@ -2252,13 +2304,15 @@ test("IssuePage shows an unavailable image version instead of the latest image",
         summary: null,
       },
     ],
-  };
+  });
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png?v=999");
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
-    expect(screen.getByText("Version 999 is not available for this artifact.")).not.toBeNull();
+    expect(
+      await screen.findByText("Version 999 is not available for this artifact.")
+    ).not.toBeNull();
     expect(screen.queryByRole("img", { name: "diagram.png version 1" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -2287,39 +2341,24 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
 // written with its current name links to the page at that name: the page finds the document as
 // the link did (`artifactAtAddress`), rather than answering that the issue holds no such artifact.
 test("IssuePage opens a document at its current name when its slug kept an earlier one", async () => {
-  const documentArtifact = {
+  const documentArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-notes",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "doc" as const,
+    latest_version_at: "2026-09-09T01:00:00Z",
+    latest_version_size: 10,
     name: "launch-notes",
-    primary: false,
     ref_key: "CORE-1/notes-md",
-    session_id: null,
     slug: "notes-md",
-    versions: [
-      {
-        authors: [{ id: "alice", kind: "user" as const }],
-        created_at: "2026-09-09T01:00:00Z",
-        mime: "text/markdown",
-        named: false,
-        number: 1,
-        sha256: "notes-sha",
-        size: 10,
-        summary: null,
-      },
-    ],
-  };
+  });
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({ ...documentArtifact });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Notes",
-    version: 1,
-    token: "sha256:notes",
-    unsettled: false,
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText(
+      { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 },
+      documentArtifact
+    )
+  );
   const view = renderIssuePage("/issues/CORE-1/artifacts/launch-notes");
 
   try {
@@ -2359,36 +2398,33 @@ test("IssuePage encodes primary-document version selection in the artifact route
   if (primaryArtifact === undefined) {
     throw new Error("IssuePage test fixture needs a primary document.");
   }
-  const versionedIssue = {
-    ...issue,
-    artifacts: [
+  const versionedIssue = { ...issue, artifacts: [{ ...primaryArtifact, latest_version: 1 }] };
+  answerVersions({
+    [primaryArtifact.id]: [
       {
-        ...primaryArtifact,
-        versions: [
-          {
-            authors: [{ id: "alice", kind: "user" as const }],
-            created_at: "2026-09-09T01:00:00Z",
-            mime: "text/markdown",
-            named: true,
-            number: 1,
-            sha256: "primary-sha",
-            size: 10,
-            summary: "Initial spec",
-          },
-        ],
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-09T01:00:00Z",
+        mime: "text/markdown",
+        named: true,
+        number: 1,
+        sha256: "primary-sha",
+        size: 10,
+        summary: "Initial spec",
       },
     ],
-  };
+  });
   const restore = stubIssuePage(versionedIssue);
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...versionedIssue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
@@ -2416,12 +2452,14 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...primaryArtifact,
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
@@ -2441,12 +2479,14 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...issue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
@@ -2478,12 +2518,14 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...issue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -2533,7 +2575,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+    open_asks: [{ ...openIssueAsk, waiting_on: "human" as const }],
   };
   const restore = stubIssuePage(waitingIssue);
   const queryClient = new QueryClient({
@@ -2568,7 +2610,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
 test("IssuePage hides whose turn when the server sent open asks without waiting_on", async () => {
   const restore = stubIssuePage({
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: undefined }],
+    open_asks: [{ ...openIssueAsk, waiting_on: undefined }],
   });
   const view = renderIssuePage("/issues/CORE-1");
 
@@ -2651,7 +2693,7 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
       },
     ],
   });
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria", "spec"],
     open_asks: 0,
@@ -2694,7 +2736,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
   // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
   // issue stands in CORE's gate and the header reads the projects to draw it.
   const restore = stubIssuePage({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria", "spec"],
     open_asks: 0,
@@ -2733,7 +2775,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
   });
   // A deployment may gate the decisions and the Verification document and not the spec; the
   // spec still has an approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria"],
     open_asks: 0,
@@ -2768,12 +2810,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
 });
 
 test("IssuePage fills and marks the issue pin when it is pinned", async () => {
-  const restore = stubIssuePage(issue, [], [], {
-    dismissed: [],
-    last_read_seq: 0,
-    pinned: true,
-    seq: 0,
-  });
+  const restore = stubIssuePage(issue, [], [], { last_read_seq: 0, pinned: true, seq: 0 });
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -2790,7 +2827,7 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
 test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+  const saved = markOf("issue", "CORE-1", { last_read_seq: 0, pinned: true, seq: 1 });
   const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -2845,12 +2882,14 @@ test("IssuePage shows a failed historical document version", async () => {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...issue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "# Primary",
-    version: 1,
-    unsettled: false,
-    token: "sha256:primary",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("missing version")
   );
@@ -2877,12 +2916,14 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
     ...issue.artifacts[0],
   });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "The mounted specification",
-    version: 1,
-    unsettled: false,
-    token: "sha256:mounted-specification",
-  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+    liveText({
+      markdown: "The mounted specification",
+      version: 1,
+      unsettled: false,
+      token: "sha256:mounted-specification",
+    })
+  );
   const closeSave = Promise.withResolvers<IssueDetails>();
   const reopenSave = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => {
@@ -2982,10 +3023,7 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
   api.getIssue = async () => {
     throw new ApiError(500, { code: "SERVER_ERROR", error: "boom" });
   };
-  const getComment = spyOn(api, "getComment").mockResolvedValue({
-    comment: { ...itemComment },
-    replies: [],
-  });
+  const getComment = spyOn(api, "getComment").mockResolvedValue({ ...itemComment, replies: [] });
   const view = renderIssuePage(`/issues/CORE-1/comments/${itemComment.id}`);
 
   try {
@@ -2995,6 +3033,70 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
   } finally {
     view.unmount();
     getComment.mockRestore();
+    restore();
+  }
+});
+
+// A release that rolls out answers a page of the new build from a server of the one before it, and
+// a server before `/api/v2` answers every `/api/v2` read `404 NOT_FOUND` "no route for ...". The
+// client asks again as often as it does and then rejects with a 404 of its own that carries
+// `NO_ROUTE_ROLLING_RELEASE_MESSAGE` (`isOlderBuild`). That 404 says nothing of the issue, so the
+// page must not tell a reader that it does not exist.
+test("IssuePage says a new release is in progress, not that the issue is missing, where its read met no route on every attempt", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Issue not found" })).toBeNull();
+    expect(screen.queryByText(/doesn't exist, or you don't have access to it/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// The page reads the issue and the viewer's marks at once, and either read can fail first. A
+// server before `/api/v2` answers both the same way, so the page says what the marks read says
+// where the issue read has not failed (yet), as it does for the issue read.
+test("IssuePage says a new release is in progress where the read of the marks met no route on every attempt while its issue read is pending", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = () => new Promise<IssueDetails>(() => {});
+  api.getMyState = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).not.toBeNull();
+    expect(screen.queryByText("Couldn't load this issue.")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Issue not found" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage still says the issue is not found where its read is answered 404 NOT_FOUND", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: "no such issue" });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByRole("heading", { name: "Issue not found" })).not.toBeNull();
+    expect(
+      screen.getByText("CORE-1 doesn't exist, or you don't have access to it.")
+    ).not.toBeNull();
+    expect(screen.queryByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -3051,7 +3153,7 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
   const restore = stubIssuePage(issue);
   const getReferences = spyOn(api, "getReferences");
   const getComment = spyOn(api, "getComment").mockResolvedValue({
-    comment: shortIdComment,
+    ...shortIdComment,
     replies: [],
   });
   const view = renderIssuePage(`/issues/CORE-1/comments/${WHOLE_ID}`);
@@ -3076,16 +3178,17 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
 test("IssuePage resolves an address that writes an id short and replaces it with the whole id", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({
-      id: WHOLE_ID,
-      kind: "comment",
-      ref: `dispatch://CORE-1/comment/${WHOLE_ID}`,
-    }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(
+      graphNode({
+        id: WHOLE_ID,
+        kind: "comment",
+        ref: `dispatch://CORE-1/comment/${WHOLE_ID}`,
+      })
+    )
+  );
   const getComment = spyOn(api, "getComment").mockResolvedValue({
-    comment: shortIdComment,
+    ...shortIdComment,
     replies: [],
   });
   const view = renderLandingHistory(["/issues/CORE-1", `/issues/CORE-1/comments/${SHORT_ID}`]);

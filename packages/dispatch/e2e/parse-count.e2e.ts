@@ -55,7 +55,7 @@ const architecture = {
  *  what was chosen. */
 const searchTerm = "astrolabe";
 
-/** The paragraph a block reference cites. Its markdown is the stored text `GET /api/v1/references`
+/** The paragraph a block reference cites. Its markdown is the stored text `GET /api/v2/references`
  *  answers for that block, which the hover card over the citing link draws. The link itself
  *  reads as the cited comment's citation, which holds none of these words, so the walk finds it
  *  by its address (`Seeded.quotedReference`). */
@@ -193,7 +193,7 @@ async function seedStoredTexts(): Promise<Seeded> {
   );
   await createComment(issue.key, { body: untitledReference, reply_to: thread.id }, session);
   // A comment whose second paragraph another comment cites by its block id: a block reference
-  // reads `GET /api/v1/references`, and its hover card draws the text that read's node carries.
+  // reads `GET /api/v2/references`, and its hover card draws the text that read's node carries.
   const quoted = await createComment(
     issue.key,
     { body: `First, a line of its own.\n\n${quotedBlock}` },
@@ -411,7 +411,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto(`/issues/${seeded.issueKey}/conversation`);
         // The ask cards' read, as the row above waits for it.
         await expect(earlierAnswer(page)).toBeAttached();
-        // A reference to a block of a comment is the surface `GET /api/v1/references` draws: the
+        // A reference to a block of a comment is the surface `GET /api/v2/references` draws: the
         // card under the link is the text that read's node carries. The link reads as the
         // comment's citation, not the block's words, so it is found by the address it carries.
         await page.locator(`a[data-dispatch-ref="${seeded.quotedReference}"]`).first().hover();
@@ -487,10 +487,10 @@ function surfaces(seeded: Seeded): Surface[] {
         // The row covers the check's one-project leg, which is the only leg this harness can
         // drive: the cross-project one is reached from the meaning stage alone
         // (`relatedMeaningStage`), which needs an embedder, and a run of this suite starts the
-        // server with none (`e2e/harness-embedder.ts`). The dashboard's own read - the GET
-        // form of `/api/v1/projects/{key}/related`, which this dialog makes - runs the
-        // one-project leg whatever the server embeds, so this is the leg the panel draws from
-        // in a browser.
+        // server with none (`e2e/harness-embedder.ts`). The dashboard's own check -
+        // `POST /api/v2/projects/{key}/related-searches` with no `include=other_projects`, which
+        // this dialog makes - runs the one-project leg whatever the server embeds, so this is the
+        // leg the panel draws from in a browser.
         await page.goto("/");
         await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();

@@ -28,7 +28,7 @@ const waiting = new Set<number>();
 let generation = 0;
 
 /**
- * Reports a hit a person opened from the command bar (`POST /api/v1/search-records/{id}/opened-
+ * Reports a hit a person opened from the command bar (`POST /api/v2/search-records/{id}/opened-
  * hits`), so Dispatch's record of the search names the hit the person went on to read. It goes at
  * once, under a key of its own.
  *

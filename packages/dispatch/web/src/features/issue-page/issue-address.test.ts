@@ -310,20 +310,27 @@ test("an item of a thread the history holds is the history's, and no other item 
     { anchor: null, ask_id: null, author: agent, id: "tied-reply", reply_to: "tied-root" },
     { anchor: null, ask_id: "ask-1", author: agent, id: "under-ask", reply_to: null },
   ];
+  // A thread is its root message's own fields with the replies under it.
   const messages = [
     {
-      message: { ...messageFixture, author: daemon, id: "daemon-message" },
+      ...messageFixture,
+      author: daemon,
+      id: "daemon-message",
       replies: [
         { ...messageFixture, author: agent, id: "daemon-agent-reply" },
         { ...messageFixture, author: person, id: "daemon-person-reply" },
       ],
     },
     {
-      message: { ...messageFixture, author: agent, id: "agents-message" },
+      ...messageFixture,
+      author: agent,
+      id: "agents-message",
       replies: [{ ...messageFixture, author: agent, id: "agents-message-reply" }],
     },
     {
-      message: { ...messageFixture, author: agent, id: "asked-message" },
+      ...messageFixture,
+      author: agent,
+      id: "asked-message",
       replies: [{ ...messageFixture, author: person, id: "answered-message" }],
     },
   ];

@@ -67,7 +67,7 @@ async function pickPlanner(field: Locator, prefix: string): Promise<void> {
 
 /** The comments the page posts on `issueKey` from here on, as the bodies it sent. */
 function postedComments(page: Page, issueKey: string): KeyedWrite<unknown>[] {
-  return watchWrites(page, "POST", `/api/v1/issues/${issueKey}/comments`);
+  return watchWrites(page, "POST", `/api/v2/issues/${issueKey}/comments`);
 }
 
 /** Opens `path` once every write the page shows has landed. While one is still out the page asks
@@ -193,7 +193,7 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     { anchor: { artifact: "spec", quote }, question: "Should the mirror retry?" },
     asker
   );
-  await resolveAsk(resolved.id, { kind: "resolved", reason: "Decided elsewhere." });
+  await resolveAsk(resolved.id, { reason: "Decided elsewhere." });
 
   const alice = await asUser(browser, "alice");
   try {
@@ -275,7 +275,7 @@ test("a decision block draws the same header fields as the ask's other places, w
   });
   const blockAsk = await indexedBlockAsk(issue.key, "decide");
   const settled = await indexedBlockAsk(issue.key, "settle");
-  await resolveAsk(settled.id, { kind: "resolved", reason: "Settled elsewhere." }, { as: "agent" });
+  await resolveAsk(settled.id, { reason: "Settled elsewhere." }, { as: "agent" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -328,7 +328,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
@@ -349,7 +349,14 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
+      .toEqual([
+        {
+          expected_edited_at: null,
+          selected: [],
+          state: "answered",
+          text: `Over to ${plannerMention}`,
+        },
+      ]);
 
     // The recorded answer reads the session as a link to it.
     await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
@@ -484,7 +491,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const answer = card.getByRole("button", { exact: true, name: "Answer" });
@@ -528,13 +535,13 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await field.fill("Ship it.");
     const landed = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${ask.id}/answer`
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v2/asks/${ask.id}/state`
     );
     await field.press("ControlOrMeta+Enter");
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
+      .toEqual([{ expected_edited_at: null, selected: [], state: "answered", text: "Ship it." }]);
     await landed;
 
     await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
@@ -596,7 +603,7 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    const answers = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
@@ -608,7 +615,9 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
     await field.press("ControlOrMeta+Enter");
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
+      .toEqual([
+        { expected_edited_at: null, selected: [], state: "answered", text: `See ${line}` },
+      ]);
 
     await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);

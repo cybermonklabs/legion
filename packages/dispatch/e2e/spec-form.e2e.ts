@@ -9,6 +9,7 @@ import {
   editArtifact,
   getArtifact,
   getAsk,
+  listArtifactVersions,
   listIssueAsks,
   patchIssue,
   requestApproval,
@@ -382,7 +383,7 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
 
     await card.getByRole("button", { name: "Answer" }).click();
-    await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
+    await expect.poll(async () => (await getAsk(tree.asks.card)).state).toBe("answered");
     const ref = `dispatch://${tree.card.key}/ask/${tree.asks.card}`;
     const read = await runDispatch(["read", "--ref", ref], home);
     expect(read.code, printed(read)).toBe(0);
@@ -404,7 +405,7 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
       .poll(async () => (await getArtifact(specId, { login: "alice" })).approval)
       .toMatchObject({ ask_id: askId, state: "awaiting" });
 
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${askId}/state`);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     const pane = inboxPane(page);
@@ -418,12 +419,12 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
     expect(sent.map(({ input }) => input)).toEqual([
-      expect.objectContaining({ selected: ["Approve"] }),
+      expect.objectContaining({ selected: ["Approve"], state: "answered" }),
     ]);
 
     await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
     await expect
-      .poll(async () => (await getAsk(askId, { login: "alice" })).ask)
+      .poll(() => getAsk(askId, { login: "alice" }))
       .toMatchObject({
         answer: { selected: ["Request changes"], text: changesReason },
         state: "answered",
@@ -471,7 +472,7 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     agent
   );
   await expect
-    .poll(async () => (await getAsk(ask.id, alice)).ask)
+    .poll(() => getAsk(ask.id, alice))
     .toMatchObject({
       approval: {
         documents: [
@@ -488,7 +489,7 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     .poll(async () => (await getArtifact(verificationId, alice)).approval)
     .toMatchObject({ ask_id: ask.id, latest_version: 2, state: "awaiting" });
 
-  const sent = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+  const sent = watchWrites(page, "PUT", `/api/v2/asks/${ask.id}/state`);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(inboxAt(ask.id));
   const pane = inboxPane(page);
@@ -501,15 +502,18 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     '- claim shows-request in verification.md version 2: ASD-STE100 does not permit a semicolon: ";".'
   );
   expect(sent.map(({ input }) => input)).toEqual([
-    expect.objectContaining({ selected: ["Approve"] }),
+    expect.objectContaining({ selected: ["Approve"], state: "answered" }),
   ]);
-  expect((await getAsk(ask.id, alice)).ask.state).toBe("open");
-  const specReviews = await page.request.get(`/api/v1/artifacts/${specId}/reviews`);
+  expect((await getAsk(ask.id, alice)).state).toBe("open");
+  const specReviews = await page.request.get(`/api/v2/artifacts/${specId}/reviews`);
   await expect(specReviews).toBeOK();
-  expect(await specReviews.json()).toEqual([expect.objectContaining({ id: priorReview.id })]);
-  const verificationReviews = await page.request.get(`/api/v1/artifacts/${verificationId}/reviews`);
+  expect(await specReviews.json()).toMatchObject({
+    items: [expect.objectContaining({ id: priorReview.id })],
+    total: 1,
+  });
+  const verificationReviews = await page.request.get(`/api/v2/artifacts/${verificationId}/reviews`);
   await expect(verificationReviews).toBeOK();
-  expect(await verificationReviews.json()).toEqual([]);
+  expect(await verificationReviews.json()).toMatchObject({ items: [], total: 0 });
 });
 
 // SLOW(>=2s): six cold `bun` starts of the real `dispatch` command, a close and a reopen, then the Inbox.
@@ -619,7 +623,7 @@ test("spec-form --terms lists only what the person approved: the agent's later v
       },
       agent
     );
-    await expect.poll(async () => ((await getArtifact(terms)).versions ?? []).length).toBe(2);
+    await expect.poll(async () => (await listArtifactVersions(terms)).length).toBe(2);
     const change = await createIssue({
       parent: ROOT,
       project: "STE",
@@ -674,7 +678,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     await expect(answer).toBeFocused();
 
     await answer.click();
-    await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
+    await expect.poll(async () => (await getAsk(tree.asks.card)).state).toBe("answered");
     const ref = `dispatch://${tree.card.key}/ask/${tree.asks.card}`;
     const read = await runDispatch(["read", "--ref", ref], home);
     expect(read.code, printed(read)).toBe(0);

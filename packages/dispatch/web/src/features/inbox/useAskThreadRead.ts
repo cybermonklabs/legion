@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
+import type { AskV2, AskWithThread } from "../../api/types";
 import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
@@ -10,13 +10,14 @@ import {
 } from "./ask-thread-freshness";
 
 interface UseAskThreadReadOptions {
-  readonly ask: Pick<Ask, "id" | "issue_key">;
-  /** Whether the thread is read at all (`GET /api/v1/asks/{id}`). Default `true`; a host that
-   *  draws no thread and sends no such read turns it off (`useAskAnswerForm`'s `readThread`). */
+  readonly ask: Pick<AskV2, "id" | "issue_key">;
+  /** Whether the thread is read at all (`GET /api/v2/asks/{id}`, `include=thread`). Default
+   *  `true`; a host that draws no thread and sends no such read turns it off
+   *  (`useAskAnswerForm`'s `readThread`). */
   readonly enabled?: boolean;
-  readonly getAskThread: (id: string) => Promise<AskRead>;
+  readonly getAskThread: (id: string) => Promise<AskWithThread>;
   /** Data the Inbox response already hydrated for the first render. */
-  readonly initialThread?: AskRead;
+  readonly initialThread?: AskWithThread;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   readonly initialThreadUpdatedAt?: number;
 }
@@ -57,7 +58,7 @@ export function useAskThreadRead({
       threadBeforeSeed.data === undefined &&
       threadBeforeSeed.fetchStatus !== "idle"
   );
-  const threadQuery = useQuery<AskRead, Error>({
+  const threadQuery = useQuery<AskWithThread, Error>({
     enabled,
     initialData: refreshInitialThread ? undefined : initialThread,
     initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
@@ -72,7 +73,7 @@ export function useAskThreadRead({
   useLayoutEffect(() => {
     if (!seedsOverRead.current) return;
     seedsOverRead.current = false;
-    replaceQueryData<AskRead>(
+    replaceQueryData<AskWithThread>(
       queryClient,
       ["ask-thread", ask.id],
       (current) => current ?? initialThread

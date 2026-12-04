@@ -5,9 +5,10 @@ import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
@@ -45,7 +46,12 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     handoff(ADDRESSED, 1, "First pass", "2026-09-10T09:00:00Z"),
   ];
   const listed: HandoffSummary[] = handoffs.map(({ body: _body, ...summary }) => summary);
-  const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const state = markOf("issue", issue.key, {
+    last_read_seq: 0,
+    pinned: false,
+    pinned_items: [],
+    seq: 0,
+  });
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({ [issue.key]: state }),
@@ -67,7 +73,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   });
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
+    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
   );
   // Each element the page brings into view: through the call that records it as the page's own
   // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays

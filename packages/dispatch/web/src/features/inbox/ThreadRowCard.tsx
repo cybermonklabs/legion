@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { MyReplyRow, UserAgentState } from "../../api/types";
+import type { MarkV2, MyReplyRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -36,10 +36,8 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
   // that press marked.
-  const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
+  const markRead = useKeyedWrite<MarkV2 | undefined, MyReplyRow>({
     label: () => "Thread marked read",
-    // Either mark is a `PUT`.
-    method: "PUT",
     // An Agent row is read by id, as every read of one is: its session's own read mark covers
     // replies in the live conversation and in its other threads, which this press has not
     // shown. Every other row carries a thread mark, which this moves to its newest write.

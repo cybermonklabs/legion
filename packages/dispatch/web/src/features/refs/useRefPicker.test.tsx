@@ -12,13 +12,12 @@ import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
   Agent,
   ArchitectureTree,
-  ArtifactWithTrees,
+  ArtifactV2,
   DisplayTree,
-  GraphReferences,
-  IssueCollaborators,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
@@ -34,6 +33,7 @@ import {
   type RefPickerRow,
 } from "./ref-picker";
 import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
+import { referencesRead } from "./reference-fixture";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
 import { useRefPicker } from "./useRefPicker";
 
@@ -60,8 +60,9 @@ const worker: Agent = {
 
 /** The issue's collaborators: a person, and a reviewer whose session has stopped, so that the
  *  reviewer role has no holder the registry lists. */
-const collaborators: IssueCollaborators = {
-  agents: [
+const collaborators: WholeList<"/api/v2/issues/{key}/collaborators"> = {
+  issue_key: "CORE-1",
+  items: [
     {
       kind: "session",
       last_at: "2026-11-01T00:00:00Z",
@@ -76,11 +77,21 @@ const collaborators: IssueCollaborators = {
       session_id: "reviewer-session",
       title: "Reviewer",
     },
+    { kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] },
   ],
-  issue_key: "CORE-1",
   legion_registry: "ok",
-  people: [{ kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] }],
+  limit: 50,
+  offset: 0,
+  total: 2,
 };
+
+/** `collaborators` with only the rows of `kind` it names: its sessions, or its people. */
+function collaboratorsOfKind(
+  kind: "session" | "user"
+): WholeList<"/api/v2/issues/{key}/collaborators"> {
+  const items = collaborators.items.filter((row) => row.kind === kind);
+  return { ...collaborators, items, total: items.length };
+}
 
 const architecture = {
   components: [
@@ -134,35 +145,36 @@ const hitRows: SearchResult[] = [
   },
 ];
 
-const blocks: GraphReferences = {
-  edges: [
-    {
-      created_at: "2026-11-01T00:00:00Z",
-      direction: "in",
-      excerpt: { text: "The first words of the block" },
-      kind: "part_of",
-      node: graphNode({ block_id: "block-1", id: "comment-1", kind: "block" }),
-      source_seq: null,
-    },
-  ],
-  node: graphNode({ id: "comment-1", kind: "comment" }),
-};
+const blocks = referencesRead(graphNode({ id: "comment-1", kind: "comment" }), [
+  {
+    created_at: "2026-11-01T00:00:00Z",
+    direction: "in",
+    excerpt: { text: "The first words of the block" },
+    kind: "part_of",
+    node: graphNode({ block_id: "block-1", id: "comment-1", kind: "block" }),
+    source_seq: null,
+  },
+]);
 
-/** The one file the planner's conversation holds, as `GET /api/v1/agents/{session_id}/artifacts`
+/** The one file the planner's conversation holds, as `GET /api/v2/agents/{session_id}/artifacts`
  *  lists it. */
-const shot: ArtifactWithTrees = {
+const shot: ArtifactV2 = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
   id: "artifact-shot",
   issue_key: null,
   kind: "image",
+  latest_version: 1,
+  latest_version_at: "2026-11-01T00:00:00Z",
+  latest_version_size: 68,
   name: "shot.png",
   primary: false,
   project: "",
   ref_key: "agent/planner-session/shot-png",
   session_id: "planner-session",
   slug: "shot-png",
-  versions: [],
+  unsettled: null,
+  version_count: 1,
 };
 
 interface Pane {
@@ -228,7 +240,7 @@ function Host({
 }
 
 /** The search answers the fixture's hits for a query its words hold, as the route would. */
-const answerSearch = async (query: string): Promise<SearchResponse> =>
+const answerSearch = async (query: string): Promise<SearchResultsV2> =>
   searchResponse(
     hitRows.filter((hit) => hit.snippet.toLowerCase().includes(query.toLowerCase())),
     { took_ms: 2 }
@@ -1074,9 +1086,9 @@ test("a box with no issue offers everyone who has signed in", async () => {
 
 test("the list says it is loading, that nothing matches, and that Dispatch is unreachable", async () => {
   const user = userEvent.setup();
-  const slow = Promise.withResolvers<SearchResponse>();
+  const slow = Promise.withResolvers<SearchResultsV2>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
-  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
+  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, items: [], total: 0 });
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
 
   const comment = await field();
@@ -1109,7 +1121,7 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
 test("a picker holding only stopped roles does not say no agent matches", async () => {
   const user = userEvent.setup();
   const page = renderHost({ agents: [] });
-  page.getIssueCollaborators.mockResolvedValue({ ...collaborators, people: [] });
+  page.getIssueCollaborators.mockResolvedValue(collaboratorsOfKind("session"));
   page.listUsers.mockResolvedValue([]);
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
 
@@ -1359,12 +1371,11 @@ test("a block's row reads its excerpt as its plain words", async () => {
   const user = userEvent.setup();
   const page = renderHost();
   const text = "Ask *the planner*: [@Old](dispatch://agent/planner-session)";
-  const [edge] = blocks.edges ?? [];
+  const [edge] = blocks.items;
   if (edge === undefined) throw new Error("the fixture holds no block");
-  page.getReferences.mockResolvedValue({
-    ...blocks,
-    edges: [{ ...edge, excerpt: { text, text_tree: displayTree(text) } }],
-  });
+  page.getReferences.mockResolvedValue(
+    referencesRead(blocks.node, [{ ...edge, excerpt: { text, text_tree: displayTree(text) } }])
+  );
 
   const comment = await field();
   await user.click(comment);

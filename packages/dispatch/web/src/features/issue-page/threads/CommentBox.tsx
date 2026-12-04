@@ -94,7 +94,7 @@ export function CommentBox({
 /**
  * The reader's own comment opened to edit (R9): a `MentionComposer` over its words, in the new
  * page's palette (`palette="page"`) as `CommentBox`'s, which saves them with
- * `PATCH /api/v1/comments/{id}` (`saveCommentEdit`), as part L's edit line does
+ * `PATCH /api/v2/comments/{id}` (`saveCommentEdit`), as part L's edit line does
  * (`IssueComposer.tsx`'s `EditLine`), under this part's own box id (`threads-comment-edit` in
  * `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment reads (and, for a comment
  * inside an ask thread, its ask reads) are read again, which Threads' pages stand under, and the

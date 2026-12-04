@@ -1,12 +1,147 @@
 // Every request the dashboard makes is named by the route pattern the Dispatch route table holds
-// it under (`/api/v1/issues/{key}/events`), and its path parameters, its query parameters, its
-// request body and its response are read from `paths` in `@legion/contracts` - the module
-// generated from that table. Nothing here restates a wire shape: a route the table no longer
-// holds, a path parameter it renamed, a query parameter it dropped and a response field it
-// changed each stop the type checker at the call site that asks for them.
+// it under (`/api/v2/issues/{key}/events`), and its path parameters, its query parameters, its
+// request body and its response are read from `paths` in `@legion/contracts/dispatch-api-v2` -
+// the module generated from that table's `/api/v2` document. Nothing here restates a wire shape:
+// a route the table no longer holds, a path parameter it renamed, a query parameter it dropped
+// and a response field it changed each stop the type checker at the call site that asks for them.
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
-import type { paths } from "@legion/contracts";
+import type { components, paths } from "@legion/contracts/dispatch-api-v2";
+
+type Schemas = components["schemas"];
+
+/** `Members`, each key of which must be a schema of the document and each value members of it. */
+type OfSchemas<
+  Members extends { [N in keyof Members]: N extends keyof Schemas ? keyof Schemas[N] : never },
+> = Members;
+
+/** The members of each schema that the document marks optional only because a read at a past
+ *  time (`as_of`) can leave them out, where the records at that time do not give them
+ *  (`Dispatch-As-Of-Absent`; `asof.AbsentFields` in the server): the live answer holds each. The
+ *  names are the document's own, and so are the members, so a schema or a member the document
+ *  renames stops the type checker here. */
+type AbsentAtACut = OfSchemas<{
+  AgentMessageV2: "body";
+  AnchorV2: "block_id" | "orphaned";
+  ArtifactBlockV2: "id" | "references" | "token";
+  AskApprovalV2: "documents";
+  AskThreadV2: "route_holder" | "route_status" | "route_status_reason";
+  AskV2: "multiple" | "options" | "question" | "urgency";
+  BlockTableCellV2: "id";
+  BlockTableRowV2: "id";
+  CheckV2: "compared_with" | "pass_stands" | "sha256" | "version";
+  CommentDeliveryV2:
+    | "created_at"
+    | "delivery"
+    | "envelope_id"
+    | "reply_id"
+    | "resolve_error"
+    | "session_id"
+    | "state";
+  CommentReadV2: "body";
+  CommentV2: "body";
+  ComponentsV2: "ids" | "unknown";
+  IssueReachV2:
+    | "holder_state"
+    | "last_seen"
+    | "route_holder"
+    | "route_status"
+    | "route_status_reason"
+    | "takeable_at";
+  IssueSummaryV2: "route_holder" | "route_status" | "route_status_reason";
+  MessageDeliveryV2:
+    | "created_at"
+    | "delivery"
+    | "envelope_id"
+    | "reply_id"
+    | "requested_by"
+    | "session_id"
+    | "state";
+  MessageReadV2: "body";
+  MessageThreadV2: "body";
+  MessageV2: "body";
+  ReplyBlockV2: "removed" | "text";
+  SearchQueryReadingV2: "broadened";
+  SearchResultV2: "href" | "snippet";
+}>;
+
+/** The members the document marks nullable that Dispatch never answers null: a request for an
+ *  approval names at least one document (`asks_approval_kind_check`), so the list of its
+ *  documents, which a write's answer types `| null`, is never null. */
+type NeverNull = OfSchemas<{
+  AskApproval: "documents";
+}>;
+
+/** The members of `T` that `Members` names for the schema `T` is, `never` for a type that is none
+ *  of its schemas. */
+type MembersOf<T, Members> = {
+  [N in keyof Members]: N extends keyof Schemas
+    ? T extends Schemas[N]
+      ? Members[N] & keyof T
+      : never
+    : never;
+}[keyof Members];
+
+/**
+ * What a read that names no `as_of` answers where the document says `T`: the same shape with each
+ * member that only a read at a past time leaves out (`AbsentAtACut`) present, and each member
+ * that Dispatch never answers null (`NeverNull`) not null, in every object it reaches. The web
+ * app reads the present. A whole-list read of a list that can change names `as_of` on the pages
+ * after its first, the instant the first answer names in `Dispatch-As-Of` (`readWhole` in
+ * `whole-list.ts`), and keeps no page whose answer names in `Dispatch-As-Of-Absent` a member its
+ * views draw (or whose `as_of` the route refuses): it reads the whole list again at the present
+ * then, so no member a view draws is ever absent from a row it keeps, and the rows of such a read
+ * hold only the members its census entry names (`LiveDrawing`). That header on an answer at the
+ * present names the instant of its read and marks no answer at a cut, and nothing here reads it
+ * as one. A member the document marks optional for any other reason - an `include` that adds it,
+ * a record that has none - stays optional.
+ */
+export type Live<T> = 0 extends 1 & T
+  ? T
+  : T extends readonly (infer Item)[]
+    ? Live<Item>[]
+    : T extends object
+      ? {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> | MembersOf<T, NeverNull>
+            ? never
+            : K]: Live<T[K]>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> ? K : never]-?: Live<T[K]>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, NeverNull> ? K : never]: NonNullable<Live<T[K]>>;
+        }
+      : T;
+
+// `Live<T>` for a row of a list read at an instant, where only the members of `Drawn` can be
+// present among those a read at a past time leaves out (`AbsentAtACut`): each such member is
+// present, as in `Live`, when its path from the row is in `Drawn`, and is not a member of the type
+// at all otherwise. A path is the names from the row down to the member, joined by `/`, with `*`
+// for each array it passes through, which is how `Dispatch-As-Of-Absent` names a member below
+// `/items/*`: `question`, `components/ids`, `thread/replies/*/body`. `Drawn` is the `drawn` of the
+// read's census entry (`INSTANT_READS`, `whole-list-census.ts`), so a view that starts to draw a
+// member the entry does not name fails the type check until the entry names it. `Path` is where
+// `T` stands in the row, with a `/` after each name.
+export type LiveDrawing<T, Drawn extends string, Path extends string = ""> = 0 extends 1 & T
+  ? T
+  : T extends readonly (infer Item)[]
+    ? LiveDrawing<Item, Drawn, `${Path}*/`>[]
+    : T extends object
+      ? {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> | MembersOf<T, NeverNull>
+            ? never
+            : K]: LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut>
+            ? `${Path}${K & string}` extends Drawn
+              ? K
+              : never
+            : never]-?: LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, NeverNull> ? K : never]: NonNullable<
+            LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>
+          >;
+        }
+      : T;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
@@ -23,18 +158,18 @@ export type Op<P extends keyof paths, M extends string> = paths[P] extends { [K 
   ? O
   : never;
 
-/** The JSON body of an operation's `200`, or `never` when it answers none. */
+/** The JSON body of an operation's `200`, or `never` when it answers none, as `Live` holds it. */
 export type Json200<O> = O extends {
   responses: { 200: { content: { "application/json": infer R } } };
 }
-  ? R
+  ? Live<R>
   : never;
 
-/** The JSON body of an operation's `201`, or `never` when it answers none. */
+/** The JSON body of an operation's `201`, or `never` when it answers none, as `Live` holds it. */
 export type Json201<O> = O extends {
   responses: { 201: { content: { "application/json": infer R } } };
 }
-  ? R
+  ? Live<R>
   : never;
 
 /** What an operation answers a caller that reads its body: its `200`, its `201`, or both where it
@@ -106,7 +241,7 @@ function pathSegment(value: string): string {
  * number or boolean is written once, and anything else (an absent value) says nothing. The
  * names are the server's own, so this is a request's query rather than a page's address
  * (`lib/page-address.ts` holds that one): the Delivery page builds the filtered read it
- * subscribes to through this, under the names `GET /api/v1/delivery` reads.
+ * subscribes to through this, under the names `GET /api/v2/delivery/timeline` reads.
  */
 export function queryString(values: object): string {
   const query = new URLSearchParams();

@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import type { Artifact, GatedStep, IssueDetails, Project } from "../../api/types";
+import type { ArtifactV2, GatedStep, IssueDetails, ProjectV2 } from "../../api/types";
 import { issue as fixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { gatedStepEntries } from "./gated-steps";
@@ -11,7 +11,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const decisionsDoc: Artifact = {
+const decisionsDoc: ArtifactV2 = {
   ...specArtifact,
   id: "artifact-2",
   name: "decisions.md",
@@ -20,7 +20,7 @@ const decisionsDoc: Artifact = {
   role: "decisions",
 };
 
-const verificationDoc: Artifact = {
+const verificationDoc: ArtifactV2 = {
   ...specArtifact,
   id: "artifact-3",
   name: "verification.md",
@@ -39,7 +39,7 @@ const olderRoot: IssueDetails = {
 
 const root: IssueDetails = { ...olderRoot, decisions_artifact_id: "artifact-2" };
 
-const ungated: Project = {
+const ungated: ProjectV2 = {
   key: "CORE",
   name: "Core",
   created_at: "2026-09-09T00:00:00Z",
@@ -48,7 +48,7 @@ const ungated: Project = {
   proven_sessions: false,
 };
 
-function gating(...gated_steps: GatedStep[]): Project {
+function gating(...gated_steps: GatedStep[]): ProjectV2 {
   return { ...ungated, gated_steps };
 }
 
@@ -115,9 +115,10 @@ test("a step an older server answers no id for at all is drawn with no document"
 
 test("a step word this build has no name for is left out and the rest keep their order", () => {
   // A Dispatch newer than this build may gate a fourth step; the header draws what it knows.
-  const newer: Project = {
+  const newer: ProjectV2 = {
     ...ungated,
-    gated_steps: ["spec", "thresholds", "decisions"] as unknown as GatedStep[],
+    // The project read names its steps as plain words, a word this build has no name for among them.
+    gated_steps: ["spec", "thresholds", "decisions"],
   };
 
   expect(gatedStepEntries(newer, root)).toEqual([

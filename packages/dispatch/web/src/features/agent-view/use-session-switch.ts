@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
+import type {
+  CreateAgentMessageInput,
+  DisplayTree,
+  Message,
+  MessageThreadV2,
+} from "../../api/types";
 import { rowAnsweredWithError } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
@@ -97,7 +102,7 @@ const ANSWER_LOST =
  * recorded. Undefined while there is neither.
  */
 function storedAnswer(
-  stored: readonly MessageRead[],
+  stored: readonly MessageThreadV2[],
   sessionId: string,
   messageId: string,
   waiting: boolean
@@ -149,7 +154,7 @@ function storedAnswer(
  */
 export function useSessionSwitch(
   sessionId: string,
-  stored: readonly MessageRead[] | undefined
+  stored: readonly MessageThreadV2[] | undefined
 ): SessionSwitch {
   const [current, setCurrent] = useState<SwitchState | null>(null);
   const latest = useRef(0);

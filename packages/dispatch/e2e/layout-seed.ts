@@ -246,7 +246,7 @@ function stressSession(index: number): FakeSession {
  *  editor draws a group's chips past their cap of ten. Its name is no session's title, which the
  *  server refuses (`409`). */
 async function seedSessionGroup(): Promise<void> {
-  const response = await fetch(new URL("/api/v1/delivery/session-groups", baseUrl), {
+  const response = await fetch(new URL("/api/v2/session-groups", baseUrl), {
     body: JSON.stringify({
       name: "Layout stress crew",
       sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
@@ -611,7 +611,7 @@ export async function seedLayoutStress({
     owner: "alice",
     title: prose("Every check of the layout rule reads production's own data", 110),
   });
-  const [firstPriority, nextPriority] = (await listPriorities()).priorities ?? [];
+  const [firstPriority, nextPriority] = (await listPriorities()).items;
   if (firstPriority === undefined || nextPriority === undefined) {
     throw new Error("seedLayoutStress: the priorities read holds fewer than two priorities");
   }
@@ -658,7 +658,7 @@ export async function seedLayoutStress({
   // answers `unknown` and every page draws no warning. A page read in that gap drew the warning on
   // one run and not on the next, so the seed is done only once the verdict stands.
   await expect
-    .poll(async () => (await getIssue(issue)).route_status, {
+    .poll(async () => (await getIssue(issue)).reach.route_status, {
       message: `${issue}'s route reads no_holder`,
       timeout: boundMs,
     })

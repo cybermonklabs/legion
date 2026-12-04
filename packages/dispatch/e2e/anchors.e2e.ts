@@ -1,6 +1,4 @@
-import type { Comment } from "../web/src/api/types";
-
-import { createIssue, createProject, listComments } from "./api";
+import { createIssue, createProject, type ListedComment, listComments } from "./api";
 import { barAction, deleteEditorText, documentEditor, selectEditorText } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -33,7 +31,7 @@ test("a block-anchored comment remains with its block through a reword and quote
     const composer = page.getByRole("form", { name: "Comment composer" });
     await composer.getByLabel("Comment").fill("Keep this precise.");
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
-    let comment: Comment | undefined;
+    let comment: ListedComment | undefined;
     await expect
       .poll(async () => {
         const comments = await listComments(issue.key, issue.primary_artifact_id);

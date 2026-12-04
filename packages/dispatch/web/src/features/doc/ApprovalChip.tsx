@@ -8,7 +8,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { ArtifactApprovalWithTrees, ListedArtifact } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -99,14 +99,14 @@ const ON_PAGE = {
 
 /** The version an approval speaks for: `version` when the review named one, else the document's
  *  latest. */
-export function approvalVersion(approval: ArtifactApproval): number {
+export function approvalVersion(approval: ArtifactApprovalWithTrees): number {
   return approval.version ?? approval.latest_version;
 }
 
 /** The chip's words. `latest` is the issue page's word for the latest version, given inside
  *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
  *  everywhere else. */
-function approvalLabel(approval: ArtifactApproval, latest?: string): string {
+function approvalLabel(approval: ArtifactApprovalWithTrees, latest?: string): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -132,7 +132,7 @@ function approvalLabel(approval: ArtifactApproval, latest?: string): string {
 }
 
 /** The documents an open request covers, when it covers more than the one being read. */
-function approvalScope(approval: ArtifactApproval): string {
+function approvalScope(approval: ArtifactApprovalWithTrees): string {
   const documents = approval.documents ?? [];
   if (documents.length < 2) {
     return "";
@@ -399,7 +399,7 @@ export interface ApprovalChipProps {
    *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
    *  alone. Every other host draws both, the default. */
   approve?: boolean;
-  artifact: Artifact;
+  artifact: ListedArtifact;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -426,7 +426,7 @@ export interface ApprovalChipProps {
  *  Approve, where and for which version it was pressed (`pressOn`), which a refusal of the form
  *  gives its focus back to. */
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ListedArtifact;
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;
@@ -482,7 +482,6 @@ export function ApprovalChip({
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     onSettled: () => submitGuard.release(),
-    method: "POST",
     write: ({ artifact: reviewed, input }, bounds) =>
       api.createArtifactReview(reviewed.id, input, bounds),
     onError: (error, { at, input, refusalKey }) => {

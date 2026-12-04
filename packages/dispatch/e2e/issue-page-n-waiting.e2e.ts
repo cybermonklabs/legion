@@ -66,7 +66,7 @@ async function awaitWaitingDecision(key: string, decisionsAreNodes: boolean): Pr
     const read = await getIssueDecisions(key);
     const waits = decisionsAreNodes
       ? "entries" in read && Array.isArray(read.entries) && read.entries.some(nodeEntryWaits)
-      : (read.decisions ?? []).some(
+      : (read.items ?? []).some(
           (decision) => decision.waiting_review && (decision.links ?? []).length > 0
         );
     if (waits) return;
@@ -102,7 +102,7 @@ async function awaitApprovalState(
 async function awaitUnreadThreads(key: string, threads: readonly string[]): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const rows = (await listMyReplies({ issue: key, state: "unread" })).rows ?? [];
+    const rows = (await listMyReplies({ issue: key, state: "unread" })).items ?? [];
     if (threads.every((thread) => rows.some((row) => row.thread_id === thread))) return;
     if (Date.now() > deadline) {
       throw new Error(

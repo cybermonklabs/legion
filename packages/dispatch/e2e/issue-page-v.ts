@@ -16,6 +16,7 @@ import { requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
 import { longWords } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
+import { isBlocksRead } from "./reads";
 
 /**
  * How the rows of `e2e/issue-page-v.e2e.ts` read the Verification view of the new issue page:
@@ -663,7 +664,7 @@ interface RefusalWait {
  * through this one route, so a change to how a refusal is answered reaches each of them.
  */
 export async function refuseBlocksRead(page: Page, artifactId: string): Promise<RefusedBlocksRead> {
-  const blocksRoute = `**/api/v1/artifacts/${artifactId}/blocks`;
+  const blocksRoute = (url: URL) => isBlocksRead(url, artifactId);
   let refusals = 0;
   // Each wait a row asked for, by the count it waits on: the count rises by one at each
   // refusal, so the refusal that reaches a wait's count is the one that settles it.

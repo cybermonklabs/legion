@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { Message, MessageDeliveryMode } from "../../../api/types";
+import type { MessageDeliveryMode, MessageWithTrees } from "../../../api/types";
 import { pageField, pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
@@ -51,7 +51,7 @@ export function NewThread({
   onSent,
 }: {
   readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly onSent: (message: MessageWithTrees) => void;
 }): ReactNode {
   const text = useAgentText();
   const live = useAgents(true, true);
@@ -63,7 +63,7 @@ export function NewThread({
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
     const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+      ? stoppedRoleOptions(live.agents, collaborators.data?.items ?? [], text)
       : [];
     return [
       ...mentionOptions(live.agents, text).map((option) => ({

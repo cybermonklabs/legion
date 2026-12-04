@@ -77,11 +77,6 @@ const HAND_JOINED_QUERY: Mark = {
 /** The exact request URL expressions the mark sees that do not build app addresses. */
 const API_QUERY_EXCEPTIONS = [
   {
-    file: "features/artifacts/ArtifactHeader.tsx",
-    text: `\`\${url}?download=true\``,
-    reason: "The artifact version download requests the Dispatch API, not a page.",
-  },
-  {
     file: "features/issue/GitHubLink.tsx",
     text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
     reason: "The pagination parameters belong to a GitHub API request, not a page.",

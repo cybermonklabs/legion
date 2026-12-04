@@ -614,7 +614,7 @@ test("scrolled to its end in a short window, the Agents page's broadcast compose
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${refused.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();

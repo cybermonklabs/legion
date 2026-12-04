@@ -8,12 +8,13 @@ import {
   issuePatchRequest,
   statusChangeRequest,
   type WriteRequest,
+  writeRequest,
 } from "../../api/client";
-import { mergeIssue } from "../../api/issue-cache";
+import { mergeIssue, patchedIssue } from "../../api/issue-cache";
 import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { IssueSummary, PatchIssueV2Input } from "../../api/types";
 import {
   actionWriteBegins,
   holdHandOff,
@@ -46,7 +47,7 @@ import { stepsByWriteKey, tableEpicWrite, useTableRecovery } from "./issues-tabl
 
 interface Patch {
   key: string;
-  input: UpdateIssueInput;
+  input: PatchIssueV2Input;
 }
 /** The write key each step of an action was given, by the issue the step writes. */
 type Keys = Readonly<Record<string, string>>;
@@ -241,7 +242,7 @@ export function useIssueTableActions({
   /** Every issue of this table's listing, read afresh: what an action checks itself against. */
   const listAll = () =>
     "project" in listing
-      ? api.listIssues({ project: listing.project })
+      ? api.listIssues({ project: [listing.project] })
       : api.listIssues(advancesIssuesParams(listing));
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
@@ -290,7 +291,7 @@ export function useIssueTableActions({
           release(key);
           throw error;
         });
-        if (answer !== null) mergeIssue(client, answer);
+        if (answer !== null) mergeIssue(client, patchedIssue(answer));
         setMoved((current) => new Set([...current, key]));
         return key;
       }
@@ -327,8 +328,8 @@ export function useIssueTableActions({
         const keys = group.map(({ key }) => key).join(", ");
         const what = group.length === 1 ? `the change to ${keys}` : `the change to each of ${keys}`;
         // The batch runs through `writes.run` with no hook, so no `KeyedWriteResult` is in hand
-        // to read the method from; each issues-table change is this `PATCH`.
-        return [` ${stoppedWriteNote(what, "saved", { method: "PATCH", stopped: first.error })}`];
+        // for `stoppedNote`.
+        return [` ${stoppedWriteNote(what, "saved", { stopped: first.error })}`];
       });
       const unconfirmed = notes.join("");
       const saved = `${operations.length - failed.length} of ${operations.length} changes saved.`;
@@ -484,7 +485,7 @@ export function useIssueTableActions({
       const why =
         error instanceof SendStoppedError
           ? id === undefined
-            ? `${stoppedWriteNote(what, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`
+            ? `${stoppedWriteNote(what, "made", { stopped: error })} Retry it in Pending changes.`
             : stoppedWriteNote(what, "made", {
                 anew: `Finish the interrupted action: it checks ${epic} again and asks before it moves it.`,
               })
@@ -820,7 +821,6 @@ export function useIssueTableActions({
           key,
           label: `Create epic “${title}”`,
           presentation: "indicator",
-          method: "POST",
           write: (bounds) =>
             api.createIssue(
               { project, title, labels: ["epic"], ...(force ? { force: true } : {}) },
@@ -835,8 +835,8 @@ export function useIssueTableActions({
           throw error instanceof SendStoppedError
             ? new Error(
                 // The epic goes through `writes.run` with no hook, so no `KeyedWriteResult` is in
-                // hand to read the method from; creating an epic is this `POST`.
-                `${stoppedWriteNote(`the epic “${title}”`, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`,
+                // hand for `stoppedNote`.
+                `${stoppedWriteNote(`the epic “${title}”`, "made", { stopped: error })} Retry it in Pending changes.`,
                 { cause: error }
               )
             : error;
@@ -935,7 +935,7 @@ export function useIssueTableActions({
     const prefix = `Merged into ${into} (`;
     const alreadySaid =
       resumed &&
-      (await api.listIssueMessages(from)).some(({ message }) =>
+      (await api.listIssueMessages(from)).some((message) =>
         // The sentence the merge actually sent, kept with the record: the target may have been
         // renamed or closed since, which would make a freshly built sentence miss and post a
         // second one. A record from before this was kept falls back to the title-free opening.
@@ -947,11 +947,7 @@ export function useIssueTableActions({
       const body = mergeReason(into, titleOf(into));
       recovery.record({ reason }, record.id, { reasonBody: body });
       await request(
-        {
-          method: "POST",
-          path: `/api/v1/issues/${encodeURIComponent(from)}/messages`,
-          body: { body },
-        },
+        writeRequest("post", "/api/v2/issues/{key}/messages", { key: from }, { body }),
         `Record the merge reason on ${from}`,
         from,
         reason

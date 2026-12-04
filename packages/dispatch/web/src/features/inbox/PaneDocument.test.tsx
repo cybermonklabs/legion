@@ -6,7 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type { ArtifactV2, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { serveVersions } from "../artifacts/artifact-fixture";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -33,21 +34,24 @@ let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 let listComments: Mock<typeof api.listComments>;
+let listVersions: Mock<typeof api.listArtifactVersions>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
   // The document's own admission reads its text again, past the pane's cached read.
-  getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+  getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async (id) => ({
+    ...spec(id),
     markdown: "",
     token: "",
     unsettled: false,
-    version: null,
-  });
+  }));
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
   listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  // A document's versions are their own read, which these documents hold none of.
+  listVersions = serveVersions([]);
 });
 
 afterEach(() => {
@@ -55,23 +59,28 @@ afterEach(() => {
   getArtifactText.mockRestore();
   getIssue.mockRestore();
   listComments.mockRestore();
+  listVersions.mockRestore();
 });
 
 /** A document of issue CORE-1. */
-function spec(id: string): Artifact {
+function spec(id: string): ArtifactV2 {
   return {
     created_at: "2026-10-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id,
     issue_key: "CORE-1",
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name: id === "artifact-1" ? "spec.md" : "notes.md",
     primary: id === "artifact-1",
     project: "CORE",
     ref_key: `CORE-1/${id}`,
     session_id: null,
     slug: id === "artifact-1" ? "spec" : "notes",
-    versions: [],
+    unsettled: null,
+    version_count: 0,
   };
 }
 
@@ -205,7 +214,7 @@ function renderPane(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // Every read the document makes but the one this file counts, `GET /api/v1/artifacts/{id}`,
+  // Every read the document makes but the one this file counts, `GET /api/v2/artifacts/{id}`,
   // answered from the cache under the document page's own keys.
   for (const id of ["artifact-1", "artifact-2"]) {
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
@@ -254,7 +263,7 @@ test("a row left within the settle time reads no document", async () => {
 
 test("a settled row reads its document once", async () => {
   jest.useFakeTimers();
-  const held = Promise.withResolvers<Artifact>();
+  const held = Promise.withResolvers<ArtifactV2>();
   getArtifact.mockImplementation(() => held.promise);
   const { view } = renderPane(issueThread());
   try {

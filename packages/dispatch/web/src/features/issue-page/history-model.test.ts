@@ -4,12 +4,12 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
-  Artifact,
+  ArtifactV2,
   Comment,
   DispatchEvent,
   HandoffSummary,
-  IssueSteps,
-  MessageRead,
+  MessageThreadV2,
+  MessageWithTrees,
   StepRecord,
 } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
@@ -17,7 +17,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
 import * as stepsModel from "../steps/steps-model";
-import { stepTasks } from "../steps/steps-model";
+import { type StepTask, stepTasks } from "../steps/steps-model";
 import capturedRun from "./fixtures/step-with-report.json";
 import {
   addressedPlace,
@@ -63,20 +63,24 @@ function event(type: string, at: string, payload: unknown, actor: Actor = AGENT)
   } as DispatchEvent;
 }
 
-function file(id: string, kind: Artifact["kind"], name: string): Artifact {
+function file(id: string, kind: ArtifactV2["kind"], name: string): ArtifactV2 {
   return {
     created_at: "2026-11-05T00:00:00Z",
     created_by: PERSON,
     id,
     issue_key: KEY,
     kind,
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name,
     primary: false,
     project: "CORE",
     ref_key: `artifact:${id}`,
     session_id: null,
     slug: name.replace(".", "-"),
-    versions: [],
+    unsettled: null,
+    version_count: 0,
   };
 }
 
@@ -116,8 +120,8 @@ function message(
   id: string,
   at: string,
   author: Actor,
-  over: Partial<MessageRead["message"]> = {}
-): MessageRead["message"] {
+  over: Partial<MessageWithTrees> = {}
+): MessageWithTrees {
   return {
     author,
     body: `Message ${id}.`,
@@ -416,21 +420,19 @@ test("a thread agents wrote among themselves is one entry with its replies, unti
       reply_to: "among",
     }
   );
-  const daemon: MessageRead = {
-    message: {
-      author: DAEMON,
-      body: "The daemon moved the issue.",
-      broadcast_id: null,
-      created_at: "2026-11-15T09:02:00Z",
-      deliveries: [],
-      ...messageCorrectionFields(),
-      id: "daemon",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: null,
-    },
+  const daemon: MessageThreadV2 = {
+    author: DAEMON,
+    body: "The daemon moved the issue.",
+    broadcast_id: null,
+    created_at: "2026-11-15T09:02:00Z",
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id: "daemon",
+    in_reply_to: null,
+    issue_key: KEY,
     replies: [],
+    reply_block: null,
+    target: null,
   };
   const history = (comments: Comment[], asks: HistoryInput["asks"] = []) =>
     flat(
@@ -483,12 +485,12 @@ test("a thread the Legion daemon began is one entry, and stays one when a person
     in_reply_to: "daemon",
   });
 
-  expect(threadsIn(flat(daysOf([], 0, [], [{ message: root, replies: [agent] }])))).toEqual([
+  expect(threadsIn(flat(daysOf([], 0, [], [{ ...root, replies: [agent] }])))).toEqual([
     { replies: ["planner-reply"], root: "daemon" },
   ]);
-  expect(threadsIn(flat(daysOf([], 0, [], [{ message: root, replies: [agent, person] }])))).toEqual(
-    [{ replies: ["planner-reply", "person-reply"], root: "daemon" }]
-  );
+  expect(threadsIn(flat(daysOf([], 0, [], [{ ...root, replies: [agent, person] }])))).toEqual([
+    { replies: ["planner-reply", "person-reply"], root: "daemon" },
+  ]);
 });
 
 // The history holds no message thread but the daemon's: Threads draws an agent's note no person
@@ -517,8 +519,8 @@ test("an agent's note, a thread between agents and an agents' comment thread tie
           0,
           [tied, tiedReply, post],
           [
-            { message: note, replies: [] },
-            { message: between, replies: [answer] },
+            { ...note, replies: [] },
+            { ...between, replies: [answer] },
           ]
         )
       )
@@ -560,8 +562,8 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
       0,
       [post, mine],
       [
-        { message: daemon, replies: [daemonReply] },
-        { message: note, replies: [] },
+        { ...daemon, replies: [daemonReply] },
+        { ...note, replies: [] },
       ]
     )
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -589,8 +591,8 @@ test("a delivery of a message is a line in a thread the daemon began, and none o
       0,
       [],
       [
-        { message: daemon, replies: [] },
-        { message: note, replies: [] },
+        { ...daemon, replies: [] },
+        { ...note, replies: [] },
       ]
     )
   ).flatMap((entry) =>
@@ -706,7 +708,7 @@ function daysOf(
   events: readonly DispatchEvent[],
   lastReadSeq = 0,
   comments: readonly Comment[] = [],
-  messages: readonly MessageRead[] = []
+  messages: readonly MessageThreadV2[] = []
 ): HistoryDay[] {
   return buildHistory({
     artifacts: [],
@@ -813,7 +815,7 @@ test("a turn's place is its thread's, and the history drawn down to it draws its
   seq = 0;
   const root = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const reply = message("reply", "2026-11-15T12:00:00Z", PERSON, { in_reply_to: "daemon" });
-  const days = daysOf(claims(30), 0, [], [{ message: root, replies: [reply] }]);
+  const days = daysOf(claims(30), 0, [], [{ ...root, replies: [reply] }]);
   const first = historyDownTo(days, placeUnder(days, undefined, PAGE_SIZE));
   expect(threadsIn(flat(first.days)), "the thread is among the first entries").toEqual([]);
 
@@ -836,7 +838,7 @@ test("a turn carries when its author edited it, and its deletion", () => {
     deleted_by: PERSON,
     in_reply_to: "daemon",
   });
-  const [thread] = flat(daysOf([], 0, [], [{ message: root, replies: [reply] }]));
+  const [thread] = flat(daysOf([], 0, [], [{ ...root, replies: [reply] }]));
   if (thread?.kind !== "thread") throw new Error("the daemon's thread is no entry");
   expect(thread.root).toMatchObject({ deleted: null, editedAt: "2026-11-15T09:30:00Z" });
   expect(thread.replies[0]).toMatchObject({
@@ -1288,15 +1290,12 @@ function handoffOf(id: string, at: string, over: Partial<HandoffSummary> = {}): 
 
 /** The runs of the issue, as its steps read answers them: one task for each list given, named by
  *  its records' own task, in the order given, which is the server's. */
-function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
-  return {
-    issue: KEY,
-    tasks: tasks.map((records) => ({
-      needs: null,
-      steps: [...records],
-      task: records[0]?.task ?? "default",
-    })),
-  };
+function stepsOf(...tasks: (readonly StepRecord[])[]): StepTask[] {
+  return tasks.map((records) => ({
+    needs: null,
+    steps: [...records],
+    task: records[0]?.task ?? "default",
+  }));
 }
 
 /** A run of the task `task` of the issue, started and ended where it says. */
@@ -1315,7 +1314,7 @@ function timelineDays(input: {
   events?: readonly DispatchEvent[];
   handoffs?: readonly HandoffSummary[];
   loadedFrom?: string;
-  runs?: IssueSteps;
+  runs?: StepTask[];
 }): HistoryDay[] {
   return buildHistory({
     ...(input.addressed === undefined ? {} : { addressed: input.addressed }),
@@ -1487,13 +1486,15 @@ describe("the timeline holds each run and the handoff it reports", () => {
 
   // The record a running Dispatch answered with (`fixtures/step-with-report.json`): its entry
   // holds the handoff its `report` names, with that handoff's own fields from the list, and no
-  // other entry holds it; the handoff no run reports has its own entry.
+  // other entry holds it; the handoff no run reports has its own entry. The reported handoff is
+  // the one that run wrote: `implement` version 12, at 19:51:43Z, before the run ended.
   test("M3: the handoff a run reports is in that run's entry and in no other", () => {
     seq = 0;
     const record = stepRecord(capturedRun as Partial<StepRecord> & Pick<StepRecord, "id">);
-    const reported = handoffOf(record.report ?? "", "2026-11-21T23:12:47.459605Z", {
+    const reported = handoffOf(record.report ?? "", "2026-11-21T19:51:43.091294Z", {
       issue_key: record.issue,
-      version: 15,
+      phase: "implement",
+      version: 12,
     });
     const other = handoffOf("not-reported", "2026-11-22T08:00:00Z", { phase: "review" });
     const events = [

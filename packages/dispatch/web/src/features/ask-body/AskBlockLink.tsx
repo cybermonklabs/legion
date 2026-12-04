@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import type { AskWriteV2 } from "../../api/types";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import type { OwnedAsk } from "../inbox/ask-name";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { ASK_LINK_WORDS } from "./ask-body-words";
 
-export function AskBlockLink({ ask }: { ask: OwnedAsk }): ReactNode {
+export function AskBlockLink({ ask }: { ask: AskWriteV2 }): ReactNode {
   if (!isDecisionAsk(ask)) {
     return null;
   }
@@ -18,7 +18,7 @@ export function AskBlockLink({ ask }: { ask: OwnedAsk }): ReactNode {
       : buildIssuePath({ key: ask.issue_key, kind: "artifact", slug: ask.block_artifact.slug });
     return <Link to={`${route}${fragment}`}>{ASK_LINK_WORDS.open_in_document}</Link>;
   }
-  if (ask.document !== undefined) {
+  if (ask.document !== null) {
     return (
       <Link
         to={`${buildProjectPath({ kind: "document", project: ask.document.project, slug: ask.document.slug })}${fragment}`}

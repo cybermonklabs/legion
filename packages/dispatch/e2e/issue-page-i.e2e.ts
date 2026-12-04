@@ -593,7 +593,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
   for (const thread of await listIssueMessages(seeded.key)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
+    for (const message of [thread, ...(thread.replies ?? [])]) {
       add(message.id, message.body);
     }
   }
@@ -602,12 +602,12 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     add(id, requirement.text);
     if (requirement.checks === 0) frontier.add(id);
   }
-  for (const decision of (await getIssueDecisions(seeded.key)).decisions ?? []) {
+  for (const decision of (await getIssueDecisions(seeded.key)).items ?? []) {
     const id = blockNodeId(slug(seeded.decisionsArtifactId), decision.block_id);
     add(id, decision.text);
     if (decision.waiting_review) frontier.add(id);
   }
-  for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+  for (const check of (await getIssueResults(seeded.key)).items) {
     const id = blockNodeId(slug(check.artifact_id), check.block_id);
     add(id, check.text);
     if (checkStanding(check).state !== "passed") frontier.add(id);
@@ -844,7 +844,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 
     // An ask's answer is drawn in the ask's own row, by who answered and in their words, and is
     // no row of its own.
-    const stored = (await getAsk(seeded.answeredAskId)).ask.answer;
+    const stored = (await getAsk(seeded.answeredAskId)).answer;
     const words = stored?.text ?? "";
     expect(words, "the seed's answered ask holds no answer").not.toBe("");
     const asked = rowOf(whole, seeded.answeredAskId);
@@ -991,7 +991,7 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     const specSlug = await primarySlug(seeded.key);
     const nodeId = blockNodeId(specSlug, requirementBlockId(1));
     const questionId = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
-    const question = (await getAsk(seeded.openQuestion.askId)).ask.question;
+    const question = (await getAsk(seeded.openQuestion.askId)).question;
     for (const width of ONE_LINE_WIDTHS) {
       await page.setViewportSize({ height: PHONE.height, width });
       // Every read of the load settles before the rows are measured: the comments and messages
@@ -1124,7 +1124,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     const check = blockNodeId(verificationSlug, SPINE_CHECK_BLOCK_ID);
 
     // The decision sits under the ask it answers: the question its block names.
-    const stored = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
+    const stored = ((await getIssueDecisions(seeded.key)).items ?? []).find(
       (one) => one.block_id === seeded.decisionBlockId
     );
     expect(stored?.asks, "the server holds no ask the decision answers").toEqual([
@@ -1232,7 +1232,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     ).toBe(seeded.answeredAskId);
 
     // Each check under the requirement its `serves` names, and each result under its check.
-    for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+    for (const check of (await getIssueResults(seeded.key)).items) {
       const id = blockNodeId(verificationSlug, check.block_id);
       const index = Number(check.block_id.slice(1));
       expect(parentOf(id), `${check.block_id} is not under the requirement it serves`).toBe(
@@ -2694,7 +2694,7 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     );
     // The route's own default is the caller's unread threads alone.
     const unread = async () =>
-      ((await listMyReplies({ issue: seeded.key }, { login: "alice" })).rows ?? []).some(
+      ((await listMyReplies({ issue: seeded.key }, { login: "alice" })).items ?? []).some(
         (row) => row.thread_id === seeded.head
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
@@ -3924,7 +3924,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
     const informed = blockNodeId(specSlug, requirementBlockId(1));
     const decision = blockNodeId(decisionsSlug, seeded.decisions[0] ?? "");
     const check = blockNodeId(verificationSlug, seeded.checks.passed);
-    const results = (await getIssueResults(seeded.key)).checks ?? [];
+    const results = (await getIssueResults(seeded.key)).items;
     const latest = results.find((one) => one.block_id === seeded.checks.passed)?.results?.[0];
     expect(latest, "the seed recorded no result against the check that serves r1").toBeDefined();
 
@@ -3947,7 +3947,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
       }
     }
     wanted.set(blockNodeId(planSlug, planTaskBlockId(seeded.planTasks.length)), ["nobody_asked"]);
-    const uncontrolled = (await getIssueResults(seeded.key)).checks?.find(
+    const uncontrolled = (await getIssueResults(seeded.key)).items.find(
       (one) => one.block_id === seeded.checks.uncontrolled
     );
     expect(
@@ -4608,22 +4608,35 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     await expectIssuePageDrawn(page);
     await focusRow(page, gone);
 
-    await page.route(`**/api/v1/issues/${seeded.key}/comments*`, async (route) => {
-      const answer = await route.fetch();
-      const body = (await answer.json()) as unknown;
-      const without = (list: readonly { readonly id?: string }[]) =>
-        list.filter((comment) => comment.id !== gone);
-      let json: unknown = body;
-      if (Array.isArray(body)) json = without(body);
-      else if (typeof body === "object" && body !== null) {
-        const record = body as Record<string, unknown>;
-        for (const field of ["comments", "items"]) {
-          const list = record[field];
-          if (Array.isArray(list)) json = { ...record, [field]: without(list) };
+    await page.route(
+      new RegExp(`/api/v2/issues/${seeded.key}/comment(?:s|-threads)(?:\\?|$)`),
+      async (route) => {
+        const answer = await route.fetch();
+        const body = (await answer.json()) as unknown;
+        const without = (list: readonly { readonly id?: string }[]) =>
+          list.filter((comment) => comment.id !== gone);
+        let json: unknown = body;
+        if (Array.isArray(body)) json = without(body);
+        else if (typeof body === "object" && body !== null) {
+          const record = body as Record<string, unknown>;
+          for (const field of ["comments", "items"]) {
+            const list = record[field];
+            if (Array.isArray(list)) {
+              const kept = without(list);
+              // The page's `total` counts the rows of the list, so the answer without the comment
+              // counts one fewer. A whole-list read keeps its rows against that count and begins
+              // again where they differ (`readPass`), and so would refuse every page of this one.
+              const total =
+                typeof record.total === "number"
+                  ? record.total - (list.length - kept.length)
+                  : null;
+              json = { ...record, [field]: kept, ...(total === null ? {} : { total }) };
+            }
+          }
         }
+        await route.fulfill({ json, response: answer });
       }
-      await route.fulfill({ json, response: answer });
-    });
+    );
     // Where the page stands once the row holds the focus, before the event.
     await nextFrames(page);
     const scrolled = await page.evaluate(() => window.scrollY);

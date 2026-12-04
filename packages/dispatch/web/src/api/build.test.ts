@@ -4,7 +4,7 @@ import { runningPage } from "../__tests__/running-page";
 import { runningBuild } from "./build";
 
 // The page names its build by the entry chunk its index.html loads, the value Dispatch's build
-// registry and `GET /api/v1/dashboard/builds` name a build by; any other script is not the build.
+// registry and `GET /api/v2/dashboard-builds` name a build by; any other script is not the build.
 test("a built page's build is its entry chunk", () => {
   const other = runningPage("/assets/vendor-abc123.js");
   const entry = runningPage("/assets/index-DlehwQaL.js?v=1");

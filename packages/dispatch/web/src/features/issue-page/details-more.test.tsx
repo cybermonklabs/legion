@@ -25,6 +25,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
@@ -35,31 +36,33 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
-  AskRead,
   AskThread,
+  AskWithThread,
   Comment,
   CommentDelivery,
   DispatchEvent,
   HandoffSummary,
-  IssueAskRow,
   IssueCoverage,
   IssueDetails,
-  IssueSteps,
   LegionIssueResponse,
+  Marks,
+  MarkV2,
   MessageDelivery,
-  MessageRead,
+  MessageThreadV2,
   StepRecord,
   Subscriber,
-  UserState,
 } from "../../api/types";
+import { markOf, marksOf } from "../agents/marks-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { askRow } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
+import type { StepTask } from "../steps/steps-model";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
@@ -105,7 +108,7 @@ afterEach(() => setSystemTime());
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
 });
@@ -145,7 +148,7 @@ function readsHeld(): QueryClient {
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   // Details' Steps draws the issue's step records held here before its own read answers.
-  client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  client.setQueryData(issueStepsQuery(KEY).queryKey, []);
   return client;
 }
 
@@ -335,8 +338,16 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
 );
 
 /** The reader's state of the issue, read through `seq`, with nothing pinned. */
-function readTo(seq: number): UserState {
-  return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
+function readTo(seq: number): Marks {
+  return marksOf("issue", {
+    [KEY]: { last_read_seq: seq, pinned: false, pinned_items: [], seq: 0 },
+  });
+}
+
+/** The reader's mark of the issue, read through `seq`, with nothing pinned: what a pin reads
+ *  before it writes (`getIssueMark`). */
+function markReadTo(seq: number): MarkV2 {
+  return markOf("issue", KEY, { last_read_seq: seq, pinned: false, pinned_items: [], seq: 0 });
 }
 
 /** An agent subscribed to the issue's own topic, so Unsubscribe can take it off. */
@@ -919,10 +930,12 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
 test("each following of the collaborators' address opens their list, though the reader closed it", async () => {
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
     issue_key: KEY,
+    items: [],
     legion_registry: "ok",
-    people: [],
+    limit: 50,
+    offset: 0,
+    total: 0,
   });
   const address = buildIssuePath({ key: KEY, kind: "collaborators" });
   let navigate: NavigateFunction | undefined;
@@ -1011,31 +1024,18 @@ test("the facts name the focused node's kind, state and author, and draw no firs
 
 /** A question a planner session asked on the issue and reworded once, as the issue's questions
  *  read holds it: its author carries the title and the tmux target the session stamped. */
-const PLANNERS_QUESTION: IssueAskRow = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
+const PLANNERS_QUESTION = askRow({
   author: {
     id: "planner-session-0001",
     kind: "session",
     origin: { session_title: "Planner", tmux: "legion:4" },
   },
-  block_id: null,
   created_at: "2026-11-15T10:00:00Z",
   edited_at: "2026-11-15T11:00:00Z",
   id: "ask-7",
-  issue_key: KEY,
-  kind: "question",
-  last_reply: null,
-  multiple: false,
   options: null,
   question: "Which store holds the drafts?",
-  state: "open",
-  urgency: "med",
-};
+});
 
 /** That question's thread: its one earlier wording, the session that follows it, and the session
  *  holding the issue's claim, which a person's answer reaches too. */
@@ -1062,8 +1062,8 @@ const PLANNERS_THREAD: AskThread = {
   route_status_reason: null,
 };
 
-/** The question's own read, `GET /api/v1/asks/{id}`. */
-const PLANNERS_READ: AskRead = { ...PLANNERS_THREAD, ask: PLANNERS_QUESTION };
+/** The question's own read with its thread, `GET /api/v2/asks/{id}?include=thread`. */
+const PLANNERS_READ: AskWithThread = { ...PLANNERS_QUESTION, thread: PLANNERS_THREAD };
 
 /** The question's row, as the outline hands it to Details. */
 const PLANNERS_NODE: FocusedNode = {
@@ -1165,7 +1165,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
 });
 
 // Where the page holds no read of the issue's questions with their threads, the facts of a
-// focused question read that question (`GET /api/v1/asks/{id}`) once Details opens, and never
+// focused question read that question (`GET /api/v2/asks/{id}`) once Details opens, and never
 // while it is shut: a load that leaves Details shut costs no request for it, and Details shut and
 // opened again reads it no second time.
 test("a focused question's facts read the question once Details opens, and never while it is shut", async () => {
@@ -1309,13 +1309,15 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   });
   let comments = [suggested];
   const listComments = spyOn(api, "listComments").mockImplementation(async () => comments);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue(readTo(0));
-  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) => ({
-    dismissed: input.dismissed ?? [],
-    last_read_seq: 0,
-    pinned: false,
-    seq: input.seq ?? 0,
-  }));
+  const getIssueMark = spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(0));
+  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) =>
+    markOf("issue", KEY, {
+      last_read_seq: 0,
+      pinned: false,
+      pinned_items: input.pinned_items ?? [],
+      seq: input.seq ?? 0,
+    })
+  );
   // The first Resolve is refused; the second, the facts' own Retry, is held out until the case
   // lets it land, so the case reads where the focus went while that write is out.
   let resolves = 0;
@@ -1363,7 +1365,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     await waitFor(() =>
       expect(putIssueState).toHaveBeenCalledWith(
         KEY,
-        { dismissed: [pinnedItemMarker(conversationItemId("comment", "comment-3"))], seq: 1 },
+        { pinned_items: [pinnedItemMarker(conversationItemId("comment", "comment-3"))], seq: 1 },
         keyedAttempt
       )
     );
@@ -1410,7 +1412,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   } finally {
     view.unmount();
     listComments.mockRestore();
-    getMyState.mockRestore();
+    getIssueMark.mockRestore();
     putIssueState.mockRestore();
     resolveComment.mockRestore();
     acceptComment.mockRestore();
@@ -1791,33 +1793,31 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   const listComments = spyOn(api, "listComments").mockResolvedValue([mentioned]);
   // Bob's message to a role: the session it reached answered the first attempt with an error,
   // and the second could not reach the one it named.
-  const thread: MessageRead = {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Bob's message.",
-      broadcast_id: null,
-      created_at: "2026-11-15T10:00:00Z",
-      deliveries: [
-        messageAttempt({
-          envelope_id: "envelope-1",
-          error: "the side turn failed",
-          state: "failed",
-        }),
-        messageAttempt({
-          attempt: 2,
-          error: "no live session reviewer-3",
-          session_id: "reviewer-3",
-          state: "failed",
-        }),
-      ],
-      ...messageCorrectionFields(),
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: "role:legion-p-core-1-reviewer",
-    },
+  const thread: MessageThreadV2 = {
+    author: { id: "bob", kind: "user" },
+    body: "Bob's message.",
+    broadcast_id: null,
+    created_at: "2026-11-15T10:00:00Z",
+    deliveries: [
+      messageAttempt({
+        envelope_id: "envelope-1",
+        error: "the side turn failed",
+        state: "failed",
+      }),
+      messageAttempt({
+        attempt: 2,
+        error: "no live session reviewer-3",
+        session_id: "reviewer-3",
+        state: "failed",
+      }),
+    ],
+    ...messageCorrectionFields(),
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: KEY,
     replies: [],
+    reply_block: null,
+    target: "role:legion-p-core-1-reviewer",
   };
   const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([thread]);
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
@@ -1909,10 +1909,10 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     // A message's deliveries the same, its Retry sent again for that message.
     view.rerender(
       drawn({
-        author: thread.message.author,
+        author: thread.author,
         id: "message-1",
         item: { id: "message-1", kind: "message" },
-        text: thread.message.body,
+        text: thread.body,
         type: "message",
       })
     );
@@ -1970,7 +1970,7 @@ interface DrawerHold {
   isOpen?: boolean;
   navigate?: NavigateFunction;
   open?: (open: boolean) => void;
-  read?: (state: UserState) => void;
+  read?: (state: Marks) => void;
 }
 
 /** The history in Details as the page draws it: inside the drawer, which starts shut, over the
@@ -2073,11 +2073,8 @@ function handoffsReads(): Mock<typeof api.listHandoffs> {
 
 /** The runs of the issue, one task, in the server's order: each record `stepRecord` builds from
  *  the id and the fields a case gives. */
-function stepsOf(...records: (Partial<StepRecord> & Pick<StepRecord, "id">)[]): IssueSteps {
-  return {
-    issue: KEY,
-    tasks: [{ needs: null, steps: records.map((fields) => stepRecord(fields)), task: "default" }],
-  };
+function stepsOf(...records: (Partial<StepRecord> & Pick<StepRecord, "id">)[]): StepTask[] {
+  return [{ needs: null, steps: records.map((fields) => stepRecord(fields)), task: "default" }];
 }
 
 /** The ids of the runs the history draws, newest first. */
@@ -2379,7 +2376,7 @@ describe("the runs are read as their table says", () => {
       let openedAt = Date.now();
       stepsReads().mockImplementation(async () => {
         readsAt.push(Date.now() - openedAt);
-        return { issue: KEY, tasks: [] };
+        return [];
       });
       const client = readsHeld();
       const hold: DrawerHold = {};
@@ -2657,21 +2654,19 @@ describe("a fold lasts while the reader stays on the issue", () => {
 /** A thread the Legion daemon began, one message written a minute ago: no row of the outline,
  *  an entry of the history (`agents-only.ts`). It is built when the file loads, before any case
  *  sets the clock, so it is dated from the cases' midday rather than from `Date.now()`. */
-const AGENTS_THREAD: MessageRead = {
-  message: {
-    author: { id: "legion-daemon:CORE", kind: "session" },
-    body: "The daemon's own words.",
-    broadcast_id: null,
-    created_at: new Date(NOON.getTime() - 60_000).toISOString(),
-    deliveries: [],
-    ...messageCorrectionFields(),
-    id: "message-agents",
-    in_reply_to: null,
-    issue_key: KEY,
-    reply_block: null,
-    target: null,
-  },
+const AGENTS_THREAD: MessageThreadV2 = {
+  author: { id: "legion-daemon:CORE", kind: "session" },
+  body: "The daemon's own words.",
+  broadcast_id: null,
+  created_at: new Date(NOON.getTime() - 60_000).toISOString(),
+  deliveries: [],
+  ...messageCorrectionFields(),
+  id: "message-agents",
+  in_reply_to: null,
+  issue_key: KEY,
   replies: [],
+  reply_block: null,
+  target: null,
 };
 
 /** `readsHeld()`'s client with the agents' thread as the issue's one thread of messages
@@ -2683,11 +2678,15 @@ function agentsThreadClient() {
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
     requirements: [],
   } as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage);
   const client = readsHeld();
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
-  client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(issueResultsQuery(KEY).queryKey, {
+    ...emptyPage,
+    issue: KEY,
+    verification_artifact_id: "",
+  });
+  client.setQueryData(["decisions", KEY], { ...emptyPage, document: null, open_questions: [] });
   return { client, getIssueCoverage, names };
 }
 
@@ -2702,7 +2701,7 @@ test("an agents' turn's address opens Details at it once every read the outline 
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   getIssueCoverage.mockImplementation(() => coverage.promise);
-  const id = AGENTS_THREAD.message.id;
+  const id = AGENTS_THREAD.id;
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
       <QueryClientProvider client={client}>
@@ -2743,7 +2742,7 @@ test("an agents' turn's address draws the history down to it, and each following
   const log = Array.from({ length: 25 }, (_, index) => claimMade(25 - index, index + 1));
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(log);
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  const id = AGENTS_THREAD.message.id;
+  const id = AGENTS_THREAD.id;
   // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
   // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
   // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
@@ -2809,21 +2808,17 @@ test("an agents' turn's address draws the history down to it, and each following
 test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  const note: MessageRead = {
-    message: {
-      ...AGENTS_THREAD.message,
-      author: { id: "planner-session", kind: "session" },
-      body: "The planner's note to the issue's people.",
-      id: "message-note",
-    },
+  const note: MessageThreadV2 = {
+    ...AGENTS_THREAD,
+    author: { id: "planner-session", kind: "session" },
+    body: "The planner's note to the issue's people.",
+    id: "message-note",
     replies: [],
   };
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
   const hold: DrawerHold = {};
   const view = render(
-    <MemoryRouter
-      initialEntries={[buildIssuePath({ id: note.message.id, key: KEY, kind: "message" })]}
-    >
+    <MemoryRouter initialEntries={[buildIssuePath({ id: note.id, key: KEY, kind: "message" })]}>
       <QueryClientProvider client={client}>
         <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
@@ -2838,7 +2833,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
     expect(screen.queryByTestId("issue-history")).toBeNull();
 
-    const id = AGENTS_THREAD.message.id;
+    const id = AGENTS_THREAD.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
     await waitFor(() => {
       expect(hold.isOpen, "the address of the daemon's thread left Details shut").toBe(true);
@@ -2871,7 +2866,7 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
  *  frames past it, where an open of Details the answer asked for has run. */
 async function readMessagesAgainFromNothing(
   client: QueryClient,
-  answer: (messages: MessageRead[]) => void
+  answer: (messages: MessageThreadV2[]) => void
 ): Promise<void> {
   readAgainFromNothing(client, ["issue-messages", KEY]);
   await waitFor(() =>
@@ -2883,7 +2878,7 @@ async function readMessagesAgainFromNothing(
   await act(async () => answer([AGENTS_THREAD]));
   await waitFor(() =>
     expect(
-      turnMarked(AGENTS_THREAD.message.id),
+      turnMarked(AGENTS_THREAD.id),
       "the messages read answered again, and the history marked no turn"
     ).toBe(true)
   );
@@ -2935,13 +2930,13 @@ test("a fragment typed at the history's address opens Details again, though the 
 test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   // Each read of the outline's messages is answered through the resolver it finds here.
-  let messages = Promise.withResolvers<MessageRead[]>();
+  let messages = Promise.withResolvers<MessageThreadV2[]>();
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
     () => messages.promise
   );
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const hold: DrawerHold = {};
-  const id = AGENTS_THREAD.message.id;
+  const id = AGENTS_THREAD.id;
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
   const view = renderAtBrowserEntry(
     address,
@@ -2991,7 +2986,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
       "Details opened again at the turn the fragment's following told, after the reader closed it"
     ).toBe(false);
 
-    messages = Promise.withResolvers<MessageRead[]>();
+    messages = Promise.withResolvers<MessageThreadV2[]>();
     await readMessagesAgainFromNothing(client, messages.resolve);
     expect(
       hold.isOpen,
@@ -3331,10 +3326,9 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const reads = [
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
+      ...emptyPage,
       issue_key: KEY,
       legion_registry: "ok",
-      people: [],
     }),
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, query) => {
       if (query?.before !== undefined && drawn.older !== undefined) return drawn.older();
@@ -3345,7 +3339,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       return after === undefined
         ? events
         : events
-            .filter((event) => event.seq > after)
+            .filter((event) => event.seq > Number(after))
             .sort((one, other) => one.seq - other.seq)
             .slice(0, query?.limit);
     }),
@@ -4035,13 +4029,10 @@ async function readerLeftAPlace(place: EarlierPlace) {
     getIssueCoverage,
     names,
     // A pin reads the reader's state of the issue, and writes it with the line pinned.
-    spyOn(api, "getMyState").mockResolvedValue(READ_THROUGH_TWO),
-    spyOn(api, "putIssueState").mockResolvedValue({
-      dismissed: [],
-      last_read_seq: 2,
-      pinned: false,
-      seq: 1,
-    } as never),
+    spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(2)),
+    spyOn(api, "putIssueState").mockResolvedValue(
+      markOf("issue", KEY, { last_read_seq: 2, pinned: false, pinned_items: [], seq: 1 })
+    ),
   ];
   const page = drawPeopleInDrawer(`/issues/${KEY}`, {
     browserAnchoring: true,
@@ -4171,7 +4162,7 @@ for (const [landing, landingName] of SWEEP_LANDINGS) {
               // The address is followed a while after the reader's last act: its landing's scroll
               // is no scroll of theirs.
               page.later(READER_ACT_PASSED_MS);
-              const id = AGENTS_THREAD.message.id;
+              const id = AGENTS_THREAD.id;
               act(() => page.hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
               const turn = await waitFor(() => {
                 const marked = page.box.querySelector<HTMLElement>(`[data-history-item="${id}"]`);

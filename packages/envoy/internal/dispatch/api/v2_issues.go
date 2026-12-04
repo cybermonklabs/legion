@@ -242,19 +242,20 @@ type projectIssuesV2Query struct {
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
-	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
-	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
-	// the one read every query of this route makes: a request that asks for display trees
-	// (Dispatch-Trees: 1), of an issue whose components attachment gives a reason for touching
-	// none, also reads that reason's stored display tree (getIssueV2).
+	// Exclude leaves out a member the read answers unasked: artifacts, and with them the pull
+	// request. The read then runs neither one's statements, so exclude=artifacts with no include
+	// reads the issue's row alone, but for the one read every query of this route makes: a request
+	// that asks for display trees (Dispatch-Trees: 1), of an issue whose components attachment
+	// gives a reason for touching none, also reads that reason's stored display tree
+	// (getIssueV2).
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
 	AsOf string `query:"as_of"`
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
-// its artifacts as a /api/v2 read of artifacts answers them unless exclude= names them,
-// and each member include= names.
+// its pull request, its artifacts as a /api/v2 read of artifacts answers them unless exclude=
+// names them, and each member include= names.
 // It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
@@ -271,6 +272,10 @@ type issueReadV2 struct {
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
 	// Blocks does.
 	CommentCount *int `json:"comment_count,omitempty"`
+	// PullRequest is the pull request pull_request_heads attributes to the issue
+	// (issuePullRequestStatement), read on every read whatever include names but one that excludes
+	// the artifacts (the row alone), absent where none is attributed or at a past-time cut.
+	PullRequest *issuePullRequest `json:"pull_request,omitempty"`
 	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
 	// them out, which omitzero makes optional in the document: every other read writes the member,
 	// since artifactRowsV2 answers a list that is never nil.
@@ -743,13 +748,13 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
-// names, each read only where it is answered. exclude=artifacts with no include reads the row
-// alone, in one round trip of the row's statement and its external links', but for the one read
-// every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
-// an issue whose components attachment gives a reason for touching none
-// (Components.Mode == "none"), also reads that reason's stored display tree
-// (components_reason_tree, readDisplayTrees).
+// reads it (readIssueParts), its pull request and its artifacts unless exclude= names the
+// artifacts, and each member include= names, each read only where it is answered.
+// exclude=artifacts with no include reads the row alone, in one round trip of the row's
+// statement and its external links', but for the one read every query of this route makes: a
+// request that asks for display trees (Dispatch-Trees: 1), of an issue whose components
+// attachment gives a reason for touching none (Components.Mode == "none"), also reads that
+// reason's stored display tree (components_reason_tree, readDisplayTrees).
 // At a cut it reads them as GET /api/v1/issues/{key} reads them at the cut, an issue made after
 // the cut being 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out what the
 // records at the cut do not give (issueV2AtTheCut); include=legion is refused before the handler
@@ -765,7 +770,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), pullRequest: readsArtifacts,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -775,7 +780,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue, Components: newComponentsV2(parts.issue.Components)}
+	answer := issueReadV2{
+		Issue: parts.issue, Components: newComponentsV2(parts.issue.Components),
+		PullRequest: parts.pullRequest,
+	}
 	if readsArtifacts {
 		answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}, elementsOf("/artifacts"))
 		if err != nil {

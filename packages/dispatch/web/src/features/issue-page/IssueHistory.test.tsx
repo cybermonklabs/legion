@@ -32,21 +32,21 @@ import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
-  Artifact,
+  AskV2,
   Comment,
   DispatchEvent,
   DisplayTree,
   Handoff,
   HandoffBodies,
   HandoffSummary,
-  IssueAskRow,
   IssueDetails,
-  IssueSteps,
-  MessageRead,
+  MessageThreadV2,
+  MessageWithTrees,
   StepRecord,
 } from "../../api/types";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
+import { marksOf } from "../agents/marks-fixture";
 import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -55,14 +55,15 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
+import type { StepTask } from "../steps/steps-model";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HISTORY_EXCLUDED_TYPES } from "./history-excluded-types";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
-import { HISTORY_EXCLUDED_TYPES } from "./history-model";
 import { IssueHistory } from "./IssueHistory";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
@@ -92,7 +93,7 @@ afterEach(() => setSystemTime());
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
 });
@@ -146,6 +147,17 @@ function claim(seq: number): DispatchEvent {
   } as DispatchEvent;
 }
 
+/** A document as an event of the log carries it (`artifact.created`, `artifact.renamed`). */
+type EventArtifact = Extract<DispatchEvent, { type: "artifact.renamed" }>["payload"]["artifact"];
+
+/** The reader's mark of `KEY` as the page holds it (`Marks`): read through `lastReadSeq`, the
+ *  issue itself unpinned, and `pinnedItems` its pinned items. */
+function issueMarks(lastReadSeq: number, pinnedItems: readonly string[] = []) {
+  return marksOf("issue", {
+    [KEY]: { last_read_seq: lastReadSeq, pinned: false, pinned_items: [...pinnedItems], seq: 0 },
+  });
+}
+
 /** The reads the history makes (`IssueHistory.tsx`), stubbed: the log answers `events`, the
  *  issue's messages read `messages` and its comments read `comments`, none unless given, with no
  *  ask; the read of the first event past the reader's read mark answers `boundary`, none unless
@@ -161,7 +173,7 @@ function stubHistoryReads(
   }: {
     boundary?: readonly DispatchEvent[];
     comments?: readonly Comment[];
-    messages?: readonly MessageRead[];
+    messages?: readonly MessageThreadV2[];
   } = {}
 ): { olderReads: () => number; restore: () => void } {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(
@@ -258,7 +270,7 @@ test("an event arriving while the reader is in the history leaves their entry wh
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
-            state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+            state={issueMarks(99)}
             visitMark={99}
           />
         </QueryClientProvider>
@@ -319,7 +331,7 @@ test("an event arriving just after midnight leaves the entry the reader reads wh
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
-            state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+            state={issueMarks(99)}
             visitMark={99}
           />
         </QueryClientProvider>
@@ -362,25 +374,28 @@ test("an event arriving just after midnight leaves the entry the reader reads wh
   }
 });
 
-/** A message the Legion daemon wrote, `ago` seconds ago: a thread of the history whose first
- *  turn's event no page of the log read here holds. */
-function agentMessage(id: string, ago: number): MessageRead {
+/** A post the Legion daemon wrote, `ago` seconds ago, its own fields as a thread's turn carries
+ *  them. */
+function agentPost(id: string, ago: number): MessageWithTrees {
   return {
-    message: {
-      author: { id: "legion-daemon:CORE", kind: "session" },
-      body: `Daemon message ${id}.`,
-      broadcast_id: null,
-      created_at: new Date(Date.now() - ago * 1000).toISOString(),
-      deliveries: [],
-      ...messageCorrectionFields(),
-      id,
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: null,
-    },
-    replies: [],
+    author: { id: "legion-daemon:CORE", kind: "session" },
+    body: `Daemon message ${id}.`,
+    broadcast_id: null,
+    created_at: new Date(Date.now() - ago * 1000).toISOString(),
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id,
+    in_reply_to: null,
+    issue_key: KEY,
+    reply_block: null,
+    target: null,
   };
+}
+
+/** A message the Legion daemon wrote, `ago` seconds ago, with no reply: a thread of the history
+ *  whose first turn's event no page of the log read here holds. */
+function agentMessage(id: string, ago: number): MessageThreadV2 {
+  return { ...agentPost(id, ago), replies: [] };
 }
 
 // Every thread carries seq 0, since the filtered log leaves out the events that write a post, so
@@ -407,7 +422,7 @@ test("a reader on one of two threads whose events are unread keeps their entry w
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
-            state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+            state={issueMarks(99)}
             visitMark={99}
           />
         </QueryClientProvider>
@@ -464,7 +479,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
       activityFollowing={undefined}
       issue={issue}
       item={undefined}
-      state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+      state={issueMarks(99)}
       visitMark={99}
     />
   );
@@ -558,7 +573,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
 test("every day is drawn open, and its line is no control", async () => {
   const earlier = agentMessage("m-earlier", 2 * 24 * 60 * 60);
   // Today's lines beside it: a document added, then renamed, each a link to the document.
-  const plan: Artifact = {
+  const plan: EventArtifact = {
     created_at: new Date().toISOString(),
     created_by: { id: "planner", kind: "session" },
     id: "plan",
@@ -589,7 +604,7 @@ test("every day is drawn open, and its line is no control", async () => {
     { messages: [earlier] }
   );
   const today = dateKey(new Date().toISOString());
-  const earlierDay = dateKey(earlier.message.created_at);
+  const earlierDay = dateKey(earlier.created_at);
   let unmount: (() => void) | undefined;
 
   try {
@@ -717,7 +732,7 @@ function drawHistory(
       activityFollowing={undefined}
       issue={issue}
       item={item === undefined ? undefined : { following: FOLLOWING, id: item }}
-      state={{ [KEY]: { dismissed: [], last_read_seq: visitMark, pinned: false, seq: 0 } }}
+      state={issueMarks(visitMark)}
       visitMark={visitMark}
     />
   );
@@ -917,7 +932,7 @@ test("a failed read of the log once the history holds it keeps every entry it ho
 
 /** An upload of a file that is no document, by `planner`, `ago` seconds ago. */
 function upload(seq: number, ago: number, name: string): DispatchEvent {
-  const artifact: Artifact = {
+  const artifact: EventArtifact = {
     created_at: new Date(Date.now() - ago * 1000).toISOString(),
     created_by: { id: "planner", kind: "session" },
     id: `file-${seq}`,
@@ -1130,7 +1145,7 @@ function drawOverPages(pages: readonly (readonly DispatchEvent[])[]): {
   const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) => {
     const before = options?.before;
     const at =
-      before === undefined ? 0 : pages.findIndex((page) => page.at(-1)?.seq === before) + 1;
+      before === undefined ? 0 : pages.findIndex((page) => String(page.at(-1)?.seq) === before) + 1;
     if (before !== undefined) {
       atRead.push({
         entries: drawnEntries().length,
@@ -2795,7 +2810,7 @@ test("the address of a short reply under a long root turn keeps the reply where 
     ...Array.from({ length: 10 }, (_, index) => claimAgo(10 - index, 300 + index)),
   ];
   const root = agentMessage("m-root", 120);
-  const reply = { ...agentMessage("m-reply", 60).message, in_reply_to: "m-root" };
+  const reply = { ...agentPost("m-reply", 60), in_reply_to: "m-root" };
   const { restore: restoreReads } = stubHistoryReads(log, {
     messages: [{ ...root, replies: [reply] }],
   });
@@ -2918,7 +2933,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
           activityFollowing={undefined}
           issue={issue}
           item={item}
-          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          state={issueMarks(99999)}
           visitMark={99999}
         />
       </QueryClientProvider>
@@ -2960,9 +2975,9 @@ const ALICE = { id: "alice", kind: "user" } as const;
 
 /** The daemon's thread of the landing cases: its root `m-root`, two minutes old, then alice's
  *  earlier reply `m-earlier`, then `later`. */
-function daemonThread(later: readonly MessageRead["message"][] = []): MessageRead {
+function daemonThread(later: readonly MessageWithTrees[] = []): MessageThreadV2 {
   const earlier = {
-    ...agentMessage("m-earlier", 90).message,
+    ...agentPost("m-earlier", 90),
     author: ALICE,
     in_reply_to: "m-root",
   };
@@ -2971,7 +2986,7 @@ function daemonThread(later: readonly MessageRead["message"][] = []): MessageRea
 
 /** alice's new reply in `daemonThread`, which the read after her send brings. */
 const MINE = {
-  ...agentMessage("m-mine", 1).message,
+  ...agentPost("m-mine", 1),
   author: ALICE,
   body: "My reply from the line at the foot.",
   in_reply_to: "m-root",
@@ -3543,15 +3558,16 @@ test("on a phone, a reply sent from a turn of the history that lands in the outl
 // who deleted it and when, in place of its words, with no Reply, as Dispatch takes no reply to a
 // deleted post.
 test("a turn its author edited reads edited after its author, and a turn its author deleted is drawn as its deleted line", async () => {
-  const root = agentMessage("m-edited", 120).message;
+  const root = agentPost("m-edited", 120);
   const person = { id: "alice", kind: "user" } as const;
   const { restore: restoreReads } = stubHistoryReads([], {
     messages: [
       {
-        message: { ...root, edited_at: new Date(Date.now() - 60_000).toISOString() },
+        ...root,
+        edited_at: new Date(Date.now() - 60_000).toISOString(),
         replies: [
           {
-            ...agentMessage("m-deleted", 90).message,
+            ...agentPost("m-deleted", 90),
             author: person,
             body: "",
             deleted_at: new Date(Date.now() - 30_000).toISOString(),
@@ -3578,7 +3594,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
               activityFollowing={undefined}
               issue={issue}
               item={undefined}
-              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+              state={issueMarks(99)}
               visitMark={99}
             />
           </OutlineWriterProvider>
@@ -3618,7 +3634,7 @@ test("a long turn is drawn whole, with no more control", async () => {
   const words = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
   const long = agentMessage("m-long", 60);
   const { restore: restoreReads } = stubHistoryReads([], {
-    messages: [{ ...long, message: { ...long.message, body: words } }],
+    messages: [{ ...long, body: words }],
   });
   await warmMarkdownRenderer();
   // Every element lays out 9,600 px tall: no DOM of a unit test lays anything out, and a cut
@@ -4263,7 +4279,7 @@ test("a block's line in the history reads a reference to an issue as its key", a
       kind: "question",
       question,
       question_tree: displayTree(question),
-    } as unknown as IssueAskRow,
+    } as unknown as AskV2,
   ]);
   let unmount: (() => void) | undefined;
 
@@ -4326,7 +4342,7 @@ test("the history reads the log without the events that write a post, under its 
     ).toHaveBeenCalledWith(KEY, {
       exclude_types: HISTORY_EXCLUDED_TYPES,
       limit: 200,
-      order: "desc",
+      sort: "-seq",
     });
     expect(HISTORY_EXCLUDED_TYPES.split(",")).toEqual([
       "comment.answered",
@@ -4367,7 +4383,7 @@ test("a thread is new where it began after the read mark, with the line that say
     unmount = drawHistory(undefined, { visitMark: 5 }).unmount;
     await waitFor(() => expect(drawnEntries()).toHaveLength(3));
 
-    expect(api.getIssueEvents).toHaveBeenCalledWith(KEY, { after: 5, limit: 1 });
+    expect(api.getIssueEvents).toHaveBeenCalledWith(KEY, { after: "5", limit: 1 });
     const order = [...document.querySelectorAll("[data-history-day] > ol > li")].map(
       (item) => item.getAttribute("data-history-entry") ?? item.getAttribute("aria-label")
     );
@@ -4401,15 +4417,12 @@ function drawnAt(iso: string): string {
 }
 
 /** The runs `records` of the issue, one task of each list given, in the server's order. */
-function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
-  return {
-    issue: KEY,
-    tasks: tasks.map((records) => ({
-      needs: null,
-      steps: [...records],
-      task: records[0]?.task ?? "default",
-    })),
-  };
+function stepsOf(...tasks: (readonly StepRecord[])[]): StepTask[] {
+  return tasks.map((records) => ({
+    needs: null,
+    steps: [...records],
+    task: records[0]?.task ?? "default",
+  }));
 }
 
 /** A handoff of the issue as its list gives it, written `ago` seconds ago by the implementer. */
@@ -4658,7 +4671,7 @@ describe("the history is the issue's one timeline", () => {
               activityFollowing={undefined}
               issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
               item={undefined}
-              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+              state={issueMarks(99)}
               visitMark={99}
             />
           </QueryClientProvider>
@@ -4742,14 +4755,7 @@ describe("the history is the issue's one timeline", () => {
             activityFollowing={undefined}
             issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
             item={undefined}
-            state={{
-              [KEY]: {
-                dismissed: [pinnedItemMarker("event:2")],
-                last_read_seq: 99,
-                pinned: false,
-                seq: 0,
-              },
-            }}
+            state={issueMarks(99, [pinnedItemMarker("event:2")])}
             visitMark={99}
           />
         </QueryClientProvider>
@@ -4941,7 +4947,7 @@ describe("the history is the issue's one timeline", () => {
   // draw and never moves into it; a read that failed is an answer, after which the history draws.
   test("T8: the history holds its first place only after the runs and the list of handoffs answered, and a failed read is an answer", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(2), claim(1)]);
-    const runs = Promise.withResolvers<IssueSteps>();
+    const runs = Promise.withResolvers<StepTask[]>();
     const handoffs = Promise.withResolvers<HandoffSummary[]>();
     stepsRead().mockImplementation(() => runs.promise);
     handoffsRead().mockImplementation(() => handoffs.promise);
@@ -5047,9 +5053,6 @@ describe("the history is the issue's one timeline", () => {
 // it reads now stands.
 // ---------------------------------------------------------------------------------------------
 
-/** One task of a read of the steps, as the server answers it. */
-type StepTask = NonNullable<IssueSteps["tasks"]>[number];
-
 /** A task of the plan none of whose steps has run: its one step, a tester, not started. */
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
   return { needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
@@ -5064,7 +5067,7 @@ function runsOf(task: string, count: number): StepRecord[] {
 
 /** The history of `KEY` over a log that holds no event, reading the runs `read` answers, as
  *  `drawHistory` draws it; `restore` puts everything back. */
-function drawRuns(read: () => Promise<IssueSteps>): { restore: () => void } {
+function drawRuns(read: () => Promise<StepTask[]>): { restore: () => void } {
   const { restore: restoreReads } = stubHistoryReads([]);
   stepsRead().mockImplementation(read);
   const drawn = drawHistory(undefined);
@@ -5124,44 +5127,41 @@ function found<T>(value: T | null, what: string): T {
 // group, and the history draws it as its run's entry alone. The line holds the record's task
 // names inside the tab's words, so it is text the page did not author.
 test("each task names the tasks of the plan it needs above its runs, and says where its plan node recorded none", async () => {
-  const steps = drawRuns(async () => ({
-    issue: KEY,
-    tasks: [
-      {
-        needs: [],
-        planned: [{ name: "implementer", state: "passed", step: 1 }],
-        steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
-        task: "docs",
-      },
-      {
-        needs: [],
-        planned: [{ name: "implementer", state: "passed", step: 1 }],
-        steps: [stepRecord({ id: "default-1", step: 1 })],
-        task: "default",
-      },
-      {
-        needs: ["docs", "default"],
-        planned: [{ name: "tester", state: "running", step: 1 }],
-        steps: [
-          stepRecord({
-            ended_at: null,
-            id: "release-1",
-            result: "",
-            role: "tester",
-            step: 1,
-            task: "release",
-          }),
-        ],
-        task: "release",
-      },
-      waitingTask("cleanup", null),
-      {
-        needs: null,
-        steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
-        task: "earlier",
-      },
-    ],
-  }));
+  const steps = drawRuns(async () => [
+    {
+      needs: [],
+      planned: [{ name: "implementer", state: "passed", step: 1 }],
+      steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
+      task: "docs",
+    },
+    {
+      needs: [],
+      planned: [{ name: "implementer", state: "passed", step: 1 }],
+      steps: [stepRecord({ id: "default-1", step: 1 })],
+      task: "default",
+    },
+    {
+      needs: ["docs", "default"],
+      planned: [{ name: "tester", state: "running", step: 1 }],
+      steps: [
+        stepRecord({
+          ended_at: null,
+          id: "release-1",
+          result: "",
+          role: "tester",
+          step: 1,
+          task: "release",
+        }),
+      ],
+      task: "release",
+    },
+    waitingTask("cleanup", null),
+    {
+      needs: null,
+      steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
+      task: "earlier",
+    },
+  ]);
   try {
     await drawnWithRuns(4);
     expect(
@@ -5212,36 +5212,33 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
 // state the page's own words. A task the plan gives no step draws no such list.
 test("each task lists the steps the plan gives it, each with its place, its name and its state, above its runs", async () => {
   const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
-  const steps = drawRuns(async () => ({
-    issue: KEY,
-    tasks: [
-      {
-        needs: [],
-        planned: [
-          { name: "implementer", state: "passed", step: 1 },
-          { name: "reviewer", state: "failed", step: 2 },
-          { name: "tester", state: "not started", step: 3 },
-        ],
-        steps: [
-          stepRecord({ id: "implement-1", step: 1 }),
-          stepRecord({
-            id: "review-1",
-            result: "failed",
-            returned_to: 1,
-            role: "reviewer",
-            step: 2,
-            type: "review",
-          }),
-        ],
-        task: "default",
-      },
-      {
-        needs: null,
-        steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
-        task: "earlier",
-      },
-    ],
-  }));
+  const steps = drawRuns(async () => [
+    {
+      needs: [],
+      planned: [
+        { name: "implementer", state: "passed", step: 1 },
+        { name: "reviewer", state: "failed", step: 2 },
+        { name: "tester", state: "not started", step: 3 },
+      ],
+      steps: [
+        stepRecord({ id: "implement-1", step: 1 }),
+        stepRecord({
+          id: "review-1",
+          result: "failed",
+          returned_to: 1,
+          role: "reviewer",
+          step: 2,
+          type: "review",
+        }),
+      ],
+      task: "default",
+    },
+    {
+      needs: null,
+      steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
+      task: "earlier",
+    },
+  ]);
   try {
     await drawnWithRuns(3);
     const planned = found(
@@ -5296,18 +5293,15 @@ test("each task lists the steps the plan gives it, each with its place, its name
 // hold no run at all draws those tasks, each with that line, and no run entry: None stands only
 // for a read that holds no task.
 test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
-  const ran = drawRuns(async () => ({
-    issue: KEY,
-    tasks: [
-      {
-        needs: [],
-        planned: [{ name: "implementer", state: "passed", step: 1 }],
-        steps: [stepRecord({ id: "default-1", step: 1 })],
-        task: "default",
-      },
-      waitingTask("review", ["default"]),
-    ],
-  }));
+  const ran = drawRuns(async () => [
+    {
+      needs: [],
+      planned: [{ name: "implementer", state: "passed", step: 1 }],
+      steps: [stepRecord({ id: "default-1", step: 1 })],
+      task: "default",
+    },
+    waitingTask("review", ["default"]),
+  ]);
   try {
     await drawnWithRuns(1);
     expect(
@@ -5329,10 +5323,7 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
     ran.restore();
   }
 
-  const none = drawRuns(async () => ({
-    issue: KEY,
-    tasks: [waitingTask("default"), waitingTask("review", ["default"])],
-  }));
+  const none = drawRuns(async () => [waitingTask("default"), waitingTask("review", ["default"])]);
   try {
     await drawnWithRuns(0);
     expect(drawnTasks(), "a read whose tasks hold no run does not draw its tasks").toEqual([
@@ -5362,23 +5353,20 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
 // whose reported handoff gives its entry the control the focus is handed to.
 test("a task with no run is drawn where it stands, above every page of runs, and counts among no page of runs", async () => {
   handoffsRead().mockResolvedValue([listedHandoff("default-handoff", 60)]);
-  const steps = drawRuns(async () => ({
-    issue: KEY,
-    tasks: [
-      { needs: [], steps: runsOf("docs", 15), task: "docs" },
-      waitingTask("first"),
-      {
-        needs: [],
-        steps: runsOf("default", 5).map((record) =>
-          record.id === "default-5" ? { ...record, report: "default-handoff" } : record
-        ),
-        task: "default",
-      },
-      waitingTask("second"),
-      { needs: [], steps: runsOf("release", 5), task: "release" },
-      waitingTask("third"),
-    ],
-  }));
+  const steps = drawRuns(async () => [
+    { needs: [], steps: runsOf("docs", 15), task: "docs" },
+    waitingTask("first"),
+    {
+      needs: [],
+      steps: runsOf("default", 5).map((record) =>
+        record.id === "default-5" ? { ...record, report: "default-handoff" } : record
+      ),
+      task: "default",
+    },
+    waitingTask("second"),
+    { needs: [], steps: runsOf("release", 5), task: "release" },
+    waitingTask("third"),
+  ]);
   try {
     await drawnWithRuns(PAGE_SIZE);
     expect(
@@ -5479,7 +5467,7 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
     <MarginSlotProvider drawer={drawer}>
       <DetailsHistory
         issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-        state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+        state={issueMarks(99999)}
       />
     </MarginSlotProvider>
   );

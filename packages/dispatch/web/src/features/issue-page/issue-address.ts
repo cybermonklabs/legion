@@ -1,7 +1,7 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
-import type { Ask, Comment, MessageRead } from "../../api/types";
+import type { AskV2, Comment, MessageThreadV2 } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
@@ -236,8 +236,8 @@ export function historyItem(
   comments:
     | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
     | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
+  messages: readonly MessageThreadV2[] | undefined,
+  asks: readonly Pick<AskV2, "id" | "kind">[] | undefined
 ): string | undefined {
   if (target?.kind !== "item") return undefined;
   return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;

@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
+import type { ArtifactV2, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
@@ -96,7 +96,7 @@ function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string
       ? buildIssuePath({ key: issueKey, kind: "issue" })
       : atBlock(issueDocumentPath(issueKey, document), blockId);
   }
-  if (ask.document === undefined) {
+  if (ask.document === null) {
     return undefined;
   }
   const route = documentRoute({
@@ -114,7 +114,7 @@ export interface ReadingPaneHeadProps {
   /** The document the column shows, once it is read; undefined for a question in no document and
    *  while the read is out. The approval chip and Request changes are this document's; Approve is
    *  the request's own (`ApprovalRequestReview`). */
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   ask: InboxRow;
   /** The reader's own answer or review landed. */
   onAnswered: (askId: string) => void;
@@ -179,7 +179,7 @@ export function ReadingPaneHead({
   // On a phone the two controls that move the reader in the item close More, which lies over it.
   const slots = useContext(ReadingViewSlotsContext);
   const page = openPagePath(ask, sectionBlockId);
-  const reference = itemRoute("ask", ask, ask.document);
+  const reference = itemRoute("ask", ask, ask.document ?? undefined);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
   // approval only once every one reads approved at its requested version.
@@ -207,7 +207,7 @@ export function ReadingPaneHead({
         askId={ask.id}
         label={name}
         onLive={onSnoozeLive}
-        snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+        snoozedUntil={isSnoozed(ask) ? ask.mark.snoozed_until : null}
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (

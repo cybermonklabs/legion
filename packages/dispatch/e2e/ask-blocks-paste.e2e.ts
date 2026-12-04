@@ -177,11 +177,9 @@ test("a pasted rendered callout and decision keep attributes, content, and the o
     await expect
       .poll(async () => getAsk(originalAsk.id))
       .toMatchObject({
-        ask: {
-          answer: { selected: ["A"], text: "Go A." },
-          block_id: "decision",
-          state: "answered",
-        },
+        answer: { selected: ["A"], text: "Go A." },
+        block_id: "decision",
+        state: "answered",
       });
     await page.close();
   } finally {
@@ -212,7 +210,7 @@ test("a copy of an answered decision pasted above it leaves the answer on the or
       copy?.block_id,
       "decision",
     ]);
-    const held = (await getAsk(blockAsk.id)).ask;
+    const held = await getAsk(blockAsk.id);
     expect({ block: held.block_id, question: held.question, state: held.state }).toEqual({
       block: "decision",
       question: "Which one?",

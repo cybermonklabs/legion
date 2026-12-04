@@ -280,7 +280,7 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   await expect
     .poll(
       async () =>
-        ((await listMyReplies({ issue: issue.key, state: "unread" })).rows ?? []).map(
+        ((await listMyReplies({ issue: issue.key, state: "unread" })).items ?? []).map(
           (row) => row.thread_id
         ),
       { message: "the reader's thread is not unread" }

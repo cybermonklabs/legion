@@ -8,7 +8,8 @@ import { expect, type Frame, type Page, type Request } from "@playwright/test";
 export interface Traffic {
   /** Path and query of each GET under `/api/` since the last `reset`. */
   readonly gets: string[];
-  /** How many times `GET /api/v1/issues/<key>` (the full issue, not its summary) was sent. */
+  /** How many times `GET /api/v2/issues/<key>?include=…` (the full issue, not its summary, which
+   *  includes nothing) was sent. */
   issueReads(key: string): number;
   /** Whether no request has been in flight for `ms`, as `watchInFlight` counts one. */
   quietFor(ms: number): boolean;
@@ -113,8 +114,8 @@ export function watchTraffic(page: Page): Traffic {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
     gets.push(`${url.pathname}${url.search}`);
-    const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
-    if (issue !== undefined) {
+    const issue = /^\/api\/v2\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (issue !== undefined && url.searchParams.has("include")) {
       const key = decodeURIComponent(issue);
       issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
     }
@@ -167,8 +168,8 @@ export interface ApiRequests {
 
 /**
  * The route one `/api/` path belongs to: the path with every id replaced by `:id`, and the query
- * dropped, so `GET /api/v1/issues/LAY-3/references?to=…` is the one route
- * `/api/v1/issues/:id/references` whatever its query. A segment is read as an id by its shape,
+ * dropped, so `GET /api/v2/issues/LAY-3/references?to=…` is the one route
+ * `/api/v2/issues/:id/references` whatever its query. A segment is read as an id by its shape,
  * because the path alone says nothing about which collection addresses by id: a route's own words
  * are lowercase letters and hyphens (`references`, `architecture-sources`), the API version is
  * `v<digits>`, and anything else - an issue key (`LAY-3`), a numeric id, a UUID, a session id -

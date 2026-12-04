@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -14,7 +13,7 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CommentThreadPage, MessageThreadPage, MessageWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
@@ -33,21 +32,22 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers
- * captured at the stack base (`fixtures/README.md`): the read mark, the boxes and the send (R11),
- * the renderer its entries are drawn through, and the link of a record on text to its node (R8).
+ * captured (`fixtures/README.md`): the read mark, the boxes and the send (R11), the renderer its
+ * entries are drawn through, and the link of a record on text to its node (R8).
  */
 
-const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];
+const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];
 
 /** The thread of a page whose root's words begin with `words`. */
 function commentThread(words: string) {
-  const found = COMMENTS.find((row) => row.comment.body.startsWith(words));
+  const found = COMMENTS.find((row) => row.body.startsWith(words));
   if (found === undefined) throw new Error(`No comment page of the fixtures holds "${words}".`);
   return found;
 }
@@ -58,17 +58,17 @@ const REMARK = commentThread("The list should name the daemon");
 /** The reader's comment on the spec's text, also of the unread set. */
 const TEXT = commentThread("Is a tie broken by the id?");
 /** The settled question with replies, of no row of the unread set. */
-const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
+const SETTLED = asksThreadBody.items.find((row) => row.question.startsWith("Does the list keep"));
 /** The question still open, with replies, which the reader may answer or decline. */
-const OPEN_ASK = asksThreadBody.threads.find((row) =>
+const OPEN_ASK = asksThreadBody.items.find((row) =>
   row.question.startsWith("Should Waiting on me")
 );
 /** The reader's message to the planner's role, with the planner's replies. */
-const FIRST_MESSAGE = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
+const FIRST_MESSAGE = MESSAGES.find((row) => row.body.startsWith("Can the list show"));
 
 /** The newest time of a thread's root and its replies, which its read mark reads through. */
 function newestOf(thread: (typeof COMMENTS)[number]): string {
-  return [thread.comment, ...(thread.replies ?? [])]
+  return [thread, ...(thread.replies ?? [])]
     .map((post) => post.created_at)
     .reduce((newest, at) => (compareTimestamps(at, newest) > 0 ? at : newest));
 }
@@ -117,7 +117,7 @@ describe("the read mark (R9)", () => {
     const control = installIntersectionObserver();
     const mark = answerThreadReads().mockResolvedValue(undefined);
     answerThreads();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     try {
       const foot = await watchedFoot(control);
       jest.useFakeTimers();
@@ -128,7 +128,7 @@ describe("the read mark (R9)", () => {
       expect(mark).not.toHaveBeenCalled();
       await jump(1);
       expect(mark.mock.calls).toEqual([
-        [REMARK.comment.id, { read_through: newestOf(REMARK) }, keyedAttempt],
+        [REMARK.id, { read_through: newestOf(REMARK) }, keyedAttempt],
       ]);
     } finally {
       restoreClock();
@@ -168,7 +168,7 @@ describe("the read mark (R9)", () => {
     const control = installIntersectionObserver();
     const mark = answerThreadReads().mockResolvedValue(undefined);
     const sent = answerThreads();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     try {
       const first = await watchedFoot(control);
       expect(sent.limited, "opening a record read the unread threads other than once").toBe(1);
@@ -179,9 +179,9 @@ describe("the read mark (R9)", () => {
       // read is the mark's, after its PUT, and no opening's.
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       const read = sent.limited;
-      drawn.go(threadsAt(TEXT.comment.id));
+      drawn.go(threadsAt(TEXT.id));
       const second = await waitFor(() => {
-        expect(opened()).toHaveAttribute("data-thread-record", TEXT.comment.id);
+        expect(opened()).toHaveAttribute("data-thread-record", TEXT.id);
         return watchedFoot(control);
       });
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
@@ -189,8 +189,8 @@ describe("the read mark (R9)", () => {
       jest.useFakeTimers();
       await dwellOn(control, second);
       expect(mark.mock.calls.map((call) => call.slice(0, 2))).toEqual([
-        [REMARK.comment.id, { read_through: newestOf(REMARK) }],
-        [TEXT.comment.id, { read_through: newestOf(TEXT) }],
+        [REMARK.id, { read_through: newestOf(REMARK) }],
+        [TEXT.id, { read_through: newestOf(TEXT) }],
       ]);
     } finally {
       restoreClock();
@@ -230,15 +230,15 @@ describe("the read mark (R9)", () => {
     const control = installIntersectionObserver();
     const mark = answerThreadReads().mockResolvedValue(undefined);
     answerThreads();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
-    const later = "2026-11-26T12:00:00Z";
+    const drawn = drawThreads(threadsAt(REMARK.id));
+    const later = "2026-12-01T03:00:00Z";
     try {
       const first = await watchedFoot(control);
       jest.useFakeTimers();
       await dwellOn(control, first);
       realClock();
       const reply = {
-        ...(REMARK.replies?.[0] ?? REMARK.comment),
+        ...(REMARK.replies?.[0] ?? REMARK),
         created_at: later,
         id: "new-reply",
       };
@@ -250,8 +250,8 @@ describe("the read mark (R9)", () => {
                 ...data,
                 pages: data.pages.map((page) => ({
                   ...page,
-                  threads: (page.threads ?? []).map((row) =>
-                    row.comment.id === REMARK.comment.id
+                  items: (page.items ?? []).map((row) =>
+                    row.id === REMARK.id
                       ? {
                           ...row,
                           last_activity_at: later,
@@ -271,8 +271,8 @@ describe("the read mark (R9)", () => {
       jest.useFakeTimers();
       await dwellOn(control, foot);
       expect(mark.mock.calls.map((call) => call.slice(0, 2))).toEqual([
-        [REMARK.comment.id, { read_through: newestOf(REMARK) }],
-        [REMARK.comment.id, { read_through: later }],
+        [REMARK.id, { read_through: newestOf(REMARK) }],
+        [REMARK.id, { read_through: later }],
       ]);
     } finally {
       restoreClock();
@@ -294,15 +294,13 @@ describe("the read mark (R9)", () => {
       kind: "session",
       login: "threads-planner",
     });
-    const drawn = drawThreads(threadsAt(REMARK.comment.id), { client });
+    const drawn = drawThreads(threadsAt(REMARK.id), { client });
     try {
-      await waitFor(() =>
-        expect(opened()).toHaveAttribute("data-thread-record", REMARK.comment.id)
-      );
+      await waitFor(() => expect(opened()).toHaveAttribute("data-thread-record", REMARK.id));
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       expect(
         sent.limited,
-        "opening a record for a non-human principal read /me/replies?limit=200"
+        "opening a record for a non-human principal read /me/threads?limit=200"
       ).toBe(0);
     } finally {
       drawn.done();
@@ -314,27 +312,27 @@ describe("the read mark (R9)", () => {
 });
 
 /** The issue the remark is on, which its comment pages are keyed by. */
-const KEY_OF_REMARK = REMARK.comment.issue_key;
+const KEY_OF_REMARK = REMARK.issue_key;
 
 describe("the boxes and the send (R9, R11)", () => {
   test("a reply control pressed while another reply box is open closes the first, whose draft comes back with it", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     const [planner] = REMARK.replies ?? [];
     try {
-      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      await waitFor(() => expect(entry(REMARK.id)).toBeDefined());
       const replyOf = (id: string) =>
         within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply });
-      await user.click(replyOf(REMARK.comment.id));
-      await user.click(replyField(REMARK.comment.id));
+      await user.click(replyOf(REMARK.id));
+      await user.click(replyField(REMARK.id));
       await user.paste(BODY);
       await user.click(replyOf(planner?.id ?? ""));
-      expect(box(REMARK.comment.id), "two reply boxes stand open").toBeUndefined();
+      expect(box(REMARK.id), "two reply boxes stand open").toBeUndefined();
       expect(replyField(planner?.id ?? "").value, "a box took another box's draft").toBe("");
-      await user.click(replyOf(REMARK.comment.id));
-      expect(replyField(REMARK.comment.id).value).toBe(BODY);
+      await user.click(replyOf(REMARK.id));
+      expect(replyField(REMARK.id).value).toBe(BODY);
       expect(box(planner?.id ?? "")).toBeUndefined();
     } finally {
       drawn.done();
@@ -346,17 +344,17 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     try {
-      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      await waitFor(() => expect(entry(REMARK.id)).toBeDefined());
       await user.click(
-        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+        within(entry(REMARK.id) as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.reply,
         })
       );
-      await user.click(replyField(REMARK.comment.id));
+      await user.click(replyField(REMARK.id));
       await user.keyboard("{Escape}");
-      expect(box(REMARK.comment.id), "the box stays once the reader left it").toBeUndefined();
+      expect(box(REMARK.id), "the box stays once the reader left it").toBeUndefined();
       expect(box("foot"), "the box at the foot went with it").toBeDefined();
     } finally {
       drawn.done();
@@ -368,9 +366,9 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
+    const answered = Promise.withResolvers<MessageWithTrees>();
     const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(entry(root?.id ?? "")).toBeDefined());
@@ -403,10 +401,10 @@ describe("the boxes and the send (R9, R11)", () => {
         within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
       ).toBeTruthy();
       expect(replyField(root?.id ?? "").value).toBe("Under the root.");
-      await act(async () => answered.resolve(messageCreatedBody as unknown as Message));
+      await act(async () => answered.resolve(messageCreatedBody as unknown as MessageWithTrees));
       await waitFor(() => expect(box(root?.id ?? ""), "the box stays once sent").toBeUndefined());
     } finally {
-      answered.resolve(messageCreatedBody as unknown as Message);
+      answered.resolve(messageCreatedBody as unknown as MessageWithTrees);
       create.mockRestore();
       drawn.done();
       window.restore();
@@ -418,7 +416,7 @@ describe("the boxes and the send (R9, R11)", () => {
     answerThreads();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -444,7 +442,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.message.id));
+    const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
       await user.type(replyField("foot"), "@plan");
@@ -466,7 +464,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
@@ -494,24 +492,21 @@ describe("the boxes and the send (R9, R11)", () => {
     answerThreads({
       comments: () => ({
         ...commentsInBody,
-        threads: COMMENTS.map((row) =>
-          row.comment.id === REMARK.comment.id
+        items: COMMENTS.map((row) =>
+          row.id === REMARK.id
             ? {
                 ...row,
-                comment: {
-                  ...row.comment,
-                  author: { ...row.comment.author, id: row.comment.author.id.toUpperCase() },
-                },
+                author: { ...row.author, id: row.author.id.toUpperCase() },
               }
             : row
         ),
       }),
     });
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     try {
-      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      await waitFor(() => expect(entry(REMARK.id)).toBeDefined());
       expect(
-        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+        within(entry(REMARK.id) as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
         }),
         "a comment whose author differs only in case omitted Edit"
@@ -602,8 +597,8 @@ describe("the renderer of an entry (R9)", () => {
     answerThreads({
       comments: () => ({
         ...commentsInBody,
-        threads: COMMENTS.map((row) =>
-          row.comment.id === REMARK.comment.id
+        items: COMMENTS.map((row) =>
+          row.id === REMARK.id
             ? {
                 ...row,
                 replies: (row.replies ?? []).map((reply) =>
@@ -616,7 +611,7 @@ describe("the renderer of an entry (R9)", () => {
         ),
       }),
     });
-    const drawn = drawThreads(threadsAt(REMARK.comment.id), {
+    const drawn = drawThreads(threadsAt(REMARK.id), {
       published: publishedNames(new Map([[cited, name]])),
     });
     try {
@@ -634,7 +629,7 @@ describe("the renderer of an entry (R9)", () => {
   test("each reply stands under the entry it answers, at one depth more and to its right", async () => {
     const window = stubWindow(1440);
     answerThreads();
-    const root = FIRST_MESSAGE?.message;
+    const root = FIRST_MESSAGE;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
       await waitFor(() => expect(entry(root?.id ?? "")).toBeDefined());
@@ -730,17 +725,17 @@ describe("the new page's palette (R9, root R42)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    const drawn = drawThreads(threadsAt(REMARK.id));
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
       expectPageField(replyField("foot"), "the box at the foot");
       await user.click(
-        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+        within(entry(REMARK.id) as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
         })
       );
       expectPageField(
-        within(entry(REMARK.comment.id) as HTMLElement).getByRole("textbox", {
+        within(entry(REMARK.id) as HTMLElement).getByRole("textbox", {
           name: "Edit comment",
         }),
         "the comment opened to edit"
@@ -754,13 +749,11 @@ describe("the new page's palette (R9, root R42)", () => {
 
 /** The reader's post, whose second block the planner's reply quotes: a thread of the comment
  *  route's second page. */
-const POST = ((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []).find((row) =>
-  row.comment.body.startsWith("The list reads three routes")
+const POST = ((commentsInBeforeBody as unknown as CommentThreadPage).items ?? []).find((row) =>
+  row.body.startsWith("The list reads three routes")
 );
 /** The reader's message, whose second block the tester's reply quotes. */
-const QUOTED_MESSAGE = MESSAGES.find((row) =>
-  row.message.body.startsWith("The row draws its first line")
-);
+const QUOTED_MESSAGE = MESSAGES.find((row) => row.body.startsWith("The row draws its first line"));
 
 /** The opened record's link to its node, where it draws one. */
 const nodeLinkOf = () =>
@@ -783,12 +776,12 @@ describe("the link of a record on text to its node (R8)", () => {
       throw new Error("The fixtures hold no post with a quoting reply.");
     }
     // The post's thread stands on All's first page, so the record opens with no lookup.
-    answerThreads({ comments: () => ({ ...commentsInBody, threads: [...COMMENTS, POST] }) });
+    answerThreads({ comments: () => ({ ...commentsInBody, items: [...COMMENTS, POST] }) });
     const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(quoting.id));
     try {
       const link = await drawnNodeLink(quoting.id);
-      const post = `/issues/${KEY}/comments/${POST.comment.id}`;
+      const post = `/issues/${KEY}/comments/${POST.id}`;
       expect(link.textContent).toBe(THREADS_WORDS.open_in_conversation);
       expect(link.getAttribute("href")).toBe(post);
       expect(link, "the link is not drawn in the page's muted words").toHaveClass(pageMutedText);
@@ -811,9 +804,7 @@ describe("the link of a record on text to its node (R8)", () => {
     try {
       const link = await drawnNodeLink(quoting.id);
       expect(link.textContent).toBe(THREADS_WORDS.open_in_conversation);
-      expect(link.getAttribute("href")).toBe(
-        `/issues/${KEY}/messages/${QUOTED_MESSAGE.message.id}`
-      );
+      expect(link.getAttribute("href")).toBe(`/issues/${KEY}/messages/${QUOTED_MESSAGE.id}`);
     } finally {
       drawn.done();
       window.restore();
@@ -826,7 +817,7 @@ describe("the link of a record on text to its node (R8)", () => {
     try {
       // The comment on the spec's text links to no node: its link is owed until
       // dispatch://INFRA-1253's node anchor is on the base.
-      for (const id of [REMARK.comment.id, TEXT.comment.id]) {
+      for (const id of [REMARK.id, TEXT.id]) {
         const drawn = drawThreads(threadsAt(id));
         try {
           await waitFor(() => expect(entry(id), `the record ${id} is not drawn`).toBeDefined());

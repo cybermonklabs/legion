@@ -8,7 +8,7 @@ import {
   type ReferenceTargetsAnswer,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import type { ArtifactV2, IssueDetails, Marks } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
@@ -234,7 +234,7 @@ export function IssueMarginPanel({
   writes,
 }: {
   /** The issue's primary document, whose approval the Approval row draws. */
-  documentArtifact: Artifact | undefined;
+  documentArtifact: ArtifactV2 | undefined;
   /** The Details drawer's `aside` the panel is placed in (`slots/details.tsx`), which a control
    *  elsewhere on the page sends its request for a row to, and which Add watches in the panel's
    *  place (`IssueAddMenu`); `null` while the panel is in none. */
@@ -245,7 +245,7 @@ export function IssueMarginPanel({
   issue: IssueDetails;
   onEditingField: (field: IssueField | null) => void;
   /** The reader's own state of every issue, whose pins the panel lists. */
-  state: UserState | undefined;
+  state: Marks | undefined;
   /** The details slot's set of the issue's writes (`useIssueHeaderWrites.ts`). */
   writes: IssueHeaderWrites;
 }): ReactNode {
@@ -369,7 +369,7 @@ export function IssueMarginPanel({
     queryKey: ["references", "to", issueReference, "blocked_by"],
     ...EVENT_FRESH,
   });
-  const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
+  const waiting = (blocking.data?.items ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
   // The list Referenced by opens, as the cache holds it: this never reads it itself, so the
@@ -377,7 +377,7 @@ export function IssueMarginPanel({
   // shows, since the issue's count also holds its own asks, comments and messages, which the list
   // leaves out (`listedEdges`).
   const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
+  const referencesListed = listedEdges(referencesRead.data?.items, issueReference, true)?.length;
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -1010,8 +1010,8 @@ export function IssueMarginPanel({
                         : artifact.kind === "image"
                           ? FILE_WORDS.image
                           : FILE_WORDS.file}
-                      {artifact.versions === null || artifact.versions.length === 0 ? null : (
-                        <span {...authorText}> v{artifact.versions.length}</span>
+                      {artifact.version_count === 0 ? null : (
+                        <span {...authorText}> v{artifact.version_count}</span>
                       )}
                     </span>
                   </Link>
@@ -1024,10 +1024,8 @@ export function IssueMarginPanel({
       </PropertySection>
       <DetailsFocusedNode issue={issue} state={state} />
       <IssuePins
-        dismissed={
-          state === undefined ? undefined : (stateForIssue(state, issue.key).dismissed ?? [])
-        }
         issueKey={issue.key}
+        pinnedItems={state === undefined ? undefined : stateForIssue(state, issue.key).pinned_items}
       />
       <DetailsHistory issue={issue} state={state} />
     </div>

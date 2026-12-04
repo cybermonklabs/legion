@@ -1,8 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, Version } from "../../api/types";
+import { artifactVersionPath } from "../../api/client";
+import { artifactVersionsQuery } from "../../api/queries";
+import type { ListedArtifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
@@ -36,17 +39,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
-
-export function artifactVersionUrl(
-  artifactID: string,
-  version: number,
-  // Links only: the server answers no-cache there, and a document as its Markdown file;
-  // pictures keep the year-long cache.
-  options: { download?: boolean } = {}
-): string {
-  const url = `/api/v1/artifacts/${encodeURIComponent(artifactID)}/versions/${version}`;
-  return options.download === true ? `${url}?download=true` : url;
-}
+import { DownloadVersionLink } from "./DownloadVersionLink";
 
 export function formatArtifactBytes(bytes: number | undefined): string {
   if (bytes === undefined) {
@@ -61,13 +54,18 @@ export function formatArtifactBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** When an artifact was last updated: its newest version's time, or its own where it holds none. */
+export function artifactUpdatedAt(artifact: ListedArtifact): string {
+  return artifact.latest_version_at ?? artifact.created_at;
+}
+
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
   return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
 }
 
 /** A copy of `versions` ordered latest first, the order every version list and picker shows. */
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+export function versionsNewestFirst(versions: readonly Version[] | null | undefined): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 
@@ -82,7 +80,7 @@ export function ArtifactHeader({
   toolbar,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ListedArtifact;
   children: ReactNode;
   highlight: boolean;
   isClosed?: boolean;
@@ -94,11 +92,21 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
-  const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
+  // A document's own read carries no versions: the picker reads its list, unless the live
+  // document's toolbar already holds it.
+  const versionList = useQuery({
+    ...artifactVersionsQuery(artifact.id),
+    enabled: showVersionPicker && toolbar === undefined,
+  });
+  const versions = versionsNewestFirst(toolbar?.versions ?? versionList.data);
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   // The list's value for the version shown: `""` is the current document, as the route says.
   const shown = version === undefined ? "" : String(version);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  // A version that carries a SHA-256 is stored as a file (`isFileVersion` in
+  // `ArtifactDetails.tsx`). It holds no text to diff against the current one, so it is offered
+  // no diff.
+  const versionIsFile = versions.find((item) => item.number === version)?.sha256 !== undefined;
   // An artifact of an agent's conversation (a picture sent in a direct message) belongs to no
   // issue or project; its page is under the agent's session.
   const agentRoute = documentRoute(artifact);
@@ -130,11 +138,11 @@ export function ArtifactHeader({
     return () => window.clearTimeout(timeout);
   }, [highlight]);
 
-  // One button, placed by the branch below: it leads the row's non-wrapping box where there is
-  // no version to diff, and sits before that box where there is one. It is held, not disabled,
-  // while the version it names is saving: the naming dialog gives the focus back to it as it
-  // closes, in the commit before the page learns that the save has ended (`isNamingVersion`), and
-  // a disabled button there would drop that focus onto the page's body.
+  // One button, placed by the branch below: it leads the row's non-wrapping box where no version
+  // is shown, and sits before that box where one is. It is held, not disabled, while the version
+  // it names is saving: the naming dialog gives the focus back to it as it closes, in the commit
+  // before the page learns that the save has ended (`isNamingVersion`), and a disabled button
+  // there would drop that focus onto the page's body.
   const nameVersion =
     toolbar === undefined ? null : (
       <button
@@ -300,7 +308,7 @@ export function ArtifactHeader({
                 <div className="flex items-center gap-3">
                   {version === undefined ? (
                     nameVersion
-                  ) : (
+                  ) : versionIsFile ? null : (
                     <button
                       className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
                       onClick={() => onShowDiffChange?.(!showDiff)}
@@ -325,15 +333,22 @@ export function ArtifactBlobView({
   artifact,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ListedArtifact;
   version: number | undefined;
 }): ReactNode {
-  const latest = versionsNewestFirst(artifact.versions)[0];
+  const versionList = useQuery(artifactVersionsQuery(artifact.id));
+  const latest = versionsNewestFirst(versionList.data)[0];
   const selected =
     version === undefined
       ? latest
-      : (artifact.versions ?? []).find((item) => item.number === version);
+      : (versionList.data ?? []).find((item) => item.number === version);
 
+  if (versionList.isPending) {
+    return <p className={`text-sm ${textMutedOnCanvas}`}>Loading versions…</p>;
+  }
+  if (versionList.isError) {
+    return <p className={`text-sm ${dangerText}`}>Could not load this file's versions.</p>;
+  }
   if (selected === undefined) {
     return version === undefined ? (
       <p className={`text-sm ${textMutedOnCanvas}`}>No versions have been uploaded.</p>
@@ -350,7 +365,7 @@ export function ArtifactBlobView({
         <img
           alt={`${artifact.name} version ${selected.number}`}
           className={`h-auto w-full rounded-lg border ${borderDefault}`}
-          src={artifactVersionUrl(artifact.id, selected.number)}
+          src={artifactVersionPath(artifact.id, selected.number)}
         />
       ) : null}
       <dl className="grid grid-cols-2 gap-3 text-sm">
@@ -368,13 +383,7 @@ export function ArtifactBlobView({
       <p className={`text-sm ${textMutedOnCanvas}`}>
         Uploaded <Timestamp at={selected.created_at} />
       </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
-      >
-        Download version {selected.number}
-      </a>
+      <DownloadVersionLink artifactId={artifact.id} version={selected.number} />
     </section>
   );
 }

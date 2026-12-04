@@ -1,8 +1,9 @@
 /**
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
  * `/threads/<id>` names where no page the view holds has it. The id is read through the three
- * routes that read one thread, `GET /api/v1/asks/{id}`, `GET /api/v1/comments/{id}` and
- * `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
+ * routes that read one thread, `GET /api/v2/asks/{id}?include=thread`, `GET /api/v2/comments/{id}`
+ * and `GET /api/v2/messages/{id}`, at once, each once. A read the server refuses with a `4xx`, or
+ * that a build older than the page answers with the rolling-release `404` (`isOlderBuild`), is not
  * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
  * page the view holds has had the record and the pages then answer without it. Only an answer
  * whose `issue_key` is this issue's gives a record of this page.
@@ -18,7 +19,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { api, isOlderBuild, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -39,6 +40,12 @@ export type ThreadLookup =
     }
   /** The id names no record of this issue: the page's line for an address it cannot find. */
   | { readonly kind: "missing" }
+  /** No read gave the record and one met a build older than the page (`isOlderBuild`), while a
+   *  release rolls out: that `404` says nothing of the record, so the page says what the list
+   *  does (`ANSWER_LINES.threads_older_build`), not that the id names no record. It is no
+   *  failed read, and draws no Retry: where another read failed past its retries, that read's
+   *  `failed` line comes first, since its Retry may still reach the record. */
+  | { readonly kind: "olderBuild" }
   /** A read failed past its retries and no other gave the record: the page's failed-read
    *  sentence, whose Retry reads the failed routes again and keeps the others' answers. A read
    *  that Retry sent is out with no answer, so the lookup is reading again meanwhile. While the
@@ -87,7 +94,7 @@ function settledRead(query: LookupQuery): boolean {
  *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
 const messageThreadQuery = (key: string, id: string | undefined) =>
   queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
+    queryFn: () => api.getMessage(id ?? ""),
     queryKey: ["issue-message", key, "thread", id],
   });
 
@@ -125,7 +132,7 @@ export function useThreadLookup(
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
-  const reply = comment.data?.comment;
+  const reply = comment.data;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
   const head =
@@ -145,20 +152,18 @@ export function useThreadLookup(
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
   const answers: readonly Answer[] = [
-    answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
+    answerOf(ask, askRead.queryKey, ask.data?.issue_key),
     // A reply's own read names it alone, so only a thread's head gives its records here.
     answerOf(
       comment,
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
-    ...(head === undefined
-      ? []
-      : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),
+    answerOf(message, messageRead.queryKey, message.data?.issue_key),
+    ...(head === undefined ? [] : [answerOf(thread, threadRead.queryKey, thread.data?.issue_key)]),
     ...(replyAsk === undefined
       ? []
-      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
+      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.issue_key)]),
   ];
   // While a page the view holds has the record, each lookup that failed past its retries with no
   // answer and no refusal is reset to a read not sent yet. Kept, the failure would draw the
@@ -203,7 +208,11 @@ export function useThreadLookup(
   // stays drawn while each event of the issue reads the list's pages again.
   if (answers.some((answer) => answer.out)) return { kind: "reading" };
   const failed = answers.filter((answer) => answer.failed);
-  if (failed.length === 0) return { kind: "missing" };
+  if (failed.length === 0) {
+    return answers.some((answer) => answer.olderBuild)
+      ? { kind: "olderBuild" }
+      : { kind: "missing" };
+  }
   return {
     kind: "failed",
     retry: () => {
@@ -224,6 +233,8 @@ interface Answer {
   readonly out: boolean;
   /** Whether the read failed past its retries with no refusal of the server's. */
   readonly failed: boolean;
+  /** Whether the read met a build older than the page (`isOlderBuild`). */
+  readonly olderBuild: boolean;
   readonly retry: () => void;
 }
 
@@ -235,6 +246,7 @@ function answerOf(
   return {
     failed: read.isError && !isRefusal(read.error),
     issue,
+    olderBuild: isOlderBuild(read.error),
     // Pending holds neither an answer nor a failure: TanStack Query 5 makes a read with no
     // answer pending again as Retry sends it.
     out: read.isPending,

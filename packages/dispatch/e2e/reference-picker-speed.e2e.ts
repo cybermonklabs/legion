@@ -3,7 +3,7 @@
  *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
 import { expect, test } from "@playwright/test";
 import { p95, readSearchQueries, searchQueryClasses } from "../scripts/search-speed-input";
-import type { SearchResponse } from "../web/src/api/types";
+import type { SearchResultsV2 } from "../web/src/api/types";
 import { withBlock } from "../web/src/features/refs/block-reference";
 import { buildDispatchReference, nodeRouteFromHref } from "../web/src/features/refs/routes";
 import { commentField, isKeywords, refPicker } from "./ref-picker";
@@ -52,12 +52,12 @@ test("a selectable keyword result appears within 400 ms of typing", async ({ bro
         await field.pressSequentially(`[[${q}`);
         const answer = await response;
         expect(answer.ok()).toBe(true);
-        const { results } = (await answer.json()) as SearchResponse;
-        if (results === null || results.length === 0) {
+        const { items } = (await answer.json()) as SearchResultsV2;
+        if (items === null || items.length === 0) {
           throw new Error(`No keyword results for ${queryClass} query ${samples.length + 1}.`);
         }
         const selectors: string[] = [];
-        for (const hit of results) {
+        for (const hit of items) {
           const route = nodeRouteFromHref(hit.href);
           if (route === undefined) continue;
           const holder = "block" in route ? { ...route, block: undefined } : route;

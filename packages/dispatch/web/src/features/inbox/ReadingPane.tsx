@@ -15,7 +15,6 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
@@ -97,13 +96,7 @@ interface PaneFlowProps {
  *  showing that answer. */
 function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
   return (
-    <AskCard
-      ask={ask}
-      initialThread={{ ask, ...ask.thread }}
-      key={ask.id}
-      onAnswered={onAnswered}
-      variant="full"
-    />
+    <AskCard ask={ask} initialThread={ask} key={ask.id} onAnswered={onAnswered} variant="full" />
   );
 }
 
@@ -183,10 +176,10 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
   const thread = useAskThreadRead({
     ask,
     getAskThread,
-    initialThread: { ask, ...ask.thread },
+    initialThread: ask,
   });
   const [order] = useThreadOrder();
-  const threadAsk = thread.data?.ask;
+  const threadAsk = thread.data;
   const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
   return (
     // `flow-root`, so a margin inside the box stays inside it rather than collapsing out through
@@ -196,10 +189,10 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
         ask={current}
         embedded
         order={order}
-        owner={ask.document}
+        owner={ask.document ?? undefined}
         repliesWhileOpen
         thread={thread}
-        uploadOwner={askUploadOwner(current, ask.document)}
+        uploadOwner={askUploadOwner(current, ask.document ?? undefined)}
       />
     </div>
   );
@@ -340,8 +333,7 @@ function ApprovalBody({
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const latestVersion =
-    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
+  const latestVersion = artifact?.latest_version ?? undefined;
   // A document the column cannot read, and a request on a document that holds no version to
   // show, both fall back to the card.
   const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
@@ -513,10 +505,7 @@ function ApprovalBody({
                 // block's answer is the server's read of its ask (`servedAsk`).
                 asks={[]}
                 changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
+                createdAt={artifact.latest_version_at ?? undefined}
                 highlight={undefined}
                 issueKey={artifact.issue_key}
                 owner={

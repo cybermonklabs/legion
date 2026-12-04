@@ -13,6 +13,7 @@ import { requireBuildReload, requireEventReload } from "../../api/event-compatib
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { pageOf } from "../refs/reference-fixture";
 import { writeStorage } from "../writes/write-storage";
 import {
   DeploymentResilience,
@@ -309,7 +310,7 @@ test("a page shown after a download marks a later navigation to that URL as leav
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const url = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const url = "http://localhost/api/v2/artifacts/spec/versions/1";
 
   try {
     installChunkFailureRecoveryForTest();
@@ -336,7 +337,7 @@ test("the second navigate Firefox fires for one Download click does not mark the
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const file = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const file = "http://localhost/api/v2/artifacts/spec/versions/1";
   const navigate = (downloadRequest: string | null, url: string) =>
     navigation.dispatchEvent(navigateEvent(false, downloadRequest, url));
   const reloadsAfter = (...steps: (() => void)[]) => {
@@ -470,7 +471,7 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
-/** Answers GET /api/v1/dashboard/builds with `builds` (a status and a body, or a network failure),
+/** Answers GET /api/v2/dashboard-builds with `builds` (a status and a body, or a network failure),
  *  `/healthz` with 200, and `/` with a page naming `pageEntry`, so a check that still read `/`
  *  would see another build there. */
 function serverAnswering(
@@ -478,7 +479,7 @@ function serverAnswering(
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v1/dashboard/builds") {
+    if (input === "/api/v2/dashboard-builds") {
       if (builds === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -507,7 +508,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -520,7 +521,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
@@ -815,17 +816,17 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: {
-        serving: "/assets/index-new.js",
-        live: ["/assets/index-current.js", "/assets/index-new.js"],
-      },
+      body: pageOf([
+        { entry: "/assets/index-current.js", serving: false },
+        { entry: "/assets/index-new.js", serving: true },
+      ]),
     },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      body: pageOf([{ entry: "/assets/index-current.js", serving: true }]),
     },
   ],
   [
@@ -854,7 +855,7 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
         headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
@@ -877,7 +878,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -891,7 +892,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),

@@ -19,7 +19,7 @@ import {
   baseUrl,
   createIssue,
   createProject,
-  getArtifact,
+  latestVersion,
   putDocumentRead,
   sessionCookieName,
 } from "./api";
@@ -42,10 +42,10 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     title: "Guarded spec",
   });
   const spec = issue.primary_artifact_id ?? "";
-  const readMark = `/api/v1/me/documents/${spec}/read`;
+  const readMark = `/api/v2/me/marks/document/${spec}`;
   // The spec's read at the version its tab shows, written before the page opens, as the visual
   // seed writes its own spec's (markWhatTheShotPagesRead): the one mark the guard lets through.
-  const version = Math.max(...((await getArtifact(spec)).versions ?? []).map((v) => v.number));
+  const version = await latestVersion(spec);
   await putDocumentRead(spec, version);
   const alice = await asUser(browser, "alice");
   try {
@@ -53,7 +53,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     const writes = await guardSharedCorpus(page, { agents: {}, documents: { [spec]: version } });
     const markSent = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" && new URL(response.url()).pathname === readMark
+        response.request().method() === "PATCH" && new URL(response.url()).pathname === readMark
     );
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText(SEEDED_LINE);
@@ -68,7 +68,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     // browser, and named.
     const planted = await page.evaluate(async (key) => {
       try {
-        const response = await fetch(`/api/v1/issues/${key}/comments`, {
+        const response = await fetch(`/api/v2/issues/${key}/comments`, {
           body: JSON.stringify({ body: "planted" }),
           headers: { "Content-Type": "application/json" },
           method: "POST",
@@ -80,7 +80,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     }, issue.key);
     expect(planted).toBe("stopped");
     expect(writes.stopped).toEqual([
-      expect.stringMatching(new RegExp(`^POST /api/v1/issues/${issue.key}/comments `, "u")),
+      expect.stringMatching(new RegExp(`^POST /api/v2/issues/${issue.key}/comments `, "u")),
     ]);
 
     // A read mark the seed never wrote, on the route a seeded one takes: the spec's read moved
@@ -88,9 +88,9 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     const movedBack = await page.evaluate(async (target) => {
       try {
         const response = await fetch(target, {
-          body: JSON.stringify({ version: 0 }),
+          body: JSON.stringify({ read_version: 0 }),
           headers: { "Content-Type": "application/json" },
-          method: "PUT",
+          method: "PATCH",
         });
         return `answered ${response.status}`;
       } catch {
@@ -98,7 +98,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
       }
     }, readMark);
     expect(movedBack).toBe("stopped");
-    expect(writes.stopped.slice(1)).toEqual([`PUT ${readMark} {"version":0}`]);
+    expect(writes.stopped.slice(1)).toEqual([`PATCH ${readMark} {"read_version":0}`]);
 
     // A typed edit: the editor's Yjs update is stopped on the document socket, and named.
     await typeAtEnd(page, PLANTED_WORDS);

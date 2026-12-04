@@ -133,8 +133,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
   );
   await expect
     .poll(async () => {
-      const { rows } = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" });
-      return rows?.find((row) => row.thread_id === orphanRoot.id)?.anchor?.orphaned;
+      const { items } = await listMyReplies({ kind: [...INBOX_THREAD_KINDS], state: "inbox" });
+      return items?.find((row) => row.thread_id === orphanRoot.id)?.anchor?.orphaned;
     })
     .toBe(true);
 
@@ -158,11 +158,16 @@ test("the reading pane marks the quoted range of a comment on document text", as
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    // Every document read the page sends, `GET /api/v1/artifacts/{id}`, by the document's id.
+    // Every document read the page sends, `GET /api/v2/artifacts/{id}` with no `include`, by the
+    // document's id: its text and its blocks are the same route's `include=text` and
+    // `include=blocks`.
     const reads: string[] = [];
     page.on("request", (request) => {
-      const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
-      if (request.method() === "GET" && read !== null) reads.push(read[1] ?? "");
+      const url = new URL(request.url());
+      const read = /^\/api\/v2\/artifacts\/([^/]+)$/.exec(url.pathname);
+      if (request.method() === "GET" && read !== null && !url.searchParams.has("include")) {
+        reads.push(read[1] ?? "");
+      }
     });
     const readsOf = (id: string) => reads.filter((read) => read === id).length;
 

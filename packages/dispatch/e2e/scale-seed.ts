@@ -77,7 +77,7 @@ import { asPlanner, pause, plannerActor } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
+import { payloadTime, sqlLiteral } from "./seed";
 
 /** The project the three copies stand in, which holds nothing else. */
 const PROJECT = "SCALE";
@@ -320,7 +320,7 @@ async function writeComments(key: string, shape: CopyShape): Promise<WrittenComm
       'body', w.body, 'anchor', null, 'reply_to', w.reply_to::text, 'answers', w.answers::text,
       'ask_id', null, 'turn', null, 'resolved', false, 'resolved_by', null, 'resolved_at', null,
       'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'suggestion', null,
-      'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'created_at', ${payloadTime("w.created_at")},
       'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
       'artifact_name', '', 'suppress_route', false
     ) || case when w.reply_to is null then '{}'::jsonb
@@ -388,7 +388,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   // The check above proved the events' seqs run on from `before` with no gap, and a seq is the
   // issue's own, so each page's `after` is known before any page answers.
   const pages = await tenAtATime(Math.ceil(comments.length / EVENT_PAGE), (page) =>
-    getIssueEvents(key, { after: before + page * EVENT_PAGE, limit: EVENT_PAGE })
+    getIssueEvents(key, { after: String(before + page * EVENT_PAGE), limit: EVENT_PAGE })
   );
   const events = pages.flat().map((event) => {
     const payload: unknown = event.payload;
@@ -404,7 +404,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   });
   if (differ.length > 0) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/events after seq ${before} differs from what the SQL wrote at ${differ.length} of ${comments.length} events: ${differ.slice(0, 3).join("; ")}`
+      `${where}: GET /api/v2/issues/${key}/events after seq ${before} differs from what the SQL wrote at ${differ.length} of ${comments.length} events: ${differ.slice(0, 3).join("; ")}`
     );
   }
   const listed = await listComments(key);
@@ -413,7 +413,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   const replies = listed.filter((comment) => comment.reply_to === comments[0]?.id).length;
   if (listed.length !== shape.comments || missing > 0 || replies !== FLOORS.replies) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${shape.comments} the SQL wrote missing, and ${replies} replies on the first, where the SQL wrote ${FLOORS.replies}`
+      `${where}: GET /api/v2/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${shape.comments} the SQL wrote missing, and ${replies} replies on the first, where the SQL wrote ${FLOORS.replies}`
     );
   }
   const issue = await getIssue(key);
@@ -556,7 +556,7 @@ async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> 
 
 /** Fails, naming the count, unless the API reads the copy as the census and the floors size it:
  *  the census's blocks and its largest document, read as the census read them
- *  (`GET /api/v1/artifacts/{id}/blocks`), its documents, files, children, questions and the six of
+ *  (`GET /api/v2/artifacts/{id}?include=blocks`), its documents, files, children, questions and the six of
  *  them that wait on the reader, and its messages. Answers the copy as the row reads it. */
 async function expectCopyWritten(copy: WrittenCopy): Promise<ScaleCopy> {
   const { key, shape } = copy;

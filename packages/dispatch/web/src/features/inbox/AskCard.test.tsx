@@ -14,16 +14,16 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { type AnswerAskInput, ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
-  AnswerAskInput,
-  Ask,
   AskAnswer,
-  AskRead,
+  AskV2,
+  AskWithThread,
   Comment,
   CreateCommentInput,
+  IssueReadV2,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -62,7 +62,7 @@ test("the answerer can change an answer and sees both answers immediately", asyn
   const after = answeredAsk({ answer: secondAnswer });
   const sent: AnswerAskInput[] = [];
   let threadReads = 0;
-  const refreshed = Promise.withResolvers<AskRead>();
+  const refreshed = Promise.withResolvers<AskWithThread>();
   const getAskThread = async () => {
     threadReads += 1;
     return refreshed.promise;
@@ -130,9 +130,9 @@ test("a read of the thread asked before a changed answer landed does not put bac
     user: "alice",
   };
   const after = answeredAsk({ answer: secondAnswer });
-  const reads: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<AskWithThread>>[] = [];
   const getAskThread = () => {
-    const read = Promise.withResolvers<AskRead>();
+    const read = Promise.withResolvers<AskWithThread>();
     reads.push(read);
     return read.promise;
   };
@@ -218,9 +218,9 @@ test("a read of the thread asked before the card's seed does not put back the as
   };
   const answered = answeredAsk({ answer: secondAnswer });
   const current = answeredAsk({ answer: thirdAnswer });
-  const reads: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<AskWithThread>>[] = [];
   const getAsk = spyOn(api, "getAsk").mockImplementation(() => {
-    const read = Promise.withResolvers<AskRead>();
+    const read = Promise.withResolvers<AskWithThread>();
     reads.push(read);
     return read.promise;
   });
@@ -483,7 +483,7 @@ async function renderUnreadAsk(props: {
       <QueryClientProvider client={queryClient}>
         <AskCard
           ask={ask}
-          initialThread={{ ...thread(ask), replies }}
+          initialThread={thread(ask, undefined, replies)}
           markRead={props.markRead}
           thread={props.thread}
           variant="compact"
@@ -562,15 +562,17 @@ function decisionBlockFixture(name: string): string {
 
 const earlierApproval = {
   approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
-} satisfies Partial<NonNullable<Ask["approval"]>>;
+} satisfies Partial<NonNullable<AskV2["approval"]>>;
 
 /** An open approval request for version 12 of `spec.md`, carrying `approval` as given. */
-function approvalAsk(approval: Partial<NonNullable<Ask["approval"]>> = {}): Ask {
+function approvalAsk(approval: Partial<NonNullable<AskV2["approval"]>> = {}): AskV2 {
   return answeredAsk({
     answer: null,
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+      ],
       name: "spec.md",
       requested_version: 12,
       version: 12,
@@ -706,6 +708,53 @@ test("the diff keeps a paragraph changed beside the decision blocks", async () =
   }
 });
 
+// A plan uploaded as a file before a Markdown upload made it a document keeps that file as
+// version 1, and an approval of it stands. Its answer is the file's bytes, so there is no text to
+// diff the request's version against: the card names the file's type and size and links to it,
+// where it stood at "Loading versions to compare…" for ever.
+test("the diff from an approved version that holds a file names the file instead", async () => {
+  const user = userEvent.setup();
+  const ask = approvalAsk({
+    approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 1 },
+    requested_version: 2,
+    version: 2,
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, version) =>
+      version === 1
+        ? { blob: new Blob(["- [ ] ship it"], { type: "text/plain" }), mime: "text/plain", version }
+        : {
+            authors: [],
+            created_at: "2026-10-05T00:00:00Z",
+            markdown: "# Plan\n",
+            named: false,
+            number: version,
+            summary: null,
+          }
+  );
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
+  const card = within(view.container);
+  try {
+    await user.click(card.getByRole("button", { name: "Show diff" }));
+    const note = await card.findByText(/^Version 1 is a file/);
+    expect(note.textContent).toBe(
+      "Version 1 is a file (text/plain, 13 B), not text to compare. Download version 1"
+    );
+    expect(
+      within(note).getByRole("link", { name: "Download version 1" }).getAttribute("href")
+    ).toBe("/api/v2/artifacts/artifact-1/versions/1?download=true");
+    expect(getArtifactVersion.mock.calls).toEqual([
+      ["artifact-1", 1],
+      ["artifact-1", 2],
+    ]);
+    expect(card.queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(card.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
 test("a question closed under the reader keeps their unsent answer, out of the form", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -719,7 +768,7 @@ test("a question closed under the reader keeps their unsent answer, out of the f
 
     // The server withdraws the question while that answer is still a draft.
     act(() => {
-      queryClient.setQueryData<AskRead>(
+      queryClient.setQueryData<AskWithThread>(
         ["ask-thread", open.id],
         thread(
           {
@@ -751,7 +800,7 @@ test("a question closed under the reader keeps their unsent answer, out of the f
 });
 
 /** An ask resolved as `kind`, which a session did before anyone replied. */
-function resolvedAsk(kind: string, overrides: Partial<Ask> = {}): Ask {
+function resolvedAsk(kind: string, overrides: Partial<AskV2> = {}): AskV2 {
   return answeredAsk({
     answer: null,
     resolution: {
@@ -824,7 +873,7 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
 
     // Document settlement retracts the answered ask while the reply is still a draft.
     act(() => {
-      first.queryClient.setQueryData<AskRead>(["ask-thread", answered.id], thread(retracted));
+      first.queryClient.setQueryData<AskWithThread>(["ask-thread", answered.id], thread(retracted));
     });
     await waitFor(() =>
       expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
@@ -863,7 +912,7 @@ for (const surface of ["inline", "collapsed"] as const) {
     const retracted = resolvedAsk("retracted");
     const reopened = answeredAsk({ answer: null, state: "open" });
     const typed = "Before this is picked up again: the lease is the cause.";
-    const card = (ask: Ask) => (
+    const card = (ask: AskV2) => (
       <AskCard
         ask={ask}
         getAskThread={async () => thread(ask, [])}
@@ -882,7 +931,7 @@ for (const surface of ["inline", "collapsed"] as const) {
 
       // The ask opens again: its thread and the list the card is drawn from both read it open.
       act(() => {
-        queryClient.setQueryData<AskRead>(["ask-thread", retracted.id], thread(reopened, []));
+        queryClient.setQueryData<AskWithThread>(["ask-thread", retracted.id], thread(reopened, []));
       });
       view.rerender(
         <MemoryRouter>
@@ -906,26 +955,17 @@ for (const surface of ["inline", "collapsed"] as const) {
 
 /** The reading pane's approval request for `ask`: its exchange alone (`ApprovalExchange`), seeded
  *  from the Inbox row as the pane seeds it. */
-function paneExchange(ask: Ask): ReactNode {
-  const { ask: _seeded, ...seed } = thread(ask);
+function paneExchange(ask: AskV2): ReactNode {
   return (
     <ApprovalExchange
-      ask={{
-        ...ask,
-        last_reply: null,
-        priority: null,
-        priority_from: null,
-        resolved_priority: null,
-        snoozed_until: null,
-        thread: seed,
-      }}
+      ask={{ ...thread(ask), mark: { id: ask.id, kind: "ask", snoozed_until: null } }}
     />
   );
 }
 
 /** The card `ask` is drawn as below the pane's width and in the Inbox drawer, its thread drawn
  *  inline, or `collapsed` behind Write a reply as the Conversation draws it. */
-function plainCard(ask: Ask, surface: "inline" | "collapsed" = "inline"): ReactNode {
+function plainCard(ask: AskV2, surface: "inline" | "collapsed" = "inline"): ReactNode {
   return (
     <AskCard
       ask={ask}
@@ -938,9 +978,9 @@ function plainCard(ask: Ask, surface: "inline" | "collapsed" = "inline"): ReactN
 
 /** `ask` as it now stands, under a card drawn by `draw`: its thread read says so, and the card is
  *  drawn from it, as the list it is drawn from is. */
-function moveAsk(drawn: DrawnCard, draw: (ask: Ask) => ReactNode, ask: Ask): void {
+function moveAsk(drawn: DrawnCard, draw: (ask: AskV2) => ReactNode, ask: AskV2): void {
   act(() => {
-    drawn.queryClient.setQueryData<AskRead>(["ask-thread", ask.id], thread(ask));
+    drawn.queryClient.setQueryData<AskWithThread>(["ask-thread", ask.id], thread(ask));
   });
   drawn.view.rerender(
     <MemoryRouter>
@@ -993,7 +1033,7 @@ test("a reply typed in the approval pane's box on the open ask is no unsent repl
 test("a reply typed under a settled ask is in the approval pane's box with no note, and once written there no card reads it as unsent", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
-  const withdrawn: Ask = {
+  const withdrawn: AskV2 = {
     ...open,
     resolution: resolvedAsk("withdrawn").resolution,
     state: "resolved",
@@ -1037,13 +1077,13 @@ test("a reply typed under a settled ask is in the approval pane's box with no no
 test("a reply typed under a settled ask that opens again is not sent, inline and collapsed, and is back in the box once the ask settles again", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
-  const withdrawn: Ask = {
+  const withdrawn: AskV2 = {
     ...open,
     resolution: resolvedAsk("withdrawn").resolution,
     state: "resolved",
   };
   const typed = "Before this goes back for review: name the lease reading.";
-  const collapsedCard = (ask: Ask) => plainCard(ask, "collapsed");
+  const collapsedCard = (ask: AskV2) => plainCard(ask, "collapsed");
   const inline = renderCard(plainCard(withdrawn));
   const collapsed = renderCard(collapsedCard(withdrawn));
   const inlineScope = within(inline.view.container);
@@ -1079,7 +1119,7 @@ test("a reply typed under a settled ask that opens again is not sent, inline and
 test("a reply typed in the approval pane's box is no unsent reply in the card while the ask is open, and is in its box once the ask settles", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
-  const approved: Ask = {
+  const approved: AskV2 = {
     ...open,
     answer: { at: "2026-10-08T03:00:00Z", selected: ["Approve"], text: null, user: "bob" },
     state: "answered",
@@ -1119,7 +1159,7 @@ test("the hand-on control is on an open question and on no closed one", async ()
     view.unmount();
   }
 
-  const closedBy = (kind: "resolved" | "withdrawn"): Ask =>
+  const closedBy = (kind: "resolved" | "withdrawn"): AskV2 =>
     answeredAsk({
       answer: null,
       resolution: {
@@ -1156,7 +1196,7 @@ test("the hand-on control is on an open question and on no closed one", async ()
 test("a hand-on reads the ask's thread again, so a card reading that thread follows the write", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
-  const handedOn: Ask = {
+  const handedOn: AskV2 = {
     ...open,
     asked_of: "bob",
     asked_of_at: "2026-10-08T04:00:00Z",
@@ -1178,11 +1218,11 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     { login: "bob" },
   ]);
   // The card marks the thread read off its owner's unread set, which holds nothing here.
-  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+  const listMyThreads = spyOn(api, "listMyThreads").mockResolvedValue({
     as_of: "2026-10-08T00:00:00Z",
+    items: [],
     limit: 200,
     offset: 0,
-    rows: [],
     total: 0,
   });
   const { view } = renderCard(<ThreadBody thread={replyRow(open.id, { kind: "ask" })} />);
@@ -1203,7 +1243,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     view.unmount();
     getAsk.mockRestore();
     handAskTo.mockRestore();
-    listMyReplies.mockRestore();
+    listMyThreads.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -1230,9 +1270,7 @@ for (const order of ["oldest", "newest"] as const) {
       askReply("reply-2", "2026-10-08T02:00:00Z"),
       askReply("reply-3", "2026-10-08T03:00:00Z"),
     ];
-    const { view } = renderCard(
-      <AskCard ask={open} initialThread={{ ...thread(open, []), replies }} />
-    );
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [], replies)} />);
     try {
       // The card draws the thread in the browser's own order, which it reads once the signed-in
       // identity has landed, so the section it draws first is replaced by the ordered one.
@@ -1271,7 +1309,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
   const { queryClient, view } = renderCard(
     <>
       <OrderPicker />
-      <AskCard ask={open} initialThread={{ ...thread(open, []), replies }} />
+      <AskCard ask={open} initialThread={thread(open, [], replies)} />
     </>
   );
   try {
@@ -1336,15 +1374,15 @@ test("an unread reply is never folded away", async () => {
   // The reader read the thread through its first reply, so replies 2 to 4 are unread.
   queryClient.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, {
     as_of: "2026-10-12T00:00:00Z",
+    items: [replyRow(ask.id, { kind: "ask", read_through: "2026-10-08T01:00:00Z" })],
     limit: 200,
     offset: 0,
-    rows: [replyRow(ask.id, { kind: "ask", read_through: "2026-10-08T01:00:00Z" })],
     total: 1,
   });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <AskCard ask={ask} initialThread={{ ...thread(ask), replies }} markRead />
+        <AskCard ask={ask} initialThread={thread(ask, undefined, replies)} markRead />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1367,18 +1405,18 @@ test("an unread reply is never folded away", async () => {
 // INFRA-869: a reply that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a reply that is nothing but a reference shows its card", async () => {
+  // The card reads the issue's key, title, status and documents; the rest of the read is left
+  // out, since nothing on this card draws it.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
+    artifacts: [],
     key: "CORE-2",
     project: "CORE",
     status: "in_progress",
     title: "The other issue",
-  });
+  } as unknown as IssueReadV2);
   const ask = answeredAsk();
   const link = { ...askReply("reply-1", "2026-10-08T03:00:00Z"), body: "dispatch://CORE-2" };
-  const { view } = renderCard(
-    <AskCard ask={ask} initialThread={{ ...thread(ask), replies: [link] }} />
-  );
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask, undefined, [link])} />);
 
   try {
     const reply = await waitFor(() => {

@@ -1,10 +1,14 @@
-import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import {
+  graphNodeKey,
+  type IssueReferenceSections,
+  issueReferenceSections,
+} from "@legion/contracts/dispatch-api-graph";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
+import { api, apiErrorMessage, artifactVersionPath } from "../../api/client";
+import type { ArtifactV2, IssueReferencesRead, ListedArtifact } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -24,24 +28,13 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import {
-  buildReferencePath,
-  documentRoute,
-  isAgentArtifact,
-  parseNodeReference,
-  referenceHref,
-} from "../refs/routes";
+import { documentRoute, isAgentArtifact, parseNodeReference, referenceHref } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
+import { artifactUpdatedAt, formatArtifactBytes } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
 import { CLOSED_ISSUE_DOCUMENT_REFUSAL, CreateDocument } from "./CreateDocument";
 import {
@@ -50,8 +43,9 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { DownloadVersionLink } from "./DownloadVersionLink";
 
-function kindIcon(kind: Artifact["kind"]): ReactNode {
+function kindIcon(kind: ArtifactV2["kind"]): ReactNode {
   const common = {
     "aria-hidden": true,
     className: "size-5 shrink-0",
@@ -96,30 +90,15 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
   );
 }
 
-function artifactPath(artifact: Artifact): string {
-  // A conversation's picture has its own page, under its agent's session.
-  if (isAgentArtifact(artifact)) {
-    return buildReferencePath(documentRoute(artifact));
-  }
-  return artifact.issue_key === null
-    ? buildProjectPath({
-        kind: "document",
-        project: artifact.project,
-        slug: artifact.slug,
-      })
-    : buildIssuePath({
-        key: artifact.issue_key,
-        kind: "artifact",
-        slug: artifact.slug,
-      });
-}
+/** One row of either list of the references read, as `issueReferenceSections` hands it back. */
+type ReferenceRow = IssueReferenceSections["referencedBy"][number];
 
 /** Who owns an artifact, as a References row names it: its issue, its project, or the agent
  *  whose conversation holds it. */
 function ArtifactOwner({
   artifact,
 }: {
-  artifact: Pick<Artifact, "issue_key" | "project" | "session_id">;
+  artifact: Pick<ArtifactV2, "issue_key" | "project" | "session_id">;
 }): ReactNode {
   if (artifact.issue_key !== null) return artifact.issue_key;
   if (!isAgentArtifact(artifact)) return artifact.project;
@@ -158,7 +137,7 @@ function ReferencesDisclosure({
  *  in the name is read: the far node where it is a comment, an ask or a message. Any other node
  *  is named by a document's name, an issue's title or a component's, which is the text of no
  *  record a `#id` could name a question of. */
-function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
+function nameSource(node: ReferenceRow["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
     ? textSourceOf(node.kind, node.id, node.issue_key)
     : undefined;
@@ -200,9 +179,9 @@ function NodeName({
 /** One row of the references read: a link to the node at the far end through its own reference,
  *  named by the words the read gives for it, then the node's kind and the kind of the issue's node
  *  at the near end, which a row of `links` links from (`via`) and a row of `linked_from` links to
- *  (`to`). A document's row names its owner first, as a member's row does. A node with no
- *  reference (a session) has no page to open, so its row names it without a link. A comment or a
- *  message, or a block of one, carries its post's marks (`NodeName`).
+ *  (`to`). A document's row names its owner first. A node with no reference (a session) has no
+ *  page to open, so its row names it without a link. A comment or a message, or a block of one,
+ *  carries its post's marks (`NodeName`).
  *
  *  A name that is the head of a record's text - a comment's, an ask's or a message's
  *  (`nameSource`) - is drawn as its plain-text projection, the reading list's
@@ -222,7 +201,7 @@ function ReferenceLinkRow({
 }: {
   alsoReferences: boolean;
   near: "via" | "to";
-  row: ReferenceLink;
+  row: ReferenceRow;
 }): ReactNode {
   const { node } = row;
   const route = node.ref === undefined ? undefined : parseNodeReference(node.ref);
@@ -269,45 +248,6 @@ function ReferenceLinkRow({
   );
 }
 
-/** The References disclosure of an answer from a build before the one-hop read, drawn as that
- *  build's walk always was: the documents of its `members`, each with its depth, and a line when
- *  the walk was cut at 8 hops; nothing when it has no member. This path lasts only while such a
- *  build is deployed. */
-function MemberReferences({
-  references,
-}: {
-  references: Pick<IssueReferencesAnswer, "members" | "truncated">;
-}): ReactNode {
-  const members = references.members ?? [];
-  if (members.length === 0) {
-    return null;
-  }
-  return (
-    <ReferencesDisclosure count={members.length} label="References">
-      <section aria-label="References" className="mt-3 space-y-2">
-        <ul className="space-y-2">
-          {members.map(({ artifact, depth, via }) => (
-            <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={artifactPath(artifact)}
-              >
-                {artifact.name}
-              </Link>
-              <p className={textMutedOnSurface}>
-                <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
-              </p>
-            </li>
-          ))}
-        </ul>
-        {references.truncated ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
-        ) : null}
-      </section>
-    </ReferencesDisclosure>
-  );
-}
-
 // The issue's references read, one hop in each direction, drawn as two disclosures, each collapsed
 // by default and each counting its rows in its summary, so each count shows while it is closed:
 // References, each node the issue's own content links to, and under it Referenced by, each node
@@ -315,18 +255,14 @@ function MemberReferences({
 // both is drawn once, under References, marked as one that also references the issue
 // (`issueReferenceSections`). Each row's node and name come in the answer, so the section reads
 // nothing to draw them, and a one-hop read cuts no walk, so no row has a depth. This is not the
-// issue header's "Referenced by" toggle, which reads the edges into the issue's own node alone. An
-// answer without `links` is drawn by `MemberReferences`. It is memoized: a keystroke in the tab's
-// filter renders the tab again, and the answer, the one prop, is the same object until the read
-// answers anew.
+// issue header's "Referenced by" toggle, which reads the edges into the issue's own node alone. It
+// is memoized: a keystroke in the tab's filter renders the tab again, and the answer, the one
+// prop, is the same object until the read answers anew.
 const References = memo(function References({
   references,
 }: {
-  references: IssueReferencesAnswer;
+  references: IssueReferencesRead;
 }): ReactNode {
-  if (references.links === undefined) {
-    return <MemberReferences references={references} />;
-  }
   const sections = issueReferenceSections(references);
   if (sections.references.length === 0 && sections.referencedBy.length === 0) {
     return null;
@@ -382,12 +318,13 @@ function ArtifactRow({
   isClosed,
   issueKey,
 }: {
-  artifact: Artifact;
+  artifact: ListedArtifact;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const versions = versionsNewestFirst(artifact.versions);
-  const latestVersion = versions[0];
+  const latestNumber = artifact.latest_version;
+  const versionCount = artifact.version_count;
+  const size = artifact.latest_version_size;
 
   return (
     <li
@@ -396,12 +333,12 @@ function ArtifactRow({
     >
       <div className="flex min-w-32 flex-1 items-center gap-3">
         <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
-        {artifact.kind === "image" && latestVersion !== undefined ? (
+        {artifact.kind === "image" && latestNumber !== null ? (
           <img
-            alt={`${artifact.name} version ${latestVersion.number}`}
+            alt={`${artifact.name} version ${latestNumber}`}
             className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
             loading="lazy"
-            src={artifactVersionUrl(artifact.id, latestVersion.number)}
+            src={artifactVersionPath(artifact.id, latestNumber)}
           />
         ) : null}
         <div className="min-w-0 flex-1">
@@ -418,17 +355,17 @@ function ArtifactRow({
             <span className="whitespace-nowrap">{artifact.kind}</span>
             {" · "}
             <span className="whitespace-nowrap">
-              {versions.length} {versions.length === 1 ? "version" : "versions"}
+              {versionCount} {versionCount === 1 ? "version" : "versions"}
             </span>
             {" · "}
-            {latestVersion?.size === undefined ? null : (
+            {size === null ? null : (
               <>
-                <span className="whitespace-nowrap">{formatArtifactBytes(latestVersion.size)}</span>
+                <span className="whitespace-nowrap">{formatArtifactBytes(size)}</span>
                 {" · "}
               </>
             )}
             <span className="whitespace-nowrap">
-              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
+              Updated <Timestamp at={artifactUpdatedAt(artifact)} />
             </span>
           </p>
         </div>
@@ -445,14 +382,12 @@ function ArtifactRow({
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <CopyRefButton route={documentRoute(artifact)} />
-        {latestVersion === undefined ? null : (
-          <a
+        {latestNumber === null ? null : (
+          <DownloadVersionLink
+            artifactId={artifact.id}
             className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
-            download=""
-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
-          >
-            Download version {latestVersion.number}
-          </a>
+            version={latestNumber}
+          />
         )}
         {/* A removal is offered only where the server can take one: a document of this issue
             that is neither its spec nor a document that plays a role, since those are refused
@@ -498,11 +433,15 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const references = useQuery({
     enabled: issueKey !== undefined,
     queryKey: ["issue", issueKey, "references"],
-    queryFn: () => {
+    queryFn: async (): Promise<IssueReferencesRead> => {
       if (issueKey === undefined) {
         throw new Error("Issue references require an issue route.");
       }
-      return api.getIssueReferences(issueKey);
+      const [links, linkedFrom] = await Promise.all([
+        api.getIssueReferences(issueKey, { relation: "links" }),
+        api.getIssueReferences(issueKey, { relation: "linked_from" }),
+      ]);
+      return { linked_from: linkedFrom.items, links: links.items };
     },
   });
   const orderedArtifacts = useMemo(
@@ -511,9 +450,10 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         if (left.primary !== right.primary) {
           return left.primary ? -1 : 1;
         }
-        const leftUpdated = (left.versions ?? []).at(-1)?.created_at ?? left.created_at;
-        const rightUpdated = (right.versions ?? []).at(-1)?.created_at ?? right.created_at;
-        return compareTimestamps(rightUpdated, leftUpdated) || left.id.localeCompare(right.id);
+        return (
+          compareTimestamps(artifactUpdatedAt(right), artifactUpdatedAt(left)) ||
+          left.id.localeCompare(right.id)
+        );
       }),
     [artifacts.data]
   );

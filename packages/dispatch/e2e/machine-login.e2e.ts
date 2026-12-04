@@ -88,13 +88,13 @@ async function expectBoxApproveMark(page: Page, marked: boolean): Promise<void> 
   await expect(row.getByRole("cell", { name: "approve", exact: true })).toHaveCount(marked ? 1 : 0);
 }
 
-/** Waits on the v1 request itself so a switch to a state write cannot pass the test. */
+/** Waits on the state write itself, `PUT /api/v2/credential-requests/{id}/state`, so a switch to
+ *  another route cannot pass the test. */
 function boxApprovalResponse(page: Page) {
   return page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname ===
-        "/api/v1/credential-requests/record-box-approve/approve" &&
-      response.request().method() === "POST"
+      new URL(response.url()).pathname === "/api/v2/credential-requests/record-box-approve/state" &&
+      response.request().method() === "PUT"
   );
 }
 
@@ -120,11 +120,14 @@ async function confirmBoxApprove(page: Page): Promise<void> {
   ).toBeVisible();
   await expect(page.getByText(/^Credential /)).toHaveCount(0);
 
+  // The fake broker refuses a box-approve decision that arrives without the browser header
+  // Dispatch relays for its human caller (403 BROWSER_SIGN_IN_REQUIRED), so the 200 it logged is
+  // a decision that carried it.
   expect(await fakeBrokerDecisions()).toContainEqual({
-    action: "approve",
-    browserHeader: "true",
-    recordId: "record-box-approve",
-    scopes: ["approve"],
+    body: expect.objectContaining({ approver: "alice", scopes: ["approve"] }),
+    decision: "approve",
+    record_id: "record-box-approve",
+    status: 200,
   });
   await expectBoxApproveMark(page, true);
 }
@@ -211,7 +214,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
 // R7 of dispatch://INFRA-958: a broker started with no BROKER_MACHINE_LOGIN_URL serves no device
 // grant, so no machine ever prints a code and Dispatch serves no page to type one into. Dispatch
 // cannot reach the broker from a browser, so it relays that one fact out of the broker's RFC
-// 8414 metadata (GET /api/v1/credentials/capabilities) and the app gates the route on it. Both
+// 8414 metadata (GET /api/v2/settings/credential-broker) and the app gates the route on it. Both
 // answers are driven here against the same page, because "the page is gone" is only worth
 // anything beside "the page is there".
 //

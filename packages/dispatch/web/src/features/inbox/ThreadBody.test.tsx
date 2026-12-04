@@ -9,10 +9,11 @@ import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
   Agent,
+  AgentMessageV2,
   Comment,
   IssueDetails,
   Message,
-  MessageRead,
+  MessageThreadV2,
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
@@ -92,6 +93,12 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
     target: "session:planner",
     ...overrides,
   };
+}
+
+/** One message the reader sent the session, with every message under it, as
+ *  `api.listAgentMessages` answers each: the root's own fields with its replies beside them. */
+function conversation(root: Message, replies: Message[] = []): AgentMessageV2 {
+  return { ...root, replies, unread: false };
 }
 
 function commentRow(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRow {
@@ -263,16 +270,13 @@ test("a thread opened at its first unread message is the page's own move", async
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
   spy("listAgents", [session]);
   spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          created_at: "2026-10-12T01:00:00Z",
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
+    conversation(message("message-1", "Have a look at the build"), [
+      message("reply-1", "Looked at it.", {
+        author: { id: "planner", kind: "session" },
+        created_at: "2026-10-12T01:00:00Z",
+        in_reply_to: "message-1",
+      }),
+    ]),
   ]);
   renderCard(plannerAgentRow());
 
@@ -295,32 +299,29 @@ test("an Agent row's card draws the message, the session's reply and the compose
 test("a reply the session took as a user turn says so and links the live view", async () => {
   spy("listAgents", [session]);
   spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Running it now.", {
-          created_at: "2026-10-12T01:00:00Z",
-          deliveries: [
-            {
-              accepted_as: "user_turn",
-              accepted_at: "2026-10-12T01:00:05Z",
-              attempt: 1,
-              created_at: "2026-10-12T01:00:01Z",
-              delivery: "steer",
-              duplicate: false,
-              envelope_id: "envelope-1",
-              error: null,
-              message_id: "reply-1",
-              reply_id: null,
-              requested_by: null,
-              session_id: "planner",
-              state: "sent",
-            },
-          ],
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
+    conversation(message("message-1", "Have a look at the build"), [
+      message("reply-1", "Running it now.", {
+        created_at: "2026-10-12T01:00:00Z",
+        deliveries: [
+          {
+            accepted_as: "user_turn",
+            accepted_at: "2026-10-12T01:00:05Z",
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            delivery: "steer",
+            duplicate: false,
+            envelope_id: "envelope-1",
+            error: null,
+            message_id: "reply-1",
+            reply_id: null,
+            requested_by: null,
+            session_id: "planner",
+            state: "sent",
+          },
+        ],
+        in_reply_to: "message-1",
+      }),
+    ]),
   ]);
   renderCard(plannerAgentRow({ unread_reply_ids: [] }));
 
@@ -336,15 +337,12 @@ test("a session the live list no longer holds says so and offers no composer", a
   await warmMarkdownRenderer();
   spy("listAgents", []);
   spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
+    conversation(message("message-1", "Have a look at the build"), [
+      message("reply-1", "Looked at it.", {
+        author: { id: "planner", kind: "session" },
+        in_reply_to: "message-1",
+      }),
+    ]),
   ]);
   renderCard(plannerAgentRow());
 
@@ -357,9 +355,7 @@ test("a session the live list no longer holds says so and offers no composer", a
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
   spy("listAgents", [{ ...session, capabilities: [] }]);
-  spy("listAgentMessages", [
-    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
-  ]);
+  spy("listAgentMessages", [conversation(message("message-1", "Have a look"))]);
   renderCard(plannerAgentRow({ unread_reply_ids: [] }));
 
   await screen.findByTestId("inbox-thread-agent");
@@ -373,9 +369,7 @@ test("a listed session that advertises no delivery mode warns above its composer
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
   spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
-  spy("listAgentMessages", [
-    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
-  ]);
+  spy("listAgentMessages", [conversation(message("message-1", "Have a look"))]);
   renderCard(plannerAgentRow({ unread_reply_ids: [] }));
 
   await screen.findByTestId("inbox-thread-agent");
@@ -506,7 +500,7 @@ test("an Agent thread heads each turn with the author and the time, and names no
   spy("listAgents", [session]);
   spy("listAgentMessages", [
     {
-      message: message("message-1", "Have a look at the build"),
+      ...message("message-1", "Have a look at the build"),
       replies: [
         message("reply-1", "Looked at it.", {
           author: { id: "planner", kind: "session" },
@@ -514,7 +508,7 @@ test("an Agent thread heads each turn with the author and the time, and names no
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
+    } satisfies MessageThreadV2,
   ]);
   renderCard(plannerAgentRow());
 
@@ -534,7 +528,7 @@ function askWithReply() {
     author: { id: "bob", kind: "user" },
     created_at: "2026-10-12T01:00:00Z",
   });
-  return { ask, read: { ...askRead(ask), replies: [reply] } };
+  return { ask, read: askRead(ask, undefined, [reply]) };
 }
 
 /** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
@@ -589,7 +583,7 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
   const onIssue = { issue_key: "CORE-1", target: null };
   spy("listIssueMessages", [
     {
-      message: message("message-1", "Have a look at the build", {
+      ...message("message-1", "Have a look at the build", {
         ...onIssue,
         edited_at: "2026-10-12T00:30:00Z",
       }),
@@ -603,7 +597,7 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
           in_reply_to: "message-1",
         }),
       ],
-    } satisfies MessageRead,
+    } satisfies MessageThreadV2,
   ]);
   renderCard(
     commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: "message-1" })
@@ -631,12 +625,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   cleanup();
 
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [],
-    } satisfies MessageRead,
-  ]);
+  spy("listAgentMessages", [conversation(message("message-1", "Have a look at the build"))]);
   renderCard(plannerAgentRow());
   const agent = await screen.findByTestId("inbox-thread-agent");
   await waitFor(() => expect(agent.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
@@ -725,18 +714,14 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   spy("listAgents", [session]);
   spy(
     "listAgentMessages",
-    ["1", "2"].map(
-      (n) =>
-        ({
-          message: message(`message-${n}`, `Question ${n}`),
-          replies: [
-            message(`reply-${n}`, `Answer ${n}`, {
-              author: { id: "planner", kind: "session" },
-              created_at: "2026-10-12T01:00:00Z",
-              in_reply_to: `message-${n}`,
-            }),
-          ],
-        }) satisfies MessageRead
+    ["1", "2"].map((n) =>
+      conversation(message(`message-${n}`, `Question ${n}`), [
+        message(`reply-${n}`, `Answer ${n}`, {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: `message-${n}`,
+        }),
+      ])
     )
   );
   const createAgentMessage = spyOn(api, "createAgentMessage")
@@ -790,8 +775,8 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
       created_at: at,
       in_reply_to: "message-1",
     });
-  const thread = (replies: Message[]): MessageRead[] => [
-    { message: message("message-1", "Have a look at the build"), replies },
+  const thread = (replies: Message[]): AgentMessageV2[] => [
+    conversation(message("message-1", "Have a look at the build"), replies),
   ];
   const first = answer("reply-1", "Looked at it.", "2026-10-12T01:00:00Z");
   const list = spyOn(api, "listAgentMessages").mockResolvedValue(thread([first]));

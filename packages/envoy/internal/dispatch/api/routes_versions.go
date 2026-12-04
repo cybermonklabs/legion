@@ -178,6 +178,9 @@ const (
 	// positionTimeAndID is a time and an id, `<RFC3339 time>,<id>`, for a log ordered by a time
 	// with an id to break its ties (R1.5).
 	positionTimeAndID positionType = "time,id"
+	// positionText is a text compared in byte order, for a log read by an id that is no number
+	// and no time, as the agents' is by session id.
+	positionText positionType = "text"
 )
 
 // positionField is the one field a log's after and before read (R5), which its index entry and

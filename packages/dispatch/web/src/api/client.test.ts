@@ -9,11 +9,26 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import { ListChangedError, READS_AGAIN } from "./whole-list";
 
-// While a release rolls out, an older Dispatch process answers a route only the newer build serves
-// with this 404. No handler ran, so the page sends the request again, and the next attempt may
-// reach the newer process.
+// While a release rolls out, two builds of Dispatch answer the page, and the older one answers a
+// route only the newer build serves with a 404 that says no route serves it. No handler ran, so
+// the page sends the request again, and the next attempt may reach the newer process. `/api/v2`
+// says it with its own code (`NO_ROUTE`); a release before `/api/v2` says it of every path it
+// does not serve - an `/api/v2` path among them - as `NOT_FOUND` "no route for …".
 function noRoute(method: string, path: string): Response {
+  return Response.json(
+    {
+      code: "NO_ROUTE",
+      error: `no route for ${method} ${path}`,
+      hint: "GET /api/v2 lists every route",
+    },
+    { status: 404 }
+  );
+}
+
+/** A release before `/api/v2`'s answer for a path it serves no route for. */
+function olderNoRoute(method: string, path: string): Response {
   return Response.json(
     {
       code: "NOT_FOUND",
@@ -54,7 +69,7 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
 
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
-    () => noRoute("GET", "/auth/whoami"),
+    () => olderNoRoute("GET", "/auth/whoami"),
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
   ]);
   const wait = recordedSleep();
@@ -69,7 +84,9 @@ test("a no-route answer is sent again, and the next answer resolves the request"
 });
 
 test("four no-route answers throw the message that a release is in progress", async () => {
-  const stub = scriptedFetch(Array.from({ length: 4 }, () => () => noRoute("GET", "/auth/whoami")));
+  const stub = scriptedFetch(
+    Array.from({ length: 4 }, () => () => olderNoRoute("GET", "/auth/whoami"))
+  );
   const wait = recordedSleep();
   const api = createApiClient(stub.fetch, undefined, wait.sleep);
 
@@ -96,7 +113,7 @@ test("four no-route answers throw the message that a release is in progress", as
 
 test("a POST answered with no route is sent again with the same body", async () => {
   const stub = scriptedFetch([
-    () => noRoute("POST", "/api/v1/issues"),
+    () => noRoute("POST", "/api/v2/issues"),
     () => Response.json({ key: "CORE-1" }, { status: 201 }),
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
@@ -104,7 +121,7 @@ test("a POST answered with no route is sent again with the same body", async () 
   await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
   expect(stub.requests).toHaveLength(2);
   const [first, second] = stub.requests;
-  expect(second?.path).toBe("/api/v1/issues");
+  expect(second?.path).toBe("/api/v2/issues");
   expect(second?.init?.method).toBe("POST");
   // The same intent, so the same key: no handler ran under the first attempt's no-route answer.
   expect(second?.init?.headers).toEqual(first?.init?.headers as HeadersInit);
@@ -126,25 +143,58 @@ test("a POST answered with no route is sent again with the same body", async () 
   expect(second?.init?.body).toBe(first?.init?.body);
 });
 
-test("a 404 NOT_FOUND for a resource the server does not know is not sent again", async () => {
+// Mid-roll, the older build answers the page's `/api/v2` path as it answers every path it serves
+// no route for. Read as a refusal, every page would fail for as long as the roll lasts; it is the
+// same no-route answer, so it is sent again, as `NO_ROUTE` is.
+test("an /api/v2 path a release before /api/v2 answers with no route is sent again", async () => {
   const stub = scriptedFetch([
-    () => Response.json({ code: "NOT_FOUND", error: "issue not found" }, { status: 404 }),
+    () => olderNoRoute("PUT", "/api/v2/asks/ask-1/state"),
+    () => Response.json({ id: "ask-1", state: "answered" }),
   ]);
-  const wait = recordedSleep();
-  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
-  await expect(api.getIssue("CORE-1")).rejects.toMatchObject({
-    code: "NOT_FOUND",
-    message: "issue not found",
-    status: 404,
-  });
-  expect(stub.requests).toHaveLength(1);
-  expect(wait.waits).toEqual([]);
+  expect(
+    await api.answerAsk(
+      "ask-1",
+      { expected_edited_at: null, selected: ["Ship"] },
+      { key: "answer-1" }
+    )
+  ).toMatchObject({ id: "ask-1", state: "answered" });
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["PUT", "/api/v2/asks/ask-1/state"],
+    ["PUT", "/api/v2/asks/ask-1/state"],
+  ]);
+  expect(
+    isNoRoute(new ApiError(404, { code: "NO_ROUTE", error: "no route for GET /api/v2/x" }))
+  ).toBe(true);
+  expect(
+    isNoRoute(new ApiError(404, { code: "NOT_FOUND", error: "no route for GET /api/v2/x" }))
+  ).toBe(true);
+});
+
+test("a 404 for an object Dispatch does not hold is not sent again", async () => {
+  for (const refusal of [
+    { code: "ISSUE_NOT_FOUND", error: "issue CORE-1 not found" },
+    // A release before `/api/v2` says it of every object with the one code, in its own words.
+    { code: "NOT_FOUND", error: "issue not found" },
+  ]) {
+    const stub = scriptedFetch([() => Response.json(refusal, { status: 404 })]);
+    const wait = recordedSleep();
+    const api = createApiClient(stub.fetch, undefined, wait.sleep);
+
+    await expect(api.getIssue("CORE-1")).rejects.toMatchObject({
+      code: refusal.code,
+      message: refusal.error,
+      status: 404,
+    });
+    expect(stub.requests).toHaveLength(1);
+    expect(wait.waits).toEqual([]);
+  }
 });
 
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {
   const stub = scriptedFetch([
-    () => noRoute("GET", "/api/github/rest/user"),
+    () => olderNoRoute("GET", "/api/github/rest/user"),
     () => Response.json({ login: "alice" }),
   ]);
   const controller = new AbortController();
@@ -163,6 +213,77 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   expect(stub.requests).toHaveLength(1);
 });
 
+/** An issue's comments route holding `held` comments, paged at its default of 50 as `/api/v2`
+ *  pages a list: each page is the rows from the request's `offset`, beside a `total` of `counted`
+ *  - the rows held, unless a test has the count and the rows disagree, as they do when rows go
+ *  while the list is read. Records the path and query of each request. */
+function pagedComments(
+  held: number,
+  counted = held
+): { asked: string[]; fetch: FetchImplementation } {
+  const asked: string[] = [];
+  return {
+    asked,
+    fetch: async (input) => {
+      const url = new URL(input.toString(), "http://dispatch.test");
+      asked.push(`${url.pathname}${url.search}`);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const items = Array.from({ length: Math.max(0, Math.min(50, held - offset)) }, (_, at) => ({
+        id: `comment-${offset + at}`,
+      }));
+      return Response.json({ items, limit: 50, offset, total: counted });
+    },
+  };
+}
+
+// Decision 15: a list the page reads whole is read at the route's own default limit - no `limit`
+// asked for, so 50 comments a page - each page starting where the rows read so far end.
+test("a whole list is read a page of the route's default at a time, every row in order", async () => {
+  const stub = pagedComments(120);
+  const api = createApiClient(stub.fetch);
+
+  const comments = await api.listComments("CORE-1");
+
+  expect(stub.asked).toEqual([
+    "/api/v2/issues/CORE-1/comments",
+    "/api/v2/issues/CORE-1/comments?offset=50",
+    "/api/v2/issues/CORE-1/comments?offset=100",
+  ]);
+  expect(comments.map(({ id }) => id)).toEqual(
+    Array.from({ length: 120 }, (_, at) => `comment-${at}`)
+  );
+});
+
+// A list whose rows fill its last page exactly holds every row once the total is read: one more
+// request would only fetch an empty page.
+test("a whole list stops once it holds the route's total", async () => {
+  const stub = pagedComments(100);
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listComments("CORE-1")).toHaveLength(100);
+  expect(stub.asked).toEqual([
+    "/api/v2/issues/CORE-1/comments",
+    "/api/v2/issues/CORE-1/comments?offset=50",
+  ]);
+});
+
+// Rows can go while a list is read, so the total the first page counted may never be reached: the
+// rows kept then differ in number from the total, which starts the read again from its first page,
+// and after the third read again the read rejects with the error a page draws as its read error
+// (`ListChangedError`), rather than hand back a list that may be missing rows.
+test("a whole list that never holds its total is read again three times, then rejects", async () => {
+  const stub = pagedComments(80, 200);
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.listComments("CORE-1")).rejects.toBeInstanceOf(ListChangedError);
+  expect(stub.asked).toEqual(
+    Array.from({ length: 1 + READS_AGAIN }, () => [
+      "/api/v2/issues/CORE-1/comments",
+      "/api/v2/issues/CORE-1/comments?offset=50",
+    ]).flat()
+  );
+});
+
 // Every request the page makes names its build, so Dispatch's request log tells the requests of
 // a tab of one build from another's: a read, a write, a write answered with no route and sent
 // again, and an upload, which goes through the upload transport rather than fetch.
@@ -170,7 +291,7 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
-    () => noRoute("POST", "/api/v1/issues"),
+    () => noRoute("POST", "/api/v2/issues"),
     () => Response.json({ key: "CORE-1" }, { status: 201 }),
   ]);
   const uploads: RequestInit[] = [];

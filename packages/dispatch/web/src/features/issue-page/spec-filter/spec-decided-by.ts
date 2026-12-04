@@ -1,10 +1,10 @@
 import type {
   Actor,
-  CheckBlock,
+  CheckV2,
   Decision,
   DecisionLink,
   DisplayTree,
-  IssueDecisions,
+  IssueDecisionsV2,
 } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { storedReading } from "../../decision-card/stored-reading";
@@ -236,8 +236,8 @@ export function specDecidedBy({
    *  drawn as nothing, rather than as an agent's record of it, which is how a person's decision
    *  whose question the tree does not hold is drawn. */
   readonly asksHeld: boolean;
-  readonly checks: readonly CheckBlock[];
-  readonly decisions: IssueDecisions | undefined;
+  readonly checks: readonly CheckV2[];
+  readonly decisions: IssueDecisionsV2 | undefined;
   readonly lineNames: LineNames;
   readonly nodeIdOf: (reference: string) => string | undefined;
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
@@ -378,14 +378,14 @@ function shapedBy({
   answered: ReadonlySet<string>;
   asks: ReadonlyMap<string, TreeNode>;
   asksHeld: boolean;
-  decisions: IssueDecisions | undefined;
+  decisions: IssueDecisionsV2 | undefined;
   lineNames: LineNames;
   nodeIdOf: (reference: string) => string | undefined;
   nodes: ReadonlyMap<string, TreeNode>;
   reader: string | undefined;
 }): ReadonlyMap<string, readonly Tie[]> {
   const shaped = new Map<string, Tie[]>();
-  for (const decision of decisions?.decisions ?? []) {
+  for (const decision of decisions?.items ?? []) {
     // A replaced decision draws no line (R5): it is drawn where it sits in the outline, and a
     // statement it shaped is no longer standing on it.
     if (decision.replaced) continue;

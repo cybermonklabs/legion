@@ -17,22 +17,23 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
+  AgentMessageV2,
   Anchor,
-  Artifact,
   ArtifactVersionText,
-  Ask,
   AskAnchorArtifact,
-  AskSnooze,
+  AskV2,
+  AskWriteV2,
   Comment,
   DisplayTree,
   InboxRow,
   IssueDetails,
+  MarkV2,
   Message,
-  MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { type DocumentFixture, documentRead } from "../artifacts/artifact-fixture";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
@@ -62,9 +63,9 @@ let getIssue: Mock<typeof api.getIssue>;
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    ...documentRead(document()),
     markdown: "",
     token: "",
-    version: null,
     unsettled: true,
   });
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
@@ -89,7 +90,7 @@ function version(number: number): Version {
   };
 }
 
-function document(overrides: Partial<Artifact> = {}): Artifact {
+function document(overrides: Partial<DocumentFixture> = {}): DocumentFixture {
   return {
     created_at: "2026-10-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -102,13 +103,14 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
     ref_key: "CORE-1/spec",
     session_id: null,
     slug: "spec",
+    unsettled: null,
     versions: [],
     ...overrides,
   };
 }
 
 /** The issue's second document, beside its spec (`document()`). */
-function talkDocument(): Artifact {
+function talkDocument(): DocumentFixture {
   return document({
     id: "artifact-2",
     name: "talk.md",
@@ -125,13 +127,15 @@ function createQueryClient(): QueryClient {
 }
 
 /** Every read the pane and the document make of one artifact, answered from the cache under the
- *  document page's own keys, so a test's render reaches the network for nothing. */
+ *  document page's own keys - its own read, its versions, its text, its blocks and its asks - so
+ *  a test's render reaches the network for nothing. */
 function seedDocument(
   client: QueryClient,
-  artifact: Artifact,
+  artifact: DocumentFixture,
   versions: Readonly<Record<number, string>> = {}
 ): void {
-  client.setQueryData(["artifact", artifact.id], artifact);
+  client.setQueryData(["artifact", artifact.id], documentRead(artifact));
+  client.setQueryData(["artifact", artifact.id, "versions"], artifact.versions);
   client.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "",
     version: null,
@@ -408,7 +412,7 @@ function approvalAsk(
     approval: {
       approved,
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 }],
       name: "spec.md",
       requested_version: 4,
       version: 4,
@@ -677,7 +681,7 @@ test("an approved document shows the approval it follows in place of the actions
 });
 
 /** The issue's Verification document, beside its spec (`document()`). */
-function verificationDocument(overrides: Partial<Artifact> = {}): Artifact {
+function verificationDocument(overrides: Partial<DocumentFixture> = {}): DocumentFixture {
   return document({
     id: "artifact-v",
     name: "verification.md",
@@ -742,7 +746,7 @@ function renderPhonePane(options: Omit<Parameters<typeof renderPane>[0], "slots"
   return { ...pane, ...pane.targets };
 }
 
-function phoneSpec(state: "approved" | "awaiting"): Artifact {
+function phoneSpec(state: "approved" | "awaiting"): DocumentFixture {
   return document({
     approval:
       state === "approved"
@@ -801,8 +805,8 @@ function expectUnknownSecondDocument(menu: HTMLElement): void {
 }
 
 test("on a phone the item shows no approval state until its document is read", async () => {
-  const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  const read = Promise.withResolvers<DocumentFixture>();
+  getArtifact.mockReturnValue(read.promise.then(documentRead));
   const { mark, menu, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -870,12 +874,12 @@ test("on a phone the item of an approved one-document request shows its chip", a
 });
 
 test("on a phone the item shows no approval state while the second document is still being read", async () => {
-  const read = Promise.withResolvers<Artifact>();
+  const read = Promise.withResolvers<DocumentFixture>();
   const verification = verificationDocument({
     approval: { latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRead));
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
@@ -902,8 +906,8 @@ test("on a phone the item shows no approval state while the second document is s
 });
 
 test("on a phone the item names the waiting lead document while the second is still being read", async () => {
-  const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  const read = Promise.withResolvers<DocumentFixture>();
+  getArtifact.mockReturnValue(read.promise.then(documentRead));
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
@@ -1013,12 +1017,12 @@ test("on a phone the item shows no approval state when the second read fails, bu
 });
 
 test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
-  const refusal = Promise.withResolvers<Ask>();
+  const refusal = Promise.withResolvers<AskWriteV2>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
-  const spec = Promise.withResolvers<Artifact>();
-  const verification = Promise.withResolvers<Artifact>();
+  const spec = Promise.withResolvers<DocumentFixture>();
+  const verification = Promise.withResolvers<DocumentFixture>();
   getArtifact.mockImplementation((id) =>
-    id === "artifact-1" ? spec.promise : verification.promise
+    (id === "artifact-1" ? spec.promise : verification.promise).then(documentRead)
   );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
@@ -1082,7 +1086,7 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
 
 test("an approval of two documents answers the ask at the revision shown", async () => {
   await warmMarkdownRenderer();
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as AskWriteV2);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1103,7 +1107,10 @@ test("an approval of two documents answers the ask at the revision shown", async
       selected: ["Approve"],
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
-    // The refresh's reads land before the stubs go, so none reaches the network.
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
@@ -1128,7 +1135,7 @@ test("an approval of two documents answers the ask at the revision shown", async
 });
 
 test("an Inbox approval refreshes the project document list and reference card", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as AskWriteV2);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1149,7 +1156,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     ...twoDocumentApproval(),
     artifact_id: spec.id,
     document: { name: spec.name, project: spec.project, slug: spec.slug },
-    issue: undefined,
+    issue: null,
     issue_key: null,
   };
   const projectList = ["project", spec.project, "artifacts"];
@@ -1168,7 +1175,10 @@ test("an Inbox approval refreshes the project document list and reference card",
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answered).toEqual([ask.id]));
-    // The refresh's reads land before the stubs go, so none reaches the network.
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect({
       projectList: client.getQueryState(projectList)?.isInvalidated,
@@ -1258,10 +1268,14 @@ test("a stopped approval says it may have been recorded", async () => {
 });
 
 test("a same-tick double click on Approve sends only one answer", async () => {
-  const answer = Promise.withResolvers<Ask>();
+  const answer = Promise.withResolvers<AskWriteV2>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
-  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
@@ -1269,13 +1283,19 @@ test("a same-tick double click on Approve sends only one answer", async () => {
       approve.click();
       approve.click();
     });
-    await act(async () => answer.resolve({} as Ask));
+    await act(async () => answer.resolve({} as AskWriteV2));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {
     view.unmount();
-    answer.resolve({} as Ask);
+    answer.resolve({} as AskWriteV2);
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -1459,7 +1479,9 @@ const UNREADABLE_REQUEST: Partial<InboxRow> = {
   approval: {
     approved: undefined,
     artifact_id: "artifact-2",
-    documents: null,
+    documents: [
+      { artifact_id: "artifact-2", name: "runbook.md", requested_version: 1, version: 1 },
+    ],
     name: "runbook.md",
     requested_version: 1,
     version: 1,
@@ -1540,13 +1562,12 @@ test("a later version of the document under approval leaves the column where the
     // written when the request changes and not when the version does (R2), so it is written
     // once and the reader keeps the text they were on.
     act(() => {
-      client.setQueryData(
-        ["artifact", "artifact-1"],
-        document({
-          approval: { latest_version: 5, state: "awaiting" },
-          versions: [version(4), version(5)],
-        })
-      );
+      const newer = document({
+        approval: { latest_version: 5, state: "awaiting" },
+        versions: [version(4), version(5)],
+      });
+      client.setQueryData(["artifact", "artifact-1", "versions"], newer.versions);
+      client.setQueryData(["artifact", "artifact-1"], documentRead(newer));
     });
     landing.resolve();
 
@@ -1849,8 +1870,7 @@ test.each([
   "an approval draws the answer of an answered ask in a version this build wrote$suffix",
   async ({ markdown: latest }) => {
     await warmMarkdownRenderer();
-    const answered: Ask = {
-      anchor: null,
+    const answered: AskV2 = issueAsk({
       answer: {
         at: "2026-11-16T09:00:00Z",
         selected: ["Ship"],
@@ -1862,29 +1882,18 @@ test.each([
         kind: "session",
         origin: { session_title: "Architect for CORE-1" },
       },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
       block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
       block_id: "b-1",
       created_at: "2026-11-16T08:00:00Z",
-      edited_at: null,
       id: "ask-b-1",
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
       options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
       question: "Should we ship?",
       state: "answered",
       urgency: "high",
-    };
+    });
     // The server's read of the ask, cached under the document page's keys and answered by the
     // network too, whichever of the owner's reads the pane takes it from.
-    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
-      { ...answered, last_reply: null },
-    ]);
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([answered]);
     const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
     const { view } = renderPane({
       ask: approvalAsk(),
@@ -2022,7 +2031,7 @@ test("a question in no document is today's card", async () => {
 
 test("the head's Snooze registers its write, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<AskSnooze>();
+  const held = Promise.withResolvers<MarkV2>();
   const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
   const { snoozeLiveness, view } = renderPane({ ask: issueAsk() });
 
@@ -2035,7 +2044,7 @@ test("the head's Snooze registers its write, so the list keeps the row the colum
     // head that kept its write to itself would be unmounted with the row it wrote about.
     await waitFor(() => expect(snoozeLiveness).toEqual([["ask-a", true]]));
   } finally {
-    held.resolve({ snoozed_until: "2026-10-31T09:00:00Z" });
+    held.resolve({ id: "ask-a", kind: "ask", snoozed_until: "2026-10-31T09:00:00Z" });
     view.unmount();
     snoozeAsk.mockRestore();
   }
@@ -2155,7 +2164,7 @@ function documentApprovalAsk(
   return approvalAsk(undefined, {
     approval: {
       artifact_id: artifactId,
-      documents: null,
+      documents: [{ artifact_id: artifactId, name: named.name, requested_version: 4, version: 4 }],
       name: named.name,
       requested_version: 4,
       version: 4,
@@ -3094,7 +3103,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     {
       // The second ask's thread is read already, as it is once the reader has been on its row,
       // so the column draws its card at once, with no skeleton between the two.
-      seed: (client) => client.setQueryData(["ask-thread", next.id], { ask: next, ...next.thread }),
+      seed: (client) => client.setQueryData(["ask-thread", next.id], next),
     }
   );
   try {
@@ -3270,8 +3279,9 @@ const planner: Agent = {
   title: "Planner",
 };
 
-/** A message `id` the reader sent the Planner, answered by the session's `reply`. */
-function plannerExchange(id: string, reply: string): MessageRead {
+/** A message `id` the reader sent the Planner, answered by the session's `reply`, as
+ *  `api.listAgentMessages` answers each: the root's own fields with its replies beside them. */
+function plannerExchange(id: string, reply: string): AgentMessageV2 {
   const sent: Message = {
     author: { id: "alice", kind: "user" },
     body: `Question ${id}`,
@@ -3286,7 +3296,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
     target: "session:planner",
   };
   return {
-    message: sent,
+    ...sent,
     replies: [
       {
         ...sent,
@@ -3297,6 +3307,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
         in_reply_to: id,
       },
     ],
+    unread: false,
   };
 }
 

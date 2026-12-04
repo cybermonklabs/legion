@@ -12,11 +12,22 @@
 # reads back that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets,
 # turns each test of a commit around and skips the three-hour wait.
 #
+# What this checks is the time the server takes to answer ONE request for the issue list filtered by
+# a priority: each form is one page, and no request here reads the list to its end, since /api/v2
+# pages every list. `page` is `limit=50`, `open` adds `open=true` and asks the biggest page the route
+# serves, `limit=250`, and `wide` is that biggest page with no `open` (where /api/v1 answered the same
+# query as one unpaged list). The lines a look reads back are those of route /api/v2/issues, and of
+# /api/v1/issues too: the probe an earlier look sent while /api/v1 was the route it read (PROBE_ID,
+# PROBE_AT and PROBE_STOPPED) lies in the log under that route, and it named `wide` `whole`, in its
+# User-Agent and in PROBE_STOPPED, which is read as `wide`. The one list this script reads to its
+# end is the priorities, to pick the priority with the most open issues, page by page as the
+# dashboard reads such a list (`read_priorities`).
+#
 # A look: /healthz's `fleet_commit` must carry MERGE_SHA by GitHub's compare (`identical` or
 # `ahead`), or with PROBE_ID the commit inside the probe id must; the fleet must have served that
 # commit for three hours since FLEET_SINCE; then 200 reads of each form, one at a time, of the
-# priority with the most open issues - the page of 50 (`page`), `&open=true` (`open`), the whole
-# list (`whole`) - each with the User-Agent `priority-list-production/<probe id>/<form>`, until 21
+# priority with the most open issues - the page of 50 (`page`), the open page of 250 (`open`), the
+# page of 250 (`wide`) - each with the User-Agent `priority-list-production/<probe id>/<form>`, until 21
 # reads of one form took over 1,000 ms by curl's `time_total`; then the probe's lines from `gcloud
 # logging read`, read again every 30 s for at most 10 minutes; and each form's p90, the value at
 # rank ceil(0.9 n).
@@ -82,8 +93,8 @@ case "${BEFORE_DEPLOY:-}" in
 esac
 readonly before_deploy
 
-readonly forms=(page open whole)
-declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the whole list')
+readonly forms=(page open wide)
+declare -rA title=([page]='the page of 50' [open]='the open page of 250' [wide]='the page of 250')
 readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
 readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priority-list-production
@@ -114,6 +125,40 @@ fetch() {
   fi
 }
 
+# read_priorities: every live priority of GET /api/v2/priorities into $work/priorities as one answer
+# with all of them in `items`. The route pages its list (limit 0 to 200), and a priority made or
+# ended joins or leaves it during the read, so it is read as the dashboard reads such a list (`by key`,
+# web/src/api/whole-list.ts): every page at the present, each priority kept once by its id, and the
+# read begins again, at most three more times, when a page holds an id an earlier page held, a later
+# page's `total` differs from the first page's, or the priorities kept differ in number from `total`.
+read_priorities() {
+  local attempt offset count total first_total repeats changed
+  for ((attempt = 0; attempt <= 3; attempt++)); do
+    offset=0 first_total='' changed=0
+    printf '{"items":[]}' >"$work/priorities"
+    while :; do
+      fetch "$work/page" "$base/api/v2/priorities?limit=200&offset=$offset" -H "@$work/auth"
+      [[ "$code" == 200 ]] ||
+        cannot_measure "GET /api/v2/priorities answered HTTP $code: $(head -c 300 "$work/page" 2>/dev/null)"
+      count="$(jq '.items | length' "$work/page" 2>/dev/null)" || count=''
+      total="$(jq '.total' "$work/page" 2>/dev/null)" || total=''
+      [[ "$count" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ ]] ||
+        cannot_measure "GET /api/v2/priorities answered no page of priorities: $(head -c 300 "$work/page")"
+      [[ -n "$first_total" ]] || first_total="$total"
+      [[ "$total" == "$first_total" ]] || changed=1
+      repeats="$(jq -s '[.[0].items[].id] as $held | [.[1].items[].id | select(. as $id | $held | index($id))] | length' \
+        "$work/priorities" "$work/page")"
+      ((repeats == 0)) || changed=1
+      jq -s '{items: (.[0].items + .[1].items)}' "$work/priorities" "$work/page" >"$work/priorities.next"
+      mv "$work/priorities.next" "$work/priorities"
+      offset=$((offset + count))
+      ((count > 0 && offset < first_total)) || break
+    done
+    if ((changed == 0)) && [[ "$(jq '.items | length' "$work/priorities")" == "$first_total" ]]; then return 0; fi
+  done
+  cannot_measure "GET /api/v2/priorities changed under the read in each of 4 reads, or its pages did not add up to its total"
+}
+
 # A look holds that the commit it measures carries MERGE_SHA, and BEFORE_DEPLOY=1 that it does not.
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
@@ -130,9 +175,10 @@ if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
   epoch PROBE_AT
   probe_at_s="$epoch_s"
   stopped="$PROBE_STOPPED"
-  if [[ "$stopped" =~ ^(page|open|whole):([0-9]+)$ ]]; then
+  if [[ "$stopped" =~ ^(page|open|wide|whole):([0-9]+)$ ]]; then
     ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
       cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
+    stopped="${stopped/#whole:/wide:}"
   elif [[ "$stopped" != none ]]; then
     cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as page:21"
   fi
@@ -170,10 +216,8 @@ else
   fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
-  [[ "$code" == 200 ]] ||
-    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
-  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+  read_priorities
+  largest="$(jq -r '[.items[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
     | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
   read -r priority open_issues <<<"$largest" || true
   [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
@@ -185,9 +229,9 @@ else
   [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
   quoted="$(q "$priority")"
   declare -rA path=(
-    [page]="/api/v1/issues?advances=$quoted&limit=50"
-    [open]="/api/v1/issues?advances=$quoted&open=true"
-    [whole]="/api/v1/issues?advances=$quoted"
+    [page]="/api/v2/issues?advances=$quoted&limit=50"
+    [open]="/api/v2/issues?advances=$quoted&open=true&limit=250"
+    [wide]="/api/v2/issues?advances=$quoted&limit=250"
   )
   probe_at_s=$(($(now) - 60))
   probe_at="$(stamp "$probe_at_s")"
@@ -203,7 +247,7 @@ else
       if ((i == 1)); then
         [[ "$code" == 200 ]] ||
           cannot_measure "${title[$form]}: the first answer of GET ${path[$form]} is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
-        issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
+        issues="$(jq '.items | length' "$work/body" 2>/dev/null)" ||
           issues=0
         if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
           printf '%s: the first answer of GET %s holds no issue, so its time shows nothing\n' \
@@ -256,7 +300,7 @@ readonly log_terms=(
   "timestamp>=\"$probe_at\""
   "$log_until"
 )
-readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|whole) "
+readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|wide|whole) "
 readonly status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
 
 # read_log: the probe's lines the log holds now. For each form it sets `held` (its lines), `over`
@@ -274,8 +318,8 @@ read_log() {
   for line in "${lines[@]}"; do
     line=" $line "
     [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *' route=/api/v1/issues '* && "$line" =~ $agent_field ]] || continue
-    form="${BASH_REMATCH[1]}"
+      ("$line" == *' route=/api/v1/issues '* || "$line" == *' route=/api/v2/issues '*) && "$line" =~ $agent_field ]] || continue
+    form="${BASH_REMATCH[1]/whole/wide}"
     [[ "$line" =~ $status_field ]] || cannot_measure "a line of probe $probe_id holds no status:$line"
     status=$((10#${BASH_REMATCH[1]}))
     [[ "$line" =~ $elapsed_field ]] || cannot_measure "a line of probe $probe_id holds no elapsed_ms:$line"
@@ -308,10 +352,10 @@ done
 for form in "${forms[@]}"; do
   printf '%s' "${values[$form]}" >"$work/elapsed-$form"
 done
-((held[page] + held[open] + held[whole] > 0)) ||
+((held[page] + held[open] + held[wide] > 0)) ||
   cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
-printf 'the log holds lines of probe %s: %d of the page of 50, %d of the open list, %d of the whole list\n' \
-  "$probe_id" "${held[page]}" "${held[open]}" "${held[whole]}"
+printf 'the log holds lines of probe %s: %d of the page of 50, %d of the open page of 250, %d of the page of 250\n' \
+  "$probe_id" "${held[page]}" "${held[open]}" "${held[wide]}"
 
 # Fifth: each form's p90 by the server's clock.
 # form_over: the p90 of `form`, `value`, is over the bound, which fails the look.

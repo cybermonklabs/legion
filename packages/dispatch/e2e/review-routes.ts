@@ -479,7 +479,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
+    // The mint form's Set P0 box, which Settings draws only once `GET /api/v2/me` has
     // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
     // The page's heading is drawn while that read is still out, so without this a run can shoot
     // the page before the box and another after it, against the same baseline.
@@ -720,19 +720,23 @@ export async function waitForRouteSettled(
 const INBOX_COUNT_QUIET_MS = 500;
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the asks
- *  (`GET /api/v1/inbox`) counted for the viewer `/auth/whoami` names, the pending credential
- *  requests, and the unread total of `GET /api/v1/me/replies`. The writes are the viewer's own read
- *  state under `/api/v1/me/`: the broadcast page's read mark (`PUT /api/v1/me/agents/{session}/state`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the Inbox's own read of
+ *  the asks (`GET /api/v2/asks?include=thread`, as `inboxRead` in e2e/pick-writes.ts matches it,
+ *  which this module may not import since that reaches `./api`; a read of the asks that names no
+ *  thread is some other list's) counted for the viewer `/auth/whoami` names, the pending
+ *  credential requests, and the unread total of `GET /api/v2/me/threads`. The writes are the
+ *  viewer's own read state under `/api/v2/me/`: the broadcast page's read mark
+ *  (`PATCH /api/v2/me/marks/agent/{session_id}`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix answer the number
+ *  too. */
 function feedsInboxCount(url: string): boolean {
-  const { pathname } = new URL(url);
+  const parsed = new URL(url);
+  const { pathname } = parsed;
   return (
-    pathname === "/api/v1/inbox" ||
-    pathname === "/api/v1/credential-requests" ||
+    (pathname === "/api/v2/asks" && parsed.searchParams.getAll("include").includes("thread")) ||
+    pathname === "/api/v2/credential-requests" ||
     pathname === "/auth/whoami" ||
-    pathname.startsWith("/api/v1/me/")
+    pathname.startsWith("/api/v2/me/")
   );
 }
 
@@ -885,7 +889,7 @@ const endedOnServer = new WeakMap<Request, boolean>();
  *  failure of no other request, and `page.requests()` hands a request over with the response it
  *  has but never with its failure. So a read the page aborted before this wait first listed it
  *  read as neither answered nor failed for as long as it stayed among the page's latest hundred,
- *  and the wait never saw its quiet window: 20 of 20 aborted `/api/v1/inbox` reads read back with
+ *  and the wait never saw its quiet window: 20 of 20 aborted `/api/v2/asks?include=thread` reads read back with
  *  neither, and on `/answers` one read aborted in the page failed this wait after 15,131 ms where
  *  a `requestfailed` listener let it settle in 935 ms. (A read cut off by a navigation away, which
  *  `openWithFloats` (e2e/foot-floats.ts) makes two of per route, belongs to a document that is

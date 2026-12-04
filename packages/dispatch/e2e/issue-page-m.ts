@@ -1,13 +1,8 @@
-import type {
-  ArtifactWithTrees,
-  PlanRecordInput,
-  PlanTaskInput,
-  StepExperimentInput,
-} from "@legion/contracts";
+import type { PlanRecordInput, PlanTaskInput, StepExperimentInput } from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
+import type { HandoffBodies, IssueDetails, ReferencesV2 } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -159,22 +154,22 @@ export function expectShowMoreCounts(
 }
 
 /** Whether `url` is a read of a page of issue `key`'s log older than the first (`GET
- *  /api/v1/issues/<key>/events` with `before`), the read the history sends for entries it holds
+ *  /api/v2/issues/<key>/events` with `before`), the read the history sends for entries it holds
  *  too few of. */
 export function isOlderPageRead(url: URL, key: string): boolean {
-  return url.pathname === `/api/v1/issues/${key}/events` && url.searchParams.has("before");
+  return url.pathname === `/api/v2/issues/${key}/events` && url.searchParams.has("before");
 }
 
 /** Whether `url` is the read mark's read of issue `key`'s log (`IssueReadMark.tsx`, part L, on
- *  `main`): the issue's newest event, `limit=1&order=desc` and nothing else, which the new page
+ *  `main`): the issue's newest event, `limit=1&sort=-seq` and nothing else, which the new page
  *  sends to mark the issue read once the reader reaches the outline's end. It is no read of
  *  Details, so a row that counts Details' reads leaves it out. */
 export function isReadMarkRead(url: URL, key: string): boolean {
   return (
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    [...url.searchParams.keys()].sort().join(",") === "limit,order" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    [...url.searchParams.keys()].sort().join(",") === "limit,sort" &&
     url.searchParams.get("limit") === "1" &&
-    url.searchParams.get("order") === "desc"
+    url.searchParams.get("sort") === "-seq"
   );
 }
 
@@ -311,7 +306,9 @@ export function askFacts(page: Page, issueKey: string, askId: string): Promise<L
 }
 
 /** The primary spec of issue `key`, read through `getIssue`; throws when the issue holds none. */
-export async function primarySpec(key: string): Promise<ArtifactWithTrees> {
+export async function primarySpec(
+  key: string
+): Promise<NonNullable<IssueDetails["artifacts"]>[number]> {
   const spec = ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error(`${key} holds no spec`);
   return spec;
@@ -371,7 +368,7 @@ export function handoffFieldsOf(page: Page, id: string): Locator {
   return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [data-handoff-field]`);
 }
 
-/** One read of an issue's handoff bodies the page sent (`GET /api/v1/issues/<key>/handoffs/bodies`),
+/** One read of an issue's handoff bodies the page sent (`GET /api/v2/issues/<key>/handoffs/bodies`),
  *  as `holdBodiesReads` holds it. */
 export interface HeldBodiesRead {
   /** When its answer reached the page, by the row's clock, or undefined while it is held or out. */
@@ -403,7 +400,7 @@ export async function holdBodiesReads(
   const gates: (() => void)[] = [];
   const waiting: (() => void)[] = [];
   let passing = false;
-  const path = `/api/v1/issues/${key}/handoffs/bodies`;
+  const path = `/api/v2/issues/${key}/handoffs/bodies`;
   await page.route(
     (url) => url.pathname === path,
     async (route) => {
@@ -536,11 +533,11 @@ export interface StepsReads {
   sentAt(index: number): number | undefined;
 }
 
-/** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
+/** Watches the page's reads of issue `key`'s steps (`GET /api/v2/issues/<key>/step-tasks`) from the
  *  call on, so a row calls it before the page could send one. A read the network failed counts
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
-  const path = `/api/v1/issues/${key}/steps`;
+  const path = `/api/v2/issues/${key}/step-tasks`;
   const reads: {
     answeredAt: number | undefined;
     readonly request: Request;
@@ -707,7 +704,7 @@ async function putAsDaemon(
 /**
  * Writes the experiment and the variant of run `id` of issue `key`, as the Legion daemon of the
  * issue's project writes them after it has written the run
- * (`PUT /api/v1/issues/{key}/steps/{id}/experiment`, `putAsDaemon`).
+ * (`PUT /api/v2/issues/{key}/steps/{id}/experiment`, `putAsDaemon`).
  */
 export async function putStepExperiment(
   key: string,
@@ -719,7 +716,7 @@ export async function putStepExperiment(
     ...drawn,
   };
   await putAsDaemon(
-    "/api/v1/issues/{key}/steps/{id}/experiment",
+    "/api/v2/issues/{key}/steps/{id}/experiment",
     { id, key },
     input,
     `write the experiment of run ${id} of ${key}`
@@ -729,7 +726,7 @@ export async function putStepExperiment(
 /**
  * Writes the plan the first run of issue `key` ran from, with its tasks `tasks` in their order,
  * as the Legion daemon of the issue's project writes it when the run's work starts
- * (`PUT /api/v1/issues/{key}/plans/{id}`, `putAsDaemon`): an owner's plan at version 1 of its
+ * (`PUT /api/v2/issues/{key}/plans/{id}`, `putAsDaemon`): an owner's plan at version 1 of its
  * document. The read of the steps takes each task's steps and needs from the plan alone and opens
  * no document, so the plan names a document id no artifact holds, as the server's own tests of
  * that read do. A task written with no `needs` has them not recorded, as a daemon of the release
@@ -745,7 +742,7 @@ export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void
     version: 1,
   };
   await putAsDaemon(
-    "/api/v1/issues/{key}/plans/{id}",
+    "/api/v2/issues/{key}/plans/{id}",
     { id: crypto.randomUUID(), key },
     input,
     `write the plan of ${key}`
@@ -754,15 +751,15 @@ export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void
 
 /**
  * What references `reference`, as the references read answers it under the agent bearer
- * (`GET /api/v1/references?to=`), which the list of what references a row reads. A document's
+ * (`GET /api/v2/references?to=`), which the list of what references a row reads. A document's
  * mention reaches it once the document's index has placed the mention in its block, after the
  * version that holds it is written, and the list reads it once, when the reader opens it, so a
  * seed waits on this for such a mention before the page loads. It throws, naming the reference,
  * the status and the body, where the answer is not ok.
  */
-export async function referencesTo(reference: string): Promise<GraphReferences> {
+export async function referencesTo(reference: string): Promise<ReferencesV2> {
   const response = await fetch(
-    new URL(routeUrl("/api/v1/references", {}, { to: reference }), baseUrl),
+    new URL(routeUrl("/api/v2/references", {}, { to: reference }), baseUrl),
     { headers: { Authorization: `Bearer ${e2eAgentToken}` } }
   );
   if (!response.ok) {
@@ -770,5 +767,5 @@ export async function referencesTo(reference: string): Promise<GraphReferences> 
       `read what references ${reference} failed: ${response.status} ${await response.text()}`
     );
   }
-  return (await response.json()) as GraphReferences;
+  return (await response.json()) as ReferencesV2;
 }

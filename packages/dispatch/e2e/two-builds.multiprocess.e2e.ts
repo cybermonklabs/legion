@@ -714,7 +714,7 @@ test("every route renders with its page from Dispatch B and every asset from Dis
 
 /** Opens the inbox in a signed-in tab whose page, API calls and sockets are all `process`'s (the
  *  pin cookie), so the tab runs that process's build, and focuses it, which makes it ask
- *  GET /api/v1/dashboard/builds (`deploymentChanged`). Returns the tab and that answer once the page
+ *  GET /api/v2/dashboard-builds (`deploymentChanged`). Returns the tab and that answer once the page
  *  has read it and had three frames to show what it decided. The wait for the answer starts before
  *  the page loads: a browser that focuses the new page itself has the check run then, and the
  *  focus sent here, within the minute, asks nothing more. */
@@ -727,7 +727,7 @@ async function focusedTab(
   await signIn(context, "alice");
   const page = await context.newPage();
   const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+    (response) => new URL(response.url()).pathname === "/api/v2/dashboard-builds"
   );
   await page.goto("/");
   await expect(page.locator("#root")).not.toBeEmpty();
@@ -747,15 +747,17 @@ async function focusedTab(
 }
 
 // While a release overlaps two builds, a reload could land on either, so no tab is told to reload:
-// the route names both builds, from whichever process answers, and the notice stays away.
+// the route names both builds, sorted, from whichever process answers, and the notice stays away.
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
   try {
-    expect(answer).toEqual({
-      live: [builds.a.entry, builds.b.entry].sort(),
-      serving: builds.a.entry,
+    expect(answer).toMatchObject({
+      items: [builds.a.entry, builds.b.entry]
+        .sort()
+        .map((entry) => ({ entry, serving: entry === builds.a.entry })),
+      total: 2,
     });
     // The absence is read once the signed-in page has drawn, not off the shell's loading
     // skeleton, and after the page has read the builds answer (`focusedTab`).
@@ -792,7 +794,10 @@ test("a tab of build B focused once only build A is live shows the new-version n
     expect(moved, "B's registry row").not.toEqual([]);
     const tab = await focusedTab(browser, "b");
     page = tab.page;
-    expect(tab.builds).toEqual({ live: [builds.a.entry], serving: builds.b.entry });
+    expect(tab.builds).toMatchObject({
+      items: [{ entry: builds.a.entry, serving: false }],
+      total: 1,
+    });
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
   } finally {
     if (moved.length > 0) {

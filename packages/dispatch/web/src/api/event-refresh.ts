@@ -28,21 +28,21 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
-  Artifact,
+  ArtifactV2,
   Ask,
-  AskRead,
+  AskListV2,
+  AskV2,
+  AskWithThread,
   ChangedReference,
   DispatchEvent,
-  DocumentReferenceSummary,
   EventType,
-  GraphReferences,
   InboxRow,
   IssueDetails,
-  IssueReferenceSummary,
+  IssueReadV2,
   IssueSummary,
-  MyRepliesResponse,
   MyReplyRow,
-  ReferenceQuestions,
+  MyThreadsV2,
+  ReferencesV2,
 } from "./types";
 import { isViewer } from "./write-events";
 
@@ -214,9 +214,9 @@ function contentTargets(
  *  its details and its documents list. A document none of these lists is not known here. */
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+    ...(client?.getQueryData<IssueReadV2>(["issue-summary", issue])?.artifacts ?? []),
     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+    ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
 
@@ -392,7 +392,7 @@ const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
 /** The project the ask of a cached thread names, or undefined when it names none: its issue's
  *  (`issueProject`), else the project of the document an anchored ask or an approval request sits
  *  on. A block ask on a project document names its document by id alone (`block_artifact`). */
-function threadAskProject(ask: AskRead["ask"]): string | undefined {
+function threadAskProject(ask: AskV2): string | undefined {
   if (ask.issue_key !== null) return issueProject(ask.issue_key);
   return ask.anchor_artifact?.project ?? ask.approval_artifact?.project;
 }
@@ -408,7 +408,7 @@ function askThreadsDecidedByDefault(project: string): RefreshTarget {
   return {
     queryKey: ["ask-thread"],
     when: (data) => {
-      const ask = (data as AskRead | undefined)?.ask;
+      const ask = data as AskWithThread | undefined;
       if (ask === undefined || !openAndNotHandedOn(ask)) return false;
       const named = threadAskProject(ask);
       return named === undefined || named === project;
@@ -423,20 +423,20 @@ function askThreadsDecidedByAssignee(key: string): RefreshTarget {
   return {
     queryKey: ["ask-thread"],
     when: (data) => {
-      const ask = (data as AskRead | undefined)?.ask;
+      const ask = data as AskWithThread | undefined;
       return ask !== undefined && ask.issue_key === key && openAndNotHandedOn(ask);
     },
   };
 }
 
-/** The thread rows one of the Inbox's two reads holds: its own unpaged list, or the pages of
- *  what the reader has dismissed (`dismissedThreadsQuery`, an infinite read, whose data is its
+/** The thread rows one of the Inbox's two reads holds: its own whole list, or the pages of what
+ *  the reader has dismissed (`dismissedThreadsQuery`, an infinite read, whose data is its
  *  pages). */
 function threadRowsOf(data: unknown): readonly MyReplyRow[] {
-  const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
+  const read = data as { pages?: readonly MyThreadsV2[]; items?: unknown } | undefined;
   const pages = read?.pages;
-  if (Array.isArray(pages)) return pages.flatMap((page) => rowsOf<MyReplyRow>(page.rows));
-  return rowsOf<MyReplyRow>(read?.rows);
+  if (Array.isArray(pages)) return pages.flatMap((page) => rowsOf<MyReplyRow>(page.items));
+  return rowsOf<MyReplyRow>(read?.items);
 }
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
@@ -478,10 +478,10 @@ function architectureListing(project: string, key: string): RefreshTarget {
 }
 
 /** Every backlink panel (`ReferencedBy`'s `["references", "to", ref]`) whose read `matches`. */
-function referencePanels(matches: (references: GraphReferences) => boolean): RefreshTarget {
+function referencePanels(matches: (references: ReferencesV2) => boolean): RefreshTarget {
   return {
     queryKey: ["references", "to"],
-    when: (data) => data !== undefined && matches(data as GraphReferences),
+    when: (data) => data !== undefined && matches(data as ReferencesV2),
   };
 }
 
@@ -770,14 +770,15 @@ const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
 };
 
 /**
- * Whether the viewer's Inbox thread rows (`["me", "replies"]`: both states of the unpaged read,
- * the unread count and every owner's unread set) can have moved, or changed what they print (a
- * correction of a post a row draws): a write above, or an issue closing, reopening or being
- * reassigned. A reassignment, a hand-on (`ask.asked_of`, among the writes above) and a project's
- * default moving all move the same rows for the same reason: whom an open ask waits on is one
- * expression, `coalesce(a.asked_of, i.assignee, p.default_assignee)`, and the Reply rows leave out
- * an ask the Inbox already lists for the viewer (`myRepliesOwner` in the server's replies.go), so
- * moving that person moves the ask's thread into one person's Reply rows and out of the other's.
+ * Whether the viewer's Inbox thread rows (`["me", "replies"]`: the Inbox's own list and what the
+ * reader has dismissed out of it, the unread count and every owner's unread set) can have moved,
+ * or changed what they print (a correction of a post a row draws): a write above, or an issue
+ * closing, reopening or being reassigned. A reassignment, a hand-on (`ask.asked_of`, among the
+ * writes above) and a project's default moving all move the same rows for the same reason: whom
+ * an open ask waits on is one expression, `coalesce(a.asked_of, i.assignee,
+ * p.default_assignee)`, and the Reply rows leave out an ask the Inbox already lists for the viewer
+ * (`myRepliesOwner` in the server's replies.go), so moving that person moves the ask's thread
+ * into one person's Reply rows and out of the other's.
  *
  * A project-default write moves the person without touching the thread or naming an issue, so
  * it reads it for the two named people's whole Inbox as well, and every other reader's Inbox
@@ -982,11 +983,11 @@ function issueWriteTargets(
     const blockers = payloadStrings(event, "blocked_by") ?? [];
     targets.push(
       referencePanels(
-        ({ edges, node }) =>
+        ({ items, node }) =>
           node.kind === "issue" &&
           (node.id === parent ||
             blockers.includes(node.id) ||
-            (edges ?? []).some(
+            (items ?? []).some(
               (edge) =>
                 edge.node.kind === "issue" &&
                 edge.node.id === key &&
@@ -1180,9 +1181,7 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
         targets.push({
           queryKey: DOCUMENT_MAPS,
           when: (data) =>
-            ((data as ReferenceQuestions | undefined)?.questions ?? []).some(
-              (question) => question.ask === ask
-            ),
+            ((data as AskListV2 | undefined)?.items ?? []).some((item) => item.id === ask),
         });
       }
       if (block !== undefined && document === undefined) {
@@ -1268,7 +1267,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     // id is the one the event does.
     {
       queryKey: ["artifact-ref"],
-      when: (data) => data === undefined || (data as Artifact).id === id,
+      when: (data) => data === undefined || (data as ArtifactV2).id === id,
     },
   ];
   // A reference to the document shows its name, kind and latest version. A correction moves the
@@ -1283,8 +1282,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({
       queryKey: ["doc-summary", event.project],
       when: (data) =>
-        (created && data === undefined) ||
-        (data as DocumentReferenceSummary | undefined)?.id === id,
+        (created && data === undefined) || (data as ArtifactV2 | undefined)?.id === id,
     });
   }
   if (isAskEvent(event)) {
@@ -1920,8 +1918,8 @@ function askThreadsOn(issue: string): RefreshTarget {
   return {
     queryKey: ["ask-thread"],
     when: (data) => {
-      const thread = data as AskRead | undefined;
-      return thread === undefined || thread.ask.issue_key === issue;
+      const ask = data as AskWithThread | undefined;
+      return ask === undefined || ask.issue_key === issue;
     },
   };
 }
@@ -2035,7 +2033,7 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
 
 /**
  * Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or a
- * block of it, as GET /api/v1/reference-targets reads the address; undefined for every other
+ * block of it, as GET /api/v2/reference-targets reads the address; undefined for every other
  * event, and for a correction whose payload names no post by an id Dispatch stores (`id`,
  * `STORED_ID`), which no address can name. The read names a comment and a message by the id the
  * address writes, whatever owner it is written under: in the issue's form

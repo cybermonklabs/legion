@@ -59,12 +59,15 @@ for (const [button, word] of [
     const user = userEvent.setup();
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
     // The page lists the viewer's machine logins beside the code form; no test here reads them.
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-      credential_id: "cred-9",
-      state: "approved",
-    });
-    const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    // Both decisions answer the record as the broker left it: an approval with the launcher
+    // credential it minted, and a denial with none.
+    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+      machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" })
+    );
+    const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+      machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: null, event: "denied" })
+    );
     try {
       await lookUp();
       await user.click(screen.getByRole("button", { name: button }));
@@ -97,7 +100,7 @@ for (const [decided, word] of [
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(
       machineRecord({ ...decided })
     );
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp();
       expect(screen.getByText(word)).toBeDefined();
@@ -130,7 +133,7 @@ for (const [when, decided] of [
       ...machineRecord(decided === null ? null : { ...decided }),
       state: "expired",
     });
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp();
       expect(screen.getByText("This login expired before anyone decided it.")).toBeDefined();
@@ -153,7 +156,7 @@ test("a looked-up approved service's login says it starts worker pods as the ser
     ...machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" }),
     service: "legion-daemon",
   });
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   try {
     await lookUp();
     expect(
@@ -194,7 +197,7 @@ for (const [state, message] of [
       state,
       thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
     });
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp("Requested");
       expect(screen.getByText(message)).toBeInTheDocument();

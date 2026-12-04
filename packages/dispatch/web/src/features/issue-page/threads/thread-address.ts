@@ -6,7 +6,7 @@
  * Pure: it makes no request, so the view and the outline's fallback (`address-target.ts`) read
  * one rule.
  */
-import type { MessageRead } from "../../../api/types";
+import type { MessageThreadV2 } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
 import { isThreadsOnly } from "../agents-only";
 import type { ThreadChoice } from "./ThreadChoices";
@@ -39,11 +39,11 @@ export function recordChoice(record: ThreadRecord, project: string): ThreadChoic
  */
 export function messageRecord(
   id: string,
-  messages: readonly MessageRead[] | undefined,
+  messages: readonly MessageThreadV2[] | undefined,
   _project: string
 ): string | undefined {
   const thread = messages?.find(
-    ({ message, replies }) => message.id === id || (replies ?? []).some((reply) => reply.id === id)
+    (root) => root.id === id || (root.replies ?? []).some((reply) => reply.id === id)
   );
   if (thread === undefined || !isThreadsOnly(thread)) return undefined;
   return threadRecords(thread).find(

@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { IssueDetails, ReferenceTarget } from "../../api/types";
-import issueBody from "./fixtures/issue.json";
+import { pageOf } from "../refs/reference-fixture";
+import issueBody from "./fixtures/issue-v2.json";
 import { type DashboardNameSources, useDashboardNames } from "./useDashboardNames";
 
 // Dashboard publishes each issue its batched read names with the status the read answered for it,
@@ -17,17 +18,19 @@ test("Dashboard publishes each issue it names with the status its batched read a
   const cited = "dispatch://ACME-9";
   // One set of sources for every render, so the read is asked for one set.
   const sources: DashboardNameSources = { references: [cited], settled: true, texts: [] };
-  const read = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
-    targets: refs.map(
-      (ref): ReferenceTarget => ({
-        gone: false,
-        kind: "issue",
-        name: "Another issue",
-        ref,
-        status: "in_progress",
-      })
-    ),
-  }));
+  const read = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
+    pageOf(
+      refs.map(
+        (ref): ReferenceTarget => ({
+          gone: false,
+          kind: "issue",
+          name: "Another issue",
+          ref,
+          status: "in_progress",
+        })
+      )
+    )
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

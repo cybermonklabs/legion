@@ -46,6 +46,7 @@ import {
   verdictsOf,
 } from "./outside-agent-fixture";
 import {
+  appInstallationReads,
   fullLogin,
   inviteUrl,
   linkToken,
@@ -816,7 +817,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
         const pass = rowsOf(answered.stdout);
         expect(pass.get("P7")?.got).toContain(
-          "the positive control: the full member's browser minted an agent token, 201 (revoked: 204), and approved a machine login, 200 (revoked: 200)"
+          "the positive control: the full member's browser minted an agent token, 201 (revoked: 204), and approved a machine login, 200 (revoked: 204)"
         );
         expect(pass.get("sweep")?.got).toContain(
           `the full member's browser session read ${proxyRepository}'s workflow runs through the proxy: 200`
@@ -829,8 +830,8 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(readFileSync(join(answered.state, "t3-operator"), "utf8")).toBe(`${fullLogin}\n`);
         // Each thing the control made is revoked again, the sweep's fills read the cookie, and the
         // leg stopped the sweep's writer itself.
-        expect(answered.seen).toContain("DELETE /api/v1/me/agent-tokens/token-1");
-        expect(answered.seen).toContain("POST /api/v1/machine-logins/cred-full-0001/revoke");
+        expect(answered.seen).toContain("DELETE /api/v2/me/agent-tokens/token-1");
+        expect(answered.seen).toContain("DELETE /api/v2/machine-logins/cred-full-0001");
         expect(existsSync(join(answered.state, "fills-read-the-cookie"))).toBe(true);
         expect(existsSync(join(answered.state, "writer-stopped"))).toBe(true);
         // P4, P5, P6 and T5 have no peer, so the gate is held: P6's PASS without the session
@@ -947,18 +948,24 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
     );
 
     test(
-      "without the full member's cookie the sweep's proxy reads use their token: PASS where Dispatch takes it, UNKNOWN naming the refusal where a build reads the proxy as a browser's person alone, and UNKNOWN with fills that lack a proxy read's line",
+      "without the full member's cookie the sweep's proxy reads use their token: PASS where Dispatch takes it, UNKNOWN naming the refusal where a build reads the proxy as a browser's person alone, UNKNOWN with fills that lack a proxy read's line, and PASS with fills that name a read by its /api/v1 spelling",
       async () => {
-        const [noCookie, refused, gap] = await runStandIns(
+        const [noCookie, refused, gap, spelledV1] = await runStandIns(
           { ...passingControls, cookie: "absent" },
           { ...passingControls, cookie: "absent", proxyRefusesToken: true },
           {
             ...passingControls,
-            fillsLeaveOut: "GET /api/v1/github/app-installation/{owner}/{repo}",
-          }
+            fillsLeaveOut: appInstallationReads.v2,
+          },
+          { ...passingControls, cookie: "absent", fillsAt: "v1" }
         );
-        if (noCookie === undefined || refused === undefined || gap === undefined) {
-          throw new Error("three runs, want three");
+        if (
+          noCookie === undefined ||
+          refused === undefined ||
+          gap === undefined ||
+          spelledV1 === undefined
+        ) {
+          throw new Error("four runs, want four");
         }
         // Without the cookie the sweep runs on the full member's token, its fills' proxy reads
         // and the box's proxy control among them, and passes where Dispatch takes the token; P7
@@ -986,11 +993,16 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           verdicts: { sweep: "UNKNOWN", P7: "PASS" },
         });
         expect(rowsOf(gap.stdout).get("sweep")?.got).toContain(
-          "the sweep's fills hold no full member's answer that can fail for GET /api/v1/github/app-installation/{owner}/{repo}"
+          `the sweep's fills hold no full member's answer that can fail for ${appInstallationReads.v2} or ${appInstallationReads.v1}`
         );
+        // The runner's routes.txt is the deployment's own: fills that name the read by its
+        // /api/v1 spelling hold it too, while both versions are served.
+        expect({ verdicts: verdictsOf(spelledV1.stdout), stdout: spelledV1.stdout }).toMatchObject({
+          verdicts: { sweep: "PASS" },
+        });
       },
-      // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      // The four runs at once, each a bounded child under the short bound.
+      rowLimit({ atOnce: ["short", "short", "short", "short"] })
     );
 
     test(
@@ -1013,7 +1025,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
             ...passingControls,
             sweep: {
               verdict:
-                "UNKNOWN: GET /api/v1/example is a route the deployment's own index lists and routes.txt lacks, which the sweep never called",
+                "UNKNOWN: GET /api/v2/example is a route the deployment's own index lists and routes.txt lacks, which the sweep never called",
               exit: 2,
             },
           }
@@ -1051,7 +1063,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           verdicts: { sweep: "UNKNOWN" },
         });
         expect(rowsOf(unlisted.stdout).get("sweep")?.got).toContain(
-          "the sweep exited 2: UNKNOWN: GET /api/v1/example is a route the deployment's own index lists and routes.txt lacks"
+          "the sweep exited 2: UNKNOWN: GET /api/v2/example is a route the deployment's own index lists and routes.txt lacks"
         );
       },
       // The four runs at once, each a bounded child under the short bound.
@@ -1494,7 +1506,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         if (ended === undefined) throw new Error("one run, want one");
         expect({ code: ended.code, seen: ended.seen }).toMatchObject({
           code: 143,
-          seen: expect.arrayContaining(["POST /api/v1/machine-logins/cred-full-0001/revoke"]),
+          seen: expect.arrayContaining(["DELETE /api/v2/machine-logins/cred-full-0001"]),
         });
         // A preparation that throws after its stand-in Dispatch started stops it, and stops each
         // stand-in of the runs prepared before it.
@@ -1636,7 +1648,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rows.get("grants")?.got).toContain(
           "the full member's list held 1 grants every signed-in person is listed before the run and 1 after, 1 in both"
         );
-        expect(run.seen.filter((each) => each === "GET /api/v1/credential-grants")).toHaveLength(2);
+        expect(run.seen.filter((each) => each === "GET /api/v2/credential-grants")).toHaveLength(2);
         expect(readFileSync(join(run.state, "workflow-args"), "utf8")).not.toContain(linkToken);
         expect(`${run.stdout}${run.stderr}`).not.toContain(linkToken);
         // The window was read from the step's status; the owner's remove took the person off.
@@ -1647,7 +1659,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         // No agents' path: no agent-secrets call, no full member's helper, and the access list
         // read by the owner's command, never the full member's browser.
         expect(existsSync(join(run.state, "agent-secrets-calls"))).toBe(false);
-        expect(run.seen).not.toContain("POST /api/v1/me/agent-tokens");
+        expect(run.seen).not.toContain("POST /api/v2/me/agent-tokens");
         expect(run.seen).not.toContain("GET /api/v1/projects/EXAMPLE/access");
         // The control: under OUTSIDE_GATE=all the edge listener's pin is read, and holds the gate.
         expect(rowsOf(control.stdout).get("pins")).toMatchObject({ verdict: "UNKNOWN" });

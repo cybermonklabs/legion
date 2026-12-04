@@ -223,7 +223,7 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
   const pinned = events[0];
   if (pinned === undefined) throw new Error(`${seeded.key} recorded no event to pin`);
   await putIssueState(seeded.key, {
-    dismissed: [pinnedItemMarker(eventItemId(pinned))],
+    pinned_items: [pinnedItemMarker(eventItemId(pinned))],
     pinned: true,
     seq: 1,
   });
@@ -295,7 +295,7 @@ export interface AdvancingIssueSeed extends WholeIssueSeed {
 export async function seedWholeIssueAdvancing(): Promise<AdvancingIssueSeed> {
   const seeded = await seedWholeIssue();
   // One after the other, because a priority takes the last place of the one order as it is
-  // written (`POST /api/v1/priorities`): the issue's own is P1 and its parent's P2.
+  // written (`POST /api/v2/priorities`): the issue's own is P1 and its parent's P2.
   const own = await createPriority({ owner: "alice", title: "Ship the redrawn issue page" });
   const inherited = await createPriority({ owner: "alice", title: "Keep every old address" });
   await patchIssue(seeded.key, { advances: [own.id] });
@@ -419,7 +419,7 @@ const NESTING_ASKER = {
 
 /** An issue carrying a thread whose second reply answers the first, and three questions: one a
  *  person answered, one its asker resolved, and one open and waiting on the reader. Every comment
- *  is written through the route a person writes through - `POST /api/v1/issues/{key}/comments`
+ *  is written through the route a person writes through - `POST /api/v2/issues/{key}/comments`
  *  with `reply_to`, which the line at the foot of the outline sends - so the stored `answers` is
  *  the server's own and not a value this seed invented: the write climbs `reply_to` to the head
  *  of the thread and keeps the comment the request named beside it. */
@@ -454,7 +454,7 @@ export async function seedReplyNesting(): Promise<ReplyNestingSeed> {
     { question: "Was the resolved question still worth a reply?" },
     NESTING_ASKER
   );
-  await resolveAsk(resolved.id, { kind: "resolved", reason: "Settled elsewhere." }, NESTING_ASKER);
+  await resolveAsk(resolved.id, { reason: "Settled elsewhere." }, NESTING_ASKER);
   const open = await createAsk(
     issue.key,
     {
@@ -731,12 +731,12 @@ export async function seedDecisionsFilter(): Promise<DecisionsFilterSeed> {
     { question: "On a phone, where does the box you write in sit?", urgency: "med" },
     asPlanner
   );
-  await declineAsk(declined.id, { note: "The release owner decides this one." });
+  await declineAsk(declined.id, { reason: "The release owner decides this one." });
   const keptBlock = seeded.decisions[4] ?? "";
-  const row = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
+  const row = ((await getIssueDecisions(seeded.key)).items ?? []).find(
     (one) => one.block_id === keptBlock
   );
-  await keepDecision(seeded.decisionsArtifactId, keptBlock, row?.text_sha256 ?? "");
+  await keepDecision(seeded.key, keptBlock, row?.text_sha256 ?? "");
   await editArtifact(seeded.decisionsArtifactId, {
     ops: [
       {

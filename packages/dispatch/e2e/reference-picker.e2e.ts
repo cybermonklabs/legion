@@ -87,10 +87,8 @@ test("the three triggers select their own kinds and keyword search answers first
 
   try {
     const page = await alice.newPage();
-    // Every search the picker makes, whichever of the two paths the client picks for it: a
-    // request carrying a member a released build does not serve goes to the results route
-    // (`everyBuildReadsSearch`), and the picker's always names its door's kinds, so today
-    // every one of them lands there. The row's claim is one search per query, not the path.
+    // Every search the picker makes: the picker's always names its door's kinds, and every search
+    // goes to the one results route. The row's claim is one search per query.
     const searched: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
@@ -500,7 +498,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
   test.setTimeout(120_000);
   const world = await seedReferenceWorld();
   const alice = await asUser(browser, "alice");
-  const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
+  const isAgentList = (url: URL) => url.pathname === "/api/v2/agents";
   const listed = Promise.withResolvers<void>();
   // The role's token, its hyphen typed as a space.
   const typed = `@${ROLE_TOKEN.replace("-", " ")}`;

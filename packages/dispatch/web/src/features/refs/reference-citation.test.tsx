@@ -8,13 +8,13 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
-  AskRead,
-  CommentRead,
-  GraphReferences,
-  IssueReferenceSummary,
-  MessageRead,
+  AskWithThread,
+  CommentReadV2,
+  IssueReadV2,
+  MessageReadV2,
   ReferenceTarget,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";
@@ -22,6 +22,13 @@ import { RowText } from "../issue-page/RowText";
 import { targetNaming } from "../issue-page/target-naming";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import {
+  askRow,
+  askWithThread,
+  issueSummary,
+  questionsRead,
+  referencesRead,
+} from "./reference-fixture";
 import { ReferenceNamesProvider } from "./reference-names";
 import { askQuery, blockQuery } from "./reference-target";
 import type { TextSource } from "./text-references";
@@ -81,8 +88,9 @@ const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.
 const MESSAGE_BODY = "The mirror finished its replay at noon.";
 const QUESTION = "Should the mirror replay the ledger before the deploy?";
 
-const CORE_1: IssueReferenceSummary = {
-  documents: [
+const CORE_1 = {
+  ...issueSummary({ key: "CORE-1", status: "in_progress", title: "Replay the mirror" }),
+  artifacts: [
     {
       id: "artifact-notes",
       kind: "doc",
@@ -92,109 +100,81 @@ const CORE_1: IssueReferenceSummary = {
       slug: "notes-md",
     },
   ],
-  key: "CORE-1",
-  project: "CORE",
-  status: "in_progress",
-  title: "Replay the mirror",
-};
+} as unknown as IssueReadV2;
 
-function commentRead(id: string, fields: Record<string, unknown> = {}): CommentRead {
+function commentRead(id: string, fields: Record<string, unknown> = {}): CommentReadV2 {
   return {
-    comment: {
-      anchor: null,
-      answers: null,
-      artifact_id: null,
-      ask_id: null,
-      author: ALICE,
-      body: COMMENT_BODY,
-      body_tree: displayTree(COMMENT_BODY),
-      created_at: "2026-11-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      mentions: [],
-      reply_block: null,
-      reply_to: null,
-      resolved: false,
-      resolved_at: null,
-      resolved_by: null,
-      suggestion: null,
-      turn: null,
-      ...fields,
-    },
-    replies: [],
-  } as unknown as CommentRead;
+    anchor: null,
+    answers: null,
+    artifact_id: null,
+    ask_id: null,
+    author: ALICE,
+    body: COMMENT_BODY,
+    body_tree: displayTree(COMMENT_BODY),
+    created_at: "2026-11-01T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    mentions: [],
+    reply_block: null,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...fields,
+  } as unknown as CommentReadV2;
 }
 
-function messageRead(): MessageRead {
+function messageRead(): MessageReadV2 {
   return {
-    message: {
-      author: PLANNER,
-      body: MESSAGE_BODY,
-      body_tree: displayTree(MESSAGE_BODY),
-      broadcast_id: null,
-      created_at: "2026-11-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id: MESSAGE_ID,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      reply_block: null,
-      target: null,
-    },
-    replies: [],
-  } as unknown as MessageRead;
+    author: PLANNER,
+    body: MESSAGE_BODY,
+    body_tree: displayTree(MESSAGE_BODY),
+    broadcast_id: null,
+    created_at: "2026-11-01T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: MESSAGE_ID,
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    reply_block: null,
+    target: null,
+  } as unknown as MessageReadV2;
 }
 
 /** The ask, asked by the planner session and answered by alice: its read names the part id of
  *  each option and of its answer, and none of its question. */
-function askRead(): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: {
-        at: "2026-11-02T00:00:00Z",
-        id: "a1",
-        selected: ["Yes"],
-        text: null,
-        user: "alice",
-      },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: PLANNER,
-      block_id: null,
-      created_at: "2026-11-01T00:00:00Z",
-      edited_at: null,
-      id: ASK_ID,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      options: [
-        { id: "o1", label: "Yes" },
-        { id: "o2", label: "No" },
-      ],
-      question: QUESTION,
-      question_tree: displayTree(QUESTION),
-      state: "answered",
-      urgency: "med",
+function askRead(): AskWithThread {
+  return askWithThread({
+    answer: {
+      at: "2026-11-02T00:00:00Z",
+      id: "a1",
+      selected: ["Yes"],
+      text: null,
+      user: "alice",
     },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  } as unknown as AskRead;
+    author: PLANNER,
+    created_at: "2026-11-01T00:00:00Z",
+    id: ASK_ID,
+    issue_key: "CORE-1",
+    kind: "question",
+    multiple: false,
+    options: [
+      { id: "o1", label: "Yes" },
+      { id: "o2", label: "No" },
+    ],
+    question: QUESTION,
+    question_tree: displayTree(QUESTION),
+    state: "answered",
+    urgency: "med",
+  });
 }
 
 /** A block's graph read: its words, and the maker its node names. */
@@ -203,11 +183,10 @@ function blockRead(
   parent: { id: string; kind: string },
   words: string,
   maker: Actor
-): GraphReferences {
+): WholeList<"/api/v2/references"> {
   const block = reference.slice(reference.indexOf("#b-") + 3);
-  return {
-    edges: [],
-    node: graphNode({
+  return referencesRead(
+    graphNode({
       block_id: block,
       id: `${parent.kind}/${parent.id}#${block}`,
       kind: "block",
@@ -216,12 +195,12 @@ function blockRead(
       ref: reference,
       text: words,
       text_tree: displayTree(words),
-    }),
-  };
+    })
+  );
 }
 
 /** Every block read the rows draw, by its reference. */
-const BLOCKS: ReadonlyMap<string, GraphReferences> = new Map([
+const BLOCKS: ReadonlyMap<string, WholeList<"/api/v2/references">> = new Map([
   [
     `${COMMENT}#b-b2`,
     blockRead(`${COMMENT}#b-b2`, { id: COMMENT_ID, kind: "comment" }, COMMENT_BODY, ALICE),
@@ -262,7 +241,7 @@ beforeEach(() => {
           );
         case LOADING_ID:
           // A read that never answers: the comment loads for as long as the row runs.
-          return new Promise<CommentRead>(() => {});
+          return new Promise<CommentReadV2>(() => {});
         case FAILED_ID:
           return Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store broke" }));
         case HIDDEN_ID:
@@ -296,14 +275,14 @@ beforeEach(() => {
         : Promise.resolve(read);
     }),
     spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
-    spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+    spyOn(api, "getProjectArtifact").mockResolvedValue({
       id: "artifact-runbook",
       kind: "doc",
       latest_version: 1,
       name: "runbook.md",
       project: "CORE",
       slug: "runbook-md",
-    })
+    } as never)
   );
 });
 
@@ -391,10 +370,9 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
 // ask in the same body reads as its citation.
 test("a #id reads as its question's own words, and an address of the same ask as its citation", async () => {
   spies.push(
-    spyOn(api, "getReferenceQuestions").mockResolvedValue({
-      document: "artifact-spec",
-      questions: [{ ask: ASK_ID, block_id: "q2", reference: ASK }],
-    })
+    spyOn(api, "getReferenceQuestions").mockResolvedValue(
+      questionsRead([askRow({ id: ASK_ID, question_block_id: "q2", ref: ASK })], "artifact-spec")
+    )
   );
   const source: TextSource = { id: MESSAGE_ID, issue: "CORE-1", kind: "message" };
   const citation = "CORE-1 · question by Release planner";
@@ -576,7 +554,7 @@ test("a comment Dispatch answers does not exist reads as the words its author wr
 });
 
 /**
- * The page's batched read of what its references name (`GET /api/v1/reference-targets`), as it
+ * The page's batched read of what its references name (`GET /api/v2/reference-targets`), as it
  * answers each post: with its author, the type of a part of an ask, and the name of the project
  * document an item of one is on.
  */

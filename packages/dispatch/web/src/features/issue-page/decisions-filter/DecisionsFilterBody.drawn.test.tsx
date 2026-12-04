@@ -15,8 +15,8 @@ import type {
   Comment,
   Decision,
   DecisionKeep,
-  IssueDecisions,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -896,7 +896,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     const retry = retryOf(both, "decisions");
     await act(async () => retry?.focus());
     expect(document.activeElement).toBe(retry);
-    const decisionsAnswer = Promise.withResolvers<IssueDecisions>();
+    const decisionsAnswer = Promise.withResolvers<WholeList<"/api/v2/issues/{key}/decisions">>();
     decisionsRefused.mockReturnValue(decisionsAnswer.promise);
     await act(async () => {
       void both.client.refetchQueries({ queryKey: ["decisions", KEY] });
@@ -1136,12 +1136,8 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
     if (keep === null) throw new Error("the review row draws no Keep");
     await user.click(keep);
     await waitFor(() => expect(kept).toHaveBeenCalled());
-    // The Keep is of the words this row drew: the block and the sum of its text.
-    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([
-      DECISIONS_DOCUMENT.id,
-      "second",
-      "sha256:second",
-    ]);
+    // The Keep is of the words this row drew: the issue, the block and the sum of its text.
+    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([KEY, "second", "sha256:second"]);
 
     await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
     expect(rowsOfPart(view, "yours")).toEqual([D("second"), D("kept"), "a-answered", "a-declined"]);
@@ -2156,7 +2152,7 @@ test("a list that holds only the foot gives the focus to the foot's control", as
 // it on the page itself, so the foot's control takes it, here once the decisions read answers
 // after the page mounted. The body is drawn in the stage, as the page draws a view.
 test("a list that holds only the foot, opened by a link inside the app, gives its control the focus once the reads answer", async () => {
-  const answer = Promise.withResolvers<IssueDecisions>();
+  const answer = Promise.withResolvers<WholeList<"/api/v2/issues/{key}/decisions">>();
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
   try {
     const view = renderBody({ ...FOOT_ONLY, made: null }, {}, { main: true, stage: true });
@@ -2212,11 +2208,12 @@ test("a decision the reader sent a Change on says so, leaves the review list and
   const markdown = decisionsText(whole.made);
   const text = spyOn(api, "getArtifactText").mockImplementation(
     async (): Promise<ArtifactText> => ({
+      ...DECISIONS_DOCUMENT,
       markdown,
       markdown_tree: displayTree(markdown),
       token: "token",
-      version: 1,
       unsettled: false,
+      version: 1,
     })
   );
   const view = renderBody(whole);

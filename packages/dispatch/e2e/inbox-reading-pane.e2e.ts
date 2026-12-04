@@ -10,7 +10,7 @@ import {
   getIssue,
   patchIssue,
   requestApproval,
-  resolveAsk,
+  retractAsk,
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
@@ -245,9 +245,9 @@ test("a question the server withdraws leaves the list at once and the next row i
 
     // The server takes the selected question away. The reader has typed nothing into it: the
     // Inbox selected its row for them when the page opened.
-    await resolveAsk(
+    await retractAsk(
       seed.decisionAskId,
-      { kind: "retracted", reason: "A newer question supersedes this one." },
+      { reason: "A newer question supersedes this one." },
       session
     );
 
@@ -282,11 +282,7 @@ test("a withdrawn question the reader was answering keeps its text in the column
 
     // The reader is writing an answer to this question when the server takes it away.
     await card.locator("[data-ask-answer]").fill(typed);
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "Answered on another issue." },
-      session
-    );
+    await retractAsk(seed.anchoredAskId, { reason: "Answered on another issue." }, session);
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
@@ -324,7 +320,8 @@ test("an options-only answer the server refuses keeps its question in the column
 
     // The server refuses this one answer, in the words of its own route, and refuses it for a
     // reason the same answer may get past: the card offers Retry rather than closing its form.
-    await page.route(`**/api/v1/asks/${seed.decisionAskId}/answer`, (route) =>
+    // An answer is the ask's state write (`PUT /api/v2/asks/{id}/state`).
+    await page.route(`**/api/v2/asks/${seed.decisionAskId}/state`, (route) =>
       route.fulfill({
         body: JSON.stringify({
           code: "ASK_REVISION_REQUIRED",
@@ -468,7 +465,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const path = `/api/v1/issues/${issue.key}`;
+    const path = `/api/v2/issues/${issue.key}`;
     let firstPatch: unknown;
     await page.route(`**${path}`, async (route) => {
       const request = route.request();
@@ -535,7 +532,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const path = `/api/v1/issues/${issue.key}`;
+    const path = `/api/v2/issues/${issue.key}`;
     let refused = false;
     await page.route(`**${path}`, (route) => {
       if (route.request().method() !== "PATCH" || refused) return route.fallback();
@@ -589,7 +586,7 @@ test("Open page opens the document of the question, at its section, for each kin
   // sends for a decision block in an issue's second document, and its Inbox row names no project
   // document; items 1 to 7 each wait on alice, question 6 because it was handed to her. The seed
   // waits until item 8 is her Reply thread.
-  const first = (await getAsk(seed.talkDecision)).ask;
+  const first = await getAsk(seed.talkDecision);
   expect(
     {
       anchor: first.anchor,
@@ -622,7 +619,7 @@ test("Open page opens the document of the question, at its section, for each kin
   expect(
     inbox.find((row) => row.id === seed.talkDecision),
     "question 1's Inbox row names no project document"
-  ).not.toHaveProperty("document");
+  ).toHaveProperty("document", null);
   expect(
     questions.map((id) => {
       const row = inbox.find((listed) => listed.id === id);
@@ -630,7 +627,7 @@ test("Open page opens the document of the question, at its section, for each kin
     }),
     "items 1 to 7 each wait on alice"
   ).toEqual(questions.map((id) => ({ id, waiting_on: "human", waiting_on_person: "alice" })));
-  expect((await getAsk(seed.runbookDecision)).ask.asked_of, "question 6 is handed to alice").toBe(
+  expect((await getAsk(seed.runbookDecision)).asked_of, "question 6 is handed to alice").toBe(
     "alice"
   );
 
@@ -807,7 +804,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.plainAskId);
     await handTo(pane.locator(`select[data-ask-hand-on="${seed.plainAskId}"]`), "bob");
     await expect
-      .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
+      .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).waiting_on_person)
       .toBe("bob");
     await assertPageFits(page);
   } finally {
@@ -1055,7 +1052,7 @@ async function seedPairedRequest(changed: "spec" | "verification"): Promise<Pair
   const moved = changed === "spec" ? spec : verification;
   await expect
     .poll(async () =>
-      (await getAsk(opened.ask.id, { login: "alice" })).ask.approval?.documents?.map(
+      (await getAsk(opened.ask.id, { login: "alice" })).approval?.documents?.map(
         (document) => `${document.artifact_id === moved ? "moved" : "kept"} v${document.version}`
       )
     )
@@ -1089,7 +1086,7 @@ test("an approval whose Verification changed since its request is approved from 
   const seed = await seedPairedRequest("verification");
   // The state the fault needs, read from the server before the page: the request open, its spec
   // approved, and its Verification document alone waiting, at its new version.
-  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  const before = await getAsk(seed.askId, { login: "alice" });
   expect(before.state).toBe("open");
   expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
     state: "approved",
@@ -1102,7 +1099,7 @@ test("an approval whose Verification changed since its request is approved from 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     // Approve is available even though the spec is already approved.
     const approve = head.getByRole("button", { exact: true, name: "Approve" });
@@ -1160,12 +1157,12 @@ test("an approval whose Verification changed since its request is approved from 
     }
     await approve.click();
     await expect
-      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).state)
       .toBe("answered");
     // One answer, at the revision the head drew, and a review of each document at the version
     // the head showed.
     expect(sent.map(({ input }) => input)).toEqual([
-      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+      { expected_edited_at: before.edited_at, selected: ["Approve"], state: "answered" },
     ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
@@ -1214,7 +1211,7 @@ async function seedLongKeyRequest(project: string, finalVersion: number, title: 
   }
   await expect
     .poll(async () =>
-      (await getAsk(askId, { login: "alice" })).ask.approval?.documents?.map(
+      (await getAsk(askId, { login: "alice" })).approval?.documents?.map(
         (document) => document.version
       )
     )
@@ -1367,11 +1364,11 @@ test("an approval whose spec changed since its request is approved from the Inbo
   browser,
 }) => {
   const seed = await seedPairedRequest("spec");
-  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  const before = await getAsk(seed.askId, { login: "alice" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v2 · Awaiting approval",
@@ -1379,10 +1376,10 @@ test("an approval whose spec changed since its request is approved from the Inbo
     ]);
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
-      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).state)
       .toBe("answered");
     expect(sent.map(({ input }) => input)).toEqual([
-      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+      { expected_edited_at: before.edited_at, selected: ["Approve"], state: "answered" },
     ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
@@ -1406,8 +1403,8 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
-    await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
+    await page.route(`**/api/v2/asks/${seed.askId}/state`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
     );
     const head = await pairedHead(page, seed.askId);
@@ -1416,7 +1413,7 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     // The refusal stays the one write: nothing tries the answer again on its own.
     await page.waitForTimeout(1000);
     expect(sent).toHaveLength(1);
-    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getAsk(seed.askId, { login: "alice" })).state).toBe("open");
     expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
       state: "awaiting",
     });
@@ -1435,7 +1432,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
   const release = Promise.withResolvers<void>();
   try {
     const page = await alice.newPage();
-    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const sent = watchWrites(page, "PUT", `/api/v2/asks/${seed.askId}/state`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v1 · Approved",
@@ -1444,21 +1441,24 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
-      held += 1;
-      await release.promise;
-      await route.continue();
-    });
+    await page.route(
+      (url) => url.pathname === "/api/v2/asks",
+      async (route) => {
+        held += 1;
+        await release.promise;
+        await route.continue();
+      }
+    );
     await newVersion(seed.verification, "a second.", "a second and a third.");
     await expect
       .poll(async () =>
-        (await getAsk(seed.askId, { login: "alice" })).ask.approval?.documents?.map(
+        (await getAsk(seed.askId, { login: "alice" })).approval?.documents?.map(
           (document) => document.version
         )
       )
       .toEqual([1, 3]);
     const answered = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seed.askId}/answer`
+      (response) => new URL(response.url()).pathname === `/api/v2/asks/${seed.askId}/state`
     );
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     const response = await answered;
@@ -1469,7 +1469,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
     expect(held).toBeGreaterThan(0);
-    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getAsk(seed.askId, { login: "alice" })).state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
       seed.askId
     );

@@ -11,16 +11,10 @@ import {
   issuePatchRequest,
   removedEvenIfGone,
 } from "../../api/client";
-import { mergeIssue } from "../../api/issue-cache";
+import { mergeIssue, patchedIssue } from "../../api/issue-cache";
 import { projectsQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import type { ArtifactV2, ExternalLink, IssueDetails, Marks } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
@@ -77,10 +71,11 @@ import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
-import { stateForIssue } from "./pins";
+import type { IssueState } from "./pins";
 import { RepoControl } from "./RepoControl";
 import {
   RouteReachUnknownMarker,
+  routedIssue,
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
@@ -129,13 +124,13 @@ export function IssueHeader({
   priorityWrite,
   state,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: ArtifactV2 | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
-  state: UserIssueState;
+  state: IssueState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -163,7 +158,6 @@ export function IssueHeader({
   const unsubscribe = useKeyedWrite({
     // An unsubscribe made again after one that landed finds the session no longer subscribed
     // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
-    method: "DELETE",
     write: (sessionId: string, bounds) =>
       removedEvenIfGone(
         api.unsubscribeIssueSession(issue.key, sessionId, bounds),
@@ -179,7 +173,6 @@ export function IssueHeader({
   const releaseClaim = useKeyedWrite({
     // A release made again after one that landed needs no `removedEvenIfGone`: Dispatch answers a
     // release of an issue nobody holds with the issue, as it answers the first.
-    method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -218,9 +211,9 @@ export function IssueHeader({
         }
         void queryClient.invalidateQueries({ queryKey: ["issue", issue.key] });
       } else {
-        mergeIssue(queryClient, next);
+        mergeIssue(queryClient, patchedIssue(next));
       }
-      drafts.onIssueSuccess(next ?? issue, input);
+      drafts.onIssueSuccess(next === null ? issue : patchedIssue(next), input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
@@ -229,7 +222,7 @@ export function IssueHeader({
     target: () => `issue:${issue.key}`,
     request: (labels: string[]) => issuePatchRequest(issue.key, { labels }),
     onSuccess: (next) => {
-      if (next !== null) mergeIssue(queryClient, next);
+      if (next !== null) mergeIssue(queryClient, patchedIssue(next));
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
@@ -286,6 +279,7 @@ export function IssueHeader({
     routeUnread !== null &&
     routeUnread.seq === issue.last_seq &&
     routeUnread.route !== (issue.route ?? "");
+  const routed = routedIssue(issue);
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
@@ -329,7 +323,6 @@ export function IssueHeader({
     // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: (pinned: boolean) => `${issue.key} ${pinned ? "pinned" : "unpinned"}`,
-    method: "PUT",
     write: (pinned: boolean, bounds) => api.putIssueState(issue.key, { pinned }, bounds),
     onSettled: () => {
       pinGuard.release();
@@ -340,23 +333,24 @@ export function IssueHeader({
     },
     onMutate: async (pinned) => {
       await queryClient.cancelQueries({ queryKey: userStateQuery().queryKey });
-      const previous = queryClient.getQueryData<UserState>(userStateQuery().queryKey);
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
+      const previous = queryClient.getQueryData<Marks>(userStateQuery().queryKey);
+      queryClient.setQueryData<Marks>(userStateQuery().queryKey, (current) => ({
         ...current,
-        [issue.key]: { ...state, pinned },
+        [issue.key]: { ...current?.[issue.key], id: issue.key, kind: "issue", pinned },
       }));
       return { previous };
     },
     onError: (_error, _pinned, context) => {
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
+      // The mark as it stood before the pin; none reads as an unpinned issue (`stateForIssue`).
+      queryClient.setQueryData<Marks>(userStateQuery().queryKey, (current) => ({
         ...current,
-        [issue.key]: stateForIssue(context?.previous, issue.key),
+        [issue.key]: { ...context?.previous?.[issue.key], id: issue.key, kind: "issue" },
       }));
     },
     onSuccess: (next) => {
       if (next === null) return;
       // Over any read of the state still out, asked before the answer (`replaceQueryData`).
-      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) => ({
+      replaceQueryData<Marks>(queryClient, userStateQuery().queryKey, (current) => ({
         ...current,
         [issue.key]: next,
       }));
@@ -721,10 +715,10 @@ export function IssueHeader({
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>
-                <UnreachableRouteMarker issue={issue} showRoute />
-                <UnresponsiveRouteMarker issue={issue} showRoute />
-                {issue.route !== null && issue.route_status === "unknown" ? (
-                  issue.route_status_reason === "refilling" ? (
+                <UnreachableRouteMarker issue={routed} showRoute />
+                <UnresponsiveRouteMarker issue={routed} showRoute />
+                {issue.route !== null && issue.reach.route_status === "unknown" ? (
+                  issue.reach.route_status_reason === "refilling" ? (
                     <span
                       className={`shrink-0 text-xs ${textMutedOnSurface}`}
                       data-testid="issue-route-refilling"
@@ -740,7 +734,7 @@ export function IssueHeader({
             ) : null}
             {issue.claim === null ? null : (
               <span className="flex min-w-0 max-w-full grow basis-64 items-center gap-2">
-                <ClaimChip claim={issue.claim} liveness={issue} />
+                <ClaimChip claim={issue.claim} liveness={issue.reach} />
                 <button
                   aria-label={`Release the claim on ${issue.key}`}
                   className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}

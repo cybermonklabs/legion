@@ -38,14 +38,14 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
   ArtifactReview,
-  Ask,
   IssueCoverage,
   IssueDetails,
-  Project,
+  MarkV2,
+  ProjectV2,
   StatusChangeAnswer,
-  UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -53,6 +53,7 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
+import { askRow } from "../refs/reference-fixture";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -80,12 +81,14 @@ beforeAll(async () => {
  */
 
 const issue = {
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  holder_state: null,
-  last_seen: null,
-  takeable_at: null,
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   advances: [],
   advances_revision: 0,
   artifacts: [
@@ -96,12 +99,16 @@ const issue = {
       issue_key: "CORE-1",
       project: "CORE",
       kind: "doc",
+      latest_version: null,
+      latest_version_at: null,
+      latest_version_size: null,
       name: "spec.md",
       primary: true,
       ref_key: "CORE-1/spec",
       session_id: null,
       slug: "spec",
-      versions: [],
+      unsettled: null,
+      version_count: 0,
     },
   ],
   children: [],
@@ -142,31 +149,16 @@ const issue = {
   // list, which the route table's `Artifact[] | null` would not let them.
 } satisfies IssueDetails;
 
-const openIssueAsk: Ask = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
+const openIssueAsk = askRow({
   author: { id: "session-1", kind: "session" },
-  block_id: null,
   created_at: "2026-09-10T00:00:00Z",
-  edited_at: null,
   id: "ask-open",
-  issue_key: "CORE-1",
-  kind: "question",
-  multiple: false,
-  opened_event_id: 1,
-  options: [],
   question: "Should this ship?",
-  state: "open",
   waiting_on: "human",
   // The person the server resolved the question to: the reader these tests sign in as, so the
   // header's count of what waits on the reader counts it (`dashboard/useWaitingItems.ts`).
   waiting_on_person: "alice",
-  urgency: "med",
-};
+});
 
 /** An open approval request on the issue's spec whose turn is a person's: it waits on the
  *  reader, so the header's approval control carries Approve and Request changes. */
@@ -176,7 +168,6 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
     artifact_id: issue.artifacts[0]?.id ?? null,
     id: "ask-approval",
     kind: "approval",
-    last_reply: null,
     question: "Approve the spec?",
   };
 }
@@ -190,7 +181,7 @@ let stubbedIssue: IssueDetails = issue;
  *  A list without this issue's project gates nothing, which is the one chip these tests assert. */
 function stubHeader(
   nextIssue: IssueDetails,
-  state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
+  state: MarkFields = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }
 ): () => void {
   const originalGetIssue = api.getIssue;
   const originalGetMyState = api.getMyState;
@@ -198,7 +189,7 @@ function stubHeader(
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
-  api.getMyState = async () => ({ "CORE-1": state });
+  api.getMyState = async () => marksOf("issue", { "CORE-1": state });
   api.listComments = async () => [];
   api.listProjects = async () => [];
   return () => {
@@ -210,6 +201,12 @@ function stubHeader(
   };
 }
 
+/** The reader's mark of CORE-1 once a pin of it is saved, as `PATCH /api/v2/me/marks/issue/{key}`
+ *  answers it. */
+function pinnedMark(): MarkV2 {
+  return markOf("issue", "CORE-1", { last_read_seq: 0, pinned: true, pinned_items: [], seq: 1 });
+}
+
 /** The header's other reads, each answered with the API's empty shape: the coverage, whose
  *  statements the count's decisions are read against, the decisions and the document's record;
  *  and the issue's open asks, which the count reads as Dashboard does (`useWaitingItems`,
@@ -217,7 +214,7 @@ function stubHeader(
  *  file's stub answers for. */
 function answerHeaderReads(): void {
   answerRequests(
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
         has_plan: false,
@@ -226,9 +223,10 @@ function answerHeaderReads(): void {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v1/issues/:key/asks", () =>
-      Response.json((stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open"))
-    ),
+    http.get("/api/v2/issues/:key/asks", () => {
+      const open = (stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open");
+      return Response.json({ items: open, limit: 50, offset: 0, total: open.length });
+    }),
     artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
     ...decisionsAndReadMarkHandlers()
   );
@@ -297,7 +295,7 @@ async function openIssueActions(): Promise<void> {
 test("the header updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+    open_asks: [{ ...openIssueAsk, waiting_on: "human" as const }],
   };
   const restore = stubHeader(waitingIssue);
   const queryClient = headerClient();
@@ -339,7 +337,7 @@ test("the header updates whose turn when a human clarification is latest", async
 test("the header hides whose turn when the server sent open asks without waiting_on", async () => {
   const restore = stubHeader({
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: undefined }],
+    open_asks: [{ ...openIssueAsk, waiting_on: undefined }],
   });
   const view = renderHeader("/issues/CORE-1");
 
@@ -380,14 +378,17 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
       document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
+      items: [],
+      limit: 50,
+      offset: 0,
       open_questions: [],
+      total: 0,
     }),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
-    spyOn(api, "listMyReplies"),
+    spyOn(api, "listEveryMyThread"),
   ];
   // The issue has no parent, so its header reads the projects, answered by `stubHeader`'s list.
   const listProjects = spyOn(api, "listProjects");
@@ -468,14 +469,16 @@ function stubThreadAndStaleApproval(): () => void {
     ],
   });
   answerRequests(
-    http.get("/api/v1/me/replies", () =>
+    http.get("/api/v2/me/threads", () =>
       Response.json({
-        limit: 0,
+        as_of: "2026-09-11T00:00:00Z",
+        limit: 50,
         offset: 0,
-        rows: [
+        items: [
           {
             issue: { key: "CORE-1", title: issue.title },
             kind: "comment",
+            priority_from: null,
             project: "CORE",
             read_through: "2026-09-10T00:00:00Z",
             ref: "/issues/CORE-1/comments/comment-thread",
@@ -486,6 +489,7 @@ function stubThreadAndStaleApproval(): () => void {
               id: "comment-reply",
               kind: "reply",
             },
+            resolved_priority: null,
             root_author: { id: "alice", kind: "user" },
             subject: "A thread the reader began.",
             thread_id: "comment-thread",
@@ -656,7 +660,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     ],
     open_asks: [approvalAsk()],
   });
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria", "spec"],
     open_asks: 0,
@@ -699,7 +703,7 @@ test("the header draws the steps of a root whose parent is in another project", 
   // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
   // issue stands in CORE's gate and the header reads the projects to draw it.
   const restore = stubHeader({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria", "spec"],
     open_asks: 0,
@@ -739,7 +743,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
   });
   // A deployment may gate the decisions and the Verification document and not the spec; the
   // spec still has an approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
+  const gated: ProjectV2 = {
     created_at: "2026-09-09T00:00:00Z",
     gated_steps: ["decisions", "criteria"],
     open_asks: 0,
@@ -840,7 +844,7 @@ test("the header draws no character the page's typeface lacks", async () => {
 
 test("the header marks the issue pin when it is pinned", async () => {
   const restore = stubHeader(issue, {
-    dismissed: [],
+    pinned_items: [],
     last_read_seq: 0,
     pinned: true,
     seq: 0,
@@ -865,7 +869,7 @@ test("the header marks the issue pin when it is pinned", async () => {
 test("a title save the reader stopped says it may have been saved, not that it failed", async () => {
   const restore = stubHeader(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
@@ -895,7 +899,7 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
   const restore = stubHeader(issue);
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
-    new NetworkError("/api/v1/me/issues/CORE-1/state", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/issue/CORE-1", new TypeError("Failed to fetch"))
   );
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
@@ -911,7 +915,6 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
       within(view.container).getByText(/^Dispatch has not confirmed the pin status/).textContent
     ).toBe(
       stoppedWriteNote("the pin status", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );
@@ -932,7 +935,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
   const restore = stubHeader(issue);
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
-    new NetworkError("/api/v1/me/issues/CORE-1/state", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/issue/CORE-1", new TypeError("Failed to fetch"))
   );
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
@@ -948,7 +951,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
       within(view.container).queryByText(/^Dispatch has not confirmed the pin status/)
     ).not.toBeNull();
     const stoppedTries = putIssueState.mock.calls.length;
-    putIssueState.mockResolvedValue({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    putIssueState.mockResolvedValue(pinnedMark());
     const [row] = writesOf(queryClient).rows();
     act(() => writesOf(queryClient).retry(row?.id ?? 0));
     await tick(1_000);
@@ -972,7 +975,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 test("the header's pin refreshes the sidebar's pinned list once the pin is saved", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+  const saved = pinnedMark();
   const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
   const queryClient = headerClient();
   // The sidebar's read of the pinned issues, as it is cached beside the page.
@@ -1214,12 +1217,7 @@ function keyApplies(id: string): boolean | undefined {
 test("Shift+P is offered with the actions menu shut, and pins the issue", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({
-    dismissed: [],
-    last_read_seq: 0,
-    pinned: true,
-    seq: 1,
-  });
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(pinnedMark());
   const view = renderHeader();
 
   try {
@@ -1250,7 +1248,7 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
 test("Shift+P is off while the pin's write is out", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const saved = Promise.withResolvers<UserIssueState>();
+  const saved = Promise.withResolvers<MarkV2>();
   const putIssueState = spyOn(api, "putIssueState").mockImplementation(() => saved.promise);
   const view = renderHeader();
 
@@ -1268,7 +1266,7 @@ test("Shift+P is off while the pin's write is out", async () => {
     );
     expect(keyApplies("pin"), "Shift+P is offered while the pin is disabled").toBe(false);
   } finally {
-    saved.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    saved.resolve(pinnedMark());
     view.unmount();
     putIssueState.mockRestore();
     restore();
@@ -3398,7 +3396,7 @@ test("the header links the issue's pull request by its number and its state", as
           title: "Child",
         },
       ],
-      open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" }],
+      open_asks: [{ ...openIssueAsk, waiting_on: "human" }],
       pull_request: { number: 5545, repo: "cybermonklabs/legion", state, url },
     });
     const view = renderHeader("/issues/CORE-1");

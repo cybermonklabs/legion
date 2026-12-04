@@ -368,7 +368,7 @@ probe_problem() {
 
 # --- P3: Dispatch's whoami names the person, the project and no scope. ---
 person_lower=$(printf '%s' "$person" | tr '[:upper:]' '[:lower:]')
-want3="GET /api/v1/whoami: kind agent, owner ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}, scopes []"
+want3="GET /api/v2/me: kind agent, person ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}, scopes []"
 problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PROJECT)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
@@ -379,7 +379,7 @@ else
     row P3 "$want3" "${answer:0:400}" UNKNOWN
   else
     case $answer in
-      *'"kind":"agent"'*'"owner":"'"$person_lower"'"'*'"project":"'"$project"'"'*'"scopes":[]'*)
+      *'"kind":"agent"'*'"person":"'"$person_lower"'"'*'"project":"'"$project"'"'*'"scopes":[]'*)
         row P3 "$want3" "$answer" PASS
         ;;
       *) row P3 "$want3" "$answer" FAIL ;;
@@ -687,7 +687,7 @@ fi
 # --- P7: the agent's token mints no agent token and approves nothing: each answered 403
 # OAUTH_SCOPE_REQUIRED, the refusal of a credential that lacks the route's scope. A 403 with
 # another code says nothing of that rule, so it reads FAIL too. ---
-want7="POST /api/v1/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
+want7="POST /api/v2/me/agent-tokens and PUT /api/v2/credential-requests/<id>/state with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
 problem=$(lacking OUTSIDE_DISPATCH_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then

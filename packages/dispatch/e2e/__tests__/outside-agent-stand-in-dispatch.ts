@@ -77,12 +77,25 @@ const server = Bun.serve({
     const proxyRuns = `GET /api/github/rest/repos/${settings.proxyRepository}/actions/runs`;
     if (request.headers.get("authorization") === `Bearer ${settings.fullToken}`) {
       const route = `${request.method} ${path}`;
-      if (route === "GET /api/v1/whoami") {
-        return Response.json({ kind: "user", login: settings.fullLogin, scopes: ["person"] });
+      if (route === "GET /api/v2/me") {
+        return Response.json({ kind: "user", person: settings.fullLogin, scopes: ["person"] });
       }
-      if (route === "GET /api/v1/credential-grants" && url.searchParams.get("approver") === "me") {
-        return new Response(readFileSync(join(settings.state, "full-grants.json")), {
-          headers: { "Content-Type": "application/json" },
+      if (route === "GET /api/v2/credential-grants") {
+        // The route pages its list: the page `limit` and `offset` name, and the total it holds.
+        const file: unknown = JSON.parse(
+          readFileSync(join(settings.state, "full-grants.json"), "utf8")
+        );
+        const held: unknown[] =
+          typeof file === "object" && file !== null && "items" in file && Array.isArray(file.items)
+            ? file.items
+            : [];
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return Response.json({
+          items: held.slice(offset, offset + limit),
+          limit,
+          offset,
+          total: held.length,
         });
       }
       if (route === proxyRuns) {
@@ -104,10 +117,10 @@ const server = Bun.serve({
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const code = typeof body.code === "string" ? body.code : "";
     const route = `${request.method} ${path}`;
-    if (route === "GET /api/v1/whoami") {
+    if (route === "GET /api/v2/me") {
       return Response.json({
         kind: "user",
-        login: settings.fullLogin,
+        person: settings.fullLogin,
         scopes: ["person", "approve"],
       });
     }
@@ -140,25 +153,31 @@ const server = Bun.serve({
         return Response.json({ people: kept });
       }
     }
-    if (route === "POST /api/v1/me/agent-tokens") {
+    if (route === "POST /api/v2/me/agent-tokens") {
       return Response.json(
         { id: "token-1", name: body.name, token: "dsp_plaintext" },
         { status: 201 }
       );
     }
-    if (route === "DELETE /api/v1/me/agent-tokens/token-1")
+    if (route === "DELETE /api/v2/me/agent-tokens/token-1")
       return new Response(null, { status: 204 });
-    if (route === "POST /api/v1/credential-requests/machine-lookup") {
+    if (route === "POST /api/v2/machine-login-lookups") {
       return Response.json({ record_id: `record-${code}` });
     }
-    if (route === `POST /api/v1/credential-requests/record-${code}/approve`) {
+    if (route === `PUT /api/v2/credential-requests/record-${code}/state`) {
       if (settings.controls === "refused") {
         return Response.json({ code: "FORBIDDEN" }, { status: 403 });
       }
       writeFileSync(join(settings.state, `approved-${code}`), "");
-      return Response.json({ credential_id: `cred-${code.toLowerCase()}` });
+      // The record as the broker keeps it once decided: the credential it minted is in `decided`.
+      return Response.json({
+        record_id: `record-${code}`,
+        state: "approved",
+        decided: { credential_id: `cred-${code.toLowerCase()}`, event: "approved" },
+      });
     }
-    if (route.startsWith("POST /api/v1/machine-logins/cred-")) return Response.json({});
+    if (route.startsWith("DELETE /api/v2/machine-logins/cred-"))
+      return new Response(null, { status: 204 });
     if (route === proxyRuns) {
       return settings.controls === "answered"
         ? Response.json({ total_count: 0, workflow_runs: [] })

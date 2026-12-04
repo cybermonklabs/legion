@@ -132,9 +132,13 @@ const PLAN_ROLE_BLOCK =
  * (`makeStagedTypeCreatable`), and once the server serves that schema the write is taken.
  */
 async function createPlanRoleDocument(): Promise<void> {
-  const refused = await fetch(new URL("/api/v1/projects/CORE/artifacts", baseUrl), {
+  const refused = await fetch(new URL("/api/v2/projects/CORE/artifacts", baseUrl), {
     body: JSON.stringify({ content: PLAN_ROLE_BLOCK, name: "Typed blocks" }),
-    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": crypto.randomUUID(),
+      ...(await userHeaders("alice")),
+    },
     method: "POST",
   });
   expect(refused.status).toBe(400);

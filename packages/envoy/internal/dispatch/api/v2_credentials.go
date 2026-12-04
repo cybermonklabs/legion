@@ -20,8 +20,8 @@ package api
 // denied is relayed, and the broker's 409 RECORD_TERMINAL is answered as that no-op, 200 with the
 // login as the lookup read it (putCredentialRequestStateV2). Any other decision that names a code
 // is answered with the record its code reads once the broker decided, not the broker's decision
-// answer. A decision relays the code, where /api/v1 relays a Dispatch sign-in's scopes on an
-// approval too (decisionFor), so the broker refuses a sign-in's approval here 400 SCOPES_REQUIRED.
+// answer. An approval relays the code and, for a Dispatch sign-in, the approved scopes through the
+// same decision builder as /api/v1 (credentialDecision); a denial ignores scopes.
 // And the requests waiting on the caller are 404 FEATURE_OFF on a Dispatch with no broker, where
 // /api/v1 answers null (listCredentialRequestsV2).
 
@@ -321,13 +321,20 @@ type brokerListV2Query struct {
 }
 
 // credentialRequestStateV2Input is PUT /api/v2/credential-requests/{id}/state's body of a decision,
-// either arm: the state the caller decides the request into and the machine login's typed code.
-// decisionFor under /api/v1 relays it and,
-// on an approval, a Dispatch sign-in's scopes, which this route does not take, so the broker
-// refuses a sign-in's approval here 400 SCOPES_REQUIRED.
+// either arm: the state the caller decides the request into, the machine login's typed code, and,
+// on an approval of a Dispatch sign-in, the Dispatch scopes the person approves, relayed as
+// /api/v1 relays them (credentialDecision). A denial ignores scopes.
 type credentialRequestStateV2Input struct {
 	State string  `json:"state" enum:"approved,denied"`
 	Code  *string `json:"code"`
+	// The Dispatch scopes the person approves for a Dispatch sign-in, none or more, each one the
+	// sign-in asked for: required on the approval of a Dispatch sign-in, and absent on a machine
+	// login's approval. A denial never forwards it, whatever the browser sends, since a denial
+	// grants nothing. The broker refuses a scope the sign-in did not ask for (400
+	// SCOPE_NOT_ASKED), a scope no sign-in may hold (400 SCOPE_NOT_CONSENTABLE), a Dispatch
+	// sign-in's approval without this field (400 SCOPES_REQUIRED), and any sign-in's approval on a
+	// broker that serves none (400 DISPATCH_SIGNIN_OFF).
+	Scopes *[]string `json:"scopes,omitempty"`
 }
 
 // credentialRequestDismissV2Input is the same route's body of a dismissal: the state, as
@@ -454,7 +461,7 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 // listCredentialRequestsV2 answers GET /api/v2/credential-requests: one page of the requests GET
 // /api/v1/credential-requests?approver=me relays. A Dispatch with no broker is 404 FEATURE_OFF,
 // where /api/v1 answers null:
-// an empty page would read as nothing waiting, and a client stops asking only on the refusal.
+// an empty page would read as nothing waiting, and the web app stops asking only on the refusal.
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -501,6 +508,13 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	}
 	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
 	browser := brokerApproverAtBrowser(r)
+	approve := input.State == "approved"
+	if !approve {
+		// A denial ignores scopes whatever the body holds, as /api/v1 does: dropping them before
+		// anything reads the body lets both the no-op comparison and the decision see a denial as
+		// one with no scopes.
+		input.Scopes = nil
+	}
 	// standing is a service's login the code read already denied, which a deny sent again leaves
 	// as it stands once the broker admits its caller.
 	var standing json.RawMessage
@@ -510,6 +524,9 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			s.writeBrokerLookupError(w, r, err)
 			return
 		}
+		// Leave current.Scopes unset: the broker's lookup holds the scopes the sign-in asked for
+		// (wire.RecordResponse.DispatchScopes), not the scopes a person approved, so a repeat of
+		// an approval with scopes cannot be shown equal and goes to the broker.
 		current := credentialRequestStateV2Input{State: record.State, Code: input.Code}
 		switch {
 		case raw == nil || record.RecordID != id:
@@ -524,10 +541,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	decide := client.Deny
-	if input.State == "approved" {
+	if approve {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(r.Context(), id, credentialDecision(login, input.Code, input.Scopes, approve), browser)
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&

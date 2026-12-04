@@ -13,7 +13,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import type { ArtifactV2, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
@@ -204,7 +204,7 @@ export function PaneFrame({
  *  document itself, where the section bar stands, and whether it could be placed at all. */
 interface DocumentAtBlock {
   /** The document, once the read lands. */
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ArtifactV2 | undefined;
   /** Whether the editor has drawn the block the column is opened at; undefined until the editor
    *  has drawn the whole document, and false once a whole document holding no such block is
    *  drawn. */
@@ -438,7 +438,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ArtifactV2;
   document: DocumentAtBlock;
   onAskAnswered: (askId: string) => void;
   user: AuthenticatedUser;

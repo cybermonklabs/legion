@@ -217,7 +217,7 @@ export async function seedDecisionsLayout(): Promise<DecisionsLayoutSeed> {
   // The view draws a question whole only where it waits on the reader, so the seed proves it
   // does before a row reads the cut.
   expect(
-    (await getAsk(waiting.id)).ask.waiting_on_person,
+    (await getAsk(waiting.id)).waiting_on_person,
     "the seeded open question does not wait on the reader"
   ).toBe(READER);
   // A link in a row's words, which G's group reading reads the colours of: the whole issue's

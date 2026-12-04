@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 
-import type { Actor, IssueDecisions } from "../web/src/api/types";
+import type { Actor, IssueDecisionsV2 } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -185,13 +185,15 @@ test("a node draws its kind at the right of its row and every node starts at one
         ])
       );
       expectRowGroups(await rowGroups(page), where, size.width, addressesOf(seeded));
-      // R17 of the root, F17: the rows name what their words cite from the one batched read.
+      // R17 of the root, F17: the rows name what their words cite from the one batched read, and
+      // no row reads a target of its own: the child's own read with nothing included
+      // (`api.getIssueSummary`, `GET /api/v2/issues/{key}`), or any read of the issue its words
+      // cite.
       expect(
         settling.requests
           .map((request) => request.path)
           .filter(
-            (path) =>
-              path.includes(`/issues/${seeded.child}/summary`) || path.includes("/issues/UTF-16")
+            (path) => path === `/api/v2/issues/${seeded.child}` || path.includes("/issues/UTF-16")
           ),
         `${where}: a row reads a target of its own for a reference its words cite`
       ).toEqual([]);
@@ -507,11 +509,11 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   await phase(browser, seedDeletedComment, async (page, seeded) => {
     const decision = blockNodeId(seeded.decisionsSlug, seeded.tiedOlder);
     await page.route(
-      new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
+      new RegExp(`/api/v2/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {
         const response = await route.fetch();
-        const read = (await response.json()) as IssueDecisions;
-        const tied = (read.decisions ?? []).find((one) => one.block_id === seeded.tiedOlder);
+        const read = (await response.json()) as IssueDecisionsV2;
+        const tied = (read.items ?? []).find((one) => one.block_id === seeded.tiedOlder);
         const link = tied?.links?.[0];
         if (tied === undefined || link === undefined) {
           throw new Error(`the decisions read answers no link of ${seeded.tiedOlder}`);
@@ -627,7 +629,7 @@ test("an agent message and an answered question are cut at six lines, and the wo
         .evaluate((text) => text.scrollHeight - text.clientHeight),
       "the reader's answer hides a word"
     ).toBeLessThanOrEqual(1);
-    expect((await getAsk(seeded.waitingLong)).ask.waiting_on_person).toBe(READER);
+    expect((await getAsk(seeded.waitingLong)).waiting_on_person).toBe(READER);
     expect(
       layouts.find((row) => row.id === seeded.waitingLong),
       "the waiting question is cut"

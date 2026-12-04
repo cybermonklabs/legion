@@ -211,7 +211,7 @@ test("Load older keeps the focus while the older Activity rows are read", async 
 
   const { held } = await holdFirstRequest(
     page,
-    new RegExp(`/api/v1/issues/${issue.key}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u"),
+    new RegExp(`/api/v2/issues/${issue.key}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u"),
     { method: "GET" }
   );
   await page.goto(`/issues/${issue.key}/activity`);

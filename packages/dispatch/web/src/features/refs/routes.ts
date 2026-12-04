@@ -13,7 +13,7 @@ import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { INBOX_ROW_TYPES } from "../inbox/list-row";
@@ -546,7 +546,7 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
 /** Whether `artifact` belongs to an agent's conversation (its `session_id` is set, its
  *  `issue_key` null and its `project` empty), so its page and reference sit under that agent's
  *  session rather than an issue or a project. */
-export function isAgentArtifact<T extends Pick<Artifact, "session_id">>(
+export function isAgentArtifact<T extends Pick<ArtifactV2, "session_id">>(
   artifact: T
 ): artifact is T & { readonly session_id: string } {
   return artifact.session_id !== undefined && artifact.session_id !== null;
@@ -558,7 +558,7 @@ export function isAgentArtifact<T extends Pick<Artifact, "session_id">>(
  *  version (`@vN`), a form the bare `spec` route cannot carry, so a versioned primary document is
  *  referenced as `artifact/<slug>@vN`. */
 export function documentRoute(
-  artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
+  artifact: Pick<ArtifactV2, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
   version?: number
 ): PagedReferenceRoute {
   if (isAgentArtifact(artifact)) {
@@ -692,7 +692,7 @@ export function itemRoute(
  *  the shape every in-app thread link already uses. A typed ask block is named by its block
  *  fragment, which is how a decision block is focused, rather than by the ask's id. */
 export function documentItemPath(
-  artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
+  artifact: Pick<ArtifactV2, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
   item: DocumentItem & { blockID?: string }
 ): string {
   const route = documentRoute(artifact);
@@ -896,10 +896,10 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
 
 /**
  * The page's `?assignee=` deliberately spells its default the opposite way round from the
- * server's own `?assignee=` on `GET /api/v1/inbox`
- * (`packages/envoy/internal/dispatch/api/inbox.go`), where an absent parameter means everybody:
- * here absent means the reader alone and `assignee=everyone` means everybody, so the same name
- * now means different things on the two sides and neither reads the other's URL.
+ * server's own `waiting_on=` on `GET /api/v2/asks`
+ * (`packages/envoy/internal/dispatch/api/v2_asks.go`), where an absent parameter means everybody:
+ * here absent means the reader alone and `assignee=everyone` means everybody, so the two sides
+ * spell one choice differently and neither reads the other's URL.
  *
  * Every other field is absent while it holds its default, so the Inbox as it opens is `/` and a
  * link says only what the reader changed. A value this build does not know - an older link, a

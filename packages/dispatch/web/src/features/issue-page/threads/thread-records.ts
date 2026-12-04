@@ -4,39 +4,43 @@
  * of a reply with a quote (decision 469), so INFRA-5706's margin reads this same function once it
  * draws such a record beside its post (R16).
  *
- * A thread comes as a route answers it: a row of a page of `comments`, `messages` or `asks` with
- * `order=activity` (INFRA-5703), or the read of one thread by an id that R12's lookups send. The
- * function makes no request and reads no clock. Each record names the node it is on where a view
- * draws that node (`node`), and `nodeLink` makes that the link the opened record draws (R8).
+ * A thread comes as a route answers it: an item of a page of `comment-threads`,
+ * `message-threads` or `ask-threads`, or the read of one thread by an id that
+ * R12's lookups send: an ask with its thread (`include=thread`), a comment or a message with its
+ * replies. The function makes no request and reads no clock. Each record names the node it is on
+ * where a view draws that node (`node`), and `nodeLink` makes that the link the opened record
+ * draws (R8).
  */
 import type {
-  AskThreadRow,
-  CommentRead,
-  CommentThreadRow,
-  MessageRead,
-  MessageThreadRow,
-} from "@legion/contracts";
-
-import type {
   Actor,
-  AskRead,
-  AskWithTrees,
+  AskThreadItemV2,
+  AskThreadWithThread,
+  AskV2,
+  AskWithThread,
+  CommentReadV2,
+  CommentThreadV2,
   CommentWithTrees,
+  MessageReadV2,
+  MessageThreadItemV2,
   MessageWithTrees,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { buildIssuePath } from "../../refs/page-routes";
 import { historyIds, isThreadsOnly } from "../agents-only";
 
-/** One thread as a route answers it. A row of a page carries the thread's `last_activity_at`,
- *  and the read of one thread by its id carries none. */
+/** One thread as a route answers it. An item of a page carries the thread's `last_activity_at`,
+ *  and the read of one thread by its id carries none: an ask with its thread, a comment or a
+ *  message with its replies, the whole conversation of a message among them. */
 export type ThreadSource =
-  | AskRead
-  | AskThreadRow
-  | CommentRead
-  | CommentThreadRow
-  | MessageRead
-  | MessageThreadRow;
+  | AskThreadWithThread
+  | AskWithThread
+  | CommentReadV2
+  | CommentThreadV2
+  | MessageReadV2
+  | MessageThreadItemV2;
+
+/** An ask as a record holds it: an item of the ask-threads page, or the ask's own read. */
+export type ThreadAsk = AskThreadItemV2 | AskV2;
 
 /** One write of a record (R7): an entry, or the answer or the resolution an ask holds. */
 export interface RecordWrite {
@@ -62,7 +66,7 @@ interface RecordFields {
    *  quote that begins the record. */
   readonly id: string;
   /** The id of the thread on the server that the record is part of: the ask's id, else the id of
-   *  the thread's first comment or root message. Its `me/replies` row and its read mark go by
+   *  the thread's first comment or root message. Its `me/threads` row and its read mark go by
    *  this id (R7, R9), so the record a reply with a quote begins shares its post's. */
   readonly thread: string;
   /** The newest time of the record's own writes, a deleted entry's included, and for a record
@@ -97,7 +101,7 @@ interface RecordFields {
 export type ThreadRecord =
   | (RecordFields & {
       readonly kind: "ask";
-      readonly root: AskWithTrees;
+      readonly root: ThreadAsk;
       /** The ask's comments, oldest first. */
       readonly replies: readonly CommentWithTrees[];
     })
@@ -274,7 +278,7 @@ function commentRecord(
 }
 
 function askRecords(
-  ask: AskWithTrees,
+  ask: ThreadAsk,
   comments: readonly CommentWithTrees[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
@@ -362,25 +366,24 @@ function commentRecords(
  * the message that reply answers.
  */
 function messageRecords(
-  first: MessageWithTrees,
-  replies: readonly MessageWithTrees[],
+  thread: MessageReadV2 | MessageThreadItemV2,
   lastActivity: string | undefined
 ): ThreadRecord[] {
+  const replies = thread.replies ?? [];
   const root: Part<MessageWithTrees> = {
     answers: undefined,
-    id: first.id,
+    id: thread.id,
     onText: false,
-    posts: [first],
+    posts: [thread],
     quote: undefined,
   };
-  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? first.id);
-  const thread = { message: first, replies: [...replies] };
+  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? thread.id);
   const history = historyIds(undefined, [thread], undefined);
   const shared: ThreadFields = {
     entry: isThreadsOnly(thread) ? () => undefined : drawnEntry(history, "message"),
     lastActivity,
-    thread: first.id,
-    threadWriters: people([first, ...replies].map((message) => message.author)),
+    thread: thread.id,
+    threadWriters: people([thread, ...replies].map((message) => message.author)),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -407,22 +410,13 @@ function messageRecords(
  * record counts only its own writes.
  */
 export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
+  const lastActivity = "last_activity_at" in source ? source.last_activity_at : undefined;
   const records =
-    "comment" in source
-      ? commentRecords(
-          source.comment,
-          source.replies ?? [],
-          "last_activity_at" in source ? source.last_activity_at : undefined
-        )
-      : "message" in source
-        ? messageRecords(
-            source.message,
-            source.replies ?? [],
-            "last_activity_at" in source ? source.last_activity_at : undefined
-          )
-        : "ask" in source
-          ? askRecords(source.ask, source.replies ?? [], undefined)
-          : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
+    "question" in source
+      ? askRecords(source, source.thread?.replies ?? [], lastActivity)
+      : "reply_to" in source
+        ? commentRecords(source, source.replies ?? [], lastActivity)
+        : messageRecords(source, lastActivity);
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)

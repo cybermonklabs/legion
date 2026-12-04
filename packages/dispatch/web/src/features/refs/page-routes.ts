@@ -14,7 +14,7 @@ import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { matchPath } from "react-router-dom";
 
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
@@ -160,14 +160,14 @@ export const AGENT_ARTIFACT_PATH = "/agents/:sessionId/artifacts/:slug";
 
 export function isPrimaryDocumentArtifactRoute(
   route: IssueRoute,
-  artifact: Pick<Artifact, "kind" | "primary"> | undefined
+  artifact: Pick<ArtifactV2, "kind" | "primary"> | undefined
 ): boolean {
   return route.kind === "artifact" && artifact?.primary === true && artifact.kind === "doc";
 }
 
 export function issueTabForRoute(
   route: IssueRoute,
-  artifact: Pick<Artifact, "kind" | "primary"> | undefined
+  artifact: Pick<ArtifactV2, "kind" | "primary"> | undefined
 ): IssueTab {
   if (isPlainIssueRoute(route)) {
     return route.kind;

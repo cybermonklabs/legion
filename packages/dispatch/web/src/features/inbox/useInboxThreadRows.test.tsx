@@ -23,7 +23,8 @@ import {
   inboxThreadsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { MyReplyRow } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { rowId } from "./list-row";
@@ -40,14 +41,14 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
-  return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
+function dismissedPage(rows: readonly MyReplyRow[]): WholeList<"/api/v2/me/threads"> {
+  return { as_of: AS_OF, items: [...rows], limit: 0, offset: 0, total: rows.length };
 }
 
 /** A client holding the sign-in read and one settled page of the Dismissed read, so the hook
  *  renders over pages it never has to fetch. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(rows)));
+  restores.push(spyOn(api, "listMyThreads").mockResolvedValue(dismissedPage(rows)));
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -148,11 +149,13 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     subject: "Ship on Friday.",
   });
   let failing = false;
+  const answer = (state: string | undefined) => {
+    if (failing) throw new Error("the Inbox read failed");
+    return dismissedPage([state === "dismissed" ? messageThread : commentThread]);
+  };
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (page) => {
-      if (failing) throw new Error("the Inbox read failed");
-      return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
-    })
+    spyOn(api, "listEveryMyThread").mockImplementation(async (query) => answer(query.state)),
+    spyOn(api, "listMyThreads").mockImplementation(async (page) => answer(page.state))
   );
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -202,7 +205,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
 
     // The delete of the row's latest reply takes its first line, which the row's card prints.
     await feed.deliver(correction("comment", LAST_REPLY, false), [inboxThreadsKey]);
-    expect(client.getQueryData(inboxThreadsQuery().queryKey)?.rows?.[0]?.reply).toEqual({
+    expect(client.getQueryData(inboxThreadsQuery().queryKey)?.items[0]?.reply).toEqual({
       ...commentThread.reply,
       ...DELETION,
       first_line: "",

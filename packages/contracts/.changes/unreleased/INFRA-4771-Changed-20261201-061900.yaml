@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `schemas/dispatch-openapi-v2.json` declares `Dispatch-As-Of` on the `200` of each `/api/v2` list
+  that answers `as_of`, and says what it names: the instant of the read at the present, the cut at a
+  cut. `GET /api/v2/agents` declares `after`, a session id, and says the list is a log on it.
+  `DISPATCH_AS_OF_HEADER`'s text (and `contracts.DispatchAsOfHeader`'s, which `bun run gen:go`
+  writes) names the instant of the read as the header's value on such an answer at the present.
+time: 2026-12-01T06:19:00Z
+custom:
+    Issue: INFRA-4771

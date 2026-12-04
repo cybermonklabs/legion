@@ -5,7 +5,7 @@ import { useRef, useSyncExternalStore } from "react";
 import {
   ApiError,
   api,
-  goesUnderKey,
+  isApiV1Ended,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -66,9 +66,9 @@ export interface WriteBase<D = unknown> {
   readonly pressedKey: string;
   readonly kind: string;
   readonly login: string | undefined;
-  /** Whether the request it makes goes under its key (`goesUnderKey`): a `POST` or a `PATCH`,
-   *  whose Retry after it ended without Dispatch's verdict asks again under that key, and not a
-   *  `PUT` or a `DELETE`, which sends none, nor a write whose spec says it goes under none
+  /** Whether the request it makes goes under its key: every write's does, a `PUT` and a `DELETE`
+   *  as well as a `POST` and a `PATCH` (`send`), so its Retry after it ended without Dispatch's
+   *  verdict asks again under that key, but for a write whose spec says it goes under none
    *  (`WriteSpec.keyed`). Read from what its spec names at the press (`WriteSpec`), never from
    *  what goes out later, since a write can end stopped before any attempt of it sends a
    *  request; kept with it (`KeptWrite.keyed`), so a reload reads it back. */
@@ -77,11 +77,11 @@ export interface WriteBase<D = unknown> {
   readonly presentation: Presentation;
   readonly target: string | undefined;
   /** The issue the write changes, where it names one: its press's (`WriteSpec.issue`), or the
-   *  issue of a request under `/api/v1/issues/{key}`, known from the press for a write made from
-   *  its request and from its first attempt's request for one made by an attempt. It is kept with
-   *  the write, so one resumed after a reload names it again, and one kept before the issue was
-   *  kept names the issue of its kept request's path. A write of an issue is told to that issue's
-   *  listeners from going out to settling (`onIssueWrite`). */
+   *  issue of a request under `/api/v2/issues/{key}` (or `/api/v1/issues/{key}` for a kept write),
+   *  known from the press for a write made from its request and from its first attempt's request
+   *  for one made by an attempt. It is kept with the write, so one resumed after a reload names it
+   *  again, and one kept before the issue was kept names the issue of its kept request's path. A
+   *  write of an issue is told to that issue's listeners from going out to settling (`onIssueWrite`). */
   readonly issue: string | undefined;
   readonly pressedAt: number;
   /** Its place in its target's line, in the order writes joined it; a Retry joins at the back. */
@@ -279,8 +279,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
          *  and no other: `Writes.run` refuses one that names an attempt (`write`) instead. */
         readonly request: WriteRequest<T>;
         readonly write?: undefined;
-        /** The request's own (`request.method`). */
-        readonly method?: undefined;
       }
     | {
         readonly request?: undefined;
@@ -288,9 +286,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
          *  the state the last answer left); the request is kept as its first attempt goes out,
          *  and every attempt must make that one (`OneRequestPerWriteError`). */
         readonly write: Attempt<T>;
-        /** The method of the request every attempt of `write` makes, which no attempt says
-         *  until it goes out: what tells whether the write goes under its key (`Write.keyed`). */
-        readonly method: WriteMethod;
       }
   );
 
@@ -360,9 +355,10 @@ export type IssueWriteListener = (
   refreshedAll: boolean
 ) => void;
 
-/** The issue a request names in its path (`/api/v1/issues/{key}`), or none. */
+/** The issue a request names in its path (`/api/v2/issues/{key}`, or `/api/v1/issues/{key}` for
+ *  a write kept by an older build), or none. */
 function issueOfPath(path: string | undefined): string | undefined {
-  const match = path === undefined ? null : /^\/api\/v1\/issues\/([^/?]+)/u.exec(path);
+  const match = path === undefined ? null : /^\/api\/v[12]\/issues\/([^/?]+)/u.exec(path);
   return match === null ? undefined : decodeURIComponent(match[1] ?? "");
 }
 
@@ -632,7 +628,7 @@ export class Writes {
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
-        keyed: spec.keyed ?? goesUnderKey(request === undefined ? spec.method : request.method),
+        keyed: spec.keyed ?? true,
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -685,6 +681,9 @@ export class Writes {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    // A write `/api/v1`'s end refused is the one request it was kept as, which goes nowhere else:
+    // making it again would meet the same `410`.
+    if (isApiV1Ended(entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -848,7 +847,7 @@ export class Writes {
         issue: issueOfPath(request.path),
         joined: this.#nextJoin(),
         key,
-        keyed: goesUnderKey(request.method),
+        keyed: true,
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -1441,7 +1440,10 @@ export class Writes {
    *  takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
    *  refused because someone else is signed in goes with every write of its login, and the page
    *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
-   *  of theirs it held goes on. */
+   *  of theirs it held goes on. A write a build older than `/api/v2` kept, made again to its own
+   *  `/api/v1` path after the deployment ended `/api/v1` (`410`, `isApiV1Ended`), is dropped from
+   *  what the store keeps, so no reload brings it back to meet the same answer, and stays on the
+   *  page as not saved until the reader discards it (`PendingWritesIndicator`). */
   #refused(entry: Entry, refusal: Error): void {
     const press = entry.press;
     press?.reject(refusal);
@@ -1462,8 +1464,14 @@ export class Writes {
     const claimed =
       stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
     const write = claimed ? { ...refused, claimed } : refused;
-    if (stays) this.#update(entry, write);
-    else this.#remove(entry);
+    if (!stays) {
+      this.#remove(entry);
+    } else if (isApiV1Ended(refusal)) {
+      this.#forget(entry);
+      this.#show(entry, write);
+    } else {
+      this.#update(entry, write);
+    }
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
     kinds.get(write.kind)?.undone?.(this.#client, write);
     this.#emit({ kind: "refused", refusal, write });

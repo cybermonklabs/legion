@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import type { WriteBounds, WriteMethod } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -69,8 +69,6 @@ export interface AskPress {
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
-  /** The method of the request `write` makes (`KeyedWriteMade`). */
-  readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
    *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
@@ -105,7 +103,6 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   label,
-  method,
   onError,
   onSettled,
   onSuccess,
@@ -124,7 +121,6 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     }),
     inline: true,
     label,
-    method,
     write,
     onMutate: async (press) => {
       if (removesRow !== undefined && !removesRow(press)) return undefined;

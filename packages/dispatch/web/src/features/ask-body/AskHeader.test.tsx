@@ -6,9 +6,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { AskV2 } from "../../api/types";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { askRow } from "../refs/reference-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
@@ -34,7 +35,7 @@ const asker = {
   owner: "sjawhar",
 } as const;
 
-const ask: Ask = {
+const ask = askRow({
   anchor: null,
   answer: null,
   artifact_id: null,
@@ -54,9 +55,9 @@ const ask: Ask = {
   question: "Should we ship?",
   state: "open",
   urgency: "blocking",
-};
+});
 
-const answeredAsk: Ask = {
+const answeredAsk: AskV2 = {
   ...ask,
   answer: {
     at: "2026-09-10T11:00:00Z",
@@ -67,7 +68,7 @@ const answeredAsk: Ask = {
   state: "answered",
 };
 
-const resolvedAsk: Ask = {
+const resolvedAsk: AskV2 = {
   ...ask,
   resolution: {
     actor: { id: "alice", kind: "user" },

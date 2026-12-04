@@ -3,9 +3,10 @@ import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createMessage, createProject } from "./api";
 
-// Match both search routes. The client chooses between them with everyBuildReadsSearch.
-export const searchPath = (url: URL): boolean =>
-  url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
+// The path every palette search takes, whatever tier asks it: `/api/v2/search-results`, with
+// the keystroke tier's `keywords_only` and a project or an issue page's `number_project` in its
+// query. A stub or a hold in either file matches the path, so no tier's request gets past it.
+export const searchPath = (url: URL): boolean => url.pathname === "/api/v2/search-results";
 
 export const searchTerm = "astrolabe";
 export const searchSpec =

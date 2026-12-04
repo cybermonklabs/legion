@@ -15,8 +15,9 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
+import type { Actor, AskV2, CommentWithTrees } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
+import { askRow } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -74,35 +75,20 @@ export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" }
  *  test's own, and what the stubs of `answerBoxReads` answer when a write makes the page read one
  *  again. A test may change them as it goes. */
 export interface BoxReads {
-  asks: IssueAskRow[];
+  asks: AskV2[];
   comments: CommentWithTrees[];
 }
 
 /** Question `id` as the issue's asks read sends it. */
-export function askRecord(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+export function askRecord(id: string, fields: Partial<AskV2> = {}): AskV2 {
+  return askRow({
     author: { id: "carol", kind: "user" },
-    block_id: null,
     created_at: "2026-11-05T00:00:00Z",
-    edited_at: null,
     id,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
     options: [{ label: "Yes" }, { label: "No" }],
     question: `Question ${id}?`,
-    state: "open",
-    urgency: "med",
     ...fields,
-  };
+  });
 }
 
 /** Comment `id` by `author` as the issue's comments read sends it. */
@@ -401,7 +387,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
-    spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
+    spyOn(api, "getKnownSessions").mockResolvedValue([]),
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,

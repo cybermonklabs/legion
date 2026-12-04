@@ -180,6 +180,41 @@ function openSocket(headers: Record<string, string>) {
   return { closed, received, socket };
 }
 
+/** Starts a proxy in front of the two upstreams as the harness does, with `extra` in its
+ *  environment: its process, and the port it names in the line it logs once it listens (with
+ *  DISPATCH_E2E_PORT unset it binds a port the OS chooses). */
+function spawnProxy(extra: Record<string, string> = {}) {
+  const started = Bun.spawn(["bun", proxyScript], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: childHome,
+      TMPDIR: tmpdir(),
+      DISPATCH_E2E_PORT_A: String(a.server.port),
+      DISPATCH_E2E_PORT_B: String(b.server.port),
+      DISPATCH_E2E_PROCESSES: "2",
+      ...extra,
+    },
+    stderr: "inherit",
+    stdout: "pipe",
+  });
+  const listening = (async () => {
+    const listens = /round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) /;
+    const decoder = new TextDecoder();
+    const reader = started.stdout.getReader();
+    let logged = "";
+    let found: RegExpExecArray | null = null;
+    while (found === null) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`the proxy exited before it listened: ${logged}`);
+      logged += decoder.decode(value);
+      found = listens.exec(logged);
+    }
+    reader.releaseLock();
+    return Number(found[1]);
+  })();
+  return { listening, started };
+}
+
 describe("round-robin proxy", () => {
   // Each row starts a proxy of its own and stops it after, because once a row passes its timeout
   // Bun's test runner sends SIGTERM to every process a row or hook of the file started that still
@@ -190,34 +225,9 @@ describe("round-robin proxy", () => {
     b.seen.length = 0;
     a.hookStatus = 200;
     b.hookStatus = 200;
-    // With DISPATCH_E2E_PORT unset the proxy binds a port the OS chooses, and names it in the
-    // line it logs once it listens.
-    const started = Bun.spawn(["bun", proxyScript], {
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: childHome,
-        TMPDIR: tmpdir(),
-        DISPATCH_E2E_PORT_A: String(a.server.port),
-        DISPATCH_E2E_PORT_B: String(b.server.port),
-        DISPATCH_E2E_PROCESSES: "2",
-      },
-      stderr: "inherit",
-      stdout: "pipe",
-    });
+    const { listening, started } = spawnProxy();
     proxy = started;
-    const listens = /round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) /;
-    const decoder = new TextDecoder();
-    const reader = started.stdout.getReader();
-    let logged = "";
-    let listening: RegExpExecArray | null = null;
-    while (listening === null) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error(`the proxy exited before it listened: ${logged}`);
-      logged += decoder.decode(value);
-      listening = listens.exec(logged);
-    }
-    reader.releaseLock();
-    proxyPort = Number(listening[1]);
+    proxyPort = await listening;
     origin = `http://127.0.0.1:${proxyPort}`;
   });
 
@@ -308,7 +318,7 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/index.html", split)).toBe("b");
     expect(await answeredBy("/assets/index-abc.js", split)).toBe("b");
     // Everything else: the API, sign-in (a navigation included), a websocket.
-    expect(await answeredBy("/api/v1/issues", split)).toBe("a");
+    expect(await answeredBy("/api/v2/issues", split)).toBe("a");
     expect(
       await answeredBy("/auth/_dev/signin?login=alice", { ...split, "Sec-Fetch-Mode": "navigate" })
     ).toBe("a");
@@ -321,8 +331,8 @@ describe("round-robin proxy", () => {
     // header beats both.
     const both = "dispatch-e2e-process=a; dispatch-e2e-page=b";
     expect(await answeredBy("/assets/index-abc.js", { Cookie: both })).toBe("b");
-    expect(await answeredBy("/api/v1/issues", { Cookie: both })).toBe("a");
-    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=b" })).toBe("b");
+    expect(await answeredBy("/api/v2/issues", { Cookie: both })).toBe("a");
+    expect(await answeredBy("/api/v2/issues", { Cookie: "dispatch-e2e-api=b" })).toBe("b");
     expect(
       await answeredBy("/assets/index-abc.js", { ...split, "X-Dispatch-E2E-Process": "a" })
     ).toBe("a");
@@ -333,7 +343,7 @@ describe("round-robin proxy", () => {
 
   test("a /_test/ request goes to both processes and answers A's, or a non-2xx of either", async () => {
     const hook = (headers: Record<string, string> = {}) =>
-      Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, {
+      Bun.fetch(`${origin}/api/v2/_test/live/disconnect`, {
         body: "payload",
         headers,
         method: "POST",
@@ -342,7 +352,7 @@ describe("round-robin proxy", () => {
     expect([pinned.status, await pinned.text()]).toEqual([200, "hook on a"]);
     for (const upstream of [a, b]) {
       expect(upstream.seen.map((seen) => [seen.method, seen.path, seen.body])).toEqual([
-        ["POST", "/api/v1/live/_test/disconnect", "payload"],
+        ["POST", "/api/v2/_test/live/disconnect", "payload"],
       ]);
     }
     expect((await proxyRequests()).map((entry) => entry.upstream)).toEqual(["a", "b"]);
@@ -361,10 +371,48 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who")).toBe("a");
   });
 
+  test("in the first-rollout run a /_test/ request goes to A alone, whatever its pin, and answers A's", async () => {
+    // B is a build that serves no `/api/v2`, so it answers each hook there 404, which the fan-out
+    // would hand the caller.
+    b.hookStatus = 404;
+    const { listening, started } = spawnProxy({
+      DISPATCH_E2E_FIRST_ROLLOUT_COMMIT: "edb69e0d7588ec037847182e74a04a343a0664c9",
+    });
+    try {
+      const firstRollout = `http://127.0.0.1:${await listening}`;
+      const hook = (headers: Record<string, string>) =>
+        Bun.fetch(`${firstRollout}/api/v2/_test/live/disconnect`, {
+          body: "payload",
+          headers,
+          method: "POST",
+        });
+      const pins: Record<string, string>[] = [{}, { "X-Dispatch-E2E-Process": "b" }];
+      for (const headers of pins) {
+        const answered = await hook(headers);
+        expect([answered.status, await answered.text()]).toEqual([200, "hook on a"]);
+      }
+      expect(a.seen.map((seen) => [seen.method, seen.path])).toEqual([
+        ["POST", "/api/v2/_test/live/disconnect"],
+        ["POST", "/api/v2/_test/live/disconnect"],
+      ]);
+      expect(b.seen).toEqual([]);
+      // Every other request keeps the alternation, and the proxy logs only what it forwarded.
+      expect(await (await Bun.fetch(`${firstRollout}/who`)).text()).toBe("a");
+      expect(await (await Bun.fetch(`${firstRollout}/who`)).text()).toBe("b");
+      const logged = (await (
+        await Bun.fetch(`${firstRollout}/_proxy/requests`)
+      ).json()) as ProxiedRequest[];
+      expect(logged.map((entry) => entry.upstream)).toEqual(["a", "a", "a", "b"]);
+    } finally {
+      started.kill();
+      await started.exited;
+    }
+  });
+
   test("a /_proxy/ path is answered by the proxy and never forwarded", async () => {
     expect(await answeredBy("/who")).toBe("a");
     expect((await get("/_proxy/elsewhere")).status).toBe(404);
-    expect((await get("/api/v1/_proxy/requests")).status).toBe(404);
+    expect((await get("/api/v2/_proxy/requests")).status).toBe(404);
     expect((await Bun.fetch(`${origin}/_proxy/requests`, { method: "DELETE" })).status).toBe(405);
     expect((await get("/_proxy/reset")).status).toBe(405);
     expect(await proxyRequests()).toEqual([{ method: "GET", path: "/who", upstream: "a" }]);

@@ -19,6 +19,7 @@ import { inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { isIssueSummaryRead } from "./reads";
 import {
   expandedComment,
   expectIssueReference,
@@ -171,7 +172,7 @@ test("an issue reference draws the words written until its summary answers, then
   // Every issue summary the page asks for is held until the row lets it go.
   const held = new Set<string>();
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  await page.route("**/api/v1/issues/*/summary", async (route) => {
+  await page.route(isIssueSummaryRead, async (route) => {
     held.add(new URL(route.request().url()).pathname);
     await released;
     await route.continue();
@@ -182,7 +183,7 @@ test("an issue reference draws the words written until its summary answers, then
   await expect
     .poll(() => [...held].sort(), { message: "the page asked for no summary of the cited issues" })
     .toEqual(
-      expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v1/issues/${key}/summary`))
+      expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v2/issues/${key}`))
     );
   // The ask's read answers while the summaries are held, so the body has drawn what it can: the
   // ask as its citation, which reads no summary.

@@ -1,8 +1,8 @@
 import { primarySpec } from "../../api/issue-cache";
 import type {
-  CheckBlock,
-  IssueAskRow,
-  IssueCheckResults,
+  AskV2,
+  CheckV2,
+  IssueChecksV2,
   IssueChild,
   IssueCoverage,
   IssueDetails,
@@ -60,12 +60,12 @@ export const TILE_LIST_STEP = 20;
 export function metTile(
   issue: TileIssue,
   coverage: IssueCoverage | undefined,
-  results: IssueCheckResults | undefined
+  results: IssueChecksV2 | undefined
 ): Tile<RequirementCoverage> {
   const statements = coverage?.requirements ?? [];
   const specSlug = primarySpec(issue)?.slug ?? "";
   const nodeOf = nodeIdOf(issue);
-  const read = results?.checks ?? [];
+  const read = results?.items ?? [];
   const commit = namedCommit(read);
   const checks = read.map((check) => ({
     atCommit: stateAtCommit(checkStanding(check), commit),
@@ -85,8 +85,8 @@ export function metTile(
  *  two tiles count by one rule (R6). A check's own row reads it on its own (`checkStanding`,
  *  decision 152), so a check whose pass is older than that commit reads Passed on its row and is
  *  no check this tile counts. */
-export function passedTile(results: IssueCheckResults | undefined): Tile<CheckBlock> {
-  const checks = results?.checks ?? [];
+export function passedTile(results: IssueChecksV2 | undefined): Tile<CheckV2> {
+  const checks = results?.items ?? [];
   const commit = namedCommit(checks);
   return {
     counted: checks.filter((check) => stateAtCommit(checkStanding(check), commit) === "passed"),
@@ -117,9 +117,9 @@ export function childrenTile(issue: Pick<IssueDetails, "children">): ChildrenTil
  *  approval requests among them). An ask's turn is the reader's by the rule what waits on the
  *  reader reads (`readersTurn`), so no ask counts on both. */
 export function questionsTile(
-  asks: readonly IssueAskRow[] | undefined,
+  asks: readonly AskV2[] | undefined,
   viewer: string | undefined
-): Tile<IssueAskRow> {
+): Tile<AskV2> {
   const open = (asks ?? []).filter((ask) => ask.state === "open");
   const readers = new Set(readersTurn(open, viewer));
   return { counted: open.filter((ask) => !readers.has(ask)), whole: open.length };

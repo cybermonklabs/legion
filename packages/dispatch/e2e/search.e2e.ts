@@ -181,11 +181,7 @@ test("an ask hit says whether it is answered, and an answered one shows its late
     selected: [],
     text: longAnswer,
   });
-  await resolveAsk(
-    resolved.id,
-    { kind: "resolved", reason: "Settled in the spec." },
-    searchSession
-  );
+  await resolveAsk(resolved.id, { reason: "Settled in the spec." }, searchSession);
   const context = await asUser(browser, "alice");
 
   try {
@@ -552,7 +548,7 @@ test("a search mark inside a reference stays on the words as the server sent it,
   try {
     const page = await context.newPage();
     const summaryHeld = Promise.withResolvers<void>();
-    await page.route(new RegExp(`/api/v1/issues/${issue.key}/summary$`), async (route) => {
+    await page.route(new RegExp(`/api/v2/issues/${issue.key}$`), async (route) => {
       await summaryHeld.promise;
       await route.continue();
     });
@@ -722,8 +718,8 @@ test("a project-document hit is grouped under the document and opens it; a messa
 //
 // The route answers every search of the term itself: no seeding makes a statement run 15 s. The
 // bar sends two searches of it (`useTieredSearch`): the keystroke's, which asks for the keyword
-// leg alone (`keywords_only=true`, on /api/v1/search/results), and the pause's, which asks for
-// meaning too (/api/v1/search). The list is the keystroke's until the pause's search has an
+// leg alone (`keywords_only=true`, on /api/v2/search-results), and the pause's, which asks for
+// meaning too (/api/v2/search-results). The list is the keystroke's until the pause's search has an
 // answer, which it never has here, so "Search failed." and its Retry are the keystroke's, and
 // the requests counted are that search's. The bar draws the failure only once the app has given
 // the search up, every retry its policy makes included, so the count read beside it is settled.

@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -8,17 +7,24 @@ import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CollaboratorV2, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { KEY } from "./thread-fixtures";
+import {
+  answerThreads,
+  drawThreads,
+  spyOnLookups,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
  * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states:
  * opened, no agent or no words, sending, refused and sent. The reads of Threads
- * and Dispatch's `201` are the server's answers captured at the stack base (`fixtures/README.md`).
+ * and Dispatch's `201` are the server's answers captured (`fixtures/README.md`).
  * No capture holds the agent registry or the issue's collaborators, so the two reads of the `@`
  * picker are answered as every picker's test answers them (`__tests__/search-fixture.ts`): the
  * planner live and holding its role, and the issue's reviewer role, which no live session holds.
@@ -32,7 +38,7 @@ const STOPPED_ROLE = `role:${REVIEWER_TOKEN}`;
 
 /** The reviewer as the issue's collaborators record it: a Legion session of the issue whose role
  *  no live session holds now. */
-const REVIEWER: IssueCollaboratorAgent = {
+const REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -40,7 +46,7 @@ const REVIEWER: IssueCollaboratorAgent = {
     replaced_by: null,
     role: "reviewer",
     role_token: REVIEWER_TOKEN,
-    started_at: "2026-11-26T11:00:00Z",
+    started_at: "2026-12-01T02:00:00Z",
   },
   reasons: ["claimed"],
   session_id: "reviewer-session",
@@ -48,7 +54,7 @@ const REVIEWER: IssueCollaboratorAgent = {
 };
 
 /** Dispatch's `201` to New thread's send. */
-const CREATED = messageCreatedBody as unknown as Message;
+const CREATED = messageCreatedBody as unknown as MessageWithTrees;
 
 const WORDS = "A new thread to the planner.";
 
@@ -80,9 +86,9 @@ function drawWithParties() {
   const sent = answerThreads();
   const collaborators = { reads: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/collaborators", () => {
+    http.get("/api/v2/issues/:key/collaborators", () => {
       collaborators.reads += 1;
-      return Response.json(issueCollaborators({ agents: [REVIEWER], issue_key: KEY }));
+      return Response.json(issueCollaborators({ issue_key: KEY, items: [REVIEWER] }));
     })
   );
   const reads: string[] = [];
@@ -90,7 +96,7 @@ function drawWithParties() {
   // Answered last, so it runs first: it notes the read and answers nothing, and the read goes on
   // to the handler that answers it.
   answerRequests(
-    http.get("/api/v1/*", ({ request }) => {
+    http.get("/api/v2/*", ({ request }) => {
       if (recording) reads.push(new URL(request.url).pathname);
     })
   );
@@ -145,7 +151,7 @@ describe("New thread (R10, R11, R15)", () => {
       );
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
-        `/api/v1/issues/${KEY}/collaborators`,
+        `/api/v2/issues/${KEY}/collaborators`,
       ]);
       expect(at.sent, "New thread read a page of the list again").toEqual(before);
     } finally {
@@ -246,7 +252,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
+    const answered = Promise.withResolvers<MessageWithTrees>();
     const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
     try {
       await openNewThread(user);
@@ -320,12 +326,7 @@ describe("New thread (R10, R11, R15)", () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
-    const lookups = [
-      spyOn(api, "getMessageThread"),
-      spyOn(api, "getMessage"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getAsk"),
-    ];
+    const lookups = spyOnLookups();
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
@@ -341,11 +342,9 @@ describe("New thread (R10, R11, R15)", () => {
       const root = document.querySelector<HTMLElement>(`[data-thread-entry="${CREATED.id}"]`);
       expect(root, "the opened thread draws no message").toBeTruthy();
       expect(root?.textContent).toContain(CREATED.body);
-      for (const lookup of lookups) {
-        expect(lookup, "the sent thread was looked up").not.toHaveBeenCalled();
-      }
+      lookups.expectNone("the sent thread was looked up");
     } finally {
-      for (const lookup of lookups) lookup.mockRestore();
+      lookups.restore();
       create.mockRestore();
       at.done();
     }

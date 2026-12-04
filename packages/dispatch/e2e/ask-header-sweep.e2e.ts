@@ -29,6 +29,7 @@ import {
   mintAgentToken,
   patchIssue,
   resolveAsk,
+  retractAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import {
@@ -192,7 +193,7 @@ async function seedAsks() {
   await createComment(issue.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
   await expect
     .poll(() => getAsk(theirs.id), { intervals: [50, 50, 100, 200, 500] })
-    .toMatchObject({ ask: { waiting_on: "agent" } });
+    .toMatchObject({ waiting_on: "agent" });
   const answered = await createAsk(
     issue.key,
     { anchor: anchored("the budget holds"), question: "Does the budget hold?", urgency: "high" },
@@ -204,19 +205,19 @@ async function seedAsks() {
     { anchor: anchored("the window closes"), question: "Should the window close?" },
     asker
   );
-  await resolveAsk(resolved.id, { kind: "resolved", reason: "Decided elsewhere." });
+  await resolveAsk(resolved.id, { reason: "Decided elsewhere." });
   const retracted = await createAsk(
     issue.key,
     { anchor: anchored("The mirror"), question: "Is the mirror the ledger?" },
     asker
   );
-  await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, asker);
+  await retractAsk(retracted.id, { reason: "Superseded." }, asker);
   const declined = await createAsk(
     issue.key,
     { anchor: anchored("The owner signs"), question: "Who signs the release?" },
     asker
   );
-  await declineAsk(declined.id, { note: "Ask the release owner." });
+  await declineAsk(declined.id, { reason: "Ask the release owner." });
   return { answered, declined, issue, resolved, retracted, theirs, yours };
 }
 
@@ -565,7 +566,7 @@ test("the margin card's header from its width at a 1280 px window up, for an age
     if (interval !== null) {
       await sql(`update asks set created_at = now() - interval '${interval}' where id = '${id}'`);
     }
-    const { ask } = await getAsk(id);
+    const ask = await getAsk(id);
     asks.push({ age, ask });
   }
   // Answered by alice, the reader, so the card offers her Change answer.
@@ -1010,7 +1011,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
   const answered = await indexedBlockAsk(open.key, "answered");
   await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"], text: "Ship it." });
   const declined = await indexedBlockAsk(open.key, "declined");
-  await declineAsk(declined.id, { note: "Ask the release owner." });
+  await declineAsk(declined.id, { reason: "Ask the release owner." });
   // A closed issue's answered block draws its own header; its resolved block, whose close
   // resolved its ask, draws the resolution's record under a carded header.
   const closed = await createIssue(

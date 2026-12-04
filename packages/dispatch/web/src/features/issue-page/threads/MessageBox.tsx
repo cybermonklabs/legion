@@ -3,7 +3,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
-import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import type { Agent, DeliveryCapability, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
@@ -64,7 +64,7 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * names its agent by its target (R11). Its row of the writing list (`threads-message`
  * in `DISPATCH_WRITING_BOXES`) is not covered for the same reason.
  *
- * Send writes `POST /api/v1/issues/{key}/messages` through the write store, under this part's own
+ * Send writes `POST /api/v2/issues/{key}/messages` through the write store, under this part's own
  * write kind (`threadMessageWrite`), with the words, the message it answers and the thread's
  * target and delivery. The words are kept under the box's send name in the composers' store of
  * unsent drafts (`useUnsentDrafts`) as the reader types them, so a box that goes - another
@@ -102,7 +102,7 @@ export function MessageBox({
   /** The reader leaves the box with Escape; a box that stays, as the one at a record's foot
    *  does, takes none. */
   readonly onLeave?: () => void;
-  readonly onSent?: (message: Message) => void;
+  readonly onSent?: (message: MessageWithTrees) => void;
   /** The box's send name: its words and its send are kept under it. */
   readonly sendKey: MutationKey;
 }): ReactNode {
@@ -117,13 +117,12 @@ export function MessageBox({
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
     recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;
-  const write = useKeyedWrite<Message, MessagePress, unknown, ThreadMessage>({
+  const write = useKeyedWrite<MessageWithTrees, MessagePress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
     kind: threadMessageWrite,
     label: (press) =>
       press.input.in_reply_to === undefined ? THREADS_WORDS.new_thread : CONTROL_LABELS.reply,
-    method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {
       // The words leave the store once Dispatch took them, unless the reader has written more

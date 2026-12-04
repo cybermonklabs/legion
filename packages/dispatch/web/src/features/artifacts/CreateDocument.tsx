@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { ListedArtifact } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -44,7 +44,10 @@ function documentPath(owner: DocumentOwner, slug: string): string {
  * and prefers the one whose slug it is (`artifactByNameOrSlugSQL`), so this reads the same two
  * fields the same way rather than holding a second copy of the server's `model.ArtifactSlug` here.
  */
-function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+function documentHolding(
+  documents: readonly ListedArtifact[],
+  title: string
+): ListedArtifact | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
@@ -70,21 +73,20 @@ export function CreateDocument({
   refusal = null,
   refusalShownBy,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly ListedArtifact[];
   readonly owner: DocumentOwner;
   readonly refusal?: string | null;
   readonly refusalShownBy?: string;
 }): ReactNode {
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const [takenBy, setTakenBy] = useState<ListedArtifact | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
   const create = useKeyedWrite({
     inline: true,
     label: (name: string) => `New document ${name}`,
-    method: "POST",
     write: (name: string, bounds) => api.uploadArtifact(owner, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (made) => {

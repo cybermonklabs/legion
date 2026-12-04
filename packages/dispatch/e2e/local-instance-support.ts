@@ -175,7 +175,7 @@ const tailLines = 20;
 /** A process started by `startPiped`, whose output `watchOutput` reads. */
 export interface WatchedOutput {
   readonly child: ChildProcess;
-  /** The file its output goes to, or undefined when it goes to this process's stderr. */
+  /** The file its output goes to, or undefined when it goes to this process's stderr alone. */
   readonly log: string | undefined;
   /** Its last lines of output. */
   readonly tail: readonly string[];
@@ -183,13 +183,15 @@ export interface WatchedOutput {
   readonly drained: Promise<void>;
 }
 
-/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
- *  line to `see`, which reads it for what its caller waits on: a listener's report
- *  (e2e/harness-start.ts), natsd's client port and its readiness (e2e/harness-bus.ts). */
+/** Copies `running`'s output to the file `log`, this process's stderr or both (`stderrToo` with a
+ *  `log`; with none, stderr alone), and hands each line to `see`, which reads it for what its
+ *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client port and its
+ *  readiness (e2e/harness-bus.ts). */
 export function watchOutput(
   running: PipedRunning,
   log: string | undefined,
-  see: (line: string) => void
+  see: (line: string) => void,
+  stderrToo = false
 ): WatchedOutput {
   const file = log === undefined ? undefined : createWriteStream(log);
   const tail: string[] = [];
@@ -198,16 +200,16 @@ export function watchOutput(
     if (tail.length > tailLines) tail.shift();
     see(line);
   };
-  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, which is what finds what the caller waits on. The
+  // The process's own bytes reach the log file, this process's stderr or both unchanged, and the
+  // same bytes are cut into lines for `see`, which is what finds what the caller waits on. The
   // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
   // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
   const pump = async (stream: Readable) => {
     const decoder = new TextDecoder();
     let partial = "";
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
+      if (file === undefined || stderrToo) process.stderr.write(chunk);
+      file?.write(chunk);
       const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop() ?? "";
       for (const line of lines) read(line);
@@ -737,7 +739,7 @@ function shownInboxRead(diff: SeededInboxDiff): string {
       diff.unexpected.map((row) => {
         const on =
           row.issue_key ??
-          (row.document === undefined ? "no issue" : `the document ${row.document.name}`);
+          (row.document === null ? "no issue" : `the document ${row.document.name}`);
         return `ask ${row.id} on ${on} (block ${row.block_id ?? "none"})`;
       })
     ),
@@ -747,8 +749,9 @@ function shownInboxRead(diff: SeededInboxDiff): string {
 /**
  * Reads the Inbox with `read` until it lists exactly the rows `declared`, and answers the pass
  * line, or throws a block that names every missing and every unexpected row once `boundMs` has
- * passed. `read` is ONE UNFILTERED Inbox read (`GET /api/v1/inbox` with no query): the seed
- * declares that set, and a filtered read (`?assignee=unassigned`, say) holds another.
+ * passed. `read` is ONE UNFILTERED Inbox read (`getInbox`, `GET /api/v2/asks` narrowed to no
+ * project): the seed declares that set, and a filtered read (`?waiting_on=none`, say) holds
+ * another.
  *
  * Each declared row takes the first Inbox row it names that no declared row took before it; a
  * declared row that takes none is missing, and an Inbox row that none took is unexpected, a

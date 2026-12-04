@@ -1,18 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
-
-import { ApiError } from "../../api/client";
+import { useLocation } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { IssueReadFailure } from "../issue/IssueReadFailure";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -69,28 +61,13 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
   if (issue.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section className={`pt-2 ${PAGE_INSET}`}>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError message="Couldn't load this issue." onRetry={() => void issue.refetch()} />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueReadFailure
+        className={`pt-2 ${PAGE_INSET}`}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => void issue.refetch()}
+      />
     );
   }
   if (issue.data === undefined) {

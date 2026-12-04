@@ -230,7 +230,7 @@ export async function approve(approval: string): Promise<void> {
   const api = await dispatchApi();
   const read = await api.getAsk(approval);
   await api.answerAsk(approval, {
-    expected_edited_at: read.ask.edited_at ?? null,
+    expected_edited_at: read.edited_at ?? null,
     selected: ["Approve"],
   });
 }

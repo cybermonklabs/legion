@@ -9,8 +9,8 @@ import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
 import type {
-  Artifact,
   ArtifactBlock,
+  ArtifactV2,
   Decision,
   IssueDetails,
   ReferenceTarget,
@@ -19,6 +19,7 @@ import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/adapters";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { pageOf } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -808,23 +809,27 @@ test("a summary with no sentence end that cites a labelled statement draws it as
   }
 });
 
-const decisionsDocument: Artifact = {
+const decisionsDocument: ArtifactV2 = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-decisions",
   issue_key: KEY,
   kind: "doc",
+  latest_version: null,
+  latest_version_at: null,
+  latest_version_size: null,
   name: "Decisions",
   primary: false,
   project: "CORE",
   ref_key: "artifact:artifact-decisions",
   session_id: null,
   slug: "decisions",
-  versions: [],
+  unsettled: null,
+  version_count: 0,
 };
 
 /** The issue's spec, as the issue read lists it. */
-const specDocument: Artifact = {
+const specDocument: ArtifactV2 = {
   ...decisionsDocument,
   id: "artifact-spec",
   name: "spec.md",
@@ -851,10 +856,8 @@ function issueDetails(): IssueDetails {
     design_gates: [],
     due_date: null,
     external_links: [],
-    holder_state: null,
     key: KEY,
     labels: [],
-    last_seen: null,
     last_seq: 1,
     number: 1,
     open_asks: [],
@@ -866,16 +869,20 @@ function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     referenced_by_count: 0,
     repo: null,
     resolved_priority: null,
     resolved_repo: null,
     route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
     status: "todo",
-    takeable_at: null,
     title: "The issue page draws one ordered body",
     updated_at: "2026-11-05T00:00:00Z",
     verification_artifact_id: "",
@@ -950,7 +957,7 @@ function fullyReadIssue(): TreeNode {
       spec_artifact_id: specDocument.id,
     },
     decisions: {
-      decisions: [decision],
+      ...pageOf([decision]),
       document: decisionsDocument.id,
       open_questions: [],
     },
@@ -973,8 +980,12 @@ function seededClient(): QueryClient {
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
-  client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(issueResultsQuery(KEY).queryKey, {
+    ...pageOf([]),
+    issue: KEY,
+    verification_artifact_id: "",
+  });
+  client.setQueryData(["decisions", KEY], { ...pageOf([]), document: null, open_questions: [] });
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], []);
   client.setQueryData(["issue-messages", KEY], []);
@@ -1011,7 +1022,7 @@ function rowTexts(view: RenderResult): (string | null)[] {
 // and changes nothing in them. It leaves the tree short of the plan's tasks for good, so the rows
 // under them count nothing: no 0 and no line for an empty plan stands for what was not read.
 test("the Contents pane draws the three sentences though the plan's blocks could not be read", async () => {
-  const plan: Artifact = {
+  const plan: ArtifactV2 = {
     ...decisionsDocument,
     id: "artifact-plan",
     name: "plan.md",
@@ -1025,9 +1036,7 @@ test("the Contents pane draws the three sentences though the plan's blocks could
   const client = seededClient();
   // The plan's blocks are the one read left to ask for, and it is refused.
   const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({
-    targets: [summaryTarget()],
-  } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([summaryTarget()]));
   try {
     const view = drawContents(client, issue);
     try {
@@ -1063,9 +1072,7 @@ test("the Contents pane's rows draw their labels alone while a read of the tree 
   client.removeQueries({ queryKey: outKey });
   const decisionsBlocks = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(decisionsBlocks.promise as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({
-    targets: [summaryTarget()],
-  } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([summaryTarget()]));
   try {
     const view = drawContents(client, issueDetails());
     try {
@@ -1112,7 +1119,7 @@ test("under a words filter the Contents pane's rows wait for the names, and coun
         CONTROL_LABELS.in_short_how,
         CONTROL_LABELS.in_short_shown,
       ]);
-      await act(async () => named.resolve({ targets: [summaryTarget()] }));
+      await act(async () => named.resolve(pageOf([summaryTarget()])));
       await waitFor(() =>
         expect(rowTexts(filtered)).toEqual([
           `${CONTROL_LABELS.in_short_how}0 ${FILTER_SIGNAL_WORDS.steps}`,
@@ -1151,7 +1158,7 @@ test("the Contents slot under a words filter keeps a message the reader wrote th
     ...useOutlineReadsItself(issue),
     root,
   }));
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const view = drawContents(seededClient(), issueDetails(), "/?q=quokka");
     try {
@@ -1178,7 +1185,7 @@ test("an issue with no spec still draws the two rows", async () => {
     decisions_artifact_id: "",
     primary_artifact_id: "",
   };
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const view = drawContents(seededClient(), noSpec);
     try {

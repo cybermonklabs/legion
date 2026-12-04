@@ -189,8 +189,10 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect
       .poll(() => getAsk(blockAsk.id))
       .toMatchObject({
-        ask: { answer: null, state: "open", waiting_on: "agent" },
-        replies: [{ body: question }],
+        answer: null,
+        state: "open",
+        thread: { replies: [{ body: question }] },
+        waiting_on: "agent",
       });
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
@@ -269,10 +271,8 @@ test("a decision block that takes several answers keeps the box for the reader's
     await expect
       .poll(() => getAsk(blockAsk.id))
       .toMatchObject({
-        ask: {
-          answer: { selected: ["Docs"], text: "And the release notes." },
-          state: "answered",
-        },
+        answer: { selected: ["Docs"], text: "And the release notes." },
+        state: "answered",
       });
   } finally {
     await alice.close();
@@ -297,11 +297,7 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     { as: "agent" }
   );
   const blockAsk = await indexedBlockAsk(issue.key, "resolved-decision");
-  await resolveAsk(
-    blockAsk.id,
-    { kind: "resolved", reason: "The decision is no longer needed." },
-    { as: "agent" }
-  );
+  await resolveAsk(blockAsk.id, { reason: "The decision is no longer needed." }, { as: "agent" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -340,7 +336,7 @@ test("a failed in-document decision answer reports inside the failed block and c
   try {
     const page = await alice.newPage();
     // Dispatch's verdict: a 5xx would be tried again under the answer's key, not refused.
-    await page.route("**/api/v1/asks/*/answer", async (route) => {
+    await page.route("**/api/v2/asks/*/state", async (route) => {
       await route.fulfill({
         body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
         contentType: "application/json",

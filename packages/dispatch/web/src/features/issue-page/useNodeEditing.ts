@@ -1,7 +1,7 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Artifact, DisplayTree } from "../../api/types";
+import type { ArtifactV2, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
@@ -175,7 +175,7 @@ export function useNodeEditing({
   onReport,
 }: {
   /** Each artifact of the issue by its slug (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, ArtifactV2>;
   /** The tree's own box, which the rows are found inside. */
   container: RefObject<HTMLElement | null>;
   /** Tells the page which document a row is editing, so it draws that document's one editor and

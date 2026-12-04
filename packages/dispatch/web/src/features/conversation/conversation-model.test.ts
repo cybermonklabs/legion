@@ -2,17 +2,18 @@ import { beforeAll, expect, test } from "bun:test";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
-  Ask,
+  AskV2,
+  AskWithThread,
   Comment,
   DispatchEvent,
   HandoffSummary,
-  IssueAskThreadRow,
   Message,
-  MessageRead,
+  MessageThreadV2,
 } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, withThread } from "../refs/reference-fixture";
 import {
   buildConversations,
   focusConversation,
@@ -33,48 +34,29 @@ beforeAll(async () => {
 const session = { id: "session-1", kind: "session" } as const satisfies Actor;
 const bob: Actor = { id: "bob", kind: "user" };
 
-const baseAsk: Ask = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
-  block_id: null,
+const baseAsk = askRow({
   author: session,
   created_at: "2026-09-10T09:00:00Z",
-  edited_at: null,
   id: "ask-1",
-  issue_key: "CORE-1",
-  kind: "question",
   opened_event_id: 2,
-  multiple: false,
   options: [{ label: "Ship" }, { label: "Hold" }],
   question: "Ship it?",
-  state: "open",
-  urgency: "med",
-};
+});
 
-function askRow(ask: Partial<Ask> = {}, replies: Comment[] = []): IssueAskThreadRow {
-  return {
-    ...baseAsk,
-    ...ask,
-    last_reply:
-      replies.length === 0
-        ? null
-        : { author: replies[replies.length - 1]?.author ?? bob, created_at: "" },
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies,
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
+/** `baseAsk` with `ask`, read with its thread holding `replies`, the newest of which is the one
+ *  the ask's last reply names. */
+function askWithReplies(ask: Partial<AskV2> = {}, replies: Comment[] = []): AskWithThread {
+  return withThread(
+    {
+      ...baseAsk,
+      ...ask,
+      last_reply:
+        replies.length === 0
+          ? null
+          : { author: replies[replies.length - 1]?.author ?? bob, created_at: "" },
     },
-  };
+    { replies }
+  );
 }
 
 function comment(overrides: Partial<Comment> & Pick<Comment, "id" | "created_at">): Comment {
@@ -117,8 +99,8 @@ function message(overrides: Partial<Message> & Pick<Message, "id" | "created_at"
   };
 }
 
-function thread(root: Message, replies: Message[] = []): MessageRead {
-  return { message: root, replies };
+function thread(root: Message, replies: Message[] = []): MessageThreadV2 {
+  return { ...root, replies };
 }
 
 function handoff(
@@ -134,9 +116,9 @@ function handoff(
 }
 
 const build = (input: {
-  asks?: IssueAskThreadRow[];
+  asks?: AskWithThread[];
   comments?: Comment[];
-  messages?: MessageRead[];
+  messages?: MessageThreadV2[];
   handoffs?: HandoffSummary[];
   unreadFrom?: string;
 }) =>
@@ -151,7 +133,7 @@ const build = (input: {
 test("an ask answered after a later comment thread sorts above it", () => {
   const conversations = build({
     asks: [
-      askRow({
+      askWithReplies({
         answer: { at: "2026-09-12T09:00:00Z", selected: ["Ship"], text: null, user: "bob" },
         created_at: "2026-09-10T09:00:00Z",
         state: "answered",
@@ -206,13 +188,13 @@ test("conversations at the same moment break their tie on the card's id", () => 
 test("an open ask is Open; an answered one and a retracted one are Closed and still listed", () => {
   const conversations = build({
     asks: [
-      askRow({ id: "ask-open" }),
-      askRow({
+      askWithReplies({ id: "ask-open" }),
+      askWithReplies({
         answer: { at: "2026-09-10T10:00:00Z", selected: ["Ship"], text: null, user: "bob" },
         id: "ask-answered",
         state: "answered",
       }),
-      askRow({
+      askWithReplies({
         id: "ask-retracted",
         resolution: {
           actor: session,
@@ -285,7 +267,7 @@ test("a reply under an ask belongs to the ask's card, not a comment card of its 
     reply_to: "reply-1",
   });
   const conversations = build({
-    asks: [askRow({}, [askReply, nested])],
+    asks: [askWithReplies({}, [askReply, nested])],
     comments: [askReply, nested],
   });
 
@@ -359,7 +341,7 @@ test("an item id resolves to the conversation that holds it", () => {
     in_reply_to: "message-1",
   });
   const lists = {
-    asks: [askRow({}, [askReply])],
+    asks: [askWithReplies({}, [askReply])],
     comments: [askReply, root, threadReply],
     messages: [thread(messageRoot, [messageReply])],
     handoffs: [handoff({ created_at: "2026-09-10T09:03:00Z", id: "handoff-1" })],

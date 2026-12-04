@@ -6,7 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskAnswer, AskRead } from "../../api/types";
+import type { AskAnswer, AskV2, AskWithThread, Comment } from "../../api/types";
+import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 
 // The card `AskCard.test.tsx` and `AskCard.stopped-writes.test.tsx` both render, and the reads
 // every render of it answers.
@@ -23,10 +24,9 @@ export function installAskCardApiMocks() {
       kind: "user",
       login: "alice",
     });
-    getReferences = spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
-      node: graphNode({ id: "ask-1", kind: "ask" }),
-    });
+    getReferences = spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+    );
     // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
     // nobody is subscribed here, so the card lists its followers alone.
     getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
@@ -47,48 +47,30 @@ export const firstAnswer: AskAnswer = {
   user: "alice",
 };
 
-export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
-  return {
-    anchor: null,
+export function answeredAsk(overrides: Partial<AskV2> = {}): AskV2 {
+  return askRow({
     answer: firstAnswer,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
     author: { id: "session-1", kind: "session" },
-    block_id: null,
     created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
     id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
+    issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
     options: [{ label: "Ship" }, { label: "Hold" }],
     question: "Which release path?",
+    ref: "dispatch://CORE-1/ask/ask-1",
     state: "answered",
-    urgency: "med",
     waiting_on: "human",
     ...overrides,
-  };
+  });
 }
 
+/** The ask read with its thread, as `getAsk` answers it and the card holds it: its answers
+ *  (the recorded one alone, unless given) and its replies. */
 export function thread(
-  ask: Ask,
-  answers: AskAnswer[] = ask.answer === null ? [] : [ask.answer]
-): AskRead {
-  return {
-    answers,
-    ask,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  };
+  ask: AskV2,
+  answers: AskAnswer[] = ask.answer === null ? [] : [ask.answer],
+  replies: Comment[] = []
+): AskWithThread {
+  return withThread(ask, { answers, replies });
 }
 
 /** A card `renderCard` drew: its view, the query client it reads through, and the way to draw

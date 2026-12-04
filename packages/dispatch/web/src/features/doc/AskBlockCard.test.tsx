@@ -8,8 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskRead, Comment } from "../../api/types";
+import type { AskV2, AskWithThread, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { withThread } from "../refs/reference-fixture";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import { type AskBlockHost, type ServedAsk, servedAskOf } from "./typed-block-drawing";
@@ -71,7 +72,7 @@ function askNode(
   ]);
 }
 
-const ask: Ask = {
+const ask: AskV2 = {
   anchor: null,
   answer: null,
   author: {
@@ -87,14 +88,21 @@ const ask: Ask = {
   block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
   block_id: "b-1",
   created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+  document: null,
   edited_at: null,
   id: "ask-1",
+  issue: null,
   issue_key: "CORE-1",
   kind: "question",
+  last_reply: null,
   multiple: false,
   opened_event_id: 1,
   options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Should we ship?",
+  ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",
   urgency: "high",
 };
@@ -102,11 +110,11 @@ const ask: Ask = {
 /** `ask` with `overrides`, asked three minutes before this moment. A row that reads the card's
  *  `3 minutes ago` builds its ask here as it runs: the card reads the clock as it draws, and
  *  `ask` is dated as the file loaded, which random order can put a minute before the row. */
-function askedThreeMinutesAgo(overrides: Partial<Ask> = {}): Ask {
+function askedThreeMinutesAgo(overrides: Partial<AskV2> = {}): AskV2 {
   return { ...ask, created_at: new Date(Date.now() - 3 * 60_000).toISOString(), ...overrides };
 }
 
-const answeredAsk: Ask = {
+const answeredAsk: AskV2 = {
   ...ask,
   answer: {
     at: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
@@ -134,21 +142,6 @@ function reply(body: string): Comment {
     suggestion: null,
     turn: "agent",
     ...commentDeliveryFields(),
-  };
-}
-
-function threadRead(of: Ask, replies: Comment[] = []): AskRead {
-  return {
-    ask: of,
-    answers: [],
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies,
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
   };
 }
 
@@ -186,9 +179,9 @@ function renderCard({
   readOnly = false,
   rowResolution = false,
   served,
-  thread = threadRead(indexed),
+  thread = withThread(indexed),
 }: {
-  ask?: Ask;
+  ask?: AskV2;
   /** Render as the server would before it has indexed the block: no ask row at all. */
   indexed?: boolean;
   node: ProseMirrorNode;
@@ -200,7 +193,7 @@ function renderCard({
   /** The server's read of the ask the block shows (`servedAskOf`). */
   served?: ServedAsk;
   /** What `GET /asks/{id}` answers for the block's ask. */
-  thread?: AskRead;
+  thread?: AskWithThread;
 }) {
   getAsk.mockResolvedValue(thread);
   const section = document.createElement("section");
@@ -461,7 +454,7 @@ test("a block with an ask of its own names no source, whatever its attributes ho
 test("a copy reads its source's state and answer from the server's read of the source ask, not from its own attributes", () => {
   // The copy's block holds none of the answer: it is on the source ask alone, which the issue's
   // asks list carries under the same block id on another document.
-  const source: Ask = {
+  const source: AskV2 = {
     ...answeredAsk,
     block_artifact: { id: "artifact-plan", primary: false, slug: "plan" },
     id: "ask-source",
@@ -708,7 +701,7 @@ test("Ask back on an issue document's decision posts a clarification on the issu
     await card.user.click(field);
     await card.user.paste("Ship to which environment?");
     expect(askBack).not.toHaveAttribute("aria-disabled");
-    getAsk.mockResolvedValue(threadRead(ask, [posted]));
+    getAsk.mockResolvedValue(withThread(ask, { replies: [posted] }));
     await card.user.click(askBack);
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     expect(createComment.mock.calls[0]).toEqual([
@@ -729,7 +722,7 @@ test("Ask back on an issue document's decision posts a clarification on the issu
 });
 
 test("Ask back on a project document's decision posts the clarification on the document", async () => {
-  const documentAsk: Ask = {
+  const documentAsk: AskV2 = {
     ...ask,
     artifact_id: "doc-1",
     block_artifact: { id: "doc-1", primary: false, slug: "design" },
@@ -790,7 +783,7 @@ test("a question-shaped answer with no option chosen offers Ask back instead, as
 test("an existing exchange shows its newest replies under an open decision", async () => {
   const card = renderCard({
     node: askNode({ urgency: "med" }),
-    thread: threadRead(ask, [reply("Ship where?"), reply("To staging first.")]),
+    thread: withThread(ask, { replies: [reply("Ship where?"), reply("To staging first.")] }),
   });
   try {
     await waitFor(() => expect(card.footer.getByText("Ship where?")).toBeDefined());
@@ -808,7 +801,7 @@ test("an answered decision hosts the shared record: who answered and when, the c
   const card = renderCard({
     ask: answeredAsk,
     node: askNode({ answered_by: "bob", selected: ["Ship"], state: "answered", urgency: "low" }),
-    thread: threadRead(answeredAsk, [reply("Ship where?")]),
+    thread: withThread(answeredAsk, { replies: [reply("Ship where?")] }),
   });
   try {
     expect(card.section.querySelector("form")).toBeNull();
@@ -852,7 +845,9 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
 test("a reply written in Markdown keeps its paragraphs and list inside the block", async () => {
   const card = renderCard({
     node: askNode({ urgency: "med" }),
-    thread: threadRead(ask, [reply("Two things first:\n\n- the branch\n- the tag\n\nThen ship.")]),
+    thread: withThread(ask, {
+      replies: [reply("Two things first:\n\n- the branch\n- the tag\n\nThen ship.")],
+    }),
   });
   try {
     const body = await waitFor(() => {
@@ -874,7 +869,7 @@ test("a reply written in Markdown keeps its paragraphs and list inside the block
 // collapsed thread under a settled ask does; there is no answer form, and the reply's own form
 // waits for the control.
 test("a resolved decision hosts the shared resolution record, with Write a reply and no form", () => {
-  const resolved: Ask = {
+  const resolved: AskV2 = {
     ...ask,
     resolution: {
       actor: { id: "01a086ad", kind: "session" },
@@ -989,7 +984,7 @@ test("a read-only resolved decision shows its state and no form", () => {
 // A closed issue's current document: a block whose own state and ask row are both resolved shows
 // the row's record, as the close that withdrew it wrote it. A version view never does.
 
-const withdrawnAsk: Ask = {
+const withdrawnAsk: AskV2 = {
   ...ask,
   resolution: {
     actor: { id: "legion-daemon:CORE", kind: "session" },

@@ -1,15 +1,13 @@
 import type { Locator, Page, Request, Response, Route } from "@playwright/test";
 
-import type { KeptWrite } from "../web/src/features/writes/write-storage";
-
 declare global {
   interface Window {
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
 
-/** One write the page made: its JSON body and its key, read from the `Idempotency-Key` header
- *  or from the write store for a PUT. The same action uses the same key on every attempt. */
+/** One write the page made: its JSON body and the key it went under (its `Idempotency-Key`
+ *  header). The same action uses the same key on every attempt. */
 export interface KeyedWrite<T> {
   readonly input: T;
   readonly key: string | undefined;
@@ -34,25 +32,31 @@ export function keyedWrite<T>(request: Request, shape?: BodyShape<T>): KeyedWrit
   return { input, key: request.headers()["idempotency-key"] };
 }
 
-/** Every `method` request the page makes to `path` from here on, in order, as body and key - a
- *  route that fulfils or aborts a request itself still lists it, since the request event fires
- *  before any route answers. */
-export function watchWrites(page: Page, method: string, path: string): KeyedWrite<unknown>[];
+/** Every `method` request the page makes to `path` (a pathname, or a pattern a pathname must
+ *  match) from here on, in order, as body and key - a route that fulfils or aborts a request
+ *  itself still lists it, since the request event fires before any route answers. */
+export function watchWrites(
+  page: Page,
+  method: string,
+  path: string | RegExp
+): KeyedWrite<unknown>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape: BodyShape<T>
 ): KeyedWrite<T>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape?: BodyShape<T>
 ): KeyedWrite<unknown>[] {
   const writes: KeyedWrite<unknown>[] = [];
   page.on("request", (request) => {
-    if (request.method() === method && new URL(request.url()).pathname === path) {
+    if (request.method() !== method) return;
+    const pathname = new URL(request.url()).pathname;
+    if (typeof path === "string" ? pathname === path : path.test(pathname)) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });
@@ -184,45 +188,6 @@ export function keptWrites(page: Page): Promise<number> {
         }
       }).length
   );
-}
-
-/** Records every matching PUT under the write store's own key. A PUT sends no `Idempotency-Key`
- *  (`goesUnderKey` in the API client). The store saves the key and request before sending, so
- *  read that entry while the route still holds the request and before an answer can remove it.
- *  Install this after other matching routes so it records attempts before they hold or drop them. */
-export async function watchStoredPuts(
-  page: Page,
-  pattern: string | RegExp
-): Promise<KeyedWrite<unknown>[]> {
-  const writes: KeyedWrite<unknown>[] = [];
-  await page.route(pattern, async (route) => {
-    const request = route.request();
-    if (request.method() !== "PUT") return route.fallback();
-    const key = await page.evaluate(
-      ({ path, body }) => {
-        const keys: string[] = [];
-        for (const [name, json] of Object.entries(sessionStorage)) {
-          if (!name.startsWith("dispatch.write:")) continue;
-          const entry: KeptWrite = JSON.parse(json);
-          if (
-            entry.sent &&
-            (entry.state.status === "sending" || entry.state.status === "late") &&
-            entry.request?.method === "PUT" &&
-            entry.request.path === path &&
-            "body" in entry.request &&
-            JSON.stringify(entry.request.body) === body
-          ) {
-            keys.push(entry.key);
-          }
-        }
-        return keys.length === 1 ? keys[0] : undefined;
-      },
-      { body: request.postData(), path: new URL(request.url()).pathname }
-    );
-    writes.push({ input: request.postDataJSON(), key });
-    return route.fallback();
-  });
-  return writes;
 }
 
 /** The shell's one account of the writes Dispatch has not confirmed yet that no composer shows

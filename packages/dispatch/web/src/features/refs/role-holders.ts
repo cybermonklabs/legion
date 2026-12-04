@@ -1,6 +1,6 @@
 import { createContext } from "react";
 
-import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from "../../api/types";
+import type { Agent, CollaboratorV2, IssueCollaboratorLegionAgent } from "../../api/types";
 
 /**
  * What makes a role known, defined once: a role is known while a session the agent registry
@@ -10,11 +10,11 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from
  * exactly these roles and adds only each one's words (`party-options.ts`): a held role among the
  * live sessions' roles, and every recorded one nobody holds under "Not running". The renderer
  * names and links a role reference on the same two sets (`reference-target.ts`), so a role the
- * picker offers is a role its mention links, and no other. The registry (`GET /api/v1/agents`)
+ * picker offers is a role its mention links, and no other. The registry (`GET /api/v2/agents`)
  * lists the live sessions and the unresponsive ones, each with the roles it holds. The
- * collaborators (`GET /api/v1/issues/{key}/collaborators`) list every Legion role the issue ever
- * had a session for (`legion.role_token`), one entry per session, the newest of a role's
- * sessions the one no later session replaced (`legion.replaced_by` null).
+ * collaborators (`GET /api/v2/issues/{key}/collaborators`) list every Legion role the issue ever
+ * had a session for (the `legion.role_token` of a `session` row), one entry per session, the
+ * newest of a role's sessions the one no later session replaced (`legion.replaced_by` null).
  *
  * Delivery follows the first half alone. A comment's role mention goes to the role's holder,
  * live or unresponsive, and fails at once where the role has none: the Go API's
@@ -41,7 +41,7 @@ export function roleHolders(agents: readonly Agent[]): ReadonlyMap<string, Agent
 }
 
 const recordedOf = new WeakMap<
-  readonly IssueCollaboratorAgent[],
+  readonly CollaboratorV2[],
   ReadonlyMap<string, IssueCollaboratorLegionAgent>
 >();
 
@@ -49,8 +49,8 @@ const recordedOf = new WeakMap<
 const NO_ROLES: ReadonlyMap<string, IssueCollaboratorLegionAgent> = new Map();
 
 /** Whether a collaborator is a Legion session, which records a role token. */
-function isLegionAgent(agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent {
-  return agent.legion !== null;
+function isLegionAgent(agent: CollaboratorV2): agent is IssueCollaboratorLegionAgent {
+  return agent.kind === "session" && agent.session_id !== undefined && agent.legion !== undefined;
 }
 
 /** Every Legion role token an issue's collaborators `agents` record, running or not, with the
@@ -60,7 +60,7 @@ function isLegionAgent(agent: IssueCollaboratorAgent): agent is IssueCollaborato
  *  whose every entry was replaced among them. Built in one pass, once per response, and shared by
  *  every reader of it. */
 export function recordedRoles(
-  agents: readonly IssueCollaboratorAgent[] | null | undefined
+  agents: readonly CollaboratorV2[] | null | undefined
 ): ReadonlyMap<string, IssueCollaboratorLegionAgent> {
   if (agents === null || agents === undefined) return NO_ROLES;
   const known = recordedOf.get(agents);

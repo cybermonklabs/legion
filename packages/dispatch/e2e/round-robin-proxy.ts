@@ -20,6 +20,9 @@
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
  *    holds its own connections and rooms. The answer is A's, or the first non-2xx of A's and B's.
+ *    In the first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, e2e/first-rollout.ts) it goes
+ *    to A alone: B serves no `/api/v2`, so it has no such hook to answer, and no row of that run
+ *    leaves a room or a socket in B for a later row to read.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
@@ -29,6 +32,7 @@
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the two
  *  lists' rows as `ProxiedRequest` and `ProxiedSocket`, imported as types only: importing this
  *  file's values starts the listener. */
+import { firstRolloutCommit } from "./first-rollout";
 import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
@@ -232,6 +236,16 @@ const listener = Bun.serve<RoundRobinSocket>({
     const body = await requestBody(request);
     if (!pathname.includes("/_test/")) {
       return forward(request, pin ?? takeTurn("http"), headers, body);
+    }
+    // The first-rollout run's B is a build that serves no `/api/v2`, which is where every hook
+    // moved to: it answers each `/api/v2/_test/` call `404 NO_ROUTE`, and the fan-out below would
+    // answer that to the caller. What a hook resets in B, a document room or a live socket, no row
+    // of that run leaves behind for a later row to read. The run's two rows open no document of
+    // B's, since the page of the one pinned to B reads no document (B serves it no `/api/v2`) and
+    // the page of the other is served by B and talks to A alone, and a socket a row opened to B
+    // ends with the row's context.
+    if (firstRolloutCommit !== undefined) {
+      return forward(request, "a", headers, body);
     }
     const [a, b] = await Promise.all([
       forward(request, "a", headers, body),

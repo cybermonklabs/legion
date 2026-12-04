@@ -27,10 +27,10 @@ function routedPage(): {
 // a write: Dispatch's own verdict.
 test("refusePosts refuses an outage or a 409 KEY_IN_FLIGHT for every write route, naming WRITE_REFUSED", async () => {
   for (const pattern of [
-    "**/api/v1/agents/*/messages",
-    "**/api/v1/agents/01a0e0c1-0000-7000-8000-00000000a002/messages",
-    "**/api/v1/issues/CORE-1/comments",
-    "**/api/v1/issues/*/asks",
+    "**/api/v2/agents/*/messages",
+    "**/api/v2/agents/01a0e0c1-0000-7000-8000-00000000a002/messages",
+    "**/api/v2/issues/CORE-1/comments",
+    "**/api/v2/issues/*/asks",
   ]) {
     for (const refusal of [
       ...[408, 429, 500, 501, 503].map((status) => ({
@@ -54,23 +54,23 @@ test("refusePosts refuses an outage or a 409 KEY_IN_FLIGHT for every write route
 // A 409 under any other code is Dispatch's verdict on the key, which the page does not try again.
 test("refusePosts routes a 409 that is not KEY_IN_FLIGHT", async () => {
   const { page, patterns } = routedPage();
-  await refusePosts(page, "**/api/v1/issues/*/comments", {
+  await refusePosts(page, "**/api/v2/issues/*/comments", {
     code: IDEMPOTENCY_KEY_COMMITTED,
     error: "the write already landed",
     status: 409,
   });
-  expect(patterns).toEqual(["**/api/v1/issues/*/comments"]);
+  expect(patterns).toEqual(["**/api/v2/issues/*/comments"]);
 });
 
 test("refusePosts routes Dispatch's verdict, a 400 unless a row names its own", async () => {
   const { page, patterns, handlers } = routedPage();
-  await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
-  const refuse = await refusePosts(page, "**/api/v1/issues/CORE-1/comments");
-  await refusePosts(page, "**/api/v1/issues/*/messages");
+  await refusePosts(page, "**/api/v2/agents/*/messages", MESSAGE_REFUSED);
+  const refuse = await refusePosts(page, "**/api/v2/issues/CORE-1/comments");
+  await refusePosts(page, "**/api/v2/issues/*/messages");
   expect(patterns).toEqual([
-    "**/api/v1/agents/*/messages",
-    "**/api/v1/issues/CORE-1/comments",
-    "**/api/v1/issues/*/messages",
+    "**/api/v2/agents/*/messages",
+    "**/api/v2/issues/CORE-1/comments",
+    "**/api/v2/issues/*/messages",
   ]);
 
   const fulfilled: { status?: number; body?: string }[] = [];

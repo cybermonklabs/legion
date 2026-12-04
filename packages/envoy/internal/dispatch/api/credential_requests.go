@@ -151,6 +151,18 @@ type credentialDecisionInput struct {
 	Scopes *[]string `json:"scopes,omitempty"`
 }
 
+// credentialDecision builds the secrets broker's decision body for both /api/v1 (decisionFor) and
+// /api/v2 (putCredentialRequestStateV2): the approver is the caller's canonical login, the code is
+// the machine login's typed code, and the Dispatch scopes go only with an approval (approve). A
+// denial never forwards scopes, whatever the caller sent, since a denial grants nothing.
+func credentialDecision(login string, code *string, scopes *[]string, approve bool) cipher.Decision {
+	decision := cipher.Decision{Approver: login, Code: code}
+	if approve {
+		decision.Scopes = scopes
+	}
+	return decision
+}
+
 // decisionFor builds the broker's decision body for an approve or deny: the approver is the
 // caller's canonical login, and the fields read from the browser's body are a machine login's
 // typed code and, on an approval alone (approve), the Dispatch scopes the person approves for a
@@ -168,11 +180,7 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 			return cipher.Decision{}, false
 		}
 	}
-	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
-	if approve {
-		decision.Scopes = input.Scopes
-	}
-	return decision, true
+	return credentialDecision(model.CanonicalLogin(actor.ID), input.Code, input.Scopes, approve), true
 }
 
 // --- GET /api/v1/credential-requests ---

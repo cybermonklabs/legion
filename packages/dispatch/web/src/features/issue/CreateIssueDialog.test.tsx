@@ -330,7 +330,7 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
   jest.useFakeTimers();
   const view = renderDialog(userOnFakeClock(), () =>
-    Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")))
+    Promise.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")))
   );
   try {
     await projectPicked();
@@ -342,7 +342,6 @@ test("a create the reader stopped says Retry asks again under its key, not that 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
-        method: "POST",
         stopped: new SendStoppedError(),
       })
     );

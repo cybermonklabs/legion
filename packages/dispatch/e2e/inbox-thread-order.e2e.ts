@@ -135,8 +135,8 @@ async function seedThreads(): Promise<Seeded> {
     (await listComments(commentIssue.key)).filter((write) => write.reply_to === comment.id)
   );
   const messageReplies = byTime(
-    (await listIssueMessages(messageIssue.key)).find((read) => read.message.id === message.id)
-      ?.replies ?? []
+    (await listIssueMessages(messageIssue.key)).find((read) => read.id === message.id)?.replies ??
+      []
   );
   const askReplies = byTime(
     (await listComments(askIssue.key)).filter((write) => write.ask_id === ask.id)

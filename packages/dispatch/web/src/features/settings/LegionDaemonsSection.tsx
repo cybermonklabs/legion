@@ -3,12 +3,12 @@
 // change that daemon publishes (dispatch://INFRA-3931), reading its `GET /legion/v1/state` whole
 // only where the changes cannot carry the state, and removing one stops the recording while
 // everything already recorded stays. No page draws what Dispatch records: nothing in the dashboard
-// reads the board it feeds (`GET /api/v1/projects/{key}/legion/board`).
+// reads the board it feeds (`GET /api/v2/projects/{key}/legion/board`).
 //
 // No route lists every project's daemon, so the section reads each project's
-// `GET /api/v1/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
+// `GET /api/v2/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
 // entry of the project it names. The two writes are `PUT` and
-// `DELETE /api/v1/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
+// `DELETE /api/v2/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
 // default repository and the Delivery settings: pointing Dispatch at a host is the deployment's
 // business, not one project's. A credential naming one project is refused by the server, which is
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
@@ -128,7 +128,6 @@ export function LegionDaemonsSection(): ReactNode {
   // answers before it takes the write can still show the old row until the write settles and the
   // project is read again.
   const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, PreviousDaemon>({
-    method: "PUT",
     write: ({ project: named, state_url: url }, bounds) => api.putLegionDaemon(named, url, bounds),
     inline: true,
     label: ({ project: named }) => `${named}'s Legion daemon`,
@@ -139,9 +138,8 @@ export function LegionDaemonsSection(): ReactNode {
         message:
           error instanceof SendStoppedError
             ? // Built inside `saveDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `PUT` (`useKeyedWrite` method).
+              // hand for `stoppedNote`.
               stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
-                method: "PUT",
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
@@ -177,7 +175,6 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
   });
   const removeDaemon = useKeyedWrite<void, string, PreviousDaemon>({
-    method: "DELETE",
     write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
     inline: true,
     label: (named) => `${named}'s Legion daemon removed`,
@@ -188,9 +185,8 @@ export function LegionDaemonsSection(): ReactNode {
         message:
           error instanceof SendStoppedError
             ? // Built inside `removeDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `DELETE` (`useKeyedWrite`).
+              // hand for `stoppedNote`.
               stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
-                method: "DELETE",
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),

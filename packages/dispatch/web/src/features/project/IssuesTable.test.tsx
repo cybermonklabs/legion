@@ -463,7 +463,7 @@ test("a stopped epic creation retries its committed request under the same key",
   let stopped = false;
   const create = spyOn(api, "createIssue").mockImplementation(async (input, bounds) => {
     keys.push(bounds.key);
-    bounds.sent?.({ method: "POST", path: "/api/v1/issues", body: input });
+    bounds.sent?.({ method: "POST", path: "/api/v2/issues", body: input });
     if (!created.has(bounds.key)) {
       const epic = savedIssue("CORE-9");
       created.set(bounds.key, epic);
@@ -825,7 +825,7 @@ test("parent-changing actions skip closed selections and New epic refuses an all
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   await screen.findByText(/Skipped 1 closed issue/);
-  expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v1/issues/CORE-1"]);
+  expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v2/issues/CORE-1"]);
   // The selection clears once the list read after the write has settled, and the bar goes then.
   await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
@@ -963,8 +963,8 @@ test("a refused merge move leaves the source open and does not post the close re
   );
   expect((await screen.findByRole("alert")).textContent).toContain("CORE-3");
   expect(requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues/CORE-3",
-    "/api/v1/issues/CORE-4",
+    "/api/v2/issues/CORE-3",
+    "/api/v2/issues/CORE-4",
   ]);
   expect(message).not.toHaveBeenCalled();
 });
@@ -1003,7 +1003,7 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Did not move up: CORE-3, CORE-2"
   );
-  expect(sent).toEqual(["/api/v1/issues/CORE-3"]);
+  expect(sent).toEqual(["/api/v2/issues/CORE-3"]);
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
@@ -1011,7 +1011,6 @@ test("Start next stops at a refused predecessor and names every issue that did n
  *  have saved it, and its Retry there asks again under its key. */
 const stoppedStep = (key: string) =>
   stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
     stopped: new SendStoppedError(),
   });
 
@@ -1125,7 +1124,6 @@ test("a stopped epic creation says the epic may have been made, not a message's 
   await named;
   expect((await screen.findByRole("alert")).textContent).toContain(
     `${stoppedWriteNote("the epic “Committed once”", "made", {
-      method: "POST",
       stopped: new SendStoppedError(),
     })} Retry it in Pending changes.`
   );
@@ -2670,7 +2668,7 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(screen.getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Which claims have lapsed is the agent registry's answer. Until `/api/v1/agents` answers, no
+// Which claims have lapsed is the agent registry's answer. Until `/api/v2/agents` answers, no
 // session's claim reads lapsed, so a count of Nobody or lapsed would leave out the issue whose
 // session has gone. The Claimed by filter offers the values the registry decides with no count
 // beside them until then, and counts them once the registry answers. Nobody counts the issues no
@@ -2771,7 +2769,7 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   });
 });
 
-// With Nobody or lapsed picked and `/api/v1/agents` still pending, the listed rows can still
+// With Nobody or lapsed picked and `/api/v2/agents` still pending, the listed rows can still
 // change when the registry answers, so no column draws a count until the registry settles.
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
@@ -2849,7 +2847,11 @@ test("a bulk action keeps at most eight writes in flight", async () => {
   });
   restores.push(() => send.mockRestore());
   const keys = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`);
-  table(keys.map((key) => issue(key, { parent: null })));
+  // No row carries a creation time, so the table draws no `<Timestamp>`: every mounted one
+  // re-renders on a 30 s tick of the real clock that they all share (features/refs/Timestamp.tsx),
+  // and a tick landing while this slow row waits is a React update outside act, which fails the
+  // row whenever the machine is slow enough. The writes the row counts read no time.
+  table(keys.map((key) => issue(key, { created_at: undefined, parent: null })));
   await screen.findByRole("checkbox", { name: "Select CORE-1" });
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
@@ -3144,7 +3146,7 @@ test("Start all its queued issues next moves the epic's queued children and repo
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
     ).toContain("now starts next")
   );
-  expect(sent).toEqual([{ path: "/api/v1/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
+  expect(sent).toEqual([{ path: "/api/v2/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
 });
 
 // Finish sends what a refusal left behind under the same bound a bulk action keeps, so a
@@ -3468,7 +3470,7 @@ test("a resumed merge posts no second reason when the source already holds it", 
     return savedIssue("CORE-1") as never;
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Target”) from the issues table." } },
+    { body: "Merged into CORE-2 (“Target”) from the issues table.", replies: [] },
   ] as never);
   restores.push(() => {
     send.mockRestore();
@@ -3494,7 +3496,7 @@ test("a resumed merge posts no second reason when the source already holds it", 
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() => expect(paths).toEqual(["/api/v2/issues/CORE-1"]));
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -3551,9 +3553,9 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
     expect(paths).toEqual([
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1",
+      "/api/v2/issues/CORE-1/messages",
+      "/api/v2/issues/CORE-1/messages",
+      "/api/v2/issues/CORE-1",
     ])
   );
 });
@@ -5255,7 +5257,7 @@ test.each([
     return savedIssue("CORE-1") as never;
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Payments”) from the issues table." } },
+    { body: "Merged into CORE-2 (“Payments”) from the issues table.", replies: [] },
   ] as never);
   restores.push(() => {
     send.mockRestore();
@@ -5282,7 +5284,7 @@ test.each([
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() => expect(paths).toEqual(["/api/v2/issues/CORE-1"]));
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -5871,7 +5873,7 @@ type EpicWrite = readonly [
 function answerMergeReasons(sent: EpicWrite[]) {
   answerRoute<(key: string, body: unknown) => Promise<unknown>>(
     "POST",
-    "/api/v1/issues/*/messages"
+    "/api/v2/issues/*/messages"
   ).mockImplementation(async (key, body) => {
     sent.push(["message", key, body]);
     return {};
@@ -6291,7 +6293,7 @@ test("Finish of a merge whose target left work asks the merge's question, and on
   // The listing answers from `rows`, so the move of CORE-3 reaches the merge's next read of it.
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
-    if (input.parent !== undefined) rewrite(rows, key, { parent: input.parent });
+    if (input.parent !== undefined) rewrite(rows, key, { parent: parentWritten(input.parent) });
     return savedIssue(key);
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
@@ -6360,6 +6362,11 @@ test("Finish of a merge whose issue's move was refused, its target since out of 
 // nothing, and a step the guard decides afresh (the move into work, a merge's close of its
 // source) is never sent again, its refused write gone from Pending changes once the guard goes on.
 
+/** The parent a write names, as a listing holds it: its key, or none. */
+function parentWritten(parent: unknown): string | null {
+  return typeof parent === "string" ? parent : null;
+}
+
 /** Changes `key` in `rows`, which the table's listing answers from, so its next read finds it. */
 function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary>) {
   const at = rows.findIndex((row) => row.key === key);
@@ -6399,7 +6406,7 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
     sent.push(["PATCH", key, input]);
     refuse(`PATCH ${key}`);
     rewrite(rows, key, {
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(input.parent === undefined ? {} : { parent: parentWritten(input.parent) }),
       ...(typeof input.status === "string" ? { status: input.status } : {}),
     });
     return savedIssue(key);
@@ -6415,7 +6422,7 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
   const messages = spyOn(api, "listIssueMessages").mockImplementation(
     async (key) =>
       sent.flatMap(([route, at, body]) =>
-        route === "message" && at === key ? [{ message: body }] : []
+        route === "message" && at === key ? [body] : []
       ) as never
   );
   restores.push(() => messages.mockRestore());

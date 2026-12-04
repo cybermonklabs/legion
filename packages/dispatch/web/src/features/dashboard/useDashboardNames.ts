@@ -35,7 +35,7 @@ const NO_REFERENCES: readonly string[] = [];
 
 /**
  * Dashboard's names (dispatch://INFRA-5702/spec#b-r-chunk, choice 4): every reference its texts
- * cite and every reference it draws as a link, read in one batched `GET /api/v1/reference-targets`
+ * cite and every reference it draws as a link, read in one batched `GET /api/v2/reference-targets`
  * and published into the provider the app mounts around the router
  * (`refs/reference-names.tsx`), each answered target named by its chip, as the page names it
  * (`targetNaming`), and each issue published with the status the read answered for it, which

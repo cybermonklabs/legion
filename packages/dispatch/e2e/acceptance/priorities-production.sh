@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Measures in production the time the server takes to answer the priorities read in each of its two
 # forms (the check c-both-forms-production): the p90 of the access log's `elapsed_ms` over three
-# hours of production's own reads of GET /api/v1/priorities, read back from the deployment's
-# container logs. It sends no read of the priorities itself.
+# hours of production's own reads of GET /api/v2/priorities, and of GET /api/v1/priorities while
+# both are served, read back from the deployment's container logs. It sends no read of the
+# priorities itself.
 #
 # Inputs: DISPATCH_URL (the deployed Dispatch), MERGE_SHA (the merge commit the fleet must carry)
 # and LOGGING_PROJECT (the project that holds the deployment's container logs), all three
@@ -13,10 +14,11 @@
 #
 # A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
 # MERGE_SHA by GitHub's compare (`identical` or `ahead`); the three hours from FLEET_SINCE must have
-# passed; then `gcloud logging read` gives the access log lines of route /api/v1/priorities in those
-# hours, and the look keeps those of `method=GET` and `status=200`. A line carries no query string,
-# so its `bytes`, the bytes sent after compression, tell the two forms apart: a line below 2,048
-# bytes is the summary (`?summary=true`, two counts and no row), and one at or above it is the full
+# passed; then `gcloud logging read` gives the access log lines of route /api/v1/priorities or
+# /api/v2/priorities in those hours, and the look keeps those of `method=GET` and `status=200`. A
+# line carries no query string, so its `bytes`, the bytes sent after compression, tell the two forms
+# apart: a line below 2,048 bytes is the summary (`?summary=true` of /api/v1, `?limit=0` of /api/v2:
+# the counts and no row), and one at or above it is the full
 # read. Each form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending
 # order.
 #
@@ -78,7 +80,7 @@ readonly merge="$MERGE_SHA"
 [[ -z "${FLEET_SINCE:-}" || -z "${WINDOW_START:-}" ]] ||
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
-readonly route=/api/v1/priorities
+readonly routes=(/api/v1/priorities /api/v2/priorities)
 readonly forms=(full summary)
 declare -rA title=([full]='the full read' [summary]='the summary')
 readonly summary_below=2048 bound_ms=200 reads_wanted=200 window_s=10800 max_time_s=60
@@ -142,7 +144,8 @@ end="$(stamp "$end_s")"
 readonly start end
 
 # Third: the access log lines of the route in those three hours.
-access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
+access_log "(textPayload:\"route=${routes[0]} \" OR textPayload:\"route=${routes[1]} \")" \
+  "timestamp>=\"$start\"" "timestamp<\"$end\""
 
 # Fourth: the lines of GET answered 200, each form told by its bytes. The fields before `path` are
 # the first a line holds, and `status`, `elapsed_ms` and `bytes` come after `user_agent`, with only
@@ -161,13 +164,14 @@ lines=0
 kept=0
 while IFS= read -r line || [[ -n "$line" ]]; do
   line=" $line "
-  [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
+  [[ "$line" =~ $head_fields && " ${routes[*]} " == *" ${BASH_REMATCH[2]} "* ]] || continue
+  line_route="${BASH_REMATCH[2]}"
   method="${BASH_REMATCH[1]}"
   lines=$((lines + 1))
   if [[ ! "$line" =~ $tail_fields ]]; then
     at=unknown
     [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no status, elapsed_ms and bytes"
+    cannot_measure "the line of $line_route at $at holds no status, elapsed_ms and bytes"
   fi
   status=$((10#${BASH_REMATCH[1]}))
   elapsed=$((10#${BASH_REMATCH[2]}))
@@ -180,8 +184,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ -n "${smallest[$form]}" ]] && ((smallest[$form] <= bytes)) || smallest[$form]=$bytes
   [[ -n "${largest[$form]}" ]] && ((largest[$form] >= bytes)) || largest[$form]=$bytes
 done <"$work/log"
-printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200\n' \
-  "$start" "$end" "$lines" "$route" "$kept"
+printf 'the log from %s to %s holds %d lines of route %s or %s, %d of them GET answered 200\n' \
+  "$start" "$end" "$lines" "${routes[0]}" "${routes[1]}" "$kept"
 
 # Fifth: each form's p90 by the server's clock.
 failed=0 short=0

@@ -7,7 +7,7 @@
  * address under what the app and the page provide, with the router's
  * address and its Back, and a window whose width a case sets.
  */
-import { spyOn } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { http } from "msw";
@@ -35,10 +35,11 @@ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
+import { KEY, PROJECT } from "./thread-fixtures";
 
-/** The seeded issue the fixtures were read from, and its project. */
-export const KEY = "PDFD720CB-1";
-export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
+/** The seeded issue the fixtures were read from (`thread-fixtures.ts`), as the page's issue read
+ *  answers it. */
+export const ISSUE = { ...issueDetails(), key: KEY, project: PROJECT };
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -64,27 +65,27 @@ export interface SentReads {
 export function answerThreads(pages: PageAnswers = {}): SentReads {
   const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+    http.get("/api/v2/issues/:key/comment-threads", ({ request }) => {
       sent.comments += 1;
       if (new URL(request.url).searchParams.has("before")) {
         return Response.json(commentsInBeforeBody);
       }
       return Response.json(pages.comments?.() ?? commentsInBody);
     }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) => {
-      if (new URL(request.url).searchParams.get("person") === "none") {
+    http.get("/api/v2/issues/:key/message-threads", ({ request }) => {
+      if (new URL(request.url).searchParams.get("with_person") === "false") {
         sent.agents += 1;
         return Response.json(messagesNoneAuthorBody);
       }
       sent.messages += 1;
       return Response.json(pages.messages?.() ?? messagesInBody);
     }),
-    http.get("/api/v1/issues/:key/asks", () => {
+    http.get("/api/v2/issues/:key/ask-threads", () => {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
-    http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
-    http.get("/api/v1/me/replies", ({ request }) => {
+    http.get("/api/v2/issues/:key/events", () => Response.json(eventsBody)),
+    http.get("/api/v2/me/threads", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {
         sent.limited += 1;
         return Response.json(repliesLimitBody);
@@ -92,18 +93,41 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.unread += 1;
       return Response.json(repliesUnreadBody);
     }),
-    http.get("/api/v1/me/state", () => Response.json(meStateBody)),
-    // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the
-    // read, and the edit then carries no block ids (`MentionComposer`).
-    http.get("/api/v1/comments/:id/blocks", () => new Response(null, { status: 404 })),
+    http.get("/api/v2/me/marks", () => Response.json(meStateBody)),
+    // An edit reads its comment's blocks as it opens (`include=blocks`). A server that holds no
+    // blocks refuses the read, and the edit then carries no block ids (`MentionComposer`); every
+    // other read of a comment goes on to the handler that answers it.
+    http.get("/api/v2/comments/:id", ({ request }) =>
+      new URL(request.url).searchParams
+        .getAll("include")
+        .flatMap((value) => value.split(","))
+        .includes("blocks")
+        ? new Response(null, { status: 404 })
+        : undefined
+    ),
     // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
     // No capture holds that read, so it answers as every picker's test does: no agent on the
     // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
-    http.get("/api/v1/issues/:key/collaborators", () =>
+    http.get("/api/v2/issues/:key/collaborators", () =>
       Response.json(issueCollaborators({ issue_key: KEY }))
     )
   );
   return sent;
+}
+
+/** Spies on the three reads that look a record up by its id (`useThreadLookup`), which still go
+ *  to the network as they would unspied, so that a case can say none was sent. */
+export function spyOnLookups() {
+  const spies = [spyOn(api, "getAsk"), spyOn(api, "getComment"), spyOn(api, "getMessage")];
+  return {
+    /** Fails the case, saying `why`, where one of the three was read. */
+    expectNone(why: string): void {
+      for (const spy of spies) expect(spy, why).not.toHaveBeenCalled();
+    },
+    restore(): void {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
 }
 
 /** What the router holds as a case reads it: its own navigation, which a case moves the address

@@ -19,9 +19,9 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
+import { artifactBlocksQuery, artifactVersionsQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
+import type { ArtifactV2, AskV2, AuthenticatedUser, Version } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
@@ -126,9 +126,8 @@ export const liveTextQueryOptions = (artifactId: string) =>
 /** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
  * with the read the issue page takes them from (`issueAsksQuery`), or, where `issueKey` is null,
  * the document's own, as a project document's are. A rendered ask block reads who asked from
- * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
- * carry more than an ask, so the options take either read's key and fetch and read both as asks
- * with their display trees (`AskWithTrees`), which the open decision's question draws from. */
+ * these, and the server's read of its ask (`servedAskOfBlock`). The options take either read's key
+ * and fetch, and read both as the asks (`AskV2`) the open decision's question draws from. */
 export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
   const { queryKey, queryFn } =
     issueKey === null
@@ -137,7 +136,7 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
           queryFn: () => api.listArtifactAsks(artifactId),
         }
       : issueAsksQuery(issueKey);
-  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
+  return queryOptions<AskV2[], Error, AskV2[], string[]>({ queryKey, queryFn });
 };
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
@@ -219,7 +218,7 @@ export interface ProofDocumentProps {
     readonly children: ReactNode;
     readonly markId: string | null;
   };
-  artifact: Artifact;
+  artifact: ArtifactV2;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   isClosed: boolean;
@@ -381,10 +380,7 @@ export function ProofDocument({
   const failedText = tooltips ? dangerText : pageFailedText;
   const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
-  const artifactQuery = useQuery({
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
-  });
+  const versionsQuery = useQuery(artifactVersionsQuery(artifact.id));
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
   // picked file is called; a closed issue takes none.
@@ -497,7 +493,6 @@ export function ProofDocument({
   const nameVersion = useKeyedWrite({
     // `write` comes first: `onSuccess` reads its answer.
     write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),
-    method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
     onSuccess: (created) => {
@@ -505,18 +500,17 @@ export function ProofDocument({
       // answer to give, the store has read the document again.
       setIsNameDialogOpen(false);
       if (created === null) return;
-      // Over any read of the document still out: asked before the version was made, it would
-      // take the version back off the list (`replaceQueryData`).
-      replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? artifact;
-        return {
-          ...source,
-          versions: [
-            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-            created,
-          ],
-        };
-      });
+      // Over any read of the list still out: asked before the version was made, it would take
+      // the version back off the list (`replaceQueryData`). The list is put right where it is
+      // held; one not read yet is read whole when it is.
+      replaceQueryData<Version[]>(
+        queryClient,
+        artifactVersionsQuery(artifact.id).queryKey,
+        (current) =>
+          current === undefined
+            ? undefined
+            : [...current.filter(({ number }) => number !== created.number), created]
+      );
       onVersionChange(created.number);
     },
   });
@@ -532,7 +526,6 @@ export function ProofDocument({
       if (tooltips) return;
       return reread;
     },
-    method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
@@ -540,17 +533,15 @@ export function ProofDocument({
     versionQuery.data !== undefined && "markdown" in versionQuery.data
       ? versionQuery.data.markdown
       : undefined;
-  const versions = useMemo(
-    () => versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions),
-    [artifactQuery.data?.versions, artifact.versions]
-  );
+  const versions = useMemo(() => versionsNewestFirst(versionsQuery.data), [versionsQuery.data]);
   // An issue's live spec on its own page marks the blocks its decisions and the person's last
   // read call out, and records what it shows as read.
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
     issueKey: owner.kind === "issue" ? owner.key : "",
-    shownVersion: versions[0]?.number,
+    // Until the list answers, the document's own read names its latest version.
+    shownVersion: versions[0]?.number ?? artifact.latest_version ?? undefined,
   });
   // The editor takes the marks when it binds, and every set after that, through its handle:
   // a class Dispatch wrote into the editor's DOM would be read back as an edit.
@@ -1472,12 +1463,15 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionMarkdown === undefined ? (
+      ) : versionQuery.data === undefined ? (
         <p>Loading version…</p>
-      ) : showDiff ? (
+      ) : showDiff && versionMarkdown !== undefined ? (
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
+        // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers no text:
+        // the version view shows it as a file, and with no text to diff against the current one,
+        // a diff of it shows that same view.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}

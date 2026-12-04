@@ -129,9 +129,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await askCard.getByRole("button", { exact: true, name: "Answer" }).click();
       await expect
         .poll(() => getAsk(openAsk.id))
-        .toMatchObject({
-          ask: { answer: { text: "Yes.", user: "alice" }, state: "answered" },
-        });
+        .toMatchObject({ answer: { text: "Yes.", user: "alice" }, state: "answered" });
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
       ).toBe(true);
@@ -222,8 +220,8 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
     const sheet = page.getByTestId("margin-sheet");
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
-    const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
-    const sends = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    const refuse = await refusePosts(page, "**/api/v2/issues/*/comments");
+    const sends = watchWrites(page, "POST", `/api/v2/issues/${issue.key}/comments`);
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     // The send holds the composer's controls: each is `aria-disabled`, which `toBeDisabled`
@@ -310,7 +308,7 @@ test("a phone sheet trap wraps Shift+Tab from its first control past a held comp
     const sheet = page.getByTestId("margin-sheet");
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
-    const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
+    const refuse = await refusePosts(page, "**/api/v2/issues/*/comments");
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(body).toBeDisabled();

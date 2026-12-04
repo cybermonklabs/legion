@@ -12,20 +12,21 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
+import type { ArtifactV2, AskV2, Comment } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 import { ArtifactDocument } from "./ArtifactDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -45,9 +46,10 @@ answerTextReadsWithTheSeededText();
  */
 beforeEach(() => {
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json([] satisfies IssueAskRow[])),
-    http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
-    http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
+    http.get("/api/v2/artifacts/:id/versions", () => Response.json(emptyPage)),
+    http.get("/api/v2/issues/:key/asks", () => Response.json(emptyPage)),
+    http.get("/api/v2/artifacts/:id/asks", () => Response.json(emptyPage)),
+    http.get("/api/v2/asks", () => Response.json(emptyPage)),
     ...decisionsAndReadMarkHandlers()
   );
 });
@@ -62,19 +64,23 @@ const SHORT_ASK = "22222222";
 const UNKNOWN_COMMENT = "33333333-3333-4333-8333-333333333333";
 
 /** The project document the second owner's tests stand on, the one `?ask=` is written beside. */
-const projectDocument: Artifact = {
+const projectDocument: ArtifactV2 = {
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-9",
   issue_key: null,
   kind: "doc",
+  latest_version: null,
+  latest_version_at: null,
+  latest_version_size: null,
   name: "Plan",
   primary: false,
   project: "CORE",
   ref_key: "CORE/plan-md",
   session_id: null,
   slug: "plan-md",
-  versions: [],
+  unsettled: null,
+  version_count: 0,
 };
 
 const issueOwner: MarginOwner = { key: "CORE-1", kind: "issue" };
@@ -112,8 +118,8 @@ function anchoredComment(id: string): Comment {
   };
 }
 
-function documentAsk(id: string): Ask {
-  return {
+function documentAsk(id: string): AskV2 {
+  return askRow({
     anchor: {
       artifact_id: projectDocument.id,
       block_id: null,
@@ -122,46 +128,19 @@ function documentAsk(id: string): Ask {
       quote: "The live",
       version: 1,
     },
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
     author: { id: "session-1", kind: "session" },
-    block_id: null,
     created_at: "2026-09-10T00:00:00Z",
-    edited_at: null,
+    document: { name: projectDocument.name, project: "CORE", slug: projectDocument.slug },
     id,
     issue_key: null,
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    question: "Which way round?",
-    state: "open",
-    urgency: "med",
-  };
-}
-
-function askRead(ask: Ask): AskRead {
-  return {
-    answers: [],
-    ask,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
+    ref: `dispatch://CORE/artifact/plan-md/ask/${id}`,
+  });
 }
 
 /** The document page as both of its hosts render it: the item the address names comes from the
  *  URL's `?comment=` or `?ask=` (`useIssueDetail`, `DocumentPage`), so the page reads whatever
  *  the address holds after a rewrite. */
-function Page({ document, owner }: { document: Artifact; owner: MarginOwner }): ReactNode {
+function Page({ document, owner }: { document: ArtifactV2; owner: MarginOwner }): ReactNode {
   const { search } = useLocation();
   const item = itemFromSearch(search);
 
@@ -199,7 +178,7 @@ function GoBack(): ReactNode {
 /** The query cache a document page opens with: the reader, the schema and the reads
  *  `ProofDocument` makes of the document itself, so the only reads a test sees are the ones the
  *  address's item asks for. */
-function documentClient(document: Artifact): QueryClient {
+function documentClient(document: ArtifactV2): QueryClient {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   queryClient.setQueryData(["block-schema"], { types: [], version: 1 });
@@ -222,7 +201,7 @@ function renderDocument({
   path,
   queryClient = documentClient(document),
 }: {
-  document?: Artifact;
+  document?: ArtifactV2;
   margin?: boolean;
   owner?: MarginOwner;
   path: string;
@@ -275,7 +254,7 @@ test("a `?comment=` that writes its id whole selects the comment with nothing re
 test("a `?ask=` that writes its id whole reads the ask under it with nothing resolved", async () => {
   const ask = documentAsk(WHOLE_ASK);
   const getReferences = spyOn(api, "getReferences");
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ask));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(ask));
   const { view } = renderDocument({
     document: projectDocument,
     owner: documentOwner,
@@ -296,14 +275,15 @@ test("a `?ask=` that writes its id whole reads the ask under it with nothing res
 test("a `?comment=` written short resolves, selects the whole-id comment and replaces the address", async () => {
   const user = userEvent.setup();
   const comment = anchoredComment(WHOLE_COMMENT);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({
-      id: WHOLE_COMMENT,
-      kind: "comment",
-      ref: `dispatch://CORE-1/comment/${WHOLE_COMMENT}`,
-    }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(
+      graphNode({
+        id: WHOLE_COMMENT,
+        kind: "comment",
+        ref: `dispatch://CORE-1/comment/${WHOLE_COMMENT}`,
+      })
+    )
+  );
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
   const queryClient = documentClient(specArtifact);
   queryClient.setQueryData(["comments", issue.key], [comment]);
@@ -336,15 +316,16 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
 test("a project document's `?ask=` written short reads the ask under its whole id alone", async () => {
   const ask = documentAsk(WHOLE_ASK);
   const reference = `dispatch://CORE/artifact/plan-md/ask/${SHORT_ASK}`;
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({
-      id: WHOLE_ASK,
-      kind: "ask",
-      ref: `dispatch://CORE/artifact/plan-md/ask/${WHOLE_ASK}`,
-    }),
-  });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ask));
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(
+      graphNode({
+        id: WHOLE_ASK,
+        kind: "ask",
+        ref: `dispatch://CORE/artifact/plan-md/ask/${WHOLE_ASK}`,
+      })
+    )
+  );
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(ask));
   const { view } = renderDocument({
     document: projectDocument,
     owner: documentOwner,

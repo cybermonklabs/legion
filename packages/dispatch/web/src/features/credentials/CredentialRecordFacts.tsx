@@ -154,7 +154,7 @@ function DispatchSignInConsent({
  * which no person approves, so a pending service login a broker opened before that is one the
  * broker refuses to approve, and the sentence says so. `MachineLoginPage` is the one page that
  * renders this layout, above its decision controls, for records its code lookup returns
- * (`POST /api/v1/credential-requests/machine-lookup`). For `launcher_credential` the broker
+ * (`POST /api/v2/machine-login-lookups`). For `launcher_credential` the broker
  * leaves the record's enrollment and both of its session ids empty, so neither has a fact of its
  * own here.
  *

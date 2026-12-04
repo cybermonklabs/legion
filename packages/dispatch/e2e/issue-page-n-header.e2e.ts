@@ -536,7 +536,7 @@ function expectLinkAddsNothing(
 // number and its state in the page's words, and keeps root R13's sizes: 3 lines and 130 px at
 // 1440 px, 6 lines and 180 px at 390 px. The harness runs with NATS off and serves no webhook, so
 // the row writes the `pull_request_heads` rows an issue's pull requests would have left, an open
-// one and a newer merged one, and reads the answer of `GET /api/v1/issues/{key}` as the server
+// one and a newer merged one, and reads the answer of `GET /api/v2/issues/{key}` as the server
 // gives it. An issue with none carries no `pull_request` and draws no link. The row reads the
 // plain seed at each width without the link and with it. Then it reads the header with the
 // 115-character title and 20 labels without the link and with it, twice: with only the two
@@ -558,6 +558,15 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
     /** The header's links to a pull request: the one link the line draws, none where absent. */
     const link = () => propertiesLine(page).getByRole("link");
+    // Every read of the issue's own path under either version, so that a read still sent to
+    // /api/v1 is seen, and fails the assertion below, rather than going unrecorded.
+    const issueReads: string[] = [];
+    const issuePath = new RegExp(`^/api/v[12]/issues/${seeded.key}$`);
+    page.on("request", (request) => {
+      if (request.method() !== "GET") return;
+      const { pathname } = new URL(request.url());
+      if (issuePath.test(pathname)) issueReads.push(pathname);
+    });
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
@@ -666,7 +675,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       expectHeaderWithinItsLimit(reading, width, seededIssue, false);
       expectLinkAddsNothing(reading, bare, width, seededIssue);
     });
-
+    expect(issueReads.length, "no issue read was observed").toBeGreaterThan(0);
+    expect(
+      issueReads.every((pathname) => pathname === `/api/v2/issues/${seeded.key}`),
+      `expected every issue read to be GET /api/v2/issues/${seeded.key}, saw ${issueReads.join(", ")}`
+    ).toBe(true);
     // The pull requests gone, the field and the link go with them.
     await sql(`DELETE FROM pull_request_heads WHERE issue_key = '${seeded.key}'`);
     expect(

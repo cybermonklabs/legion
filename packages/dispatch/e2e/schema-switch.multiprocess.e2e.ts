@@ -23,9 +23,9 @@ import {
   createIssueArtifact,
   createProject,
   documentBase,
-  getArtifact,
   getArtifactText,
   getArtifactVersion,
+  listArtifactVersions,
   userHeaders,
 } from "./api";
 import {
@@ -87,7 +87,7 @@ async function uploadThrough(
   markdown: string
 ): Promise<{ body: string; status: number }> {
   const precondition = await documentBase(artifact, { process: target });
-  const response = await fetch(new URL(`/api/v1/issues/${issueKey}/artifacts`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/issues/${issueKey}/artifacts`, baseUrl), {
     body: JSON.stringify({ content: markdown, name, precondition }),
     headers: {
       ...(await userHeaders("alice", target)),
@@ -125,7 +125,7 @@ async function storedVersions(
   artifact: string,
   target: DispatchProcess
 ): Promise<{ newest: string; numbers: number[] }> {
-  const numbers = ((await getArtifact(artifact, { process: target })).versions ?? []).map(
+  const numbers = (await listArtifactVersions(artifact, { process: target })).map(
     (version) => version.number
   );
   const last = numbers.at(-1);

@@ -16,7 +16,6 @@ import type {
   ParentStatusConflictIssue,
   StatusChangeAnswer,
   StatusChangeEntry,
-  StatusChangeInput,
 } from "../../../api/types";
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
@@ -34,9 +33,9 @@ export function isParentStatusConflict(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409 && error.code === PARENT_STATUS_CONFLICT;
 }
 
-/** The options of `POST /api/v1/issues/{key}/status-change`, each the member of its body that
- *  names it: move the open issues under the issue with it, unlink its open children, or move its
- *  parents into work. */
+/** The options of `PATCH /api/v2/issues/{key}` with a status change, each the member of its
+ *  body that names it: move the open issues under the issue with it, unlink its open children,
+ *  or move its parents into work. */
 export type ParentStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
 /** Whether the issue page knows `issue` has a parent or an open child: only then can the rule
@@ -60,6 +59,10 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
   const children = issue.progress.children;
   return children !== null && children.done < children.total;
 }
+
+/** What a status change carries (`statusChangeRequest`): the status, and what happens to the
+ *  issues under it or above it (`include_children`, `unlink_children`, `include_parent`). */
+export type StatusChangeInput = Parameters<typeof statusChangeRequest>[1];
 
 /**
  * The dry run of a status change: what `input` would change, or the refusal it would get, with

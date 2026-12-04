@@ -323,7 +323,7 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  a later reply in the ask's thread reaching the agent that replied there - and the outbox runs
  *  only with a bus (`OutboxPublishes`, packages/envoy/cmd/dispatch).
  *  A bus changes the server for every row of a run: a mention's send waits for the events before
- *  it, and `GET /api/v1/messages/_test/queued` answers 404. So these rows are projects of their
+ *  it, and `GET /api/v2/_test/messages/queued` answers 404. So these rows are projects of their
  *  own, out of the default selection, and `e2e/global-setup.ts` refuses a run that selects one of
  *  them beside a project of any other kind (`busRunOf` below).
  *
@@ -364,7 +364,7 @@ export function busRunOf(projects: readonly string[]): boolean {
       `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which ` +
         "run without a bus. A bus project's stack runs a JetStream server its Dispatch server " +
         "publishes every event through, and that changes the server for every row of the run: a " +
-        "mention's send waits for the events before it, and GET /api/v1/messages/_test/queued " +
+        "mention's send waits for the events before it, and GET /api/v2/_test/messages/queued " +
         "answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
         "packages/dispatch), and the others without them."
     );

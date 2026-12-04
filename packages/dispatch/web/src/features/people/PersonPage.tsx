@@ -17,6 +17,7 @@ import {
   linkText,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { foldedLogin } from "../refs/actor";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";
@@ -34,14 +35,16 @@ const RELATION_LABELS: Record<string, string> = {
   delivered_to: "Received",
 };
 
-/** `/people/<login>`: one person's page, from one `GET /api/v1/people/{login}/nodes` — what they
+/** `/people/<login>`: one person's page, from one `GET /api/v2/nodes?person=<login>` — what they
  *  wrote and what reached them, newest first, read from the node and tuple store. Every row is
  *  re-read from that route: the page holds no list of its own and walks no edge, because the
- *  route takes no kind, filter or traversal. A comment its author deleted keeps its row, drawn
- *  as the deleted line in place of its title (`DeletedBody`), and one its author edited says
- *  ` · edited` after its kind in the row's byline (`EditedMark`), as every surface that prints a
- *  post marks it (dispatch://INFRA-1523, R2 and R3). A row with neither mark draws exactly what
- *  it drew before the marks. */
+ *  route takes no kind, filter or traversal. The route's page names no person, so the page heads
+ *  itself with the login of its address as the server folds it (`foldedLogin`). A person whom the
+ *  reader may not open answers an empty page, which draws the empty state. A comment its author
+ *  deleted keeps its row, drawn as the deleted line in place of its title (`DeletedBody`), and
+ *  one its author edited says ` · edited` after its kind in the row's byline (`EditedMark`), as
+ *  every surface that prints a post marks it (dispatch://INFRA-1523, R2 and R3). A row with
+ *  neither mark draws exactly what it drew before the marks. */
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
@@ -56,7 +59,7 @@ export function PersonPage(): ReactNode {
   if (nodes.isError) {
     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
   }
-  const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
@@ -65,7 +68,7 @@ export function PersonPage(): ReactNode {
           ← Inbox
         </Link>
         <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          {nodes.data.pages[0]?.person ?? login}
+          {foldedLogin(login)}
         </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.

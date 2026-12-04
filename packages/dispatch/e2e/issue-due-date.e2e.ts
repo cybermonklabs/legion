@@ -1,5 +1,5 @@
 /** the rows write an issue's due date through the page's PATCH and read the day Dispatch stored
- *  back from `GET /api/v1/issues/<key>`; a refused write is read back from the stored issue
+ *  back from `GET /api/v2/issues/<key>`; a refused write is read back from the stored issue
  *  unchanged */
 
 /*
@@ -51,12 +51,12 @@ function seedIssue(dueDate: string | null): () => Promise<string> {
   };
 }
 
-/** The answer to the next write of `key` the page sends, `PATCH /api/v1/issues/<key>`. */
+/** The answer to the next write of `key` the page sends, `PATCH /api/v2/issues/<key>`. */
 function nextWrite(page: Page, key: string): Promise<Response> {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${key}`
+      new URL(response.url()).pathname === `/api/v2/issues/${key}`
   );
 }
 
@@ -71,14 +71,14 @@ async function expectTaken(written: Promise<Response>, body: { due_date: string 
 /** The writes of `key` the page has sent since `requests` began. */
 function writesOf(requests: ApiRequests, key: string): number {
   return requests.requests.filter(
-    (request) => request.method === "PATCH" && request.path === `/api/v1/issues/${key}`
+    (request) => request.method === "PATCH" && request.path === `/api/v2/issues/${key}`
   ).length;
 }
 
 /** Answers every write of `key` the page sends as Dispatch answers a day it does not take, and
  *  passes every other request of the issue on. */
 async function refuseDueDates(page: Page, key: string): Promise<void> {
-  await page.route(`**/api/v1/issues/${key}`, (route) =>
+  await page.route(`**/api/v2/issues/${key}`, (route) =>
     route.request().method() === "PATCH"
       ? route.fulfill({
           body: JSON.stringify({ code: "DUE_DATE_INPUT", error: SERVER_REFUSAL }),

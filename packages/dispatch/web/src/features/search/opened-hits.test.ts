@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(realClock);
 
-/** `POST /api/v1/search-records/{id}/opened-hits` as the client sends it: called with the search's
+/** `POST /api/v2/search-records/{id}/opened-hits` as the client sends it: called with the search's
  *  record id, the body and the attempt's bounds, its key and login among them. */
 type OpenedHitAnswer = (
   searchId: string,
@@ -25,7 +25,7 @@ type OpenedHitAnswer = (
 ) => Promise<SearchOpenedHit>;
 
 function answerOpenedHits(): Mock<OpenedHitAnswer> {
-  return answerRoute<OpenedHitAnswer>("POST", "/api/v1/search-records/*/opened-hits");
+  return answerRoute<OpenedHitAnswer>("POST", "/api/v2/search-records/*/opened-hits");
 }
 
 /** A comment a person opened from a search's answer, sixth in it counting the answer's offset. */
@@ -67,7 +67,7 @@ const otherFailures: ReadonlyMap<string, Error> = new Map<string, Error>([
   // client's own word once a release's older build answered every attempt with no route.
   ["no-code", new ApiError(404, {})],
   ["no-route", new ApiError(404, { code: "NOT_FOUND", error: "no route for this request" })],
-  ["unreachable", new NetworkError("/api/v1/search-records", new TypeError("Failed to fetch"))],
+  ["unreachable", new NetworkError("/api/v2/search-records", new TypeError("Failed to fetch"))],
   ["internal", new ApiError(500, { code: "INTERNAL", error: "internal error" })],
   ["busy", new ApiError(503, { code: "DATABASE_BUSY", error: "database busy" })],
 ]);
