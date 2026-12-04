@@ -596,3 +596,47 @@ func startCancelled(ctx context.Context) {
 		s.mu.Unlock()
 	}
 }
+
+// ErrRunsAProcess is Rerole's refusal of a claim that still runs a process: that process was
+// started with the claim's role's prompt and App, so the role it holds is the one it runs.
+var ErrRunsAProcess = errors.New("the claim still runs a process")
+
+// Rerole gives a claim the role of its agent's next work, which a step of another role than the
+// claim holds asks for (the daemon's outbox, the start of a phase entry), and so does a look of the
+// issue's production check whose role the claim does not hold (the start of the look): one key is
+// one claim across roles, and its next generation registers, is prompted and acts as the App of
+// the role it holds then. Only a claim that runs nothing takes a new role, so a process keeps the
+// role it was started with; one that still runs is ErrRunsAProcess, and the start suspends it
+// first, keeping its session, and waits for its turn to end. The claim keeps its session, so its
+// next generation resumes it, and that session can hold a GitHub token of the earlier role that the
+// agent printed: the claim records the change (RoleChange), unless one it has not told yet stands,
+// and the first prompt its agent takes says such a token is no longer its to use (roleChangedTask).
+//
+// The start read the step or the look from the record before this lock, so it asks with its
+// standing (Standing), judged here under the lock: a step its issue has left since, by a move back
+// or a later entry, or a look that has ended since, is ErrStepLeft, and the claim keeps the role it
+// holds. A role is never stored for work the record no longer asks for, whatever reaches the claim
+// next.
+func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.Role == role {
+		return nil
+	}
+	if !m.claim.RunsNothing() {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: it is %s as %s: %w",
+			m.claim.Token, role, m.claim.State, m.claim.Role, ErrRunsAProcess)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
+	}
+	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	if !m.claim.RoleChange.Tells() {
+		m.claim.RoleChange = RoleChange{From: m.claim.Role}
+	}
+	m.claim.Role = role
+	return m.persist(ctx)
+}

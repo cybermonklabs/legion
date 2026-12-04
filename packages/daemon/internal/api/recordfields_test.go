@@ -161,6 +161,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: at.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
+		RoleChange:  supervise.RoleChange{From: claim.RoleTester},
 		SessionLost: supervise.SessionLossGone,
 		Step: supervise.StepRecord{
 			At: at.Add(-time.Minute), TurnStartedAt: at.Add(-2 * time.Minute),
