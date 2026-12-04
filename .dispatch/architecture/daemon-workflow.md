@@ -11,7 +11,7 @@ The table of the issue's line, not an agent, gives the phase that a move on ente
 Agents choose a phase in three ways.
 An architect's plan, where the run takes one, sets the steps of each task that names steps, and each step runs as the phase of its role (`register_plan`, `plan.StepsOf`).
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
-A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
+A tester's completion can name an earlier step of its task (`returnTo`), which the daemon returns to when the check states fail the testing step.
 A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
 The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
@@ -171,6 +171,8 @@ Where its told row shows it, that message adds that nothing its issue holds chan
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
 
+The intake decodes Dispatch's `check.state_changed` into `intake.DispatchCheckState`, and `checkState` keeps the newest state of each check at each head and the head's set of checks (`record.Store.PutCheckState`, `PutCheckSet`), where a lower Dispatch sequence changes nothing.
+The boot's catch-up (`daemon`'s `catchUpCheckStates`) reads each recorded issue's event log after its cursor (`issues.check_states_seq`) and applies the state events the daemon missed.
 The testing move (`workflow/check_states.go`) moves a tested issue by the check states the daemon holds, and reads no verdict.
 The tester's completion names its `test` handoff record, which gives the head it tested and the serial of Dispatch's `check.state_changed` events it was written after (`check_states_serial`).
 `decideTesting` waits until the daemon holds every state event of the issue through that serial (`record.Store.StatesFenceReached`), and then judges the states at the tested head (`judgeStates`, the one rule of a passing check: it reads yes there).
