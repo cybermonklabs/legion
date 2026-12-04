@@ -1011,8 +1011,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	appended = append(appended, event)
 	if previousClaim != nil {
-		// The release names the issue's ancestors that its issue.closed names, read in this
-		// transaction (newIssueEventPayload).
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err

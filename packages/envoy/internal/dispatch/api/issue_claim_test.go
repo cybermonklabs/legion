@@ -780,7 +780,7 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 }
 
 // claimEventAncestors is the ancestors member of a claim or release event, failing the test when
-// the payload has none: a reader (the Dashboard's issue map) takes a missing member as an event of
+// the payload has none: a reader (the web app's issue map) takes a missing member as an event of
 // an older server and refreshes every map it holds, so a root's event must carry [] rather than
 // leave the member out.
 func claimEventAncestors(t *testing.T, event claimEventRow) []string {

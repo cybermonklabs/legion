@@ -610,7 +610,7 @@ func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 // Everything it reads - the issue, the Legion-managed walk, the issue's ancestors, the moment the
 // claim is stamped with - is read before its first write, so the transaction holds a transaction
 // id only for the claim's update, the event's append and the commit, which go to the server as one
-// batch (INFRA-636). The issue the answer and the event's payload carry is the read issue with the
+// batch. The issue the answer and the event's payload carry is the read issue with the
 // claim this write gives it, not a second read of the row: a claim change moves nothing else in
 // the row, and every other writer of the row takes the issue's owner lock, which this
 // transaction holds. Only updated_at can move under a writer that takes the row alone, so it
