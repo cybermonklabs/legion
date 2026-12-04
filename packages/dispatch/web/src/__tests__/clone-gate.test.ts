@@ -240,3 +240,38 @@ test("a mark in a file git calls binary is still read", () => {
   );
   expect(code).toBe(1);
 });
+
+test("a jscpd configuration beside the gate hides no copy", () => {
+  // jscpd reads `.jscpd.json` and the `jscpd` key of `package.json` in the directory it runs in,
+  // packages/dispatch, and merges them into the options the gate gives it.
+  const byConfigFile = repository();
+  plant(byConfigFile, "web/src/planted.ts", ORIGINAL);
+  plant(byConfigFile, ".jscpd.json", [JSON.stringify({ ignore: ["**/planted.ts"] })]);
+  const fromFile = gate(byConfigFile);
+  expect(fromFile.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(fromFile.code).toBe(1);
+
+  const byPackageKey = repository();
+  plant(byPackageKey, "web/src/planted.ts", ORIGINAL);
+  plant(byPackageKey, "package.json", [
+    JSON.stringify({ name: "fixture", private: true, jscpd: { minLines: 1000 } }),
+  ]);
+  const fromPackage = gate(byPackageKey);
+  expect(fromPackage.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(fromPackage.code).toBe(1);
+});
+
+test("a start mark on a later line of a block comment that closes before code gives no reason", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", [
+    "/*",
+    ` * ${START} */ export const after = 1;`,
+    ...ORIGINAL,
+    `/* ${END} */`,
+  ]);
+  const { code, out } = gate(repo);
+  expect(out).toContain(
+    `packages/dispatch/web/src/planted.ts:2: this ${START} mark gives no reason`
+  );
+  expect(code).toBe(1);
+});
