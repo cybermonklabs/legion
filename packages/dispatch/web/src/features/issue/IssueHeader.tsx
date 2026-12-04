@@ -505,10 +505,13 @@ export function IssueHeader({
         issue.referenced_by_count === 0 ? (
           <span className={textMutedOnSurface}>0</span>
         ) : (
+          // Named as Subscribers is, its words and then the count it shows: the words a control
+          // shows are part of its name (WCAG 2.5.3), and a checker reads a name's words in
+          // parentheses as no part of it, so `Referenced by (N)` failed.
           <button
             aria-controls={referencesPanelId}
             aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
+            aria-label={`Referenced by: ${issue.referenced_by_count}`}
             className={`${pillShapeClassName} min-h-11 outline-none focus-visible:ring-2 md:min-h-8 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
             onClick={() => setReferencesOpen((open) => !open)}
             type="button"

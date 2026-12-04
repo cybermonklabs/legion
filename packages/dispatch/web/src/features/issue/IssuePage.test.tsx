@@ -1036,17 +1036,20 @@ test("Subscribers keeps its name, focus and expanded state and takes the pill sh
 });
 
 // Referenced by is a disclosure in the pill's shape (INFRA-7677's census row 42): it stays a
-// button named by its words and its count, Tab reaches it from Subscribers, a press opens the
-// panel it names, it draws the shared one-line pill (`pillShapeClassName`) with no padding, font
-// size or line height of its own over it, and it keeps its 44 px touch target below `md`.
-test("Referenced by keeps its name, focus, expanded state and panel and takes the pill shape", async () => {
+// button, named as Subscribers is by its words and the count it shows (`Referenced by: N`, so
+// the words it shows are part of its name, WCAG 2.5.3), Tab reaches it from Subscribers, a press
+// opens the panel it names, it draws the shared one-line pill (`pillShapeClassName`) with no
+// padding, font size or line height of its own over it, and it keeps its 44 px touch target
+// below `md`.
+test("Referenced by is named by its words and its count, keeps its focus, expanded state and panel and takes the pill shape", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, referenced_by_count: 2 });
   const view = renderIssuePage();
 
   try {
     const details = await openIssueDetails(user);
-    const toggle = within(details).getByRole("button", { name: "Referenced by (2)" });
+    const toggle = within(details).getByRole("button", { name: "Referenced by: 2" });
+    expect(toggle).toHaveTextContent(/^2$/);
     expect(toggle.tagName).toBe("BUTTON");
     act(() => stopBefore(details, toggle).focus());
     await user.tab();

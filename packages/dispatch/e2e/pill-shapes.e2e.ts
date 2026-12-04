@@ -36,10 +36,12 @@
  *   (`PILL_SHAPES`). (b) axe, at the tags `e2e/accessibility.e2e.ts` reads, finds no violation on
  *   the pills. At 390 px each pill that is a button or a link prints its name and height
  *   (`PILL-TARGET`), so two runs can be compared for the 44 px rule.
- * - **`each converted control draws its shared shape`**: the census's 25 controls
- *   (`CENSUS_CONTROLS`), each by its role and its name, held to the shape the census assigns it
- *   on every visited page that draws it. It reads no other control, so the composer's kind chip
- *   (`pageComposer.chip`, which the spec keeps) is not held to the table.
+ * - **`each converted control draws its shared shape`**: the census's controls
+ *   (`CENSUS_CONTROLS`; row 55, the document list's issue link, is gone, since that list holds
+ *   only documents of no issue and never drew it), each by its role and its name, held to the
+ *   shape the census assigns it on every visited page that draws it. It reads no other control,
+ *   so the composer's kind chip (`pageComposer.chip`, which the spec keeps) is not held to the
+ *   table.
  * - **The Status select** of the properties row stays 24 px tall at 390 px.
  * - **Control row 6**, the agent thread's Jump to latest, which no visited page draws: it is
  *   reached with Tab from the element before it, and takes the floating shape.
@@ -324,7 +326,7 @@ const CENSUS_CONTROLS: readonly CensusControl[] = [
     row: 42,
     control: "IssueHeader.tsx Referenced by",
     role: "button",
-    name: /^Referenced by \(\d+\)$/,
+    name: /^Referenced by: \d+$/,
     shape: CONTROL_SHAPES.pill,
     scope: todaysIssueHeader,
   },
@@ -367,14 +369,6 @@ const CENSUS_CONTROLS: readonly CensusControl[] = [
     name: /^(Add a priority to CORE-\d+|Edit priorities)$/,
     shape: CONTROL_SHAPES.pill,
     scope: (within) => within.locator("aside[data-details]"),
-  },
-  {
-    row: 55,
-    control: "DocumentList.tsx issue link",
-    role: "link",
-    name: /^CORE-\d+$/,
-    shape: CONTROL_SHAPES.pill,
-    scope: (within) => within.locator("#project-documents-panel"),
   },
   {
     row: 56,
@@ -631,9 +625,7 @@ const VIEWS: readonly View[] = [
           await expect(
             details.getByRole("button", { exact: true, name: "Subscribers: 0" })
           ).toBeVisible();
-          await expect(
-            details.getByRole("button", { name: /^Referenced by \(\d+\)$/ })
-          ).toBeVisible();
+          await expect(details.getByRole("button", { name: /^Referenced by: \d+$/ })).toBeVisible();
           await expect(
             details.getByRole("button", { exact: true, name: "Messages default to no route" })
           ).toBeVisible();

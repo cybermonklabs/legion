@@ -6,7 +6,6 @@ import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { pillShapeClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -30,7 +29,7 @@ import {
 import { CreateDocument } from "../artifacts/CreateDocument";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildProjectPath } from "../refs/page-routes";
 import { documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 
@@ -51,36 +50,24 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
   return (
     <li
       aria-label={document.name}
-      // From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-      // issue and the time share the line under it; a two-column grid would stack the kind
-      // over a blank cell and put the time a line below both.
-      className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
+      // From `sm` a three-column grid; on a phone the name takes its own line and the kind and
+      // the time share the line under it; a two-column grid would stack the kind over a blank
+      // cell and put the time a line below both. The list holds only documents of no issue
+      // (`listProjectArtifacts(project, true)`, `unlinked=true`), so a row names no issue.
+      className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto] ${borderDefault}`}
     >
       <div className="min-w-0 basis-full">
         <div className="flex min-w-0 items-center gap-1">
-          {document.issue_key === null ? (
-            <Link
-              className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-              to={buildProjectPath({
-                kind: "document",
-                project: document.project,
-                slug: document.slug,
-              })}
-            >
-              <TruncatedText title={document.name}>{document.name}</TruncatedText>
-            </Link>
-          ) : (
-            <Link
-              className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({
-                key: document.issue_key,
-                kind: "artifact",
-                slug: document.slug,
-              })}
-            >
-              <TruncatedText title={document.name}>{document.name}</TruncatedText>
-            </Link>
-          )}
+          <Link
+            className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
+            to={buildProjectPath({
+              kind: "document",
+              project: document.project,
+              slug: document.slug,
+            })}
+          >
+            <TruncatedText title={document.name}>{document.name}</TruncatedText>
+          </Link>
           <CopyRefButton route={documentRoute(document)} />
         </div>
         <ApprovalChip artifact={document} />
@@ -88,16 +75,6 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
       <span className={`text-xs ${textSecondaryOnCanvas}`}>
         {document.kind}
         {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
-      </span>
-      <span className="text-xs max-sm:empty:hidden">
-        {document.issue_key === null ? null : (
-          <Link
-            className={`${pillShapeClassName} border ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
-            to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
-          >
-            {document.issue_key}
-          </Link>
-        )}
       </span>
       <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
     </li>
