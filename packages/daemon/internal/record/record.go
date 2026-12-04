@@ -3200,6 +3200,17 @@ type Store interface {
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// PutCheckState keeps state as the newest state of its check at its head of its issue, over a
+	// state of a lower Dispatch sequence only, and answers whether it changed the row: a state
+	// event delivered late, behind a newer one of the same check at the same head, changes nothing.
+	PutCheckState(ctx context.Context, tx pgx.Tx, state CheckState) (bool, error)
+	// PutCheckSet keeps checks as the set of checks of issue at head of repo, behind the same
+	// guard as PutCheckState, and answers whether it changed the row. A nil set is a head with no
+	// check.
+	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
+	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
+	// where none is held, and the newest state of each check it holds a state of.
+	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
 	// that row rather than a second row beside it. A row of that step standing beside the row of no
@@ -3877,6 +3888,13 @@ type Store interface {
 	// RestartCaughtUp sets issue's catch-up cursor back to 0, so its next catch-up reads from its
 	// last handout: a re-admission's new generation, whose old generation's events are not its own.
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
+	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues the
+	// store records, by key: the sequence of the issue's Dispatch event log through which that
+	// catch-up has read its state events, 0 for an issue it has never read.
+	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
+	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq; it is never
+	// lowered.
+	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 	// PutAssignments records rows, the answers drawn for issue, and reports how many rows it
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
 	// whatever is passed for it now, so a later pass under another mode leaves a unit on the arm

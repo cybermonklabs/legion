@@ -819,6 +819,31 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchCheckState is a check.state_changed event of a check's issue: the state of Check, one of
+// the issue's `before_merge` checks, at Head of Repo, an open head or one an open pull request has
+// left, with the head's whole set of checks (Checks).
+// In the set form, which tells a head's set of checks where no check's own event tells it (a head
+// with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
+// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;
+// Roles are the roles whose pass counts there; CICase is the `ci.case` of a check CI proves
+// (`not_completed` while its run goes on), one of the closed list github.com/sjawhar/envoy/cicase
+// reads, which the decoder holds it to, and "" for every other check. Mark places the event in the
+// issue's Dispatch event log: the store keeps the state of the newest sequence
+// (record.Store.PutCheckState).
+type DispatchCheckState struct {
+	Key        string
+	Mark       record.EventMark
+	Repo, Head string
+	Checks     []string
+	Check      string
+	State      string
+	Reason     string
+	Roles      []string
+	CICase     string
+}
+
+func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at

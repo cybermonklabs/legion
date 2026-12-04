@@ -196,3 +196,13 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+
+Intake decodes Dispatch's `check.state_changed` event into `intake.DispatchCheckState` (`decodeCheckState`, `internal/intake/decode.go`), for the live consumer (`decodeMessage`) and for the boot catch-up's `intake.DecodeDispatchEvent` alike; an event of another project's issue is no fact.
+The fact holds the issue key, the event's place in the issue's Dispatch event log (`Mark`: `Seq` and `At`), `Repo`, `Head`, the head's set of checks (`Checks`), and the `Check`, `State`, `Reason`, `Roles` and `CICase` of the check the event names, which are `""` in the set form.
+It reads no other field of the payload: not `check_artifact_id`, `pull_requests`, `check_version`, `results` or `serial`.
+The decoder returns an error, which the live consumer terminates as poison and the catch-up logs and passes over, for a payload whose `issue` is not the event's `issue_key`, that has no `repo`, whose `head` is not 40 lowercase hex digits, whose `ci_case` fails `cicase.Known`, that names a `check` with no `state` or a `state` with no `check`, or whose `state` is not `yes`, `no` or `unknown`.
+`Engine.apply` hands the fact to `Engine.checkState` (`internal/workflow/check_states.go`), which runs in the event's own transaction, so the kept state commits with the event's `processed_events` row, which every state event leaves, of a recorded issue or not.
+For an issue the workflow records, it keeps the head's set of checks (`record.Store.PutCheckSet`) and, where the event names a check, that check's state (`PutCheckState`), each behind the store's guard that a write at the same or a lower Dispatch sequence changes nothing (`daemon-state`), and it logs `workflow: a check state is held` on commit only when a row changed.
+For an issue it does not record, it keeps nothing.
+It writes nothing else, so no phase, status, slot or hold moves, and nothing reads the kept states yet.
+`Engine.factIssue` names no issue for the fact (`internal/workflow/step_models.go`), so `Engine.ReadFact` reads no agent's totals before its transaction.

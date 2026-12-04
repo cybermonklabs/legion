@@ -23,6 +23,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "ask.resolved": true,
   "block.invalid": true,
   "block.repaired": true,
+  "check.state_changed": true,
   "child.added": true,
   "child.removed": true,
   "child.status": true,

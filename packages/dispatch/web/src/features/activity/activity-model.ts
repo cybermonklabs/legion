@@ -4,6 +4,7 @@ import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
+  checkStateSentence,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -320,6 +321,8 @@ function describe(
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "check.state_changed":
+      return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed":
       return `moved pull request ${event.payload.repo}#${event.payload.number} from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
     case "issue.pull_request_closed":

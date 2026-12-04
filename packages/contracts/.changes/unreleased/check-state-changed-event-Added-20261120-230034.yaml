@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+    `DispatchEvent` carries `check.state_changed`, whose payload is
+    `CheckStateChangedEventPayloadSchema`: the state of one `before_merge` check at one head, an
+    open head or one an open pull request has left (`yes`, `no` or `unknown`, with `reason`
+    `fail`, `no_result`, `pass_and_fail` or `read_failed`, empty for `yes`), the head's repository
+    and the open pull requests at it or that were at it, the head's whole set of checks, the roles
+    whose pass counts there, the results that decide the state, the `ci.case` of a check CI
+    proves, and the issue's event `serial`. In the set form `check`, `check_version` and `state`
+    are null: it names a head's set of checks where no check's own event does. The schema closes
+    `ci_case` to `""` and the cases of two new lists, `CHECK_CI_CASES_ENDED` (a conclusion GitHub
+    wrote, or `job_recorded`) and `CHECK_CI_CASES_NOT_ENDED` (`not_completed`, `absent`,
+    `no_head`, `github_unreadable`, `read_failed`, `not_started`), and refuses any other case;
+    `scripts/gen-go.ts` generates both lists into Go as `contracts.CheckCICasesEnded` and
+    `contracts.CheckCICasesNotEnded`. `fixtures/dispatch-events/check-state-changed.json` holds
+    both forms as the Go struct writes them, and the schema reads each. `dispatch-openapi.json`
+    and `dispatch-openapi-v2.json` document `check_states_serial`, an optional integer on a
+    handoff in responses (`Handoff` and `HandoffSummary`, and the second's `HandoffV2`), which the
+    TypeScript `gen:api` generates from them carries too; no route sets it.
+time: 2026-11-20T23:00:34Z
+custom:
+    Issue: check-state-changed-event
