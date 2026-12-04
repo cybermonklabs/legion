@@ -107,11 +107,13 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // logged 499 where its own client closed it (writeEnvoyError), and a failed read of the stored
 // copy answers as the database's error. Once the process is shutting down, a list the drain still
 // serves asks the listener on its own request instead, since the shared fetch runs on the
-// process's lifetime and can no longer answer, and stores its answer (fetchAndStoreRouteRoster),
-// so GET /api/v2/agents pages the roster that request accepted. An end-to-end process in the
-// uncached mode (Deps.ListenerRosterUncached) asks the listener on every list's own request and
-// stores the answer the same way, which no other read of the roster does (readRouteRoster).
-func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
+// process's lifetime and can no longer answer, and an end-to-end process in the uncached mode
+// (Deps.ListenerRosterUncached) asks the listener on every list's own request. Such an answer is
+// stored first (fetchAndStoreRouteRoster) where keep is true, which GET /api/v2/agents asks,
+// since its page reads agent_roster, the stored roster's rows, and must page the roster the
+// request accepted; GET /api/v1/agents lists the roster it holds in Go and stores nothing, as
+// before the kept rows, so its read writes no row (visual_shot_reads_test.go).
+func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (routeRoster, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return routeRoster{}, false
 	}
@@ -120,11 +122,17 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRost
 		return routeRoster{}, false
 	}
 
+	ownFetch := func() (routeRoster, error) {
+		if keep {
+			return s.fetchAndStoreRouteRoster(r.Context())
+		}
+		return s.listRouteRoster(r.Context()), nil
+	}
 	var roster routeRoster
 	var err error
 	if s.deps.ListenerRosterUncached {
 		started := time.Now()
-		roster, err = s.fetchAndStoreRouteRoster(r.Context())
+		roster, err = ownFetch()
 		accesslog.TimingOf(r.Context()).AddRosterWait(time.Since(started))
 	} else {
 		roster, err = s.readRouteRoster(r.Context())
@@ -133,8 +141,8 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRost
 		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
 		// failed at once, and its silence says nothing about the listener. A request the drain
 		// still serves asks the listener on its own context instead, as every agents list did
-		// before the copy existed, and stores what it got.
-		roster, err = s.fetchAndStoreRouteRoster(r.Context())
+		// before the copy existed.
+		roster, err = ownFetch()
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -162,7 +170,7 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRost
 // statement; or the refusal it writes and false. It answers the roster this process holds, stored
 // or not, so a roster whose store the database refused is still listed, as before the kept rows.
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	roster, ok := s.agentsRoster(w, r)
+	roster, ok := s.agentsRoster(w, r, false)
 	if !ok {
 		return nil, false
 	}

@@ -195,7 +195,8 @@ type rosterFetch struct {
 // caller's: an issue read reads every route unknown, with the roster's reason, and still
 // succeeds, while agentsRoster, the agents list of both versions, which has nothing to list
 // without the listener, answers 503 with the roster's err, or, during a shutdown drain, asks the
-// listener on its own request and stores the answer (fetchAndStoreRouteRoster). The 503 of a read
+// listener on its own request, storing the answer for GET /api/v2/agents' page
+// (fetchAndStoreRouteRoster). The 503 of a read
 // whose own client left while it waited is logged 499, since the client's leaving is no fault of
 // the listener's (writeEnvoyError, accesslog.ClosedByClient). A read whose own read of the row
 // fails answers that error: the failure is the database's, and a caller that filters by a judged
@@ -467,10 +468,10 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 
 // fetchAndStoreRouteRoster asks the listener who is running on ctx, as a read with no shared fetch
 // to wait on does, and stores its answer for every process (storeRouteRoster), its call counted as
-// sent at the database's clock just before it: an agents list in the uncached mode of an
-// end-to-end process, and a list served during a shutdown drain, whose process's own fetch can no
-// longer answer. So the roster such a read accepts is the one GET /api/v2/agents pages, from the
-// rows its store kept.
+// sent at the database's clock just before it: GET /api/v2/agents in the uncached mode of an
+// end-to-end process, and during a shutdown drain, whose process's own fetch can no longer answer.
+// So the roster such a read accepts is the one it pages, from the rows its store kept. GET
+// /api/v1/agents asks the listener the same way and stores nothing (agentsRoster).
 // A failed read of the database's clock answers that error.
 func (s *server) fetchAndStoreRouteRoster(ctx context.Context) (routeRoster, error) {
 	var sent time.Time

@@ -148,7 +148,7 @@ const agentsPageQuery = `
 // is refused 503 DATABASE_UNAVAILABLE with a Retry-After (agentRosterNotStoredRefusal) rather than
 // answered from a roster older than the request accepted, while /api/v1 lists that roster.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	roster, ok := s.agentsRoster(w, r)
+	roster, ok := s.agentsRoster(w, r, true)
 	if !ok {
 		return
 	}
