@@ -464,24 +464,23 @@ async function terminateProcessBRelay(processB: string): Promise<number> {
   return Number.parseInt(terminatedRaw, 10) || 0;
 }
 
+/** How many `dispatch-backlink-relay <processB>` backends `pg_stat_activity` shows now: process B's
+ *  relay listening connections. */
+async function processBRelayListeners(processB: string): Promise<number> {
+  const appName = `dispatch-backlink-relay ${processB}`;
+  const raw = (
+    await sql(
+      `select count(*)::int from pg_stat_activity
+       where datname = current_database()
+         and application_name = '${appName.replace(/'/g, "''")}'`
+    )
+  ).trim();
+  return Number.parseInt(raw, 10) || 0;
+}
+
 /** Waits until process B has an active `dispatch-backlink-relay <processB>` backend listening. */
 async function waitForProcessBRelayListening(processB: string): Promise<number> {
-  const appName = `dispatch-backlink-relay ${processB}`;
-  await expect
-    .poll(
-      async () => {
-        const raw = (
-          await sql(
-            `select count(*)::int from pg_stat_activity
-             where datname = current_database()
-               and application_name = '${appName.replace(/'/g, "''")}'`
-          )
-        ).trim();
-        return Number.parseInt(raw, 10) || 0;
-      },
-      { timeout: 15_000 }
-    )
-    .toBeGreaterThan(0);
+  await expect.poll(() => processBRelayListeners(processB), { timeout: 15_000 }).toBeGreaterThan(0);
   return Date.now();
 }
 
@@ -1215,7 +1214,10 @@ for (const issue of LAG_ISSUES) {
             timeout: 15_000,
           })
           .toBe(true);
-        await waitForProcessBRelayListening(logs.processB);
+        // Read, and do not require, B's relay listeners: a build whose count read runs before the
+        // registration has no subscription joined to the relay here, and must fail on the held
+        // count staying undrawn, not on a listener it never opened.
+        const relayListenersBeforeWrite = await processBRelayListeners(logs.processB);
 
         const beforeQ = await corpus.queryQNull(issue);
         await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
@@ -1322,6 +1324,7 @@ for (const issue of LAG_ISSUES) {
             page: pageKind,
             process_a: s.process,
             process_b: logs.processB,
+            relay_listeners_before_write: relayListenersBeforeWrite,
             released_at_ms: releasedAt,
           })
         );
