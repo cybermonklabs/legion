@@ -679,7 +679,8 @@ var goingWriteTools = map[string]goingWriteTool{
 	},
 	// An answer is the person's own word on an ask, which reaches whoever asked, so it stays. The
 	// row takes the ask by its whole id or by a dispatch:// reference that holds it, which the
-	// translation reads the id out of.
+	// translation reads the id out of; it reads the ask, and refuses an approval request, whose
+	// answer is a review the person records on the document's page (goingTranslateAnswer).
 	"dispatch_answer": {
 		Routes: []goingToolRoute{{
 			Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/answer",

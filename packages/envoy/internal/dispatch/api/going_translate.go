@@ -1815,14 +1815,49 @@ func goingTranslateReview(ctx context.Context, read goingReader, call goingCallI
 	return goingCall{path: map[string]string{"id": id, "number": call.path["number"]}, body: body}, nil
 }
 
+// goingAnsweredAsk is the part of an ask's read (GET /api/v1/asks/{id}) an answer's translation
+// reads: whether the ask is an approval request, and the document version it asks to approve.
+type goingAnsweredAsk struct {
+	Ask struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Approval *struct {
+			Name    string `json:"name"`
+			Version int    `json:"version"`
+		} `json:"approval"`
+	} `json:"ask"`
+}
+
+// goingAnswerApprovalRefusal is why the bar sends no answer to an approval request, in the words
+// `dispatch answer` refuses one with (`approvalRefusal` in the envoy client's answer.ts): its
+// answer is a review of a document version, which the person records on the document's page,
+// and the answer route would record it as that review. It names the document and the version
+// where the ask names them.
+func goingAnswerApprovalRefusal(asked goingAnsweredAsk) string {
+	what := "a document"
+	if approval := asked.Ask.Approval; approval != nil {
+		what = fmt.Sprintf("%s at version %d", approval.Name, approval.Version)
+	}
+	return fmt.Sprintf("ask %s is an approval request: its answer is a review of %s, which dispatch answer does not record. "+
+		"The person reviews that version on the document's page in Dispatch, which answers the request.", asked.Ask.ID, what)
+}
+
 // goingTranslateAnswer records the answer to the ask the call names, by its whole id or by a
-// dispatch:// reference that holds it (goingReplyTarget), as `dispatch answer` sends it: the
-// options chosen as the route's selected, an empty list where the call names none; the text, null
-// where the call names none or only spaces; the edited_at the caller read as expected_edited_at,
-// the literal null as null; and the session the caller acts as in its actor, where it acts as
-// one.
-func goingTranslateAnswer(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+// dispatch:// reference that holds it (goingReplyTarget), as `dispatch answer` sends it. It reads
+// the ask first, and refuses an approval request before any write (goingAnswerApprovalRefusal); an
+// ask the read is refused is refused with that read's refusal. Otherwise it sends the options
+// chosen as the route's selected, an empty list where the call names none; the text, null where
+// the call names none or only spaces; the edited_at the caller read as expected_edited_at, the
+// literal null as null; and the session the caller acts as in its actor, where it acts as one.
+func goingTranslateAnswer(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	id, _ := goingReplyTarget(call.path["id"])
+	var asked goingAnsweredAsk
+	if err := read.get(ctx, goingAskPath(id), &asked); err != nil {
+		return goingCall{}, err
+	}
+	if asked.Ask.Kind == "approval" {
+		return goingCall{}, goingUntranslatable(goingAnswerApprovalRefusal(asked))
+	}
 	selected, named := call.arguments["options"].([]any)
 	if !named {
 		selected = []any{}
@@ -1832,8 +1867,8 @@ func goingTranslateAnswer(_ context.Context, _ goingReader, call goingCallInput)
 		text = words
 	}
 	var editedAt any
-	if read := goingText(call.arguments, "edited_at"); read != "null" {
-		editedAt = read
+	if seen := goingText(call.arguments, "edited_at"); seen != "null" {
+		editedAt = seen
 	}
 	body := map[string]any{"selected": selected, "text": text, "expected_edited_at": editedAt}
 	if call.session != "" {

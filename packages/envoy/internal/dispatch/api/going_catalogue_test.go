@@ -454,6 +454,107 @@ func TestACallTheBarCanNeverSendIsRefusedWithNoRequestMade(t *testing.T) {
 	}
 }
 
+// goingAskReadDoer answers each read of an ask with ask, as GET /api/v1/asks/{id} answers it under
+// "ask", or with status and a refusal's body where status is no 200, and every other request with
+// 200 and no body, recording each request it is handed.
+type goingAskReadDoer struct {
+	ask      map[string]any
+	status   int
+	requests []*http.Request
+}
+
+func (d *goingAskReadDoer) Do(request *http.Request) (*http.Response, error) {
+	d.requests = append(d.requests, request)
+	if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/api/v1/asks/") {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: request}, nil
+	}
+	body := []byte(`{"code":"NOT_FOUND","message":"ask not found"}`)
+	if d.status == http.StatusOK {
+		var err error
+		if body, err = json.Marshal(map[string]any{"ask": d.ask}); err != nil {
+			return nil, err
+		}
+	}
+	return &http.Response{StatusCode: d.status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
+}
+
+// TestAnAnswerToAnApprovalRequestIsRefusedWithNoAnswerSent: dispatch_answer reads the ask it
+// answers first, and an approval request - whose answer is a review of a document version, which
+// the person records on the document's page and which the answer route would record as that
+// review - is refused as the call's own argument error, in the words `dispatch answer` refuses it
+// with, naming the document and the version where the ask names them, with nothing sent but that
+// read. An ask the read refuses is refused with the read's refusal, and nothing is sent to the
+// answer route. A question is the control: its answer is sent to the answer route.
+func TestAnAnswerToAnApprovalRequestIsRefusedWithNoAnswerSent(t *testing.T) {
+	t.Parallel()
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	const ask = "01234567-0000-4000-8000-000000000001"
+	arguments := map[string]any{"ask": "dispatch://DSP-1/ask/" + ask, "edited_at": "null", "options": []any{"Approve"}}
+	answered := func(doer *goingAskReadDoer) bool {
+		for _, request := range doer.requests {
+			if request.Method == http.MethodPost && request.URL.Path == "/api/v1/asks/"+ask+"/answer" {
+				return true
+			}
+		}
+		return false
+	}
+	call := func(doer *goingAskReadDoer) error {
+		_, err := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}.Do(context.Background(), "dispatch_answer", arguments)
+		return err
+	}
+
+	for _, tc := range []struct {
+		name     string
+		approval map[string]any
+		what     string
+	}{
+		{"naming its document and version", map[string]any{"name": "spec.md", "version": 3}, "spec.md at version 3"},
+		{"naming no document", nil, "a document"},
+	} {
+		t.Run("an approval request "+tc.name, func(t *testing.T) {
+			read := map[string]any{"id": ask, "kind": "approval"}
+			if tc.approval != nil {
+				read["approval"] = tc.approval
+			}
+			doer := &goingAskReadDoer{ask: read, status: http.StatusOK}
+			err := call(doer)
+			want := "ask " + ask + " is an approval request: its answer is a review of " + tc.what +
+				", which dispatch answer does not record. The person reviews that version on the document's page in Dispatch, which answers the request."
+			var refused GoingArgumentError
+			if !errors.As(err, &refused) || refused.Reason != want {
+				t.Fatalf("the answer answered %v, want it refused as %q", err, want)
+			}
+			if answered(doer) || len(doer.requests) != 1 || doer.requests[0].URL.Path != "/api/v1/asks/"+ask {
+				t.Fatalf("the refused answer made %d request(s), want the ask's read alone and no answer sent", len(doer.requests))
+			}
+		})
+	}
+
+	t.Run("an ask the read refuses", func(t *testing.T) {
+		doer := &goingAskReadDoer{status: http.StatusNotFound}
+		var refused goingRefusal
+		if err := call(doer); !errors.As(err, &refused) || refused.Status != http.StatusNotFound {
+			t.Fatalf("the answer answered %v, want the read's 404", err)
+		}
+		if answered(doer) {
+			t.Fatal("an answer to an ask the read refused was sent")
+		}
+	})
+
+	t.Run("a question, the control", func(t *testing.T) {
+		doer := &goingAskReadDoer{ask: map[string]any{"id": ask, "kind": "question"}, status: http.StatusOK}
+		if err := call(doer); err != nil {
+			t.Fatalf("the answer to a question answered %v", err)
+		}
+		if !answered(doer) {
+			t.Fatalf("the answer to a question made %d request(s), and none to the answer route", len(doer.requests))
+		}
+	})
+}
+
 // TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
 // write with its own results token, which no session holds, so the catalogue gives it no row: a
 // call that names project and no issue fills neither row of dispatch_result, and the caller
