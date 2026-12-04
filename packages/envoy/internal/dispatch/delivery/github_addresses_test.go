@@ -19,12 +19,14 @@ import (
 // address as this reader does. testdata/github-addresses.json is the JSON copy of that module's
 // GITHUB_ADDRESSES, generated from it as the module says, and each row is a whole address with
 // what the parser reads it as: an issue, which citedIssues must credit as exactly that issue's
-// canonical URL; a pull request, which it must credit nothing for, since it reads only issue
-// paths and bare #N references and the parser refuses a bare #N reference; or null, a value the
-// parser refuses. This reader reads a refused value as written, and credits some, such as
-// `https://github.com/o/r/issues/7/../8`, for the issue paths and bare #N references (of
-// acme/widgets, repo) it finds in them: such a row lists in `cited` the canonical URL of each
-// issue citedIssues must credit, in its order, two for
+// canonical URL; a pull request, which it must credit nothing for: this reader credits only
+// github.com issue paths and bare #N references, and the parser refuses a value that holds a bare
+// #N reference, or a github.com in its query or fragment, such as
+// `https://github.com/o/r/pull/7#github.com/o/r/issues/8`, whose fragment holds an issue path;
+// or null, a value the parser refuses. This reader reads a refused value as written, and credits
+// some, such as `https://github.com/o/r/issues/7/../8`, for the issue paths and bare #N
+// references (of acme/widgets, repo) it finds in them: such a row lists in `cited` the canonical
+// URL of each issue citedIssues must credit, in its order, two for
 // `https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8` and
 // `https://github.com/o/r/issues/7?x=#12`, while for a refused row with no `cited` it must
 // credit nothing. So a change to this reader that the parser does not follow fails here, naming
