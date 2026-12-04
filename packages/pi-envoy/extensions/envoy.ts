@@ -547,8 +547,7 @@ const ASK_SELF_CHECK_PROMPT = (
           ...asks
             .slice(0, askLimit)
             .map(
-              (ask) =>
-                `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
+              (ask) => `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
             ),
           ...(asks.length > askLimit ? [`+${asks.length - askLimit} more`] : []),
         ].join("\n");
