@@ -1078,8 +1078,8 @@ export function landingsOf(world: World): Landing[] {
     (read: Read): boolean =>
       read.pathname === `/api/v1/projects/CORE/artifacts/${slug}` || landingFor(read, "document");
   // A document page's first block, the document page's own content below, and beside it `item`,
-  // what the page draws in its margin in the commit that draws the page: a body that has the
-  // block, and the item in its margin, so the window closes only once both are on the screen.
+  // what the page draws in its margin: a body that has the block, and the item in its margin, so
+  // the window closes only once both are on the screen.
   const documentWith = (page: Page, item: Locator): Locator =>
     page
       .locator("body")

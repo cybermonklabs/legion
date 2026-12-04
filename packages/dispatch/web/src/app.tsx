@@ -210,38 +210,36 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
  * issue downloads no editor. The margin's chunk goes to the two pages that draw the margin, an
  * issue page and a project's document page, beside the page's own, and a page or a margin whose
- * module has arrived renders without suspending (`heldLazy`). The board and the Inbox draw no
- * document and no margin and take none of these, and an address that is no page of a cold
- * landing starts nothing. A chunk that fails here is left to the router: the page's `lazy` asks
- * for the same import again, and a failure there is what `DeploymentResilience` already decides
- * about (`vite:preloadError`).
+ * module has arrived renders without suspending (`heldLazy`). The board draws no document and no
+ * margin; the Inbox draws no margin, and whether its column draws a document is known only once
+ * the landing names the row it opens, so neither takes these, and an address that is no page of
+ * a cold landing starts nothing. A chunk that fails here is left to the router: the page's
+ * `lazy` asks for the same import again, and a failure there is what `DeploymentResilience`
+ * already decides about (`vite:preloadError`).
  */
 export function preloadRouteChunk(pathname: string): void {
-  // The chunks the page and the margin are drawn from, and whether the page draws a live
-  // document, whose own chunks come down beside them.
-  let drawn: readonly (() => Promise<unknown>)[] = [];
-  let drawsDocument = false;
+  let chunks: readonly (() => Promise<unknown>)[] = [];
   switch (landingReadOf(pathname).page) {
     case "issue": {
       // The tab decides the document chunks of an issue page, not the issue: see
       // `issueDrawsDocument`. The parse answers here, since it is the issue arm's own test.
       const issue = parseIssuePath(pathname);
-      drawn = [IssuePage.load, loadMargin];
-      drawsDocument = issue !== undefined && issueDrawsDocument(issue);
+      chunks =
+        issue !== undefined && issueDrawsDocument(issue)
+          ? [loadDocumentChunks, IssuePage.load, loadMargin]
+          : [IssuePage.load, loadMargin];
       break;
     }
     case "document":
-      drawn = [DocumentPage.load, loadMargin];
-      drawsDocument = true;
+      chunks = [loadDocumentChunks, DocumentPage.load, loadMargin];
       break;
     case "board":
-      drawn = [ProjectPage.load];
+      chunks = [ProjectPage.load];
       break;
   }
   // A failure is swallowed here and nowhere else: the same imports run again under the router,
   // where the Suspense boundary and the chunk-failure recovery decide what a reader sees.
-  if (drawsDocument) void loadDocumentChunks().catch(() => undefined);
-  for (const load of drawn) void load().catch(() => undefined);
+  for (const load of chunks) void load().catch(() => undefined);
 }
 
 const PrioritiesPage = lazy(() =>

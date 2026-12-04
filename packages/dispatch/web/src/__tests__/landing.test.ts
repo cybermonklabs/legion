@@ -855,7 +855,8 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
   try {
     // A question written as a decision block of the issue's spec: the issue, the spec under the
     // keys the column and the live document read it by, and the issue's asks, which the
-    // document's decision blocks are drawn from (`features/inbox/PaneDocument.tsx`).
+    // document's decision blocks are drawn from (`features/inbox/PaneDocument.tsx`,
+    // `features/doc/ProofDocument.tsx`).
     const decision = await landed(
       "ask-a",
       openedReads({
@@ -873,8 +874,9 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
     const decidedText = await decision.fetchQuery(liveTextQueryOptions(specArtifact.id));
     const decidedBlocks = await decision.fetchQuery(artifactBlocksQuery(specArtifact.id));
     const decidedAsks = await decision.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }));
-    // A key the landing left unseeded is filled by a read: the row fails naming each one sent, by
-    // the route the api client sends it to (`api.getIssue`, `api.listIssueAsks`).
+    // A key of the issue or of its asks that the landing left unseeded is filled by a read: the
+    // row fails naming each one sent, by the route the api client sends it to (`api.getIssue`,
+    // `api.listIssueAsks`).
     expect([
       ...reads.getIssue.mock.calls.map(([key]) => `GET /api/v1/issues/${key}`),
       ...reads.listIssueAsks.mock.calls.map(
