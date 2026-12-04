@@ -1,0 +1,471 @@
+package onepassword
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+)
+
+// Name is BROKER_SECRETS_STORE's value for the 1Password store.
+const Name = "onepassword"
+
+// sourcePrefix opens every source the 1Password store answers. No source starts with mint:.
+const sourcePrefix = "onepassword:"
+
+// Source is the source of the item item of vault vault: onepassword:<vault>/<item>.
+func Source(vault, item string) string { return sourcePrefix + vault + "/" + item }
+
+// maxNameLength is the longest title the store serves a secret under.
+const maxNameLength = 255
+
+// ReadLag is how long a value read trusts the store's last List of the vault, the store's read lag
+// (secretstore.Store, beside ListLag): one policy reload, the five minutes cmd/cipherd reloads the
+// policy in (its policyRefresh), and a minute. Within it a read answers the item the store keeps,
+// with no call, while its UpdatedAt is the one that List answered; after it, the read lists the
+// vault again, and reads the item in full only when its UpdatedAt moved. A broker reloads within
+// it, so its value reads make no call of the daily budget; and an item that changes, or is
+// archived or deleted for good, is released as it was until that reload, which also drops or
+// refreshes the grant.
+//
+// What that means for revocation, in both cases, since the first is the one an operator counts
+// on and the second is the one that surprises:
+//
+//   - While the budget is not held, an archive stops being served at the first reload after it,
+//     as on a store that reads each value: revocation is bounded by one reload.
+//   - While the budget holds (Budget, at four fifths for lists and rereads), the reload's list is
+//     held and answers the store's last one, so the archived secret keeps being listed and its
+//     grant keeps being released. Its old value stops after this lag all the same: a value read is
+//     never held, so within the lag it answers what the store kept, and after it the read asks the
+//     vault and answers ErrNotFound. That read also lists the vault afresh, and the store's held
+//     reloads answer what it last listed, so the refreshed listing, without the archive, can show
+//     before the hold ends. The hold itself ends only once enough of the window's requests age out
+//     to bring the count under four fifths (Budget's window), and value reads keep spending while
+//     it lasts: a read past this lag lists the vault, up to 240 lists a day for each replica, so a
+//     budget whose four fifths is under what the replicas' reads spend can hold for good. So a
+//     hold delays the grant, not the secret.
+//
+// An operator revoking a leaked credential under a hold reads what to do in operate.md: the value
+// stops within this lag whatever they do, and the grant ends at once only by raising
+// BROKER_ONEPASSWORD_DAILY_REQUESTS above the count and restarting the broker, whose replicas then
+// hold no earlier result and read the vault afresh. Deleting the 1Password service account ends
+// neither sooner: a read inside this lag answers what the replica kept without a call, a held
+// list answers its last result without a call, and a broker started after it cannot read the
+// vault at all. TestAnArchiveUnderAHeldBudgetIsStillServed pins the split, and the resumption.
+const ReadLag = 5*time.Minute + time.Minute
+
+// Store is the 1Password store: the agent secrets are the items of one vault. Each List of the
+// vault answers every item's title, state and UpdatedAt and no field (Client.List), so the store
+// keeps every item it has read in full, by id, and at each List reads in full, in one Get, only
+// the items whose UpdatedAt moved. Build it with New; it is safe for concurrent use.
+type Store struct {
+	client Client
+	vault  string
+	budget Budget
+	now    func() time.Time
+
+	// refreshing is held across each List of the vault and the Get that follows it, and across a
+	// Describe's Get, so the kept items and the last List move together.
+	refreshing sync.Mutex
+
+	mu sync.Mutex
+	// kept is every item the store has read in full and the last List still answered, by id.
+	kept map[string]Item
+	// listed is the last List's answer, by id, with what a later Get of an item said of its state.
+	listed map[string]Overview
+	// listedAt is when the last List answered, the zero time before the first.
+	listedAt time.Time
+}
+
+// New is the store over client on vault, spending from budget, on the clock now (time.Now where
+// nil).
+func New(client Client, vault string, budget Budget, now func() time.Time) *Store {
+	if now == nil {
+		now = time.Now
+	}
+	return &Store{client: client, vault: vault, budget: budget, now: now, kept: map[string]Item{}, listed: map[string]Overview{}}
+}
+
+// ListLag is none: a Describe merges what it reads into what the next List answers, and the
+// vault's own List shows a write at once as far as is measured.
+func (*Store) ListLag() time.Duration { return 0 }
+
+// errNameRule is ValidName's refusal.
+var errNameRule = errors.New("a 1Password secret's title is 1 to 255 bytes")
+
+// ValidName refuses a title of no bytes or more than 255.
+func (*Store) ValidName(id string) error {
+	if len(id) == 0 || len(id) > maxNameLength {
+		return fmt.Errorf("under the prefix it makes a %d-byte title: %w", len(id), errNameRule)
+	}
+	return nil
+}
+
+// spend spends n requests for call from the store's budget before a call of 1Password, in one
+// Spend. A List's or a Describe's call on a store that holds no earlier result is spent as
+// SpendFirst, from the reserve, and past the whole budget answers ErrBudgetSpent, so a held call
+// never answers empty; held is such a call the budget holds on a store that holds an earlier
+// result, which the store answers instead.
+func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err error) {
+	if call != SpendRead {
+		s.mu.Lock()
+		first := s.listedAt.IsZero()
+		s.mu.Unlock()
+		if first {
+			call = SpendFirst
+		}
+	}
+	spent, err := s.budget.Spend(ctx, call, n)
+	switch {
+	case err != nil || spent:
+		return false, err
+	case call == SpendFirst:
+		return false, ErrBudgetSpent
+	}
+	return true, nil
+}
+
+// list lists the vault and reads in full, in one Get, each active item want picks from that List,
+// with the item the store keeps of it when it keeps one; then the List's answer is the store's
+// last, each item read is kept, and an item the List no longer answers is dropped. It reads no
+// archived item (Client.Get), which is known by its List overview alone (deletedListing). It
+// spends each of the two calls as call before it makes it, and answers held, changing nothing,
+// where the budget holds either. The caller holds s.refreshing.
+func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
+	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
+		return held, err
+	}
+	overviews, err := s.client.List(ctx)
+	if err != nil {
+		return false, failure("list 1Password vault "+s.vault, err)
+	}
+	at := s.now()
+	var ids []string
+	s.mu.Lock()
+	for _, o := range overviews {
+		if kept, held := s.kept[o.ID]; o.State == StateActive && want(o, kept, held) {
+			ids = append(ids, o.ID)
+		}
+	}
+	s.mu.Unlock()
+	var items []Item
+	if len(ids) > 0 {
+		if held, err := s.spend(ctx, call, GetRequests(len(ids))); held || err != nil {
+			return held, err
+		}
+		items, err = s.client.Get(ctx, ids...)
+		if errors.Is(err, secretstore.ErrNotFound) {
+			return false, fmt.Errorf("an item of 1Password vault %s was deleted between its List and its read; the next read lists the vault again", s.vault)
+		}
+		if err != nil {
+			return false, failure("read the changed items of 1Password vault "+s.vault, err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listed = make(map[string]Overview, len(overviews))
+	for _, o := range overviews {
+		s.listed[o.ID] = o
+	}
+	s.listedAt = at
+	for _, item := range items {
+		s.keep(item)
+	}
+	for id := range s.kept {
+		if _, ok := s.listed[id]; !ok {
+			delete(s.kept, id)
+		}
+	}
+	return false, nil
+}
+
+// keep holds item, unless the store keeps a read of it that 1Password changed later. The caller
+// holds s.mu.
+func (s *Store) keep(item Item) {
+	if held, ok := s.kept[item.ID]; ok && held.UpdatedAt.After(item.UpdatedAt) {
+		return
+	}
+	s.kept[item.ID] = item
+}
+
+// overview is what the store knows of the item of o's id: o as the last List answered it, or, with
+// the title and state the kept item names, where that read of it is later than the List. The
+// caller holds s.mu.
+func (s *Store) overview(o Overview) Overview {
+	if item, held := s.kept[o.ID]; held && item.UpdatedAt.After(o.UpdatedAt) {
+		o.Title = item.Title
+		if item.State != "" {
+			o.State = item.State
+		}
+	}
+	return o
+}
+
+// onKey is every listing's OnKey: 1Password encrypts each item with its vault's key, so every
+// item of the vault is on the store's key.
+func onKey(context.Context) (bool, error) { return true, nil }
+
+// listings answers one Listing for each title match accepts among the items the store knows: the
+// active item of that title, the first by id where two or more are, with Duplicates naming each
+// active one; or, with opts.IncludeDeleted and no active one, the archived item of that title that
+// changed last, from its List overview alone (deletedListing). The caller holds s.mu.
+func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOptions) []secretstore.Listing {
+	byTitle := map[string][]Overview{}
+	for _, o := range s.listed {
+		if o = s.overview(o); match(o.Title) {
+			byTitle[o.Title] = append(byTitle[o.Title], o)
+		}
+	}
+	var listings []secretstore.Listing
+	for _, title := range slices.Sorted(maps.Keys(byTitle)) {
+		group := byTitle[title]
+		slices.SortFunc(group, func(a, b Overview) int { return cmp.Compare(a.ID, b.ID) })
+		var active, archived []Overview
+		for _, o := range group {
+			if o.State == StateActive {
+				active = append(active, o)
+			} else {
+				archived = append(archived, o)
+			}
+		}
+		if len(active) == 0 {
+			if opts.IncludeDeleted && len(archived) > 0 {
+				last := slices.MaxFunc(archived, func(a, b Overview) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+				listings = append(listings, s.deletedListing(title, last, opts))
+			}
+			continue
+		}
+		item, held := s.kept[active[0].ID]
+		if !held {
+			continue
+		}
+		ls := s.listing(title, item, opts)
+		if len(active) > 1 {
+			for _, o := range active {
+				ls.Duplicates = append(ls.Duplicates, Source(s.vault, o.ID))
+			}
+		}
+		listings = append(listings, ls)
+	}
+	return listings
+}
+
+// listing is the Listing of item, an active item, under title: its tags are its cipher fields but
+// the create token, its value its credential, and its Version 1Password's count of its changes.
+func (s *Store) listing(title string, item Item, opts secretstore.ReadOptions) secretstore.Listing {
+	tags := make(map[string]string, len(item.Cipher))
+	for label, value := range item.Cipher {
+		if label != CreateField {
+			tags[label] = value
+		}
+	}
+	ls := secretstore.Listing{
+		ID: title, Source: Source(s.vault, item.ID), Tags: tags, OnKey: onKey, HasCurrentValue: item.Credential != "",
+		Created: item.CreatedAt, LastChanged: item.UpdatedAt,
+	}
+	if ls.HasCurrentValue {
+		ls.Version = strconv.FormatUint(uint64(item.Version), 10)
+	}
+	if opts.Versions {
+		ls.Versions = map[string][]string{}
+		if ls.Version != "" {
+			ls.Versions[ls.Version] = []string{"CURRENT"}
+		}
+	}
+	return ls
+}
+
+// deletedListing is the Listing of o, an archived item, under title, from its List overview alone
+// (Client.Get): it carries no tags and no current value, and its Deleted and LastChanged are o's
+// UpdatedAt. 1Password answers no time of the archive itself, and archiving an item does not move
+// its UpdatedAt (measured against the test vault), so Deleted is the item's last change before it
+// was archived.
+func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOptions) secretstore.Listing {
+	ls := secretstore.Listing{
+		ID: title, Source: Source(s.vault, o.ID), Tags: map[string]string{}, OnKey: onKey,
+		LastChanged: o.UpdatedAt, Deleted: o.UpdatedAt,
+	}
+	if opts.Versions {
+		ls.Versions = map[string][]string{}
+	}
+	return ls
+}
+
+// List lists the vault, reads in full each active item under prefix whose UpdatedAt moved since the store
+// last read it, and answers one listing a title (listings), an archived one only with
+// opts.IncludeDeleted. Where the budget holds it, it answers the store's last result, as kept.
+func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	s.refreshing.Lock()
+	defer s.refreshing.Unlock()
+	_, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
+		return strings.HasPrefix(o.Title, prefix) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts), nil
+}
+
+// Describe reads in full, in one Get, every active item the store knows to hold the title id, and
+// merges what it reads into what the next List answers; where it knows none, or one of them is
+// gone or archived since, it lists the vault first and reads the active items of that title it
+// answers. An archived item of the title is answered from its List overview alone, and only with
+// opts.IncludeDeleted. It answers ErrNotFound for a title no item holds, or, without
+// opts.IncludeDeleted, only archived ones; a title two active items hold it answers with
+// Duplicates set, as List does, so the policy refuses it by that mark rather than as absent. An
+// item of the title that another writer makes after the store's last List is seen at the next
+// List. Where the budget holds it, it answers from the store's last result, as kept.
+func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	s.refreshing.Lock()
+	defer s.refreshing.Unlock()
+	wanted := func(o Overview) bool { return o.Title == id && o.State == StateActive }
+	var ids []string
+	s.mu.Lock()
+	for _, o := range s.listed {
+		if wanted(s.overview(o)) {
+			ids = append(ids, o.ID)
+		}
+	}
+	s.mu.Unlock()
+	held := false
+	if len(ids) > 0 {
+		var err error
+		if held, err = s.spend(ctx, SpendDescribe, GetRequests(len(ids))); err != nil {
+			return secretstore.Listing{}, err
+		}
+	}
+	if len(ids) > 0 && !held {
+		items, err := s.client.Get(ctx, ids...)
+		switch {
+		case errors.Is(err, secretstore.ErrNotFound):
+			ids = nil
+		case err != nil:
+			return secretstore.Listing{}, failure("read "+id+" from 1Password vault "+s.vault, err)
+		default:
+			s.mu.Lock()
+			for _, item := range items {
+				s.keep(item)
+				if item.State != "" {
+					s.listed[item.ID] = Overview{ID: item.ID, Title: item.Title, State: item.State, UpdatedAt: item.UpdatedAt}
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+	if len(ids) == 0 {
+		if _, err := s.list(ctx, SpendDescribe, func(o Overview, _ Item, _ bool) bool { return wanted(o) }); err != nil {
+			return secretstore.Listing{}, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	listings := s.listings(func(title string) bool { return title == id }, opts)
+	if len(listings) == 0 {
+		return secretstore.Listing{}, fmt.Errorf("1Password vault %s holds no item %s: %w", s.vault, id, secretstore.ErrNotFound)
+	}
+	return listings[0], nil
+}
+
+// Read answers the credential of the item source names. Within ReadLag of the store's last
+// List it answers the kept item, with no call, while its UpdatedAt is the one that List answered;
+// otherwise it lists the vault, and reads the item in full only where its UpdatedAt moved. It is
+// never held: its calls spend past the budget where they must. ErrNotFound for a source of another
+// vault, an item the vault no longer holds, one in its Archive, and one with no credential.
+//
+// So a value the store kept is answered with no call to 1Password for up to ReadLag after the
+// List that read it, whatever has happened since to the item or to the service account: an
+// archived item, or a service account deleted or refused, is not seen until the kept copy
+// expires. Expiry ends the kept value; it removes no grant record, which only the policy's
+// reload does (TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything).
+func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	rest, ok := strings.CutPrefix(source, sourcePrefix)
+	vault, id, cut := strings.Cut(rest, "/")
+	if !ok || !cut || vault != s.vault {
+		return "", fmt.Errorf("%s is no item of 1Password vault %s: %w", source, s.vault, secretstore.ErrNotFound)
+	}
+	if value, held, err := s.held(id, true); held {
+		return value, err
+	}
+	s.refreshing.Lock()
+	defer s.refreshing.Unlock()
+	// Another read may have listed the vault while this one waited.
+	if value, held, err := s.held(id, true); held {
+		return value, err
+	}
+	_, err := s.list(ctx, SpendRead, func(o Overview, kept Item, held bool) bool {
+		return o.ID == id && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
+	})
+	if err != nil {
+		return "", err
+	}
+	value, _, err := s.held(id, false)
+	return value, err
+}
+
+// held answers the credential of item id from what the store keeps, and whether it could: with
+// fresh, only within ReadLag of the last List and while the kept item's UpdatedAt is that
+// List's; without, from the kept item whatever its age, after a List that read it. ErrNotFound for
+// an item that List did not answer, one archived, and one with no credential.
+func (s *Store) held(id string, fresh bool) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fresh && (s.listedAt.IsZero() || s.now().Sub(s.listedAt) >= ReadLag) {
+		return "", false, nil
+	}
+	o, listed := s.listed[id]
+	if !listed {
+		return "", true, fmt.Errorf("1Password vault %s holds no item %s: %w", s.vault, id, secretstore.ErrNotFound)
+	}
+	if s.overview(o).State != StateActive {
+		return "", true, fmt.Errorf("item %s of 1Password vault %s is in its Archive: %w", id, s.vault, secretstore.ErrNotFound)
+	}
+	item, kept := s.kept[id]
+	if !kept || fresh && !item.UpdatedAt.Equal(o.UpdatedAt) {
+		if fresh {
+			return "", false, nil
+		}
+		return "", true, fmt.Errorf("1Password vault %s answered item %s in its List but not in its read: %w", s.vault, id, secretstore.ErrNotFound)
+	}
+	if item.Credential == "" {
+		return "", true, fmt.Errorf("item %s of 1Password vault %s has no credential: %w", id, s.vault, secretstore.ErrNotFound)
+	}
+	return item.Credential, true, nil
+}
+
+// titled lists the vault and reads in full, in one Get, every active item titled title, and
+// answers them, each with a cipher map of its own, in the order of their ids, and whether the vault
+// holds an archived item of that title. It is the writer's read of one name, which it makes fresh
+// for each write.
+func (s *Store) titled(ctx context.Context, title string) (active []Item, archived bool, err error) {
+	s.refreshing.Lock()
+	defer s.refreshing.Unlock()
+	if _, err := s.list(ctx, SpendRead, func(o Overview, _ Item, _ bool) bool { return o.Title == title }); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(s.listed)) {
+		o := s.overview(s.listed[id])
+		switch {
+		case o.Title != title:
+		case o.State == StateArchived:
+			archived = true
+		default:
+			if item, kept := s.kept[id]; kept {
+				item.Cipher = maps.Clone(item.Cipher)
+				active = append(active, item)
+			}
+		}
+	}
+	return active, archived, nil
+}

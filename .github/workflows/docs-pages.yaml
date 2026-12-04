@@ -205,6 +205,8 @@ on:
       - 'packages/envoy/internal/cipher/secretstore/gcp/*'
       - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/**'
       - 'packages/envoy/internal/cipher/secretstore/memory/**'
+      - 'packages/envoy/internal/cipher/secretstore/onepassword/*'
+      - 'packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest/**'
       - 'packages/envoy/internal/cipher/secretstore/secretstoretest/**'
       - 'packages/envoy/internal/cipher/settingsfields/**'
       - 'packages/envoy/internal/cipher/store/*'

@@ -80,6 +80,15 @@ type Reader interface {
 	// asks for it where the store's service still serves one, one scheduled for deletion; and an
 	// error wrapping ErrValueNotText for a current value that is not text. The broker sets no
 	// option; the agent-secrets CLI's retag reads with IncludeDeleted, as main's did.
+	//
+	// "Current" is bounded by the store's read lag, which the store documents and its contract rig
+	// declares (secretstoretest.StoreRig.ReadLag): a store that asks its service for every value,
+	// the AWS, GCP and memory stores among them, has none and answers what the service holds now;
+	// a store that answers from what an earlier metadata read kept, to stay inside a request
+	// budget, may answer the value, or the not-found, that was current at that read, for as long
+	// as its own ReadLag says (onepassword.ReadLag). A caller that must see a write, or a
+	// removal, waits that long, and a store whose metadata reads can themselves be held longer
+	// says so where it documents the hold.
 	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
 }
 
@@ -150,7 +159,9 @@ type Listing struct {
 	Unfilled bool
 	// LastChanged is when the secret was last changed; Deleted is the deletion time the store
 	// names for a secret scheduled for deletion (when the delete ran, or when the store will
-	// remove it), answered only to a read with ReadOptions.IncludeDeleted; and EarliestPurge is
+	// remove it, or, for a store that records no deletion time, the secret's last change before its
+	// deletion, as 1Password's is), set, never zero, for such a secret and answered only to a read
+	// with ReadOptions.IncludeDeleted; and EarliestPurge is
 	// the earliest moment the store may remove it for good, where that is not Deleted itself. Each
 	// is the zero time where the store answers none.
 	LastChanged, Deleted, EarliestPurge time.Time
@@ -160,4 +171,9 @@ type Listing struct {
 	// Versions maps each version id to its labels or state, as the store names them; nil unless
 	// the read set ReadOptions.Versions. Version, when set, is one of its keys.
 	Versions map[string][]string
+	// Duplicates is the Source of every secret that holds this ID, Source's own among them, where
+	// more than one does: a store whose names are not unique (on 1Password, two active items of
+	// one title) lists such a name once, with this mark, and the policy refuses it naming each
+	// (policy.ReasonNameDuplicated). It is nil where one secret holds the ID.
+	Duplicates []string
 }
