@@ -38,7 +38,8 @@ import {
 
 function requestTiming({ db, dbWait }: RequestRow): number {
   return (
-    (db === undefined ? 0 : REQUEST_TIMING.database) | (dbWait === undefined ? 0 : REQUEST_TIMING.pool)
+    (db === undefined ? 0 : REQUEST_TIMING.database) |
+    (dbWait === undefined ? 0 : REQUEST_TIMING.pool)
   );
 }
 

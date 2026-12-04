@@ -80,7 +80,9 @@ test("file-only CLI preserves historical ranks and timing coverage across log fo
     const configured = timingRow(run.stdout, "Inbox first screen", part, "Configured login");
     const all = timingRow(run.stdout, "Inbox first screen", part, "All people");
     expect(configured).toContain("| 20 | 10.5 | 18 | 20 | Request log:");
-    expect(configured).toContain("Database time present in 19 of 20. Pool wait present in 1 of 20.");
+    expect(configured).toContain(
+      "Database time present in 19 of 20. Pool wait present in 1 of 20."
+    );
     expect(all).toContain("| 22 | 10.5 | 18 | 30 | Request log:");
     expect(all).toContain("Database time present in 20 of 22. Pool wait present in 2 of 22.");
     if (run === slogRun) {

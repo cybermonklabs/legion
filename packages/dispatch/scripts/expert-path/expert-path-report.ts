@@ -22,8 +22,8 @@ import {
   type Inputs,
   MINIMUM,
   PRIMARY,
-  type ReportRow,
   REQUEST_TIMING,
+  type ReportRow,
   rowKey,
   type Sample,
   STEP_IDS,
@@ -79,13 +79,15 @@ function summaryRow(
       }
     }
   }
-  const sorted = (end === to ? samples : samples.filter((sample) => sample.at < end)).sort((a, b) => {
-    const order = a.ms - b.ms || a.at - b.at;
-    if (order) return order;
-    const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
-    const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
-    return (aRef?.id ?? "").localeCompare(bRef?.id ?? "");
-  });
+  const sorted = (end === to ? samples : samples.filter((sample) => sample.at < end)).sort(
+    (a, b) => {
+      const order = a.ms - b.ms || a.at - b.at;
+      if (order) return order;
+      const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
+      const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
+      return (aRef?.id ?? "").localeCompare(bRef?.id ?? "");
+    }
+  );
   const count = sorted.length;
   const row: ReportRow = {
     step: series.step,
