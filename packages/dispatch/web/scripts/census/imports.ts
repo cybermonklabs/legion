@@ -2,15 +2,14 @@
  *
  *  `parsedImports` reads them from TypeScript's own syntax tree (`ts.createSourceFile`), never
  *  with `ts.preProcessFile`, which returns no specifier for a namespace re-export
- *  (`export * as name from`, E22 of INFRA-7728's plan). It reads every form a module loader or
- *  tsc follows: each import and export declaration with a module specifier, each import-equals of
- *  an external module, each type `import("x")`, each `import(...)` and `require(...)` call whose
- *  first argument is a string literal, and, in a JavaScript file, where tsc reads JSDoc as types
- *  (E25), each JSDoc `@import` tag and JSDoc type `import("x")`. A JSDoc `@import` of a TypeScript
- *  file is no import, so its JSDoc is not parsed at all. An `.mdx` file is read through its ESM
- *  alone (`mdxEsm`, E26).
+ *  (`export * as name from`). It reads every form a module loader or tsc follows: each import and
+ *  export declaration with a module specifier, each import-equals of an external module, each
+ *  type `import("x")`, each `import(...)` and `require(...)` call whose first argument is a string
+ *  literal, and, in a JavaScript file, where tsc reads JSDoc as types, each JSDoc `@import` tag
+ *  and JSDoc type `import("x")`. A JSDoc `@import` of a TypeScript file is no import, so its JSDoc
+ *  is not parsed at all. An `.mdx` file is read through its ESM alone (`mdxEsm`).
  *
- *  `writtenImports` is the text pass of E27: module code a file hands `bun -e`, `node -e` or
+ *  `writtenImports` is the text pass: module code a file hands `bun -e`, `node -e` or
  *  `Bun.spawn` in a string imports through no syntax a parser sees, so it reads every specifier
  *  written in import syntax anywhere in a text. */
 
@@ -52,7 +51,7 @@ export function isParsed(path: string): boolean {
  *  is the same line of the file. The ESM is each top-level block whose first line starts with
  *  `import` or `export` at column 0, up to the next blank line, outside the YAML frontmatter and
  *  outside fenced code, as MDX reads it: a fenced example runs nothing. */
-export function mdxEsm(text: string): string {
+function mdxEsm(text: string): string {
   const lines = text.split("\n");
   const kept: string[] = [];
   let frontmatter = lines[0]?.trimEnd() === "---";
@@ -171,7 +170,7 @@ const importSyntax =
   /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)\\?(["'`])([^"'`\\\s]+)\\?\1/g;
 
 /** Every specifier `text` writes in import syntax, wherever it stands: in code, in a string, in a
- *  comment. The text pass of E27. */
+ *  comment. */
 export function writtenImports(text: string): WrittenImport[] {
   const found: WrittenImport[] = [];
   let line = 1;

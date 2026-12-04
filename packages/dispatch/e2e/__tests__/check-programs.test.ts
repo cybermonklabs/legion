@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed, json, type Tree } from "./committed-tree";
 
 // `scripts/check-programs.ts`, the census of R2, run as `check:programs` runs it, over a small
 // repository each row commits: the census reads the tracked files through `git ls-files`, the
@@ -16,10 +15,6 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const script = fileURLToPath(new URL("../../scripts/check-programs.ts", import.meta.url));
 const scratch = temporaryDirectories("check-programs");
-
-type Tree = Readonly<Record<string, string>>;
-
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 /** A stand-in of `ci_ts_programs.py`: a `PROGRAMS` of the real one's shape, (filter, project,
  *  why), one entry for each pair. */
@@ -72,36 +67,6 @@ const cleanPrograms = [
 const counts = (files: number, held: number): string =>
   `tracked TypeScript files of the two packages: ${files}, in a program: ${held}`;
 
-/** A repository of its own holding `tree`, committed, so `git ls-files` lists every file. Git
- *  stands in it, with none of this process's `GIT_*` variables and none of the host's
- *  configuration (`versionControlEnvironment`), and commits under an identity of the command's. */
-function committed(tree: Tree): string {
-  const dir = scratch();
-  const repo = join(dir, "repo");
-  for (const [path, text] of Object.entries(tree)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(dir, "home")) };
-  for (const args of [
-    ["init", "-q"],
-    ["add", "-A"],
-    [
-      "-c",
-      "user.name=Legion Test",
-      "-c",
-      "user.email=legion-test@example.invalid",
-      "commit",
-      "-qm",
-      "tree",
-    ],
-  ]) {
-    const ran = Bun.spawnSync(["git", ...args], { cwd: repo, env, stderr: "pipe" });
-    if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
-  }
-  return repo;
-}
-
 /** The census over `repo`: its exit status and the lines it printed, the repository's path in
  *  them written `<repo>`. It prints nothing on stderr. */
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
@@ -118,7 +83,7 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 test(
   "CP1: a tree whose every tracked TypeScript file is a root of exactly one program passes and prints each program's count",
   async () => {
-    expect(await census(committed(clean))).toEqual({
+    expect(await census(committed(scratch, clean))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
@@ -130,7 +95,7 @@ test(
   "CP2: a tracked file no program holds is named and fails the census",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/orphan.ts": "export const orphan = 1;\n" };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
     });
@@ -145,7 +110,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.ts", "../web/src/app.ts"] }),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -170,7 +135,7 @@ test(
       "packages/dispatch/web/src/view.ts": "export const view = 2;\n",
       "packages/proof-editor/src/editor.d.ts": "export declare const editor: number;\n",
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -194,7 +159,7 @@ test(
         cleanTable.filter(([, project]) => project !== "packages/dispatch/e2e/tsconfig.json")
       ),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -218,7 +183,7 @@ test(
         ["dispatch_ui", "packages/dispatch"],
       ]),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -240,7 +205,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.app.json"],
       ]),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -276,7 +241,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.test.json"],
       ]),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -303,7 +268,7 @@ test(
         scripts: { typecheck: "bunx tsc --noEmit --project tsconfig.check.json" },
       }),
     };
-    expect(await census(committed(named))).toEqual({
+    expect(await census(committed(scratch, named))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
@@ -315,7 +280,7 @@ test(
         ["dispatch_ui", "packages/proof-editor"],
       ]),
     };
-    expect(await census(committed(unnamed))).toEqual({
+    expect(await census(committed(scratch, unnamed))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -335,7 +300,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.tsx"] }),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -371,7 +336,7 @@ test(
         ["dispatch_ui", "packages/proof-editor/tsconfig.check.json"],
       ]),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/tsconfig.json, root files: 3",
@@ -409,7 +374,7 @@ test(
         ["dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json"],
       ]),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -439,7 +404,7 @@ test(
       "packages/dispatch/web/src/data.json": json({ data: 1 }),
       "scripts/notices.ts": "export const notices = 1;\n",
     };
-    const repo = committed(tree);
+    const repo = committed(scratch, tree);
     expect(parseProgram(join(repo, "packages/dispatch/web/tsconfig.app.json")).roots).toEqual(
       expect.arrayContaining([
         join(repo, "packages/dispatch/web/src/data.json"),
@@ -464,7 +429,7 @@ test(
         )
       ),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });

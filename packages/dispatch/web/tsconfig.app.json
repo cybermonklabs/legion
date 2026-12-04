@@ -1,6 +1,7 @@
 {
   // The app: every .ts and .tsx file of web/src but the unit tests and the build checks. It
-  // references no program, so an app file that imports a file of another one is refused (TS6307).
+  // references no program, so an app file that imports another program's source file is refused
+  // (TS6307).
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "composite": true,

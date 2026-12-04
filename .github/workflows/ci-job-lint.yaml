@@ -242,12 +242,12 @@ jobs:
       # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
       # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
       # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
-      # imports no source of packages/cipher-client by one, no tracked file but INFRA-6469's
-      # Dockerfile names the package's old name, and no other package.json stands under
-      # packages/dispatch. A file anywhere in the repository can break the second and the fourth,
-      # so the census runs here, in the job no filter gates, on every change. After the install: it
-      # parses imports with the workspace's typescript. It reads the tracked files with git
-      # ls-files and git grep from the working tree, so the checkout's depth is enough.
+      # imports no source of packages/cipher-client by one, no tracked file but
+      # dispatch://INFRA-6469's Dockerfile names the package's old name, and no other package.json
+      # stands under packages/dispatch. A file anywhere in the repository can break the second and
+      # the fourth, so the census runs here, in the job no filter gates, on every change. After the
+      # install: it parses imports with the workspace's typescript. It reads the tracked files with
+      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
       - name: Check the names census of the Dispatch web package
         run: bun run census:structure --group names
         working-directory: packages/dispatch

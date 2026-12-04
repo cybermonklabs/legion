@@ -1,7 +1,7 @@
 {
   // The unit tests: each file of web/src that a test name or a `__tests__` directory marks. It
   // references the app and scripts programs and not the e2e one, so a unit test that imports a
-  // browser-test module is refused (TS6307).
+  // browser-test source file is refused (TS6307).
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "composite": true,
@@ -34,8 +34,8 @@
     // Every file under a `__tests__` directory, whatever its name: the preloads and
     // jest-dom.d.ts among them.
     "src/**/__tests__/**/*",
-    // A composite program refuses an imported file it does not list (TS6307), JSON too, so the
-    // JSON fixtures the rows import are root files.
+    // A composite program refuses an imported source or JSON file it does not list (TS6307), so
+    // the JSON fixtures the rows import are root files.
     "src/**/fixtures/**/*.json",
     "src/**/__fixtures__/**/*.json"
   ],

@@ -64,8 +64,8 @@ var (
 )
 
 // tsc is the TypeScript compiler of the head's node_modules, run over each program the change
-// reaches with the flags of tscFlags, after one build of the programs the composite ones
-// reference (tscSteps).
+// reaches with the flags of tscFlags, or tscCompositeFlags for a composite program, after one
+// build of the programs the composite ones reference (tscSteps).
 type tsc struct{}
 
 // NewTsc returns the adapter of tsc.
@@ -275,30 +275,9 @@ type tscConfig struct {
 // configuration. The capture is a file (command): --showConfig prints a program's files, and a
 // pipe would cut a long list.
 func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
-	configs := make([]tscConfig, len(programs))
-	err := tscEach(programs, func(i int, program string) error {
-		out, err := command(ctx, root, nil, "bun", compiler, "--showConfig", "-p", program)
-		if err != nil {
-			return err
-		}
-		if out.Exit != 0 {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc --showConfig -p %s exited %d: %s", program, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
-		}
-		config, err := tscConfigParse(program, out.Stdout)
-		if err != nil {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc --showConfig -p %s: %v", program, err)}
-		}
-		configs[i] = config
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	byProgram := make(map[string]tscConfig, len(programs))
-	for i, p := range programs {
-		byProgram[p] = configs[i]
-	}
-	return byProgram, nil
+	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+		return []string{"--showConfig", "-p", program}
+	}, tscConfigParse)
 }
 
 // tscConfigParse reads what `tsc --showConfig -p <program>` printed for the repository-relative
@@ -349,30 +328,9 @@ func tscChecked(programs []string, configs map[string]tscConfig) []string {
 // tscListFiles runs `tsc -p <program> --listFilesOnly` in root for each program and returns each
 // program's files as tsc prints them: absolute paths.
 func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
-	lists := make([][]string, len(programs))
-	err := tscEach(programs, func(i int, program string) error {
-		out, err := command(ctx, root, nil, "bun", compiler, "-p", program, "--listFilesOnly")
-		if err != nil {
-			return err
-		}
-		if out.Exit != 0 {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly exited %d: %s", program, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
-		}
-		files, err := tscListParse(out.Stdout)
-		if err != nil {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly: %v", program, err)}
-		}
-		lists[i] = files
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	byProgram := make(map[string][]string, len(programs))
-	for i, p := range programs {
-		byProgram[p] = lists[i]
-	}
-	return byProgram, nil
+	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+		return []string{"-p", program, "--listFilesOnly"}
+	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
 }
 
 // tscListParse reads a --listFilesOnly list. tsc prints each file as an absolute path on a line
@@ -498,6 +456,38 @@ func tscEach[T any](items []T, fn func(i int, item T) error) error {
 		}
 	}
 	return nil
+}
+
+// tscReadEach runs `tsc <args(program)>` in root for each program, through tscEach, and reads
+// each capture with parse. An exit other than 0, or a capture parse refuses, makes the program
+// unreadable, named with the command and, for an exit, with its last lines.
+func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
+	read := make([]T, len(programs))
+	err := tscEach(programs, func(i int, program string) error {
+		argv := args(program)
+		out, err := command(ctx, root, nil, "bun", append([]string{compiler}, argv...)...)
+		if err != nil {
+			return err
+		}
+		shown := strings.Join(argv, " ")
+		if out.Exit != 0 {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc %s exited %d: %s", shown, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
+		}
+		value, err := parse(program, out.Stdout)
+		if err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc %s: %v", shown, err)}
+		}
+		read[i] = value
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	byProgram := make(map[string]T, len(programs))
+	for i, p := range programs {
+		byProgram[p] = read[i]
+	}
+	return byProgram, nil
 }
 
 // tscSteps is what Run does on one side, in this order, read from each program's configuration.

@@ -1,7 +1,7 @@
-/** The `names` group of the structure census (`c-names` of INFRA-7728): how code outside the
- *  Dispatch web package reaches its browser test harness, how the harness reaches the broker
- *  client, which name the web package carries, and which manifests it holds. It counts five kinds,
- *  each over the repository's tracked files, and reports each instance of each as a hit:
+/** The `names` group of the structure census (`c-names` of dispatch://INFRA-7728): how code
+ *  outside the Dispatch web package reaches its browser test harness, how the harness reaches the
+ *  broker client, which name the web package carries, and which manifests it holds. It counts five
+ *  kinds, each over the repository's tracked files, and reports each instance of each as a hit:
  *
  *  - production files of `packages/dispatch/web/src`, whose names hold none of `.test.`, `.spec.`,
  *    `.e2e.`, `fixture` and `.coverage.` and which stand under no `__tests__` directory, with an
@@ -11,7 +11,8 @@
  *  - relative imports into `packages/cipher-client/src` from `packages/dispatch/e2e`, one per
  *    import;
  *  - tracked files that name the package's old name, other than `packages/envoy/docker/Dockerfile`,
- *    which INFRA-6469 keeps and which is printed on a line of its own and counted nowhere;
+ *    which dispatch://INFRA-6469 keeps and which is printed on a line of its own and counted
+ *    nowhere;
  *  - `package.json` files under `packages/dispatch` other than the package's own,
  *    `e2e/package.json` and `web/src/fonts/inter/package.json`.
  *
@@ -47,7 +48,8 @@ const allowedManifests = [
   "packages/dispatch/web/src/fonts/inter/package.json",
 ];
 
-/** The name parts that make a file of `web/src` a test file, as R1 of INFRA-7728 names them. */
+/** The name parts that make a file of `web/src` a test file, as R1 of dispatch://INFRA-7728 names
+ *  them. */
 const testNameParts = [".test.", ".spec.", ".e2e.", "fixture", ".coverage."];
 
 const kinds = {

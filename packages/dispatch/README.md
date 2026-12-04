@@ -55,7 +55,7 @@ test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the p
 `tsconfig.json`: the app (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`),
 the scripts and build checks (`web/tsconfig.scripts.json`) and the browser tests
 (`e2e/tsconfig.json`). Each writes declarations only, under the ignored `.tsbuild/`, and an
-import of another program's file that no reference allows fails.
+import of another program's source file that no reference allows fails.
 
 ## End-to-end tests
 

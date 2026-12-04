@@ -1,7 +1,8 @@
 /** `bun scripts/check-programs.ts [--repo <dir>]`: the census that holds every tracked TypeScript
  *  file of `packages/dispatch` and `packages/proof-editor` in exactly one program that CI checks
- *  (R2 of INFRA-7728). `bun run check:programs` runs it from the package. The repository is
- *  `--repo`, else the one `git rev-parse --show-toplevel` names from the working directory.
+ *  (R2 of dispatch://INFRA-7728). `bun run check:programs` runs it from the package. The
+ *  repository is `--repo`, else the one `git rev-parse --show-toplevel` names from the working
+ *  directory.
  *
  *  The programs are the references of `packages/dispatch/tsconfig.json`, each resolved as tsc
  *  resolves a reference, or that file itself where it has none, and the project file the proof
@@ -33,6 +34,8 @@ import { readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as ts from "typescript";
+
+import { withoutGitVariables } from "../web/scripts/census/git";
 
 /** The two packages whose tracked TypeScript files the census holds, repository-relative. */
 const packages = ["packages/dispatch/", "packages/proof-editor/"];
@@ -87,17 +90,6 @@ export function parseProgram(config: string): ParsedProgram {
   };
 }
 
-/** `environment` without a `GIT_*` name. A pod hands every process its own (`GIT_CONFIG_*`), and
- *  a `GIT_DIR` or `GIT_LITERAL_PATHSPECS` would outrank the working directory or the pathspecs,
- *  so without them git reads the repository it stands in and lists what the pathspecs say. */
-function withoutGitVariables(environment: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(environment).filter(
-      (entry): entry is [string, string] => !entry[0].startsWith("GIT_") && entry[1] !== undefined
-    )
-  );
-}
-
 /** Runs `argv` in `cwd` and answers its stdout, or throws with its exit status and stderr. */
 function run(argv: readonly string[], cwd: string, env: Record<string, string>): string {
   const ran = Bun.spawnSync([...argv], { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -119,10 +111,13 @@ function projectFile(cwd: string, project: string): string {
  *  `--project`, else its `tsconfig.json`. */
 function editorProgram(root: string): string {
   const editor = join(root, "packages/proof-editor");
-  const path = join(editor, "package.json");
-  const manifest: unknown = statSync(path, { throwIfNoEntry: false })
-    ? JSON.parse(readFileSync(path, "utf8"))
-    : undefined;
+  let text: string | undefined;
+  try {
+    text = readFileSync(join(editor, "package.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const manifest: unknown = text === undefined ? undefined : JSON.parse(text);
   const scripts =
     typeof manifest === "object" && manifest !== null && "scripts" in manifest
       ? manifest.scripts

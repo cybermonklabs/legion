@@ -97,7 +97,9 @@
         "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.
         "web/src/__tests__/hold-lazy-loads.ts",
-        "web/src/__tests__/hold-read-answers.ts"
+        "web/src/__tests__/hold-read-answers.ts",
+        // web/scripts/census/census.ts imports each group file it finds in web/scripts/census/groups.
+        "web/scripts/census/groups/*.ts"
       ]
     },
     "packages/dispatch/e2e": {

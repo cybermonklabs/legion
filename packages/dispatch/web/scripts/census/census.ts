@@ -1,6 +1,6 @@
 /** `bun web/scripts/census/census.ts [--group <name>]...`: the structure census of the Dispatch
  *  web package, which `bun run census:structure` runs from the package. Its path and interface are
- *  INFRA-7726's design "The census and the ratchets"; INFRA-7728 adds it with the `names` group.
+ *  dispatch://INFRA-7726's design "The census and the ratchets".
  *
  *  A group is one file `groups/<name>.ts` whose default export is a `CensusGroup` of that name.
  *  The groups are found by reading that directory. Each `--group <name>` runs that group, in the

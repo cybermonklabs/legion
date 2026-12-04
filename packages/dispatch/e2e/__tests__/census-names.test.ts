@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed, json, type Tree } from "./committed-tree";
 
 // The `names` group of the structure census, run as CI's lint job runs it
 // (`bun run census:structure --group names` in `packages/dispatch`), over a small repository each
@@ -19,10 +18,6 @@ const scratch = temporaryDirectories("census-names");
 /** The package's old name, built from two parts as the group builds it, so no tracked file of
  *  this repository names it. */
 const oldName = ["@sjawhar", "dispatch"].join("/");
-
-type Tree = Readonly<Record<string, string>>;
-
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 /** A tree with each kind the group counts written the allowed way: the package's three manifests
  *  under its new name, an app file that imports its own module, a harness module that imports the
@@ -63,36 +58,6 @@ function counts(
 const harnessHit = (path: string, line: number, form: string, specifier: string): string =>
   `hit ${path}: relative import into packages/dispatch/e2e, line ${line}: ${form} "${specifier}"`;
 
-/** A repository of its own holding `tree`, committed, so `git ls-files` lists every file. Git
- *  stands in it, with none of this process's `GIT_*` variables and none of the host's
- *  configuration (`versionControlEnvironment`), and commits under an identity of the command's. */
-function committed(tree: Tree): string {
-  const dir = scratch();
-  const repo = join(dir, "repo");
-  for (const [path, text] of Object.entries(tree)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(dir, "home")) };
-  for (const args of [
-    ["init", "-q"],
-    ["add", "-A"],
-    [
-      "-c",
-      "user.name=Legion Test",
-      "-c",
-      "user.email=legion-test@example.invalid",
-      "commit",
-      "-qm",
-      "tree",
-    ],
-  ]) {
-    const ran = Bun.spawnSync(["git", ...args], { cwd: repo, env, stderr: "pipe" });
-    if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
-  }
-  return repo;
-}
-
 /** `bun run census:structure --group names` in `repo`'s `packages/dispatch`: its exit status and
  *  the lines it printed. It prints nothing on stderr. */
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
@@ -109,7 +74,7 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 test(
   "CN1: a clean tree reads more than 0 files and counts 0 of each kind",
   async () => {
-    expect(await census(committed(clean))).toEqual({
+    expect(await census(committed(scratch, clean))).toEqual({
       code: 0,
       lines: ["group names", "files read: 4", ...counts()],
     });
@@ -134,7 +99,7 @@ test(
         "",
       ].join("\n"),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -162,7 +127,7 @@ test(
       "packages/dispatch/web/src/features/sign-in.ts":
         'export { signIn } from "../../../e2e/users";\n',
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: ["group names", "files read: 7", ...counts()],
     });
@@ -189,7 +154,7 @@ test(
     const hit = (line: number, form: string, module: string): string =>
       `hit ${path}: relative import into packages/cipher-client/src, line ${line}: ` +
       `${form} "../../cipher-client/src/${module}"`;
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -213,7 +178,7 @@ test(
       "packages/dispatch/package.json": json({ name: oldName }),
       "packages/envoy/docker/Dockerfile": `FROM scratch\n# the packages are named ${oldName}\n`,
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -232,7 +197,7 @@ test(
   "CN6: a package.json under packages/dispatch other than the three allowed is a hit",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/package.json": json({ name: "web" }) };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -258,7 +223,7 @@ test(
       "packages/dispatch/web/src/features/strip.ts": strip,
       "packages/dispatch/web/src/features/strip.test.ts": strip,
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -285,7 +250,7 @@ test(
       ...clean,
       [path]: page(`import { sessionIds } from "${fromPage}";\n\nThe page's text.\n`),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -307,7 +272,7 @@ test(
         `The harness is imported so:\n\n\`\`\`ts\nimport { sessionIds } from "${fromPage}";\n\`\`\`\n`
       ),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: ["group names", "files read: 5", ...counts()],
     });
@@ -328,7 +293,7 @@ test(
       [path]: run("../dispatch/e2e/session-ids"),
       "packages/claude-envoy/scripts/package.sh": run("@legion/dispatch-e2e/session-ids"),
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
@@ -354,7 +319,7 @@ test(
       [path]: `const script = "import { sessionIds } from \\"../dispatch/e2e/session-ids\\";";\n${spawn}`,
       "packages/claude-envoy/tests/package-launcher.ts": `const script = \`import { sessionIds } from "@legion/dispatch-e2e/session-ids";\`;\n${spawn}`,
     };
-    expect(await census(committed(tree))).toEqual({
+    expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",

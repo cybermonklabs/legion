@@ -11,12 +11,12 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// R1 of INFRA-7728 over every member: the package type-checks as four composite programs joined
-// by references, and each tracked TypeScript file is a root of the one program its name and
-// place name. The rule is written here from R1's text (`namedPrograms`), apart from the include
-// and exclude patterns that carry it, so a pattern that misses a name or a place R1 names fails
-// here. The root sets are TypeScript's own parse of each project file, as the census reads them
-// (`parseProgram` of `scripts/check-programs.ts`).
+// R1 of dispatch://INFRA-7728 over every member: the package type-checks as four composite
+// programs joined by references, and each tracked TypeScript file is a root of the one program
+// its name and place name. The rule is written here from R1's text (`namedPrograms`), apart from
+// the include and exclude patterns that carry it, so a pattern that misses a name or a place R1
+// names fails here. The root sets are TypeScript's own parse of each project file, as the census
+// reads them (`parseProgram` of `scripts/check-programs.ts`).
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const dispatchPackage = join(repository, "packages/dispatch");

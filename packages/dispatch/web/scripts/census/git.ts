@@ -2,9 +2,9 @@
  *  reading each pipe to its end. */
 
 /** `environment` without a `GIT_*` name. A pod hands every process its own (`GIT_CONFIG_*`), and
- *  a `GIT_DIR` would outrank the working directory, so without them git reads the repository it
- *  stands in. */
-function withoutGitVariables(environment: NodeJS.ProcessEnv): Record<string, string> {
+ *  a `GIT_DIR` or `GIT_LITERAL_PATHSPECS` would outrank the working directory or the pathspecs,
+ *  so without them git reads the repository it stands in and lists what the pathspecs say. */
+export function withoutGitVariables(environment: NodeJS.ProcessEnv): Record<string, string> {
   return Object.fromEntries(
     Object.entries(environment).filter(
       (entry): entry is [string, string] => !entry[0].startsWith("GIT_") && entry[1] !== undefined
