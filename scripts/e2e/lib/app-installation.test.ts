@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { installationFor } from "./app-installation";
-import { appPrivateKey, release } from "./stand-in-github-fixtures";
+import { appPrivateKey, closingGitHub, release } from "./stand-in-github-fixtures";
 
 const workDir = temporaryDirectories("app-installation-test");
 
@@ -58,28 +58,16 @@ test("token command receives its owner and read-only flag but no inherited LEGIO
 });
 
 test("an installation repositories read that loses its connection says GitHub did not answer", async () => {
-  const closed = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      open(socket) {
-        socket.end();
-      },
-      data() {},
-    },
-  });
+  const { url, stop } = closingGitHub();
   try {
-    const { code, stdout, stderr } = await runInstallation(
-      `http://127.0.0.1:${closed.port}`,
-      releaseCommand
-    );
+    const { code, stdout, stderr } = await runInstallation(url, releaseCommand);
     expect(code).toBe(1);
     expect(stdout).toBe("");
     expect(stderr).toContain(
       `GET /installation/repositories?page=1 for the implement App on ${owner}: GitHub did not answer (`
     );
   } finally {
-    closed.stop(true);
+    stop();
   }
 });
 

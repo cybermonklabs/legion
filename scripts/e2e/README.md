@@ -1642,7 +1642,7 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 | `watch-stops-one-answer` | The runner stops the marked Oh My Pi group without restarting, the daemon stays ready, and only that answer fails. |
 | `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
 | `daemon-readiness-through-oom` | Once per second the script reads pod `Ready`, daemon readiness and both restart counts while the runner restarts after a kernel OOM kill. |
-| `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the first sample where the replacement runner's container status reads `ready: true`. |
+| `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the replacement runner's ready transition in pod status (`state.running.startedAt`, not the first ready sample). |
 | `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question, and `legion state --json` lists all four questions in `questionsForController`. |
 | `answer-after-restart` | The replacement runner answers a new question without a second model call or reply for any interrupted answer. |
 | `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
@@ -1652,8 +1652,15 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 
 In the watch leg, the three held peers answer after release, and the daemon passes only the marked question to the controller as `omp_failed`.
 In the kernel OOM leg, the daemon must stay ready and must not restart.
+Before triggering the kill, `daemon-readiness-through-oom` waits up to 15 seconds for the EndpointSlice watch to show a ready daemon endpoint.
+`service-recovery-after-oom` requires a watch event with no ready daemon endpoint during the overrun.
+It also requires a sampled `GET /healthz` through the Service with a non-200 status during the overrun.
 The script reads the daemon pod's endpoint in the Service's EndpointSlices and sends `GET /healthz` to the ClusterIP from a separate pod that runs the worker image's `curl`.
-It records both readings beside the runner's readiness in `service-readiness.log` and prints the sampled time when either the endpoint was not ready or the request did not answer 200.
+The script records the sampled endpoint state and HTTP status beside the runner's readiness in `service-readiness.log`.
+It prints the sampled time when either the endpoint was not ready or the request did not answer 200.
+It records watch events in `endpoint-watch.jsonl` and watch errors in `endpoint-watch-errors.log`.
+The script counts the watch as ended early only if kubectl has already exited when the script stops the watch.
+`kubectl get --watch` can exit 1 or 0 when the script sends `SIGTERM`, so its exit status does not distinguish an early exit.
 The script reports the approximate time the pod's `Ready` condition reads `False` without requiring a particular value or duration.
 
 A default run uses four fresh clusters in sequence, all with the same worker image.
@@ -1671,6 +1678,7 @@ The script labels each peak by its source.
 The no-sidecar control has neither runner disk path.
 
 `ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, manifests, pod status, logs, replies and readiness samples, plus `disk-samples.tsv` in the isolation and watch-off arms.
+The isolation arm also keeps `endpoint-watch.jsonl` and `endpoint-watch-errors.log`.
 If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
 The default run keeps the control evidence under `negative-control/`, `negative-control-watch-off/` and `negative-control-runner-unready/`.
 The script deletes the last cluster and its service containers on exit.
@@ -6304,9 +6312,9 @@ Each item below names an input, then what it names.
 The three other inputs default to this deployment's own Apps, `legion-implementer` (App ID 5341240, secret `LEGION_IMPLEMENT_APP`, agent tier: no person's grant) and `legion-reviewer` (App ID 5341243), which the lib holds in one place (`default_implement_app_id`, `default_implement_app_secret`, `default_review_app_id`), so a run here sets the key command alone.
 The review App has no default credential, since the only credential it takes is a key.
 The input that named a broker secret for that App is retired, and a run that still exports it is refused by name when the review role is read, with the key command to set in its place.
-A deployment with its own Apps gives the two ids, stores the implement App's credential as a broker github-app secret, declares its two profiles and names the first, and writes a key command for the review App.
-A deployment whose broker serves no profile under the default's name for the implement App must set `LEGION_E2E_IMPLEMENT_APP_SECRET`:
-the broker otherwise serves nothing under the name the default gave, and the check fails naming that role and the input to set.
+A deployment with its own Apps gives the two ids and a key command for the review App.
+For the implement App it gives a key command or stores the credential as a broker github-app secret and declares its two profiles.
+If the implement App uses the broker and the profile has a different name from the default, set `LEGION_E2E_IMPLEMENT_APP_SECRET` to that name.
 
 Two key commands an operator might give, as examples and not as values any script here holds:
 
@@ -6334,12 +6342,16 @@ The broker reuses a live grant only for the same profile and target, so a human-
 It depends on nothing but `NAME`.
 `write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
 each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
-Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
+Without `--proxy`, each role given `LEGION_E2E_<ROLE>_APP_KEY_COMMAND` gets a `private_key_command`, including the implement role.
+An implement App on a broker profile gets `app_token_command`'s `token_command`.
 The daemon never runs the operator's own key command.
-A call that writes the review role must take the proxy route, which has no key file, or give its key directory with `--key-dir`.
+Without `--proxy`, a role with a key command requires `--key-dir`.
 A call naming both routes is refused before it writes anything.
-`--key-dir DIR` resolves the key here:
-this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
+For each such role, `write_github_apps --key-dir DIR` calls `app_token_mint_key ROLE DIR`.
+The helper runs the role's key command once on the driver in the caller's own environment.
+It writes `DIR/<role>/key.pem` with mode 0600 in a directory of mode 0700 before `write_github_apps` writes the block.
+If a key command fails, `write_github_apps` writes no block.
+The role's `private_key_command` is `cat -- 'DIR/<role>/key.pem'`, which runs in any POSIX `sh` (busybox's included).
 `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
 not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
 `--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) takes where no review App key command is given:
@@ -6352,11 +6364,14 @@ A placeholder works only through the airlock proxy of a run that holds it, its o
 `OWNER` must be a GitHub login and `REPO` a repository's name, since the command carries both in its shell text, and the call sets `github_apps_proxy` to `OWNER/REPO`.
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 
-On the key route, [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) writes `$work/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
+On the key route, [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) writes `$work/app-key/<role>/key.pem` for each role with a key command.
+The key has mode 0600 and its directory mode 0700.
+The script creates `$work` with `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
 Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
-The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
-the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr.
+The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang.
+At the end of teardown, `app_key_left` checks that the directory is gone.
+If it remains, the lib fails the run with `FAIL cleanup: a role App's private key remains in <dir>` on stderr.
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
 A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.

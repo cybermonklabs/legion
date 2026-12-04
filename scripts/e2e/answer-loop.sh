@@ -964,8 +964,12 @@ chat_preflight() {
   if [ "$code" = 200 ] && jq -e '.choices[0].message.content | strings | length > 0' "$body" >/dev/null; then
     return 0
   fi
-  result=$(preflight_refusal "$code" "$body" "$key")
-  printf '%s: POST /v1/chat/completions %s\n' "$id" "${result:-answered 200: no completed chat reply}"
+  if [ "$code" = 200 ]; then
+    result='answered 200: no completed chat reply'
+  else
+    result=$(preflight_refusal "$code" "$body" "$key")
+  fi
+  printf '%s: POST /v1/chat/completions %s\n' "$id" "$result"
 }
 
 install_chat_routes() {

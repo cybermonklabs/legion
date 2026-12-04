@@ -64,13 +64,9 @@ dispatch_human() {
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
   fi
 }
-# dispatch_agent METHOD PATH BODY is a write in an agent's name over the agents' bearer, as a role's
-# own Dispatch tool writes: for a proof step whose author must be a session rather than the proof
-# human (a decision block the architect would write into its spec). A bearer caller must name its
-# session in the body (ACTOR_KIND, as proof_human_body says); the one named is
-# dispatch_agent_session, a stand-in that holds no claim, so the workflow reads nothing it writes
-# as a role's move. It never reads dispatch_actor: that is the proof human's session.
-dispatch_agent_session=stage3-architect-stand-in
+# dispatch_agent METHOD PATH BODY writes over the agents' bearer as the session the caller
+# sets in dispatch_agent_session. It names that session as the actor in BODY. It does not
+# read dispatch_actor, which names the proof human's session.
 dispatch_agent() {
   local method=$1 path=$2 body
   body=$(session_actor_body "$dispatch_agent_session" "$3")

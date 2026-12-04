@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
 const reads = join(import.meta.dir, "answer-runner-kind-reads.sh");
+const scratch = temporaryDirectories("answer-runner-kind-reads");
 
 // Only the fields used by the reads are needed from the captures.
 const podUID = "e3a7ef76-83ff-4396-98af-c4c951dbc61e";
@@ -64,11 +65,10 @@ const endpointWatchFunctions = [
 ].join("\n");
 
 function runEndpointWatch(event: object, beforeStop: string, exitsOnItsOwn = false) {
-  const dir = mkdtempSync(join(tmpdir(), "answer-runner-kind-watch."));
-  try {
-    writeFileSync(
-      join(dir, "kubectl"),
-      `#!/bin/bash
+  const dir = scratch();
+  writeFileSync(
+    join(dir, "kubectl"),
+    `#!/bin/bash
 trap 'exit 1' TERM
 printf '%s\\n' "$WATCH_EVENT"
 ${
@@ -79,13 +79,13 @@ printf 'stub did not receive SIGTERM\\n' >&2
 exit 2`
 }
 `,
-      { mode: 0o700 }
-    );
-    const proc = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -Eeuo pipefail
+    { mode: 0o700 }
+  );
+  const proc = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -Eeuo pipefail
 trap 'printf "watch harness failed at line %s\\n" "$LINENO" >&2; exit 2' ERR
 ${endpointWatchFunctions}
 kind_kubeconfig=cluster.conf
@@ -97,10 +97,8 @@ endpoint_events=$evidence/endpoint-watch.jsonl
 endpoint_watch_pid=
 start_endpoint_watch
 watch_pid=$endpoint_watch_pid
-trap 'if [[ -e /proc/$watch_pid ]]; then
-  kill "$watch_pid" 2>/dev/null || :
-  wait "$watch_pid" 2>/dev/null || :
-fi
+trap 'kill "$watch_pid" 2>/dev/null || :
+wait "$watch_pid" 2>/dev/null || :
 wait "$endpoint_reader_pid" 2>/dev/null || :' EXIT
 deadline=$((SECONDS + 5))
 until ${beforeStop}; do
@@ -114,27 +112,24 @@ status=0
 stop_endpoint_watch || status=$?
 [[ ! -e /proc/$watch_pid ]]
 exit "$status"`,
-        "bash",
-        dir,
-        podUID,
-      ],
-      {
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          WATCH_EVENT: eventStream(event),
-        },
-      }
-    );
-    return {
-      status: proc.exitCode,
-      stderr: proc.stderr.toString(),
-      events: readFileSync(join(dir, "endpoint-watch.jsonl"), "utf8"),
-      errors: readFileSync(join(dir, "endpoint-watch-errors.log"), "utf8"),
-    };
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
+      "bash",
+      dir,
+      podUID,
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        WATCH_EVENT: eventStream(event),
+      },
+    }
+  );
+  return {
+    status: proc.exitCode,
+    stderr: proc.stderr.toString(),
+    events: readFileSync(join(dir, "endpoint-watch.jsonl"), "utf8"),
+    errors: readFileSync(join(dir, "endpoint-watch-errors.log"), "utf8"),
+  };
 }
 
 function endpointDrop(events: string, start = 0) {
@@ -156,61 +151,54 @@ function getDrop(samples: string) {
   );
 }
 
-function recovery(firstReadySample: string, recoveredSample: string) {
-  const epochUs = (stamp: string) => String(Date.parse(stamp) * 1000);
+function recovery(recoveredSample: string) {
   return bash(
-    `pod_sample_at=$2
-    from=$(runner_ready_at_us "$1" 0)
-    elapsed=$(($3 - from))
+    `elapsed=$(service_recovery_elapsed_us "$1" 0 "$2")
     service_recovered_on_time "$elapsed" 30 || {
       printf 'Service recovery after runner readiness in pod status took %s us (limit 30000000)\\n' "$elapsed"
       exit 1
     }
     printf '%s\\n' "$elapsed"`,
-    [podStatus, epochUs(firstReadySample), epochUs(recoveredSample)]
+    [podStatus, String(Date.parse(recoveredSample) * 1000)]
   );
 }
 
 const passed = { status: 0, stdout: "", stderr: "" };
 
 test("EndpointSlice watch command requests JSON events and the captured drop passes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "answer-runner-kind-reads."));
-  try {
-    writeFileSync(join(dir, "kubectl"), '#!/bin/bash\nprintf "%s\\n" "$@" >&2\ncat\n', {
-      mode: 0o700,
-    });
-    const stream = eventStream(readyEvent, unreadyEvent, recoveredEvent);
-    const watched = bash(
-      'watch_service_endpoints "$@"',
-      ["cluster.conf", "kind-proof", "answer-daemon"],
-      stream,
-      { ...process.env, PATH: `${dir}:${process.env.PATH}` }
-    );
-    expect(watched).toEqual({
-      status: 0,
-      stdout: stream,
-      stderr: [
-        "--kubeconfig",
-        "cluster.conf",
-        "--context",
-        "kind-proof",
-        "-n",
-        "legion",
-        "get",
-        "endpointslices",
-        "-l",
-        "kubernetes.io/service-name=answer-daemon",
-        "--watch",
-        "--output-watch-events",
-        "-o",
-        "json",
-        "",
-      ].join("\n"),
-    });
-    expect(endpointDrop(watched.stdout)).toEqual(passed);
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
+  const dir = scratch();
+  writeFileSync(join(dir, "kubectl"), '#!/bin/bash\nprintf "%s\\n" "$@" >&2\ncat\n', {
+    mode: 0o700,
+  });
+  const stream = eventStream(readyEvent, unreadyEvent, recoveredEvent);
+  const watched = bash(
+    'watch_service_endpoints "$@"',
+    ["cluster.conf", "kind-proof", "answer-daemon"],
+    stream,
+    { ...process.env, PATH: `${dir}:${process.env.PATH}` }
+  );
+  expect(watched).toEqual({
+    status: 0,
+    stdout: stream,
+    stderr: [
+      "--kubeconfig",
+      "cluster.conf",
+      "--context",
+      "kind-proof",
+      "-n",
+      "legion",
+      "get",
+      "endpointslices",
+      "-l",
+      "kubernetes.io/service-name=answer-daemon",
+      "--watch",
+      "--output-watch-events",
+      "-o",
+      "json",
+      "",
+    ].join("\n"),
+  });
+  expect(endpointDrop(watched.stdout)).toEqual(passed);
 });
 
 test("EndpointSlice watch stops a running kubectl", () => {
@@ -273,14 +261,14 @@ test("Service GET /healthz distinguishes an empty probe from HTTP 000", () => {
 });
 
 test("the captured Service recovery is within 30 s of runner readiness in pod status", () => {
-  expect(recovery("2026-12-03T02:21:56.100Z", "2026-12-03T02:21:56.355Z")).toEqual({
+  expect(recovery("2026-12-03T02:21:56.355Z")).toEqual({
     ...passed,
     stdout: "1355000\n",
   });
 });
 
 test("Service recovery at 31 s fails from runner readiness in pod status, not the first sample", () => {
-  expect(recovery("2026-12-03T02:22:00Z", "2026-12-03T02:22:26Z")).toEqual({
+  expect(recovery("2026-12-03T02:22:26Z")).toEqual({
     status: 1,
     stdout:
       "Service recovery after runner readiness in pod status took 31000000 us (limit 30000000)\n",

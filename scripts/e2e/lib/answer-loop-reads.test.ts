@@ -3274,6 +3274,10 @@ chat_preflight test-chat-model`);
       code: 0,
       text: "",
     });
+    expect(call(200, `printf '%s' '{"choices":[{"message":{"content":""}}]}'`)).toEqual({
+      code: 0,
+      text: "test-chat-model: POST /v1/chat/completions answered 200: no completed chat reply",
+    });
     expect(call(200, 'cat "$fixtures/gpt-preflight-completed.json"').text).toContain(
       "no completed chat reply"
     );

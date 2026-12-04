@@ -976,17 +976,24 @@ pass
 begin "$service_check"
 service_recovered=false
 if [ "$control" = 0 ]; then
-  recovery_from=$(runner_ready_at_us "$snapshot" "$target_before") ||
-    fail 'could not read the replacement runner ready transition from pod status'
-  note "waiting up to ${service_wait}s from the replacement runner ready transition in pod status"
+  # Keep the ready snapshot as the baseline while later samples replace snapshot.
+  recovery_snapshot=$snapshot
 else
   # Control 3 has no ready transition. Observe the replacement from the first running sample.
   recovery_from=$pod_sample_at
   note "replacement runner started but is unready; observing the Service for ${service_wait}s"
   replacement_restarts=$runner_restarts
 fi
-while :; do
-  elapsed=$((service_sample_at - recovery_from))
+for ((sample = 0; ; sample++)); do
+  if [ "$control" = 0 ]; then
+    elapsed=$(service_recovery_elapsed_us "$recovery_snapshot" "$target_before" "$service_sample_at") ||
+      fail 'could not read the replacement runner ready transition from pod status'
+    if (( sample == 0 )); then
+      note "waiting up to ${service_wait}s from the replacement runner ready transition in pod status"
+    fi
+  else
+    elapsed=$((service_sample_at - recovery_from))
+  fi
   if [[ $control == 3 && ( $runner_started != true || $runner_restarts != "$replacement_restarts" ) ]]; then
     fail 'replacement runner stopped while the Service was under observation'
   fi

@@ -60,6 +60,12 @@ runner_ready_at_us() {
   date -u -d "$started_at" +%s%6N
 }
 
+service_recovery_elapsed_us() {
+  local now_us=$3 ready_at
+  ready_at=$(runner_ready_at_us "$1" "$2") || return
+  printf '%s\n' "$((now_us - ready_at))"
+}
+
 service_recovered_on_time() {
   local elapsed_us=$1 limit_seconds=$2
   (( elapsed_us >= 0 && elapsed_us <= limit_seconds * 1000000 ))

@@ -3601,10 +3601,11 @@ func (m *Machine) stoppingProcess() func() {
 // where the decision took that launch's wake off the machine (endPodPark), settles the session
 // load of a process the decision left registered, or ends the load of one it left no longer
 // booting, which gives its issue pod's start to the next role (endPodLoad), tells the daemon of a
-// wait for the wake pacing that began or ended in the decision (tellWakeQueue), publishes the
-// claim, says the machine decides nothing, then releases mu. While a read of the claim's row is
-// owed after a refused claim write (Machine.rereadOwed), it publishes nothing: memory holds what
-// that decision left, and the view stays the one published before it.
+// wait for the wake pacing that began or ended in the decision (tellWakeQueue), counts the ended
+// decision, publishes the claim with that count (ClaimView.Decisions), says the machine decides
+// nothing, then releases mu. While a read of the claim's row is owed after a refused claim write
+// (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and the view
+// stays the one published before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write

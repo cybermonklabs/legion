@@ -187,6 +187,21 @@ export function release(installations: Record<string, string>, expires = expiry)
   });
 }
 
+/** Starts a listener that closes each connection without sending a response. */
+export function closingGitHub() {
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        socket.end();
+      },
+      data() {},
+    },
+  });
+  return { url: `http://127.0.0.1:${listener.port}`, stop: () => listener.stop(true) };
+}
+
 export interface StandInGitHub {
   /** The API URL the helpers under test are handed. */
   url: string;

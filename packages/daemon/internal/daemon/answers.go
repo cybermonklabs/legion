@@ -588,7 +588,7 @@ const decisionPassedSource = string(record.AgentDecisionNotice)
 // A decision the parked-decision relay carries itself is the one this queues nothing for (relayed): that
 // relay tells the controller in its own parked-decision notice and keeps the decision for the
 // root's next start. This loop records the decision passed —
-// redelivery and a restart queue nothing later either — and logs the one line that says whose it
+// a redelivery and a restart queue nothing later either — and logs the one line that says whose it
 // is. What the same message asks the agent is still answered: only the decision is the relay's.
 // Decide, the pass of an unreleased agent's decision at its hand-off, reads the relay then
 // (relayCarries). A released agent's decision goes to its wake instead, and the loop reads the
