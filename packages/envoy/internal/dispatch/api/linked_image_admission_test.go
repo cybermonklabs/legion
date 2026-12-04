@@ -10,6 +10,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -91,7 +92,7 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 			if err := peer.AskForDocument(); err != nil {
 				t.Fatalf("ask the room for its document: %v", err)
 			}
-			room, err := docstest.AnswerDoc(testwait.Receive(t, "the room's answer after the page's update", peer.Answers))
+			room, err := docspeer.AnswerDoc(testwait.Receive(t, "the room's answer after the page's update", peer.Answers))
 			if err != nil {
 				t.Fatalf("decode the room's answer: %v", err)
 			}
