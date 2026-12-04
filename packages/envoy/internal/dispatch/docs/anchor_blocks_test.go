@@ -77,17 +77,20 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	}
 }
 
-// A settlement's anchor refresh owns two fields of an anchor, the quote and the orphan flag. It
-// reads each open row's anchor and writes it back, so a write of the whole column erases whatever
-// another writer put in that anchor after the refresh read it - here the block id the one-time
-// BackfillAnchorBlocks repair pins. The advisory lock holds the settlement in its update of the
-// asks, after it read the rows and before it updates the comments.
+// A settlement's anchor refresh owns three fields of an anchor: the quote, the orphan flag and
+// the block id. It reads each row's anchor and writes it back, so a write of the whole column
+// erases whatever another writer put in that anchor after the refresh read it. The advisory lock
+// holds the settlement in its update of the asks, after it read the rows and before it updates
+// the comments.
 //
 // Both writers take the row's owner lock - the settlement through its version write
-// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot happen
-// and the backfill parks on that lock until the settlement commits. What the test proves is that
-// they serialise on the owner and that both writes stand: the refresh clears the orphan flag, the
-// backfill pins the block, and the row carries both at the end.
+// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot
+// happen and the backfill parks on that lock until the settlement commits. What the test proves
+// is that they serialise on the owner and that each row is left as the writer that owns it left
+// it: the settlement's refresh pins the comment whose mark is live and clears its orphan flag,
+// and the backfill, let through after it, finds that row pinned and passes it by, while the
+// legacy comment whose mark the document lacks is left with no block at all even though its
+// quote stands once in the text.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	t.Parallel()
 	const holdKey = int64(4815162342)
@@ -95,7 +98,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
-	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	commentID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000002", "Target passage")
 
 	// Both rows are stale: their marks are live but their anchors say orphaned, so the refresh
 	// has a reason to write each one. The ask's block is already pinned, which is what keeps the
@@ -111,6 +114,23 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		update comments set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1
 	`, commentID); err != nil {
 		t.Fatalf("stale the comment anchor: %v", err)
+	}
+	// The backfill's own contender: a legacy comment as a release before the block identity left
+	// one - resolved, not orphaned, no block id - whose mark the document does not hold and whose
+	// quote stands once in the text. It stays a candidate through the settlement, since the
+	// refresh gives a closed row its mark's block and finds no mark of this one, and the backfill
+	// leaves it unpinned: the quote's block is not this row's to take.
+	const legacyID = "00000000-0000-4000-8000-000000000003"
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor, resolved)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Legacy comment', $2::jsonb, true)
+	`, legacyID, fmt.Sprintf(
+		`{"artifact_id":%q,"mark_id":"a mark the document never held","version":1,"quote":"Other passage","orphaned":false}`,
+		artifactID)); err != nil {
+		t.Fatalf("insert the legacy comment the backfill reads: %v", err)
+	}
+	if standing, err := service.BlockForQuote(context.Background(), artifactID, "Other passage"); err != nil || standing == "" {
+		t.Fatalf("the legacy comment's quote resolves to %q (%v), so the row cannot show that the backfill passed its quote's block by", standing, err)
 	}
 	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
 	if err != nil {
@@ -192,8 +212,8 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
 	}
 	backfill := result.report
-	if backfill.Asks != 0 || backfill.Comments != 1 {
-		t.Fatalf("backfill after the settlement = %#v, want the comment alone", backfill)
+	if backfill.Asks != 0 || backfill.Comments != 0 || backfill.Skipped != 1 {
+		t.Fatalf("backfill after the settlement = %#v, want no row pinned and the legacy comment skipped", backfill)
 	}
 
 	var encoded []byte
@@ -205,10 +225,13 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("decode comment anchor: %v", err)
 	}
 	if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
-		t.Fatalf("comment block_id after the settlement = %v, want %q", anchor.BlockID, wantBlockID)
+		t.Fatalf("comment block_id after the settlement = %v, want %q, the block of its mark that the settlement's refresh pinned", anchor.BlockID, wantBlockID)
 	}
 	if anchor.Orphaned {
 		t.Fatalf("comment anchor stayed orphaned, so the settlement never refreshed it")
+	}
+	if block := anchorBlockID(t, service, "comments", legacyID); block != "" {
+		t.Fatalf("the legacy comment names the block %q, want none: its mark is gone, so the backfill pins it nowhere", block)
 	}
 }
 
@@ -313,6 +336,17 @@ func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
 	rows := []struct{ table, id string }{{"comments", commentID}, {"asks", askID}}
+	// Both rows are legacy ones, as a release before anchors named their block left them: the
+	// comment's own mark write above is the last live write, and its refresh gave the ask row -
+	// which stood before it - the block its mark lay in. A row the refresh later takes a block id
+	// off is no candidate of the backfill at all (anchorBlockCandidates), and this row is about
+	// the rows that never named one.
+	for _, row := range rows {
+		if _, err := service.store.Pool.Exec(context.Background(),
+			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
+			t.Fatalf("leave the %s row with no block id: %v", row.table, err)
+		}
+	}
 
 	// A peer writes the document again with no mark in it and one word changed, so the markdown
 	// changes and the settlement that follows writes a version: each row's quote still stands

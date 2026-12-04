@@ -857,49 +857,51 @@ func sessionReplyWrite(
 	return write
 }
 
-// backfillAnchorQuote is the quote the backfilled comment is anchored to when the row is seeded,
-// and backfillMovedQuote the one the holder moves it to while the backfill waits. They are two
-// passages of this row's document, so they resolve to two blocks, which is what lets the row read
-// which of them the backfill pinned.
+// backfillAnchorQuote is the quote the backfilled comment's own mark covers when the row is
+// seeded, and backfillOtherMarkQuote the quote a second comment's mark covers, the mark the
+// holder switches the row to while the backfill waits. They are two passages of this row's
+// document, so they resolve to two blocks, which is what lets the row read which mark the
+// backfill pinned the row by.
 const (
-	backfillAnchorQuote = "Target passage"
-	backfillMovedQuote  = "Introduction"
+	backfillAnchorQuote    = "Target passage"
+	backfillOtherMarkQuote = "Introduction"
 )
 
 // readyAnchorBlockBackfill drives docs.BackfillAnchorBlocks, the command that pins the block of a
-// legacy quote anchor, a row at a time, under that row's owner lock (backfillAnchorBlock,
+// legacy anchor, a row at a time, under that row's owner lock (backfillAnchorBlock,
 // refs.LockItemOwner). It is a command, so it is driven through its function rather than through
 // a handler, on a document service of its own whose store has one connection.
 //
-// The row it writes is made the way the rows the command exists for were made: a comment anchored
-// to a quote whose block the create pinned, with the block taken back off, which is what an
-// anchor written before the block identity existed holds (anchorBlockCandidates). It is the only
-// such row in this fixture's database, so it is the row the command locks.
+// The row it writes is made the way the rows the command exists for were made: a comment whose
+// mark the create wrote and whose block the create pinned, with the block taken back off, which
+// is what an anchor written before the block identity existed holds (anchorBlockCandidates). It
+// is the only such row in this fixture's database, so it is the row the command locks; the
+// second comment below keeps the block its create pinned, so the command passes it by.
 //
 // This row has a meanwhile, and it is the only thing that reads the command's own lock. Waiting
-// does not: resolving the quote is document work, and a document read joined to a transaction
+// does not: finding the row's mark is document work, and a document read joined to a transaction
 // takes the document owner's lock itself (docs.joinRead, lockArtifactOwner), which for a comment
 // on an issue's document is the same lock the row's owner lock is. A backfill with
 // refs.LockItemOwner deleted therefore still queues behind this holder, and still queues with no
 // transaction id, because what it has run by then are reads. What the deletion costs is the order
 // of the re-read: the command's contract is that the row's anchor is read under the lock, so the
-// quote it resolves is the quote the row holds now (backfillAnchorBlock). Without the lock the
-// anchor is read before the wait, and the quote resolved is the one the row held before the
+// mark it looks for is the mark the row names now (backfillAnchorBlock). Without the lock the
+// anchor is read before the wait, and the mark looked for is the one the row named before the
 // writer ahead of it rewrote it.
 //
-// So the holder is that writer. While the command is queued it moves the anchor's quote to the
-// document's other passage and commits, as a settlement that rewrote the anchor would
-// (docs.refreshAnchors), and the row then asks which quote's block the command pinned. Under the
-// lock it is the moved quote's, read under the lock it waited for; without the lock it is the old
-// quote's, pinned over an anchor that no longer holds that quote.
+// So the holder is that writer. While the command is queued it switches the anchor to the other
+// live mark of the document, the second comment's on the first passage, and commits, as a writer
+// of the row's anchor would, and the row then asks which mark's block the command pinned. Under
+// the lock it is the second passage's second mark's - the first passage's block - read under the
+// lock it waited for; without the lock it is the block of the mark the row named before.
 //
 // The fixture's server settles past the run (pastTheRun), so the only writer of the anchor while
-// the command waits is the holder. A settlement refreshes every open anchor of the document from
-// its mark (docs.refreshAnchors), and the comment's mark still sits on the first passage. On the
-// harness's settle, 20 ms of the real clock after the fixture's writes, a settlement that came
-// late, queued behind the holder and was let through ahead of the command would put the old quote
-// back before the command re-read it: the row would fail a command that took the lock, at a
-// moment the machine chose and not the row.
+// the command waits is the holder. A settlement refreshes every anchor of the document from its
+// mark (docs.refreshAnchors), and both marks still sit where they were written. On the harness's
+// settle, 20 ms of the real clock after the fixture's writes, a settlement that came late, queued
+// behind the holder and was let through ahead of the command would put the old mark id back
+// before the command re-read it: the row would fail a command that took the lock, at a moment the
+// machine chose and not the row.
 func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	t.Helper()
 	ctx := context.Background()
@@ -911,6 +913,18 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	pinned := fixture.anchorBlockID(t, comment.ID)
 	if pinned == "" {
 		t.Fatal("the anchored comment pinned no block, so the backfill would have nothing to write")
+	}
+	// The other live mark of this document, on its first passage: the mark the holder switches
+	// the row to under the lock. Its own comment keeps the block its create pinned, so it is no
+	// candidate of the command.
+	other := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{
+		"body":   "And this passage.",
+		"anchor": map[string]any{"artifact": "spec", "quote": backfillOtherMarkQuote},
+	}, "alice")
+	var otherMarkID string
+	if err := fixture.database.Pool.QueryRow(ctx,
+		`select anchor->>'mark_id' from comments where id = $1`, other.ID).Scan(&otherMarkID); err != nil {
+		t.Fatalf("read the mark id of the comment on the first passage: %v", err)
 	}
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update comments set anchor = anchor - 'block_id' where id = $1`, comment.ID); err != nil {
@@ -931,10 +945,10 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 		},
 		meanwhile: func(t *testing.T, holder pgx.Tx) {
 			if _, err := holder.Exec(ctx, `
-				update comments set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text), true)
+				update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text), true)
 				where id = $1
-			`, comment.ID, backfillMovedQuote); err != nil {
-				t.Fatalf("move the anchor's quote while the backfill waits: %v", err)
+			`, comment.ID, otherMarkID); err != nil {
+				t.Fatalf("switch the anchor to the other live mark while the backfill waits: %v", err)
 			}
 		},
 		wrote: func(t *testing.T) {
@@ -944,22 +958,22 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 			if report.Comments != 1 {
 				t.Fatalf("the backfill pinned %+v, want the one comment this fixture unpinned", report)
 			}
-			moved, err := service.BlockForQuote(ctx, fixture.artifactID, backfillMovedQuote)
-			if err != nil {
-				t.Fatalf("resolve the block of the quote the anchor was moved to: %v", err)
+			switched := fixture.anchorBlockID(t, other.ID)
+			if switched == "" {
+				t.Fatal("the comment on the first passage pinned no block, so the row cannot say which mark the backfill read")
 			}
-			if moved == pinned {
-				t.Fatalf("both quotes of this row's document resolve to block %s, so the row cannot "+
+			if switched == pinned {
+				t.Fatalf("both marks of this row's document lie in block %s, so the row cannot "+
 					"tell the anchor the backfill read under the lock from the one it read before it",
-					moved)
+					switched)
 			}
-			if blockID := fixture.anchorBlockID(t, comment.ID); blockID != moved {
-				t.Fatalf("the comment's block_id = %q, want %q, the block of the quote the anchor held "+
-					"when the backfill was let through: %q is the block of the quote it held before "+
-					"this test's holder moved it, so the backfill read the anchor before it took the "+
-					"row's owner lock and pinned a block for a quote the row no longer carries. Take "+
+			if blockID := fixture.anchorBlockID(t, comment.ID); blockID != switched {
+				t.Fatalf("the comment's block_id = %q, want %q, the block of the mark the anchor named "+
+					"when the backfill was let through: %q is the block of the mark it named before "+
+					"this test's holder switched it, so the backfill read the anchor before it took the "+
+					"row's owner lock and pinned the block of a mark the row no longer names. Take "+
 					"the owner's lock (refs.LockItemOwner) first and re-read the anchor under it "+
-					"(backfillAnchorBlock).", blockID, moved, pinned)
+					"(backfillAnchorBlock).", blockID, switched, pinned)
 			}
 		},
 	}

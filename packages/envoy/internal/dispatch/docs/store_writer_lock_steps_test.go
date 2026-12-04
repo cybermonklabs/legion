@@ -96,7 +96,7 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
-	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
+	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents(), rig.anchorSpelling()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
@@ -242,6 +242,9 @@ const (
 	// docsCommentRowStatement is the comment write's naming of each comment's node on its row
 	// (refs.CommentWrite.Queue).
 	docsCommentRowStatement = "update comments c set node_kind"
+	// docsCommentAnchorStatement is the spelling rewrite's write of the canonical document
+	// spelling on one comment's row (refs.CommentAnchorSpelling.Queue).
+	docsCommentAnchorStatement = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
 )
 
 // --- the paths ----------------------------------------------------------------------------
@@ -555,6 +558,77 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 				},
 			}
 		},
+	}
+}
+
+// anchorSpelling is the one row the rewrite of the legacy document spellings writes
+// (respellAnchorArtifact, through refs.CommentAnchorSpelling's Queue and
+// queueCommentAnchorTuple). It writes no node and appends no event: the comment's node and the
+// comment.created that caused its anchored_to tuple are both there already, so the pass states
+// that tuple again - the append drops it, since nothing of it moved - and writes the canonical
+// spelling on the comment's row. Its steps are therefore the comment's owner lock, which every
+// writer of a comments row takes first (refs.LockItemOwner), the tuple append, and the comments
+// row. The tuple append writes no node, so it is graphstore's plain insert, and each of the two
+// writes is the pass's first of its table, so each is held as its table.
+//
+// Each run seeds a comments row of its own, spelled in a legacy form and naming its node, and
+// puts the rewrite's record back to not done, since the run before it finished the rewrite and a
+// pass whose record reads done reads nothing else.
+func (r *docsWriterRig) anchorSpelling() docsWriter {
+	return docsWriter{
+		name: "respellAnchorArtifact",
+		steps: []docsStep{
+			r.ownerStep(),
+			{
+				name: "the tuple append", order: docsTupleStep,
+				hold: holdDocsTableWrites("graph_tuples"), at: docsPlainTupleStatement,
+				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
+			},
+			{
+				name: "the comment's row", order: docsProjectionStep,
+				hold: holdDocsTableWrites("comments"), at: docsCommentAnchorStatement,
+				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, ctx context.Context) docsRun {
+			r.seedLegacySpelledComment(t, ctx)
+			return docsRun{
+				document: r.versioned,
+				write: func() error {
+					rewritten, err := r.service.FillAnchorArtifactSpellings(ctx)
+					if err != nil {
+						return err
+					}
+					if rewritten != 1 {
+						return fmt.Errorf("the rewrite wrote %d row(s), want the one this run seeded", rewritten)
+					}
+					return nil
+				},
+			}
+		},
+	}
+}
+
+// seedLegacySpelledComment writes one comment of issue CORE-1, anchored to the rig's versioned
+// document in an upper-case spelling of its id and naming its node, and puts the rewrite's record
+// back to not done, so the pass this run makes has exactly that row to rewrite.
+func (r *docsWriterRig) seedLegacySpelledComment(t *testing.T, ctx context.Context) {
+	t.Helper()
+	anchor := fmt.Sprintf(`{"artifact_id":%q,"mark_id":%q,"version":1,"quote":"The first paragraph."}`,
+		strings.ToUpper(r.versioned), r.fresh("lock-steps-spelling"))
+	var comment string
+	if err := r.database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, anchor)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'A comment spelled as an older release spelled one', $1::jsonb)
+		returning id::text
+	`, anchor).Scan(&comment); err != nil {
+		t.Fatalf("seed the comment spelled in a legacy form: %v", err)
+	}
+	giveTheCommentItsNode(t, r.database, comment, graphstore.NoEvent)
+	if _, err := r.database.Pool.Exec(ctx, `
+		update anchor_artifact_spelling_fill set done = false, comments = 0, asks = 0, started_at = null
+	`); err != nil {
+		t.Fatalf("put the rewrite's record back to not done: %v", err)
 	}
 }
 

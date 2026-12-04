@@ -1015,6 +1015,11 @@ func main() {
 	// search items worker beside it takes no lease and so no caller: it writes through the shared
 	// pool, its batches serialised by their own transaction lock.
 	searchItemsFillLeases := reserve("search items fill")
+	// The anchor artifact spelling fill (api.RunAnchorArtifactSpellingFill): leased like the two
+	// fills above it, it holds its connection for the whole of its one pass over the anchors
+	// spelled in a legacy form and gives it back for good once its record reads done, so it
+	// reserves a caller of its own here.
+	anchorSpellingFillLeases := reserve("anchor artifact spelling fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
@@ -1297,6 +1302,21 @@ func main() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// An anchor whose artifact_id spells its document in a form only a release before migration
+	// 0148_asks_anchor_artifact_id wrote - upper case, braces, no hyphens - is outside every read
+	// of that document's anchors, since each of them compares that text with the document's id:
+	// the refresh never gives its mark a block, an upload never carries it, and the settlement's
+	// sweep never sees its mark. This rewrites each of those spellings into the canonical
+	// spelling of the id it already names, once (migration 20261204132621 holds the record it
+	// counts into).
+	//
+	// In the background, as the two fills above, and for their reason: the boot does not wait for
+	// a pass over rows the server will serve correctly as soon as the rewrite reaches each one,
+	// and a failure is logged while the process serves on. It is a background pass and no
+	// migration because the pre-deploy census refuses a migration whose census counts the rows it
+	// would rewrite, which is every row this exists for, and because each row is written under
+	// its own owner lock as every other writer of a comment or an ask row writes one.
+	go api.RunAnchorArtifactSpellingFill(ctx, documentService, anchorSpellingFillLeases)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
