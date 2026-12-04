@@ -219,8 +219,9 @@ test("a comment whose answer the browser cannot read is written once @webkit @fi
 // tell. Two writes are held at the network and never answered: a status change the shell's
 // indicator names, and a comment the composer holds. The tab's own clock then passes that
 // lifetime, which costs this row no real time. Neither write goes out again - an attempt under a
-// key Dispatch has forgotten would be a second write of the person's action - and each surface
-// says so in the reader's words and offers Retry and Discard, the Retry being a new write.
+// key Dispatch has forgotten would be a second write of the person's action. Pending changes
+// offers both writes Retry and Discard; the composer does too for its comment. A Retry starts a
+// new write.
 // SLOW(>=2s): a Conversation page load with its header and composer, and the attempts two
 // writes make at the network before their keys run out, are what is left: the jump past the key
 // lifetime and the straggler window after it are the page's own clock and cost no real time.
@@ -264,14 +265,15 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     // waiting out a backoff on a page timer the jump fires; the one that follows it is refused
     // before it goes out, so this count is the last.
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(`Not saved: ${issue.key} set to todo`)
-    );
-
-    await expect(indicator).toContainText(expiredRetryNote("saved"));
-    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    const status = indicator.getByRole("listitem").filter({
+      hasText: `Not saved: ${issue.key} set to todo`,
+    });
+    const comment = indicator.getByRole("listitem").filter({ hasText: "Not saved: Message" });
+    for (const row of [status, comment]) {
+      await runClockUntil(page, expect(row).toContainText(expiredRetryNote("saved")));
+      await expect(row.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+      await expect(row.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    }
     await expect(composer).toContainText(expiredRetryNote("delivered"));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();

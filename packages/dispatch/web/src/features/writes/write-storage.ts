@@ -338,25 +338,19 @@ export class WriteStorage {
         // The browser can refuse a write without losing what it already has.
       }
     }
-    this.#track(write, !written, WriteStorage.#settled(write));
+    this.#track(write, WriteStorage.#settled(write));
     return written;
   }
 
-  /** Removes the record but still tracks the write. An upload whose file was not kept is
-   *  `unkept`; a sign-out can override whether the write is `settled`. */
+  /** Removes the record but still tracks the write. A sign-out can override whether it is
+   *  `settled`. */
   keepNothing(
     write: Pick<KeptWrite, "key" | "presentation" | "state">,
-    {
-      unkept = false,
-      settled = WriteStorage.#settled(write),
-    }: {
-      readonly unkept?: boolean;
-      readonly settled?: boolean;
-    } = {}
+    { settled = WriteStorage.#settled(write) }: { readonly settled?: boolean } = {}
   ): void {
     if (this.#retired) return;
     removeEntry(this.#storage, keptSlot(write.key));
-    this.#track(write, unkept, settled);
+    this.#track(write, settled);
   }
 
   /** Whether the record under `key` has a request or belongs to a kind that can remake it. */
@@ -510,11 +504,7 @@ export class WriteStorage {
     for (const name of entryNames(storage, ENTRY_PREFIX)) removeEntry(storage, name);
   }
 
-  #track(
-    { key, state }: Pick<KeptWrite, "key" | "state">,
-    unkept: boolean,
-    settled: boolean
-  ): void {
+  #track({ key, state }: Pick<KeptWrite, "key" | "state">, settled: boolean): void {
     if (settled) this.#unconfirmed.delete(key);
     else this.#unconfirmed.add(key);
     if (!settled && state.status === "refused" && state.refusal.kind === "stopped") {
@@ -522,7 +512,7 @@ export class WriteStorage {
     } else {
       this.#stopped.delete(key);
     }
-    this.markUnkept(key, unkept);
+    this.#syncConfirm();
   }
 
   /** Installs or removes this page's listener when its need for a warning changes. */

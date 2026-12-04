@@ -1,8 +1,9 @@
 import { type Context, useCallback, useContext, useMemo, useState } from "react";
 
 import type { Ask } from "../../api/types";
+import { stillShown } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
-import { stillShown, useHeldStops } from "../writes/write-store";
+import { useHeldStops } from "../writes/write-store";
 
 /** What every press a card makes of an ask carries - a hand-on, an answer, a decline, a reply, a
  *  question back: the ask it is of. `retry()` runs the newest render's `write` and callbacks with

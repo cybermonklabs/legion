@@ -10,8 +10,8 @@
 import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { type SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stillShown, useHeldStops } from "../writes/write-store";
+import { type SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
+import { useHeldStops } from "../writes/write-store";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { type AskSnoozeFailure, useAskSnoozeMany } from "./useAskSnooze";

@@ -107,8 +107,8 @@ const holders: Readonly<Record<string, Holder>> = {
     module: "features/issue/parent-status/useParentStatusMove.ts",
     test: "features/issue/parent-status/useParentStatusMove.test.tsx",
     titles: [
-      "a stopped write stays kept and Discard in Pending changes ends the parent status dialog's note",
-      "a stopped write stays kept and a Retry in Pending changes ends the parent status dialog's note before its answer arrives",
+      "a stopped write stays kept and Discard in Pending changes closes the parent status dialog",
+      "a stopped write stays kept and a Retry in Pending changes closes the parent status dialog before its answer arrives",
     ],
   },
   newIssueOffer: {

@@ -137,7 +137,6 @@ test("the row it writes holds the bytes, not a File", async () => {
   expect(row?.name).toBe(NAME);
   expect(row?.type).toBe(TYPE);
   expect(row?.lastModified).toBe(LAST_MODIFIED);
-  expect(typeof row?.at).toBe("number");
 });
 
 test("a row kept in the shape before this version comes back as its file", async () => {

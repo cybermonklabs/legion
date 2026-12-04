@@ -10,9 +10,9 @@ import {
   type ParentStatusQuestion,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { stillShown, useHeldStops } from "../writes/write-store";
+import { useHeldStops } from "../writes/write-store";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
 export const staleBoardMessage =

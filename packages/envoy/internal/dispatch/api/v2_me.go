@@ -95,6 +95,7 @@ const markWriteText = "issue: last_read_seq moves forward only and ranges from 0
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
 	"caller's sidebar or unpins it. document: read_version moves forward only and ranges from 0 to 2147483647 " +
 	"(the largest version number the store holds). A lower mark keeps the stored version and its read_at. " +
+	"A mark at or above the stored version refreshes read_at. " +
 	"For issue and document marks, the single-target PATCH returns the stored mark. " +
 	"After a bulk PATCH, GET /api/v2/me/marks/{kind}/{id} returns it. thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +

@@ -121,6 +121,12 @@ export class SendStoppedError extends Error {
   }
 }
 
+/** Whether a surface still shows `refusal`: it keeps a verdict, but shows a stop only while
+ *  the write store still holds that stop (`useHeldStops`). */
+export function stillShown(held: readonly SendStoppedError[], refusal: unknown): boolean {
+  return !(refusal instanceof SendStoppedError) || held.includes(refusal);
+}
+
 /** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`), which
  *  the page does not make again on its own: the reader may no longer mean it. It stopped as a
  *  stopped write does, so it offers what a stopped write offers - a Retry under the same key, and
@@ -167,8 +173,9 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
 }
 
-/** Whether a write ended as a stop rather than as an interruption by reload. */
-export function stoppedByReader(error: unknown): error is SendStoppedError {
+/** Whether a write ended without Dispatch's verdict because the reader stopped it or its key
+ *  expired, not because of a reload. */
+export function endedUnconfirmedWithoutReload(error: unknown): error is SendStoppedError {
   return error instanceof SendStoppedError && !(error instanceof SendInterruptedError);
 }
 

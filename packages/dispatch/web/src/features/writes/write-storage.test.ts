@@ -523,12 +523,14 @@ test("a write whose setItem throws will not survive a reload and asks before unl
   try {
     const write = kept("refused");
     const out = page.keep(write);
+    page.markUnkept(write.key, !out);
     expect(unload.asks()).toBe(true);
     const refused = {
       ...write,
       state: { refusal: keptRefusal(new ApiError(400, { error: "invalid" })), status: "refused" },
     } as const;
     const stored = page.keep(refused);
+    page.markUnkept(write.key, !stored);
     expect(unload.asks()).toBe(true);
     expect([out, stored, page.holdsUnconfirmed(), unload.listeners]).toEqual([
       false,
@@ -540,6 +542,8 @@ test("a write whose setItem throws will not survive a reload and asks before unl
 
     tab.storage.setItem = setItem;
     expect(page.keep(refused)).toBe(true);
+    expect(unload.asks()).toBe(true);
+    page.markUnkept(write.key, false);
     expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([false, false, 0]);
     expect(tab.page().load("alice")).toEqual([refused]);
   } finally {
@@ -552,11 +556,13 @@ test("a page with no storage will not survive a reload and asks before unload ev
   const page = new WriteStorage(undefined, unload);
   const write = kept("mark", { presentation: "quiet" });
   const written = page.keep(write);
+  page.markUnkept(write.key, !written);
   expect(unload.asks()).toBe(true);
   const refused = page.keep({
     ...write,
     state: { refusal: keptRefusal(new ApiError(400, { error: "invalid" })), status: "refused" },
   });
+  page.markUnkept(write.key, !refused);
   page.letLeave();
   expect(unload.asks()).toBe(true);
   expect([written, refused, page.holdsUnconfirmed(), unload.listeners]).toEqual([
@@ -582,8 +588,8 @@ test("beforeunload asks for confirmation while any storage-refused write is out 
     tab.storage.setItem = () => {
       throw new Error("QuotaExceededError");
     };
-    page.keep(out);
-    page.keep(refused);
+    page.markUnkept(out.key, !page.keep(out));
+    page.markUnkept(refused.key, !page.keep(refused));
     expect(tab.storage.getItem(`${SLOT}out`)).toBeNull();
     expect(tab.storage.getItem(`${SLOT}refused`)).toBeNull();
     page.forget(out.key);
@@ -657,7 +663,8 @@ test("an unkept upload asks to leave until the store clears its warning; a settl
       state: { status: "refused", refusal: keptRefusal(new SendStoppedError()) },
     });
     page.keep(stopped);
-    page.keepNothing(stopped, { unkept: true });
+    page.keepNothing(stopped);
+    page.markUnkept(stopped.key, true);
     expect(tab.kept(stopped.key)).toBeUndefined();
     page.letLeave();
     expect(unload.asks()).toBe(true);
@@ -665,6 +672,7 @@ test("an unkept upload asks to leave until the store clears its warning; a settl
     const quiet = kept("mark", { presentation: "quiet" });
     page.markUnkept(quiet.key, true);
     page.keepNothing(stopped, { settled: true });
+    page.markUnkept(stopped.key, false);
     expect(unload.asks()).toBe(true);
     page.markUnkept(quiet.key, false);
     expect([page.holdsUnconfirmed(), unload.asks(), unload.listeners]).toEqual([false, false, 0]);

@@ -64,6 +64,33 @@ func TestLateReadMarkDocumentV1KeepsHigherVersion(t *testing.T) {
 	checkLateReadDocument(t, database, id, before, answer.Version, answer.ReadAt)
 }
 
+func TestLateReadMarkDocumentEqualVersionRefreshesReadAt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "TEST")
+	id := createProjectDocument(t, handler, "TEST", "notes.md", "# Notes\n").ID
+	path := "/api/v1/me/documents/" + id + "/read"
+	lateReadRequest(t, handler, http.MethodPut, path, map[string]int{"version": 5})
+	before := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := database.Pool.Exec(t.Context(), `
+		update user_document_reads set read_at = $2 where login = 'alice' and artifact_id = $1
+	`, id, before); err != nil {
+		t.Fatalf("set the stored read time: %v", err)
+	}
+
+	response := lateReadRequest(t, handler, http.MethodPut, path, map[string]int{"version": 5})
+	answer := decodeBody[model.DocumentRead](t, response)
+	if answer.Version == nil || *answer.Version != 5 {
+		t.Fatalf("answered read version = %v, want 5", answer.Version)
+	}
+	if answer.ReadAt == nil || !answer.ReadAt.After(before) {
+		t.Fatalf("answered read_at = %v, want a time after %s", answer.ReadAt, before)
+	}
+	if after := readLateReadDocument(t, database, id); after.version != 5 || !after.readAt.Equal(*answer.ReadAt) {
+		t.Errorf("stored mark = %d at %s, want 5 at %s", after.version, after.readAt, answer.ReadAt)
+	}
+}
+
 func TestLateReadMarkDocumentV2KeepsHigherVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -119,15 +146,16 @@ func TestLateReadMarkRoutesAndGuideSayForwardOnly(t *testing.T) {
 	const issueForward = "last_read_seq moves forward only"
 	const issueLower = "a lower mark keeps the stored position"
 	const documentLower = "a lower mark keeps the stored version"
+	const documentRefresh = "a mark at or above the stored version refreshes read_at"
 	const changed = "leaves last_read_seq out of the changed list of its user_state.updated event"
-	v2Rules := []string{issueForward, issueLower, "read_version moves forward only", documentLower, changed}
+	v2Rules := []string{issueForward, issueLower, "read_version moves forward only", documentLower, documentRefresh, changed}
 	for _, route := range []struct {
 		method, path string
 		index        []routeIndexEntry
 		rules        []string
 	}{
 		{http.MethodPut, "/api/v1/me/issues/{key}/state", v1, []string{issueForward, issueLower, changed}},
-		{http.MethodPut, "/api/v1/me/documents/{id}/read", v1, []string{"version moves forward only", documentLower}},
+		{http.MethodPut, "/api/v1/me/documents/{id}/read", v1, []string{"version moves forward only", documentLower, documentRefresh}},
 		{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", v2, v2Rules},
 		{http.MethodPatch, "/api/v2/me/marks", v2, v2Rules},
 	} {

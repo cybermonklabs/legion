@@ -41,9 +41,9 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { stillShown, useHeldStops } from "../writes/write-store";
+import { useHeldStops } from "../writes/write-store";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";

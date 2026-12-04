@@ -41,10 +41,10 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { stillShown, useHeldStops } from "../writes/write-store";
+import { useHeldStops } from "../writes/write-store";
 import {
   NOT_OWNER_NAME,
   ownerRepoPattern,

@@ -517,7 +517,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     [makeAgain]
   );
   const replace = useCallback(
-    (press: KeyedPress<TVariables>, variables: TVariables) => makeAgain(press, variables, "replace"),
+    (press: KeyedPress<TVariables>, variables: TVariables) =>
+      makeAgain(press, variables, "replace"),
     [makeAgain]
   );
   const newest = mutation.variables;

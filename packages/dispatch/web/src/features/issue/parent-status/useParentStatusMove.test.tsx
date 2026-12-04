@@ -837,12 +837,12 @@ test("asking: a second move while the question is open does nothing", async () =
 for (const { title, retry } of [
   {
     title:
-      "a stopped write stays kept and Discard in Pending changes ends the parent status dialog's note",
+      "a stopped write stays kept and Discard in Pending changes closes the parent status dialog",
     retry: false,
   },
   {
     title:
-      "a stopped write stays kept and a Retry in Pending changes ends the parent status dialog's note before its answer arrives",
+      "a stopped write stays kept and a Retry in Pending changes closes the parent status dialog before its answer arrives",
     retry: true,
   },
 ]) {
@@ -866,7 +866,7 @@ for (const { title, retry } of [
     const surface = renderSurface();
     jest.useFakeTimers();
     try {
-      await surface.start(closeAcme4());
+      const { ended } = await surface.start(closeAcme4());
       await userOnFakeClock().click(choice("Move them with it"));
       await stopTheLateWrite(surface.client);
       expect(within(question()).getByRole("alert")).toHaveTextContent(
@@ -883,9 +883,8 @@ for (const { title, retry } of [
         retrying = true;
         act(() => writes.retry(stopped.id));
         await tick(0);
-        expect(within(question()).queryByRole("alert")).toBeNull();
-        expect(choice("Move them with it")).toBeDisabled();
-        expect(choice("Unlink them")).toBeDisabled();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(await ended).toEqual({ kind: "kept" });
         expect(writes.rows()).toEqual([
           expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
         ]);
@@ -893,9 +892,8 @@ for (const { title, retry } of [
         await act(async () => answer.resolve(fixtureAnswer("changed")));
       } else {
         act(() => expect(writes.discard(stopped.id)).toBe(true));
-        expect(within(question()).queryByRole("alert")).toBeNull();
-        expect(choice("Move them with it")).toBeDisabled();
-        expect(choice("Unlink them")).toBeDisabled();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(await ended).toEqual({ kind: "kept" });
         expect(writes.rows()).toEqual([]);
       }
     } finally {

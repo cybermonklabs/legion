@@ -16,13 +16,13 @@ import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  endedUnconfirmedWithoutReload,
   endedWithoutVerdict,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendExpiredError,
   SendStoppedError,
-  stoppedByReader,
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
@@ -1641,15 +1641,15 @@ export class Writes {
     this.#advance(entry.write.target);
   }
 
-  /** The write `entry` was refused: it stays for Retry or Discard unless it is dropped inline
-   *  or never shown. A refusal its press's surface takes, or a conflict its kind claims
-   *  (`#claimed`), stays claimed. A write the reader stopped stays whatever its surface does with
-   *  a refusal, never claimed: it may have landed. A quiet write whose key is spent goes on under
-   *  a new one instead. The next write of its target goes. A conflict that stays takes the place
-   *  of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch refused because
-   *  someone else is signed in goes with every write of its login, and the page reads who is
-   *  signed in again. A refused sign-out leaves its person signed in, so every write of theirs it
-   *  held goes on. */
+  /** The write `entry` was refused: it stays for Retry or Discard unless its press handles the
+   *  refusal inline or it is never shown. A refusal its press's surface takes, or a conflict its
+   *  kind claims (`#claimed`), stays claimed. A write stopped or expired without a verdict
+   *  stays whatever its surface does with it, never claimed: it may have landed. A quiet write
+   *  whose key is spent goes on under a new one instead. The next write of its target goes.
+   *  A conflict that stays takes the place of each unsent claim it carries too
+   *  (`#supersedeUnsent`). If Dispatch refuses because someone else is signed in, every write
+   *  of that login goes and the page reads who is signed in again. A refused sign-out leaves
+   *  its person signed in, so every write of theirs it held goes on. */
   #refused(entry: Entry, refusal: Error): void {
     // A quiet write is a read mark, which Dispatch moves only forward and no row offers a Retry
     // of, so a key spent with no answer is no end of it: before its press hears anything it goes
@@ -1674,15 +1674,16 @@ export class Writes {
       void askSignInAgain(this.#client);
       return;
     }
-    // A stop leaves the shell's line to show the write from then on, beside its surface's own
-    // note, so no surface has to say when it stops showing it. A sign-out is no kept write.
-    const stopped = stoppedByReader(refusal) && !entry.endsWithSession;
+    // A stop or expiry leaves the shell's line to show the write, beside its surface's own
+    // note. A sign-out is no kept write.
+    const stopped = endedUnconfirmedWithoutReload(refusal) && !entry.endsWithSession;
     const inline =
-      !stopped && (typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline);
+      press !== undefined &&
+      !stopped &&
+      (typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline);
     const stays = inline !== true && entry.write.presentation !== "quiet";
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
-    const claimed =
-      stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
+    const claimed = stays && (inline === "claim" || this.#claimed(refused, refusal));
     if (stays) this.#update(entry, claimed ? { ...refused, claimed } : refused);
     else this.#remove(entry);
     const write = stays ? entry.write : refused;
@@ -1863,7 +1864,7 @@ export class Writes {
       if (written && resumable) this.#forgetMoved(entry);
       refused = !written;
     } else if (entry.moved !== undefined || !stands) {
-      this.#kept.keepNothing({ key, presentation, state }, { unkept: entry.unkept });
+      this.#kept.keepNothing({ key, presentation, state });
       refused = entry.unkept;
     }
     const storageRefused =
@@ -2085,10 +2086,4 @@ export function useHeldStops(): readonly SendStoppedError[] {
     }
     return stops;
   });
-}
-
-/** Whether a surface still shows `refusal`, the one its press was refused with: a refusal that is
- *  no stop is the surface's to show, and a stop only while the store holds it (`useHeldStops`). */
-export function stillShown(held: readonly SendStoppedError[], refusal: unknown): boolean {
-  return !(refusal instanceof SendStoppedError) || held.includes(refusal);
 }

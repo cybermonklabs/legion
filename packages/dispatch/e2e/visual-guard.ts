@@ -82,9 +82,8 @@ function stringList(value: unknown): readonly string[] | undefined {
 /** Whether a request is a read mark exactly as `seeded` holds it, and so a repeat that moves
  *  nothing: a `PUT` of one session's state whose body is `read_replies` alone, every id of it one
  *  the seed marked read for that session; or a `PUT` of one document's read whose body is
- *  `version` alone, the version the seed wrote. Any other field, reply or version is a write the
- *  seed never made: a lower version moves the read back (`putDocumentRead`), and an id the seed
- *  did not mark marks one more reply read. */
+ *  `version` alone, the version the seed wrote. The guard stops other versions even though a
+ *  lower version cannot move the read mark back. It also stops any other field or reply. */
 export function isSeededReadMark(
   method: string,
   path: string,

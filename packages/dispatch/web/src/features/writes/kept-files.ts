@@ -16,8 +16,6 @@ const STORE = "files";
 interface KeptFileRow {
   readonly key: string;
   readonly login: string;
-  /** Retained for compatibility with existing IndexedDB rows and tests. */
-  readonly at: number;
   readonly bytes: ArrayBuffer;
   readonly name: string;
   readonly type: string;
@@ -31,7 +29,6 @@ interface KeptFileRow {
 interface KeptFileRowBefore {
   readonly key: string;
   readonly login: string;
-  readonly at: number;
   readonly file: File;
 }
 
@@ -152,11 +149,12 @@ export function indexedDbFiles(): KeptFiles {
     },
     get: async (key) => fileFrom(await run("readonly", (store) => settled(store.get(key)))),
     keepOnly: async (login) => {
-      const sweeps = (file: { readonly login: string }): boolean => file.login !== login;
+      const sweeps = (file: { readonly login: string }): boolean =>
+        login === undefined || file.login !== login;
       await run("readwrite", async (store) => {
         // Both shapes hold a key and a login.
         const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "key" | "login">[];
-        const swept = login === undefined ? rows : rows.filter(sweeps);
+        const swept = rows.filter(sweeps);
         // A put still reading its bytes would write its row back behind the sweep, as it would
         // behind a `delete`, so the sweep marks every put its own rule covers. A pending put has
         // no row here to be swept, so the rule is read off the put rather than off the rows
@@ -174,7 +172,6 @@ export function indexedDbFiles(): KeptFiles {
     // no IndexedDB, answer before reading the bytes: there is nowhere to keep them.
     put: async (key, login, file) => {
       if (globalThis.indexedDB === undefined) return false;
-      const at = Date.now();
       const pending = { discarded: false, key, login };
       putting.add(pending);
       try {
@@ -185,7 +182,6 @@ export function indexedDbFiles(): KeptFiles {
           return false;
         }
         const row: KeptFileRow = {
-          at,
           bytes,
           key,
           lastModified: file.lastModified,

@@ -20,9 +20,9 @@ import type {
 } from "../../../api/types";
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
-import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { signedInLogin, stillShown, useHeldStops, useWrites } from "../../writes/write-store";
+import { signedInLogin, useHeldStops, useWrites } from "../../writes/write-store";
 
 /** The code of Dispatch's refusal of a write that would put a parent's status out of line with
  *  its children's (R24): a parent is done only when each child is done, and while a child is in
@@ -477,8 +477,14 @@ export function useParentStatusMove(): ParentStatusMove {
     end({ kind: "kept" });
   };
 
+  // Pending changes owns the choice after Retry or Discard. End the question as well as its note.
+  const stoppedChoiceHandled = !stillShown(held, asking?.refusal?.error);
+  useEffect(() => {
+    if (stoppedChoiceHandled) end({ kind: "kept" });
+  }, [end, stoppedChoiceHandled]);
+
   const question: ParentStatusQuestion | undefined =
-    asking === undefined
+    asking === undefined || stoppedChoiceHandled
       ? undefined
       : {
           changed: asking.changed,
@@ -491,7 +497,7 @@ export function useParentStatusMove(): ParentStatusMove {
           close,
           issues: asking.issues,
           key: asking.pick.key,
-          refusal: stillShown(held, asking.refusal?.error) ? asking.refusal?.text : undefined,
+          refusal: asking.refusal?.text,
           status: asking.pick.status,
           writing: asking.writing,
         };

@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError, stillShown } from "../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
 
 /** The one row an offer lists in the bar: the id the arrows and `aria-activedescendant` read,
@@ -46,10 +46,7 @@ export function useHeldOfferState<
   T extends { readonly kind: string; readonly words: string; readonly refusal?: unknown },
 >(words: string, held: readonly SendStoppedError[]): readonly [T | undefined, (state: T) => void] {
   const [state, setState] = useWordsState<T>(words);
-  const here =
-    state?.kind === "stopped" && !(held as readonly unknown[]).includes(state.refusal)
-      ? undefined
-      : state;
+  const here = state?.kind === "stopped" && !stillShown(held, state.refusal) ? undefined : state;
   return [here, setState];
 }
 

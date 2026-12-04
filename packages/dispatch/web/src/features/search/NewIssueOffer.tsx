@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { newIssueSettingsQuery } from "../../api/queries";
-import { type SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stillShown, useHeldStops, useWrites, type Writes } from "../writes/write-store";
+import { type SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
+import { useHeldStops, useWrites, type Writes } from "../writes/write-store";
 import { type FiledIssue, fileNewIssue, type NewIssueWrite } from "./new-issue";
 import {
   barNoteClassName,

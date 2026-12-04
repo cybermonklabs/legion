@@ -22,7 +22,12 @@ import {
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { UnreadableWriteContents, useUnreadableWrites } from "./KeptWrites";
-import { retryNote, SendInterruptedError, SendStoppedError, stoppedByReader } from "./keyed-write";
+import {
+  endedUnconfirmedWithoutReload,
+  retryNote,
+  SendInterruptedError,
+  SendStoppedError,
+} from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
@@ -71,11 +76,12 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
 }
 
 function stopped(row: Write): boolean {
-  return row.status === "refused" && stoppedByReader(row.refusal);
+  return row.status === "refused" && endedUnconfirmedWithoutReload(row.refusal);
 }
 
-/** Pending changes also names writes from other surfaces if storage refused them or the reader
- *  stopped them. Otherwise a refusal claimed by its surface stays there. */
+/** Pending changes also names writes from other surfaces if storage refused them or they ended
+ *  without a verdict because the reader stopped them or their keys expired. Otherwise a refusal
+ *  claimed by its surface stays there. */
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>

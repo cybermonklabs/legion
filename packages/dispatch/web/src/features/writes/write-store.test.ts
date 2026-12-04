@@ -3368,6 +3368,45 @@ test("a stopped write stays kept in the page and leaving asks", async () => {
   });
 });
 
+test("an inline write retried from Pending changes stays kept when Dispatch refuses it", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const answer = Promise.withResolvers<never>();
+    const attempt = jest.fn(() => answer.promise);
+    const press = writes
+      .run({
+        detail: null,
+        inline: true,
+        kind: plainWrite,
+        label: "Change",
+        presentation: "indicator",
+        request: sends.answer({ ...patch }, attempt),
+      })
+      .catch((error: unknown) => error);
+    await settle();
+    await tick(SEND_DEADLINE_MS + 1);
+    const late = row(writes);
+    if (late?.status !== "late") throw new Error("No late write to stop");
+    const { id, key } = late;
+    expect(writes.stop(id)).toBe(true);
+    answer.reject(dropped());
+    expect(await press).toBeInstanceOf(SendStoppedError);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+
+    attempt.mockRejectedValue(verdict);
+    writes.retry(id);
+    await settle();
+
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(writes.rows()).toMatchObject([{ claimed: false, id, key, status: "refused" }]);
+    const [refused] = writes.rows();
+    expect(refused?.status === "refused" && refused.refusal).toBe(verdict);
+    expect(tab.kept(key)).toMatchObject({
+      state: { refusal: { kind: "api", status: 422 }, status: "refused" },
+    });
+  });
+});
+
 test("a stopped write stays kept for every inline caller and shows in Pending changes from the stop on", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockImplementation((request, bounds) => {

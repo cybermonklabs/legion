@@ -20,11 +20,8 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
   return rows.filter((row) => row.login !== undefined && shownWhenUnsent(row));
 }
 
-const NO_UNREADABLE: readonly UnreadableWrite[] = Object.freeze([]);
-const emptyUnreadable = () => NO_UNREADABLE;
-
 export function useUnreadableWrites(writes: Writes): readonly UnreadableWrite[] {
-  return useSyncExternalStore(writes.subscribe, writes.unreadable ?? emptyUnreadable);
+  return useSyncExternalStore(writes.subscribe, writes.unreadable);
 }
 
 /** Both lists give an unreadable entry the same label and controls. Its storage slot is used
