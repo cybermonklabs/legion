@@ -643,12 +643,12 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 // before, the end was fenced as no longer the claim's own and answered ErrCompactProcessGone
 // (ownsCompaction), so compactEnded never ran, and the claim is given back at the verdict instead.
 //
-// The negative control is main, where the running verdict leaves the dropped compaction where the
-// gone verdict put it: every row fails, the end answering ErrCompactProcessGone in the rows where
-// it comes after the verdict, and in each the claim stays working with the owed task unprompted,
-// since nothing hands a working claim its task (sendPending). R1's clears of the dropped
-// compaction at a turn's start and end change nothing here (turnStarted, turnStartedWhileBusy,
-// turnEnded): no turn runs.
+// The negative control is reportedProcess not giving the compaction back (no call of
+// compactionKeptProcess in its running branch): every row fails, the end answering
+// ErrCompactProcessGone in the rows where it comes after the verdict, and in each the claim stays
+// working with the owed task unprompted, since nothing hands a working claim its task
+// (sendPending). R1's clears of the dropped compaction at a turn's start and end change nothing
+// here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
 	verdicts := []struct {
 		name string
@@ -738,6 +738,59 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 				}
 			})
 		}
+	}
+}
+
+// A kept end is given back at a verdict of alive alone (dispatch://INFRA-7660 R2): a process
+// alive at a stale address is one repoint relaunches, and the task the compaction's end owes waits
+// for that relaunch rather than going to the process it replaces (compactionKeptProcess, judge,
+// repoint). The false death drops the compaction and the pacing parks its relaunch, the
+// compaction's end comes while the compaction is dropped and is kept on it, and the runtime's next
+// report finds the process alive at a stale address: that report drops the death's relaunch and
+// raises repoint's, which the pacing parks too, and the claim is sent nothing. The kept end stays
+// until that relaunch lets the process go (letGo), and the relaunched agent's ready sends the
+// owed task once.
+//
+// The negative control is the give-back made at every running verdict (judge without its
+// runtime.Alive guard): the stale address report gives the claim back and prompts the process the
+// parked relaunch replaces, so the claim is sent the task before the relaunch.
+func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	owed := h.pending().ID
+	release, compacted := h.compactHeld()
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("premise: the compaction that ended while its process was taken for dead answered %v, want ErrCompactProcessGone", err)
+	}
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	if got := h.state(); got != StateWorking {
+		t.Fatalf("the claim is %s after the stale address report, want it working until the relaunch lets its process go", got)
+	}
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	h.ready()
+	h.m.Wait()
+	prompts := h.wantPrompts(ladderSends + 1)
+	if got := prompts[ladderSends].DeliveryID; got != owed {
+		t.Errorf("the relaunched claim was sent %q at its ready, want the task it owed, %q", got, owed)
 	}
 }
 

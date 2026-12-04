@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -87,13 +88,25 @@ const processReadBound = 5 * time.Second
 //
 // A running verdict over a process a gone verdict took for dead during a compaction also gives
 // the claim that compaction back, as the sweep's report of it does (compactionKeptProcess): the
-// compaction is the one in flight again where its end is still to come, and where that end came
-// while the compaction was dropped, the claim is given back with it here, after the clear's
-// write, which writes the claim and sends the task it owes (giveBackKept). A give-back that fails
-// is logged, as a clear whose write failed is. It is the compaction's end, owed since the false
-// death and made where the death is found false, and it does not meet what a door does next: the
-// doors act only on a read that found the process gone, and refuse a process found running as a
-// claim in a turn (api's refuseWorkingClaim), so no caller acts on the claim this give-back left.
+// compaction is the one in flight again where its end is still to come, at every running
+// verdict, a stale address included, and where that end came while the compaction was dropped,
+// the claim is given back with it here where the verdict is runtime.Alive, after the clear's
+// write, which writes the claim and sends the task it owes (giveBackKept). Over a stale address
+// the kept end stays on the machine (Machine.lostCompaction): the process is one repoint
+// relaunches, which this read does not, so the end waits for the sweep's report of it to raise
+// that relaunch, whose let-go clears the end and whose ready sends the task (judge, repoint). A
+// give-back that fails is logged, as a clear whose write failed is.
+//
+// The give-back is a decision made outside Handle, as StartedBy's start is, so it is framed as
+// Handle frames a decision: a project pause's hold whose pause has ended is dropped and the
+// pending task settled before it (dropEndedPauseHold, settle), a settle that fails or leaves a
+// refusal standing skips it, logged, and the task is settled again after it where no refusal
+// stands, as after every row. It is the compaction's end, owed since the false death and made
+// where the death is found false, and it does not meet what a door does next: the doors act only
+// on a read that found the process gone, and refuse a process found running, as a claim in a
+// turn or, where this give-back took the claim out of working, as a claim that moved under the
+// request (api's refuseWorkingClaim, refuseMovedClaim), so no caller acts on the claim this
+// give-back left.
 //
 // The read is not the refusal a caller gives on its answer (dispatch://INFRA-3161 R3): that
 // refusal stops, suspends, forgets, takes back and starts nothing (api's refuseWorkingClaim).
@@ -133,7 +146,7 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		return ProcessUnanswered
 	}
 	cleared, delivery, kept := m.reportedProcess(observation)
-	written := true
+	var clearErr error
 	if cleared {
 		// The read found the process running, and the charge or the death judgement standing in
 		// the store is of a death that is over (Claim.DeathCharged, reportedProcess), as are the
@@ -147,24 +160,42 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		// ends by reading the claim's row and building the machine again over it (unlock,
 		// settleRefusal), so the charge stands in memory as in the store, for the next read or
 		// report that finds the process running to clear, as this one did.
-		if err := m.writeCleared(ctx, delivery); err != nil {
-			written = false
+		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
 			m.log.Error("supervise: the read of the claim's process found it running and the cleared death charge was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the charge as the store holds it",
-				"incarnation", m.claim.Locator.Incarnation, "error", err)
+				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}
 	// The give-back can let the process go, as a held suspension it runs does, so the log names
 	// the process the read was of.
 	incarnation := m.claim.Locator.Incarnation
-	if kept != nil && written {
-		// The read found running the process of a compaction a gone verdict dropped, whose end
+	if kept && clearErr == nil && observation.Kind == runtime.Alive {
+		// The read found alive the process of a compaction a gone verdict dropped, whose end
 		// came while it was dropped: the claim is given back with that end here, as judge gives
 		// it back for the sweep's report (giveBackKept). A clear whose write failed ends the read
-		// before it, as it ends judge's report, and the next verdict that finds the process
-		// running makes it.
-		if err := m.giveBackKept(ctx, kept); err != nil {
-			m.log.Error("supervise: the read of the claim's process found it running and the give-back of the compaction its false death dropped did not finish",
+		// before it, as it ends judge's report; giveBackKept says what becomes of the claim then.
+		// A stale address leaves the end on the machine for the relaunch the sweep's report of
+		// that process makes (compactionKeptProcess, repoint).
+		//
+		// The give-back is a decision made outside Handle, as StartedBy's start is, so it is
+		// framed as Handle frames one: an ended pause's hold dropped and the pending task settled
+		// before it, and the task settled again after it where no refusal stands.
+		m.dropEndedPauseHold()
+		err := m.settle(ctx)
+		if err == nil && m.refusal != nil {
+			err = m.refusal.err
+		}
+		if err != nil {
+			m.log.Error("supervise: the read of the claim's process found it running and the settle before the give-back of the compaction its false death dropped failed, so the give-back was not made",
 				"incarnation", incarnation, "error", err)
+		} else {
+			err = m.giveBackKept(ctx)
+			if m.refusal == nil {
+				err = errors.Join(err, m.settle(ctx))
+			}
+			if err != nil {
+				m.log.Error("supervise: the read of the claim's process found it running and the give-back of the compaction its false death dropped did not finish",
+					"incarnation", incarnation, "error", err)
+			}
 		}
 	}
 	m.log.Info("supervise: the claim's process was read at the caller's request",

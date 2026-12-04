@@ -1074,11 +1074,13 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 // with that mark. With no turn started, the read puts the compaction back and the real death
 // drops it again with no turn under it, so the third row's death is recorded as no turn.
 //
-// The negative controls: at the merge base the first and second rows fail, the death recorded as
-// one that cut no turn; on the head with the clears of Machine.lostCompaction taken out of
-// turnStarted, turnStartedWhileBusy and turnEnded, the first row fails; and on the head with one
-// plain clear of Machine.lostCompaction in reportedProcess's running branch in place of the three,
-// the third row fails, the death recorded as one that cut a turn though no turn ran.
+// The negative controls: without the three clears and without the give-back (the code before
+// this change), the first and second rows fail, the death recorded as one that cut no turn; with
+// the clears of Machine.lostCompaction taken out of turnStarted, turnStartedWhileBusy and
+// turnEnded, the first row fails; and with a plain clear of Machine.lostCompaction at the top of
+// reportedProcess's running branch, ahead of compactionKeptProcess, in place of those three
+// clears, the third row fails, the death recorded as one that cut a turn though no turn ran.
+// Placed after compactionKeptProcess, that clear changes nothing.
 func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
 	for _, tc := range []struct {
 		name string

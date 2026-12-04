@@ -2123,17 +2123,18 @@ type Machine struct {
 	// (compactionLostProcess), nil for none, with the end that reached it while it was dropped
 	// where one did (compacting.ended). letGo and build clear it, and so does a turn starting over
 	// the claim (turnStarted, turnStartedWhileBusy) or ending and taking it out of working
-	// (turnEnded); a verdict that finds the process running after all gives it back to the claim
-	// and clears it (reportedProcess, compactionKeptProcess, giveBackKept). The verdict drops the
-	// compaction before the death or the displacement records what the process ended, and a
-	// relaunch the wake pacing parks lets the process go a wake's turn later with the claim still
-	// in the working the compaction took it to, so endState reads this, as it reads compacting, to
-	// tell that working from a turn's, for each of its readers: the record of what a let-go cut
-	// off (recordEnd), the controller keeper's end of a turn open past its bound
+	// (turnEnded); a verdict that finds the process alive after all gives it back to the claim
+	// and clears it, and one that finds it at a stale address puts back only a compaction whose
+	// end is still to come (reportedProcess, compactionKeptProcess, giveBackKept). The verdict
+	// drops the compaction before the death or the displacement records what the process ended,
+	// and a relaunch the wake pacing parks lets the process go a wake's turn later with the claim
+	// still in the working the compaction took it to, so endState reads this, as it reads
+	// compacting, to tell that working from a turn's, for each of its readers: the record of what
+	// a let-go cut off (recordEnd), the controller keeper's end of a turn open past its bound
 	// (endTurnPastBound) and the stall backstop's end of a stalled turn (backstopStalledTurn).
 	// Beside endState, only the fence that keeps the compaction's end on it (Machine.fence) and
-	// the running verdict that gives it back read it: for the rest of the daemon the compaction is
-	// gone. It is memory only, as compacting is.
+	// the running verdict that gives it back read it: for the rest of the daemon the compaction
+	// is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -3045,8 +3046,9 @@ func (c Claim) UnfinishedLaunch() bool {
 // starts run past the pause's stop, which the outbox's pause rule would otherwise have held back
 // (record's outboxPauseFree). Its task waits as every task does while the project is paused
 // (sendPending). A pause's hold whose pause has ended is gone before the start reads the hold, as
-// it is at the start of every decision (dropEndedPauseHold): this is the one decision that does
-// not go through Handle.
+// it is at the start of every decision (dropEndedPauseHold): this is one of the two decisions
+// that do not go through Handle, beside the give-back a read of the claim's process makes
+// (ReadProcess).
 //
 // It is also what releases a task held because its root had no architect to hear it (sendPending,
 // Deps.RootHears): this start is the root running again, so the held task goes now, before the
@@ -6023,16 +6025,21 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 //
 // A running verdict over a process a gone verdict took for dead during a compaction gives the
 // claim that compaction back (reportedProcess, compactionKeptProcess): the compaction itself,
-// where its end is still to come, or the claim given back with that end, where it came while the
-// compaction was dropped, which writes the claim and sends the task it owes (giveBackKept). The
+// where its end is still to come, at every running verdict, or the claim given back with that
+// end, where it came while the compaction was dropped, which writes the claim and sends the task
+// it owes (giveBackKept). That give-back is made only where the verdict is runtime.Alive: a stale
+// address goes to repoint below, whose relaunch the task waits for rather than going to the
+// process that relaunch replaces, so the kept end stays on the machine until the relaunch's
+// let-go clears it (Machine.lostCompaction, letGo), and the relaunch's ready sends the task. The
 // give-back is made after the death's relaunch is dropped and the clear written, so the task
 // reaches the process kept rather than waiting on a launch that no longer comes, and before the
 // guard, since a launch that waits for any other cause holds the task back itself (sendPending's
-// launchWaits). A clear the store would not write ends the report before it, and the next
-// running report makes it. A give-back that lets the process go — a held suspension it runs, or
-// a stale plugin's relaunch held for the compaction's end (afterTurn) — leaves this an
-// observation of a process the claim no longer records, which decides nothing more, as the fence
-// decides one (Machine.fence).
+// launchWaits). A clear whose write the rule owes ends the report before it, and the next report
+// that finds the process alive makes it; one the store refused builds the machine again from the
+// store, which forgets the dropped compaction (giveBackKept says what becomes of the claim then).
+// A give-back that lets the process go — a held suspension it runs, or a stale plugin's relaunch
+// held for the compaction's end (afterTurn) — leaves this an observation of a process the claim no
+// longer records, which decides nothing more, as the fence decides one (Machine.fence).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) error {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, kept := m.reportedProcess(observation)
@@ -6044,12 +6051,12 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 			return err
 		}
 	}
-	if kept != nil {
-		process := m.claim.Locator.Incarnation
-		if err := m.giveBackKept(ctx, kept); err != nil {
+	if kept && observation.Kind == runtime.Alive {
+		incarnation := m.claim.Locator.Incarnation
+		if err := m.giveBackKept(ctx); err != nil {
 			return err
 		}
-		if loc := m.claim.Locator; loc == nil || loc.Incarnation != process {
+		if loc := m.claim.Locator; loc == nil || loc.Incarnation != incarnation {
 			return nil
 		}
 	}
@@ -6151,9 +6158,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // the compaction's end is still to come, the compaction is the one in flight again, and that end
 // gives the claim back (ownsCompaction, compactEnded). Where the end came while the compaction
 // was dropped, the fence answered it ErrCompactProcessGone and kept it (compacting.ended), and
-// this reports that compaction (kept) for its caller to give the claim back with that end once
-// the verdict's own write is made (giveBackKept): the give-back writes the claim and sends the
-// task it owes, and this, which is memory only, does neither.
+// this reports it kept for its caller to give the claim back with that end once the verdict's
+// own write is made (giveBackKept): the give-back writes the claim and sends the task it owes,
+// and this, which is memory only, does neither.
 //
 // Such a verdict clears what was charged for that process's death with it (Claim.DeathCharged),
 // the judgement of that death the record of the launch carries (EndedWork.Died), the turn that
@@ -6228,7 +6235,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // relaunch while it waits over an agent already up (dropOutlivedRelaunch), the drop stands in for
 // the relaunch's ready and sets the launch failures to 0 as that ready would. The cause that
 // relaunch left pending goes with the drop too, since no relaunch of a failure is then in flight.
-func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery bool, kept *compacting) {
+func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery, kept bool) {
 	switch processReadOf(observation.Kind) {
 	case ProcessGone:
 		m.processGone, m.goneDeath = true, observation
