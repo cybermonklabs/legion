@@ -1035,13 +1035,23 @@ export default function legionExtension(pi: PiApi): void {
   //
   // The cyber_policy ladder reads every request first (src/cyber-policy-ladder.ts): its own
   // messages and the refused replies come out of it, and the compacted rung starts its compaction
-  // here, which aborts this request before it is sent.
+  // here, which aborts this request before it is sent. It reads every request of a Legion session
+  // that is not a `task` subagent, from the first, whether the claim has registered or not. A
+  // relaunched session's registration can outlast Oh My Pi's 30-second budget for
+  // `session_start`, and a card then starts a run before the claim registers. If the filter waited
+  // for the claim, that run's requests would carry the ladder's messages, and the first request
+  // after the registration would leave them out: an earlier message would change, and the provider
+  // would write the prompt cache again. A session that no Legion launch marks and that took the
+  // controller's claim by command is filtered from that claim on. The model fallback's return
+  // still waits for the claim (`modelFallbackSession`).
   pi.on("context", async (event, context) => {
-    const legionRole = await modelFallbackSession(context);
-    const ladderKept = legionRole
+    const legionSession =
+      !(await checkSubagentSession(context)) &&
+      (classifySession(process.env).kind !== "not-legion" || legionClaimSession(context));
+    const ladderKept = legionSession
       ? await cyberPolicyLadder.request(event.messages, context)
       : undefined;
-    if (legionRole) await modelFallback.maybeRestore(context);
+    if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
     if (resentNoticeId === undefined) {
       return ladderKept === undefined ? undefined : { messages: ladderKept };
     }

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Legion session's cyber_policy ladder takes its own messages and the refused replies out of
+  every request from the session's first, before its claim registers (dispatch://INFRA-6536). It
+  took them out only once the claim had registered. A relaunched session's registration can
+  outlast Oh My Pi's 30-second budget for a `session_start` handler, and a card then starts a run:
+  that run's requests carried the ladder's messages, and the first request after the registration
+  left them out, so an earlier message changed and the provider wrote the prompt to its cache
+  again. The model fallback's return still waits for the claim.
+time: 2026-12-04T01:34:33Z
+custom:
+  Issue: INFRA-6536
