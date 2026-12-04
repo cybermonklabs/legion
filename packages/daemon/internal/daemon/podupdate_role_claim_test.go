@@ -412,7 +412,7 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 				t.Fatalf("after the resume the pod's hold ended as %q, want it standing until the implementer is ready", end)
 			}
 			told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}); told != want {
+			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
 				t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
 			}
 		})
@@ -456,7 +456,7 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.sweepsSettled(2)
 	told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}); told != want {
+	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
 		t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
 	}
 }
@@ -646,8 +646,8 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 // dispatch_token_broker with no transition file, its relaunch into a pod built before the exchange
 // identity is refused (runtime.AwaitingPodRound), so it records no process and its launch waits on
 // the pod (supervise.Claim.AwaitsPod), while pod_update_max_open_rounds lets one round open and
-// another issue, which sorts first, holds it. Every pod-wait-held notice says the pod was made
-// before the deployment defined the roles it names, and the runtime reads the pod as built with
+// another issue, which sorts first, holds it. Every pod-wait-held notice says what the pod was made
+// without or before of each wait it names (podMadeList), and the runtime reads the pod as built with
 // the implementer (startPodLack), so over the sweeps the walk names the implementer in no notice
 // (waitingRoles): alone it tells nothing, and beside the operator's spawn of the checker, a role
 // the pod was built without, whose claim waits on the same pod, it tells once of the checker
@@ -801,6 +801,103 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
+}
+
+// A pod-wait-held notice says what the pod was made without of each wait it names (podMadeList),
+// as the fence of one start says it (podMade): a start of a second agent of the implementer waits
+// on its slot, `implementer-2`, which the pod was built without, though the pod has the
+// implementer, the role of the start's step; a start of the checker waits on a role the deployment
+// defined after the pod was built; and the two wait together. Behind a standing decline
+// (tellWaitHeld), the hold of an ended pause (tellPauseHeldWait) and pod_update_max_open_rounds
+// (tellLimitHeldWait) alike, the walk tells the controller once, over two sweeps, that the pod was
+// made without the slot, before the deployment defined the role, or both. The control is the
+// notice as it stood, which said of every wait that the pod was made before the deployment defined
+// its role, the implementer too.
+func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
+	t.Parallel()
+	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
+	slotWaits := func(r *podUpdateRig) int64 {
+		return r.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
+	}
+	checkerStartWaits := func(r *podUpdateRig) int64 { return r.startWaits(checkerRole, checkerWaits, true) }
+	const slotMade = "was made without implementer-2, the slot of the claim's agent"
+	waits := []struct {
+		name  string
+		lacks map[claim.Role]string
+		// starts queue the starts that wait, in this order, and answer their rows. role is the
+		// role of the first, which the notice is of.
+		starts []func(*podUpdateRig) int64
+		role   claim.Role
+		// want is what the notice says of how the pod was made, and refused what it may not say.
+		want, refused string
+	}{
+		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod},
+			starts: []func(*podUpdateRig) int64{slotWaits}, role: claim.RoleImplementer,
+			want: slotMade, refused: "before the deployment defined"},
+		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
+			starts: []func(*podUpdateRig) int64{checkerStartWaits}, role: checkerRole,
+			want: "was made before the deployment defined checker", refused: "the slot of the claim's agent"},
+		{name: "a slot and a role the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod, checkerRole: podUpdatePod},
+			starts: []func(*podUpdateRig) int64{slotWaits, checkerStartWaits}, role: claim.RoleImplementer,
+			want: slotMade + ", and before the deployment defined checker"},
+	}
+	holders := []struct {
+		name string
+		// member is the rig's one claim, of the implementer.
+		member podUpdateRole
+		// hold makes the holder hold back the round that the starts that wait open: wait queues
+		// them and answers their rows.
+		hold func(r *podUpdateRig, wait func() []int64)
+	}{
+		{name: "a standing decline", member: readyWorker(claim.RoleImplementer), hold: func(r *podUpdateRig, wait func() []int64) {
+			wait()
+			r.clock.advance(time.Minute)
+			declineWriters[0].write(r, r.clock.Now())
+		}},
+		{name: "the hold of an ended pause", member: podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired},
+			hold: func(r *podUpdateRig, wait func() []int64) {
+				held := openLegionPause(r.t, r.pool, r.clock.Now())
+				holdLegionPod(r.t, r.st, held, podUpdateIssue, r.clock.Now())
+				r.clock.advance(time.Minute)
+				endLegionPause(r.t, r.pool, held, r.clock.Now())
+				// The pause held each start, and the resume marked it so (record.Postgres.MarkPauseHeldRows):
+				// the row is still queued, so the hold still holds the pod.
+				for _, row := range wait() {
+					if _, err := r.pool.Exec(r.ctx, `update outbox set held_by_pause = $2 where id = $1`, row, held); err != nil {
+						r.t.Fatalf("mark the start row %d held by pause %d: %v", row, held, err)
+					}
+				}
+				r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			}},
+		{name: "pod_update_max_open_rounds", member: readyWorker(claim.RoleImplementer), hold: func(r *podUpdateRig, wait func() []int64) {
+			r.s.cfg.PodUpdateMaxOpenRounds = new(1)
+			r.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
+			wait()
+		}},
+	}
+	for _, holder := range holders {
+		for _, w := range waits {
+			t.Run(w.name+" behind "+holder.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: w.lacks}, holder.member)
+				holder.hold(rig, func() []int64 {
+					rows := make([]int64, 0, len(w.starts))
+					for _, start := range w.starts {
+						rows = append(rows, start(rig))
+					}
+					return rows
+				})
+				rig.sweepsSettled(2)
+				told := rig.wantPodWaitToldOnce("two sweeps while "+holder.name+" holds the round back", w.role)
+				if !strings.Contains(told, w.want) {
+					t.Errorf("the notice %q does not say %q", told, w.want)
+				}
+				if w.refused != "" && strings.Contains(told, w.refused) {
+					t.Errorf("the notice %q says %q", told, w.refused)
+				}
+			})
+		}
+	}
 }
 
 // The claims of the issue record two pods (groupPod answers split): the checker's launch waits on

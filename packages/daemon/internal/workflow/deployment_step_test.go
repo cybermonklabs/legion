@@ -714,29 +714,67 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// An engine whose configuration sets no deployment holds Legion's own roles, so none of them is
-// lost: `implementer tester` starts the implementer at the gate's opening and the tester at the
-// implementer's completion, and no task stops.
+// An engine whose configuration sets no deployment holds Legion's own roles (New), and both
+// readers of the deployment that write a step's type read them there: the project's default steps
+// (defaultRows, through planSteps) and an owner's plan `implementer tester` (writeVersion, through
+// givenRows) each store every step with the type of its role, and each run walks to the tester,
+// which starts at the implementer's completion, with no task stopped. The walk never reads one of
+// Legion's own roles as lost, whatever the deployment holds (lostRole), so the stored types are
+// what show the deployment the engine holds.
 func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
-		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+	// noDeployment is an engine built as the daemon builds one whose configuration names no
+	// deployment: New, with no Config.Deployment.
+	noDeployment := func() *Engine {
+		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
+			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
+	}
+	// testerRuns fails unless the implementer's completion of key started the tester once, the
+	// issue's one task runs, and no task stopped.
+	testerRuns := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+		t.Helper()
+		if starts := roleStartsOf(t, pool, key, claim.RoleTester); len(starts) != 1 {
+			t.Fatalf("the tester's starts = %+v, want one", starts)
+		}
+		if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning {
+			t.Fatalf("task %s is %s (%q), want running", task.Task, task.State, task.StoppedReason)
+		}
+		if stopped := noticesOf(t, pool, key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("task-stopped notices %+v, want none", stopped)
+		}
+	}
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	t.Run("the project's default steps", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := noDeployment()
+		root := stepRoot(t, pool, phase.Admitted)
 
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
-		t.Fatalf("the tester's starts = %+v, want one", starts)
-	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning {
-		t.Fatalf("task a is %s (%q), want running", task.State, task.StoppedReason)
-	}
-	if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 0 {
-		t.Fatalf("task-stopped notices %+v, want none", stopped)
-	}
+		firstStep(t, pool, engine, root.Key)
+
+		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, plan.DefaultTask); !reflect.DeepEqual(got, todaysStoredSteps) {
+			t.Fatalf("the stored default steps = %v, want Legion's own roles with theirs, %v", got, todaysStoredSteps)
+		}
+		stepReports(t, pool, engine, root.Key, claim.RolePlanner, "planned", "plan-1")
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		testerRuns(t, pool, engine, root.Key)
+	})
+
+	t.Run("a given plan", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := noDeployment()
+		root := stepRoot(t, pool, phase.Admitted)
+		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "tester"))))
+
+		firstStep(t, pool, engine, root.Key)
+
+		want := []string{"implementer/implementation", "tester/testing"}
+		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the stored steps of the owner's task = %v, want Legion's own roles with theirs, %v", got, want)
+		}
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		testerRuns(t, pool, engine, root.Key)
+	})
 }
 
 // A completion that arrives after an event moved the issue on to a step of a role the deployment

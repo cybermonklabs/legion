@@ -2295,7 +2295,8 @@ type supervision struct {
 	podUpdateEnded   map[string]string
 	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
 	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
-	// or the project's round limits), with the roles it named (tellWaitOnce). Only the walk reads
+	// or the project's round limits), with the waits it named, each by its role and slot
+	// (podWaitKey, tellWaitOnce). Only the walk reads
 	// and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its own; nil is
 	// nothing told. A restart forgets it, and a claim's wait begins again with it
 	// (supervise.Claim.AwaitsPodSince).
