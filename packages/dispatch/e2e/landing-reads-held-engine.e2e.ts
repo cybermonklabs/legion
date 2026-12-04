@@ -1,33 +1,54 @@
 /**
- * An Inbox that opens on an unread thread draws in at most two waves of reads even when the
- * Markdown engine's chunk arrives after the landing has answered. It measures the reads and waves
- * of a cold Inbox landing against the real server, whose answers decide when each read can start,
- * which a recording cannot answer for.
+ * Five cold landings draw in at most two waves of reads even when the Markdown engine's chunk
+ * arrives after the landing has answered: the Inbox opened on an unread comment thread, on an
+ * unread issue message thread and on an agent's reply, each whose reply cites an issue's spec; a
+ * document page whose comment cites an issue; and a document page with an ask, a comment and
+ * Referenced by rows. It measures the reads and waves of cold landings against the real server,
+ * whose answers decide when each read can start, which a recording cannot answer for.
  *
- * Why this row exists. The tester of dispatch://INFRA-6276 measured, on cold loads of the Inbox
- * opened on an unread comment thread whose newest reply cites an issue's spec by its
- * `dispatch://` address, three waves in 3 of 8 loads (an issue message thread: 1 of 8), with
- * nothing held. The pane draws the thread's frame and sends the reader's unread set
- * (`GET /api/v1/me/replies?issue=<KEY>&limit=200`, `useMarkThreadRead`) before the Markdown
- * engine (`@legion/proof-editor/headless`, the `lib-headless` chunk) can draw the reply's body;
- * the read that names the issue the reply cites starts only once the body is drawn, after the
- * unread set has answered. Holding the engine's chunk makes that order certain, so this row shows
- * on every run what the landing row (`e2e/landing-reads.e2e.ts`) shows only when its timing
+ * Why this row exists. Spec v12's R9 of dispatch://INFRA-6276 says that a read that needs no other
+ * read's answer goes out in the same draw as the reads beside it, so a late chunk delays a wave and
+ * adds none. The tester measured, on cold loads of the Inbox opened on an unread comment thread
+ * whose newest reply cites an issue's spec by its `dispatch://` address, three waves in 3 of 8
+ * loads (an issue message thread: 1 of 8), with nothing held. The pane draws the thread's frame and
+ * sends the reader's unread set (`GET /api/v1/me/replies?issue=<KEY>&limit=200`,
+ * `useMarkThreadRead`) before the Markdown engine (`@legion/proof-editor/headless`, the
+ * `lib-headless` chunk) can draw the reply's body; the read that names the issue the reply cites
+ * starts only once the body is drawn, after the unread set has answered. With the engine's chunk
+ * held, the two document pages draw the same way: the document's text read goes out, then the
+ * read that names what the margin cites. Holding the chunk makes that order certain, so this row
+ * shows on every run what the landing row (`e2e/landing-reads.e2e.ts`) shows only when its timing
  * happens to fall that way: a chunk that arrives after the landing's answer is an ordinary cold
  * load on a slow link. A reply that writes the bare key (`It is CORE-1.`, as the landing row's
  * do) drew in two waves in the same pod with the chunk held, so the replies here cite the spec.
  *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are: a GET whose path
  * begins `/api/` or `/auth/`; a wave is a group of reads none of which starts after the first
- * response of that group arrives. The window runs from the navigation until the reply's link to
- * the cited spec is drawn with the issue's title, which the names read gives it.
+ * response of that group arrives. Each landing's window runs from the navigation until every
+ * locator its `content` names is visible: the reply's link to the cited spec drawn with the
+ * issue's title, or the document's first block beside each margin item drawn with the names the
+ * names read gives it.
  */
-import type { Page, Request } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
 
+import type { Message } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createMessage, createProject } from "./api";
+import {
+  createAgentMessage,
+  createArtifactAsk,
+  createArtifactComment,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  createProjectDocument,
+  replyToMessageDelivery,
+} from "./api";
+import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
-import { asSession, THREAD_SESSION } from "./inbox-threads";
+import { asSession, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -37,10 +58,28 @@ const ENGINE_HOLD_MS = 400;
 /** The bound R9 of dispatch://INFRA-6276 sets on every landing. */
 const WAVE_BOUND = 2;
 
+/** The pages this row drives, in its order. The assertion names the same list, so a landing
+ *  dropped from the row fails it rather than quietly shrinking what it covers. */
+const PAGES = [
+  "inbox opened on an unread comment thread",
+  "inbox opened on an unread issue message thread",
+  "inbox opened on an agent's reply",
+  "document page holding a comment that cites an issue",
+  "document page holding an ask, a comment and Referenced by rows",
+] as const;
+
 interface Read {
   readonly path: string;
   respondedAt: number;
   readonly startedAt: number;
+}
+
+interface Landing {
+  readonly address: string;
+  /** What must be on the screen before the window closes; the window closes once all are. */
+  readonly content: (page: Page) => readonly Locator[];
+  readonly name: (typeof PAGES)[number];
+  readonly reader: string;
 }
 
 /** Every read the page sends, timed from `from`, as `e2e/landing-reads.e2e.ts` records them. */
@@ -99,7 +138,7 @@ function waterfall(waves: readonly Read[][]): string {
     .join("\n");
 }
 
-test("an Inbox opened on an unread thread draws in at most two waves when the Markdown engine's chunk comes after the landing", async ({
+test("five cold landings draw in at most two waves when the Markdown engine's chunk comes after the landing", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -107,36 +146,145 @@ test("an Inbox opened on an unread thread draws in at most two waves when the Ma
   const cited = await createIssue({ project: "HELD", title: "The issue the reply cites" });
   const host = await createIssue({ project: "HELD", title: "Where the threads are" });
   const spec = `/issues/${cited.key}/spec`;
+  const citedName = issueReferenceName({
+    key: cited.key,
+    status: cited.status,
+    title: cited.title,
+  });
+  // A reply's link to the cited issue's spec, drawn with the issue's title once the names read
+  // has answered; until then it stands as the address written.
+  const specLink = (page: Page, reply: string): Locator =>
+    inboxPane(page)
+      .locator(`[data-inbox-thread-turn="${reply}"]`)
+      .locator(`a[href="${spec}"]`, { hasText: cited.title });
+  // A margin item of the document page, beside the document's first block, with the cited issue
+  // named in it (the landing row's `documentWith` and `namedIssue`).
+  const namedInMargin = (page: Page, item: string): Locator =>
+    page
+      .locator("body")
+      .filter({ has: documentEditor(page).locator("[data-block-id]") })
+      .getByTestId("margin-sheet")
+      .locator(`[data-margin-item="${item}"]`)
+      .getByRole("link", { exact: true, name: citedName });
 
-  const comment = { reader: "hattie" };
   const commentRoot = await createComment(
     host.key,
     { body: "Which issue counts it?" },
-    { login: comment.reader }
+    { login: "hattie" }
   );
   const commentReply = await createComment(
     host.key,
     { body: `Answered, see dispatch://${cited.key}/spec.`, reply_to: commentRoot.id },
     asSession()
   );
-  const message = { reader: "milo" };
   const messageRoot = await createMessage(
     host.key,
     { body: "Where is it measured?" },
-    { login: message.reader }
+    { login: "milo" }
   );
   const messageReply = await createMessage(
     host.key,
     { body: `Answered, see dispatch://${cited.key}/spec.`, in_reply_to: messageRoot.id },
     asSession()
   );
+  const sent = await createAgentMessage(
+    THREAD_SESSION.session_id,
+    { body: "Which issue holds it?", delivery: "btw" },
+    { login: "nell" }
+  );
+  const agentReply = (await replyToMessageDelivery(
+    sent.id,
+    { attempt: 1, body: `Answered, see dispatch://${cited.key}/spec.` },
+    sessionActor()
+  )) as Message;
+
+  const remarks = await createProjectDocument("HELD", {
+    content: "# Remarks\n\nWhat the readers remarked on.\n",
+    name: "remarks.md",
+  });
+  const remark = await createArtifactComment(
+    remarks.artifact.id,
+    { body: `Measured where dispatch://${cited.key} counts it.` },
+    asSession()
+  );
+  const hub = await createProjectDocument("HELD", {
+    content: "# Hub\n\nThe document the others cite.\n",
+    name: "hub.md",
+  });
+  const spokes = await Promise.all(
+    ["spoke-a", "spoke-b"].map((name) =>
+      createProjectDocument("HELD", {
+        content: `# ${name}\n\nCited beside the hub.\n`,
+        name: `${name}.md`,
+      })
+    )
+  );
+  const citer = await createIssue({ project: "HELD", title: "The issue that cites the hub" });
+  await createIssueArtifact(citer.key, {
+    content:
+      `:::plan_task{#h1}\nStart from dispatch://HELD/artifact/${hub.artifact.slug}, then read ` +
+      spokes.map((spoke) => `dispatch://HELD/artifact/${spoke.artifact.slug}`).join(" and ") +
+      ".\n:::\n",
+    name: "plan.md",
+  });
+  const hubAsk = await createArtifactAsk(
+    hub.artifact.id,
+    { question: `Does the hub need dispatch://${cited.key}?` },
+    asSession()
+  );
+  const hubComment = await createArtifactComment(
+    hub.artifact.id,
+    { body: `The hub cites dispatch://${cited.key}.` },
+    asSession()
+  );
+
+  const landings: readonly Landing[] = [
+    {
+      address: "/",
+      content: (page) => [specLink(page, commentReply.id)],
+      name: "inbox opened on an unread comment thread",
+      reader: "hattie",
+    },
+    {
+      address: "/",
+      content: (page) => [specLink(page, messageReply.id)],
+      name: "inbox opened on an unread issue message thread",
+      reader: "milo",
+    },
+    {
+      address: "/",
+      content: (page) => [specLink(page, agentReply.id)],
+      name: "inbox opened on an agent's reply",
+      reader: "nell",
+    },
+    {
+      address: `/projects/HELD/documents/${remarks.artifact.slug}`,
+      content: (page) => [namedInMargin(page, remark.id)],
+      name: "document page holding a comment that cites an issue",
+      reader: "alice",
+    },
+    {
+      address: `/projects/HELD/documents/${hub.artifact.slug}`,
+      // The ask and the comment each named in the margin, and the Referenced by row's links to
+      // both spokes drawn with their filenames, which the names read gives the addresses the
+      // row's words cite; until it answers each link stands as the address written.
+      content: (page) => [
+        namedInMargin(page, hubAsk.id),
+        namedInMargin(page, hubComment.id),
+        ...spokes.map((spoke) =>
+          page.locator(`a[data-dispatch-ref="dispatch://HELD/artifact/${spoke.artifact.slug}"]`, {
+            hasText: new RegExp(`^${spoke.artifact.slug.replace(/-md$/, "")}\\.md$`),
+          })
+        ),
+      ],
+      name: "document page holding an ask, a comment and Referenced by rows",
+      reader: "alice",
+    },
+  ];
 
   const faults: string[] = [];
   const printed: string[] = [];
-  for (const landing of [
-    { kind: "comment thread", reader: comment.reader, reply: commentReply.id },
-    { kind: "issue message thread", reader: message.reader, reply: messageReply.id },
-  ]) {
+  for (const landing of landings) {
     const context = await asUser(browser, landing.reader);
     try {
       await context.route("**/assets/lib-headless-*.js", async (route) => {
@@ -148,28 +296,27 @@ test("an Inbox opened on an unread thread draws in at most two waves when the Ma
       const page = await context.newPage();
       const from = performance.now();
       const reads = recordReads(page, from);
-      await page.goto("/");
-      await expect(
-        inboxPane(page)
-          .locator(`[data-inbox-thread-turn="${landing.reply}"]`)
-          .locator(`a[href="${spec}"]`, { hasText: cited.title }),
-        `the Inbox opened on ${landing.reader}'s ${landing.kind} never named ${cited.key}`
-      ).toBeVisible();
+      await page.goto(landing.address);
+      for (const shown of landing.content(page)) {
+        await expect(shown, `${landing.name} never drew its own content`).toBeVisible();
+      }
       const until = performance.now() - from;
       const waves = wavesOf(reads.filter((read) => read.startedAt <= until));
       printed.push(
-        `inbox opened on an unread ${landing.kind}, engine chunk held ${ENGINE_HOLD_MS} ms: ` +
+        `${landing.name} (${landing.address}), engine chunk held ${ENGINE_HOLD_MS} ms: ` +
           `${waves.flat().length} reads in ${waves.length} wave(s)\n${waterfall(waves)}`
       );
       if (waves.length > WAVE_BOUND) {
-        faults.push(
-          `the inbox opened on an unread ${landing.kind} took ${waves.length} waves, over the ${WAVE_BOUND}`
-        );
+        faults.push(`the ${landing.name} took ${waves.length} waves, over the ${WAVE_BOUND}`);
       }
     } finally {
       await context.close();
     }
   }
   console.log(`LANDING-READS-HELD-ENGINE\n${printed.join("\n\n")}`);
+  expect(
+    landings.map(({ name }) => name),
+    "the pages this row drives"
+  ).toEqual([...PAGES]);
   expect(faults, printed.join("\n\n")).toEqual([]);
 });
