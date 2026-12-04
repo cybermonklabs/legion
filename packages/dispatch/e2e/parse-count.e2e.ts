@@ -46,6 +46,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { HEAD_SHA } from "./issue-layout-seed-support";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { asRecorder } from "./issue-page-v";
+import { modKey } from "./keyboard-palette";
 import {
   countParses,
   type ParseCounts,
@@ -725,7 +726,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
-        await page.keyboard.press("Control+k");
+        await page.keyboard.press(`${await modKey(page)}+k`);
         const search = page.getByRole("combobox", { name: "Search" });
         await search.fill(searchTerm);
         await expect(firstHit(page)).toBeVisible();
