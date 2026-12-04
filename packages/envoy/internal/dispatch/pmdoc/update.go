@@ -77,7 +77,13 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 	if !ok || blocks != len(children) {
 		return fmt.Errorf("%w: the change describes %d blocks of %d, and the document holds %d", ErrSchema, blocks, held, len(children))
 	}
-	if err := refuseUncreatable(writtenBlocks(children, runs), heldInFragment(frag)); err != nil {
+	written := writtenBlocks(children, runs)
+	// A block the change writes holds the content it writes: a stand-in holds none, so writing one
+	// would empty the block it stands for.
+	if err := standInAmong(written, "a block write"); err != nil {
+		return err
+	}
+	if err := refuseUncreatable(written, heldInFragment(frag)); err != nil {
 		return err
 	}
 	elements := changedElements(frag, runs)
@@ -183,6 +189,12 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 // want's children into frag. It is what every writer here does once the tree it writes is
 // validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+	// A whole-document write writes every block, and a sparse document holds blocks whose content
+	// no edit read: writing one would empty them. A write of the blocks an edit changed is
+	// UpdateDocumentBlocks'.
+	if err := wholeDocumentStandIn(want, "a whole-document write"); err != nil {
+		return err
+	}
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}

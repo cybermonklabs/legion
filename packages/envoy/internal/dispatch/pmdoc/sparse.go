@@ -1,0 +1,231 @@
+package pmdoc
+
+import (
+	"errors"
+	"fmt"
+	"math"
+)
+
+// The sparse document of INFRA-7453 (its plan, section 6): an agent edit reads only the top-level
+// blocks its operations touch, and runs those operations on a document whose other top-level
+// blocks are stand-ins - nodes holding none of their block's content that occupy exactly its
+// ProseMirror positions. Every position of a sparse document is then a position of the live
+// document, so every range LiveFinder and NewSubstitutedFinder answer applies to it unchanged, and
+// an operation's path copy (path_copy.go) shares each untouched stand-in by pointer.
+//
+// A stand-in is filled in place (Fill) from the block a read of the live document gives
+// (ReadBlockInTransaction), so every tree that shares its pointer holds the block from then on: a
+// batch fills a block once, however many of its trees stand it in.
+//
+// A step that would read an unfilled stand-in's content answers ErrStandIn instead, so a caller
+// that forgot to fill a block fails loudly rather than answering as if that block were empty.
+
+// ErrStandIn is the refusal of a step that needs the content of a top-level block an edit never
+// read into its sparse document: a by-id lookup that found no holder and passed an unfilled
+// stand-in, a range operation whose range lies inside one, and a reader that wants the whole
+// document. It is no refusal of the caller's write - the write named nothing wrong - but a fault
+// of the edit that built the sparse document, so it is not ErrSchema and no caller answers it as
+// invalid input.
+var ErrStandIn = errors.New("a block this needs was not read into the sparse document")
+
+// StandIn is a top-level block of a sparse document, standing for the live document's top-level
+// block at index, size ProseMirror positions long (the To-From of LiveFinder.BlockBounds' range
+// for that block), and holding none of its content: a leaf of exactly that size wherever a
+// position, a size or a walk reads it, which Fill gives the block itself.
+//
+// index and size are the live document's, which no document this package reads takes past what an
+// int32 holds; a negative index, a negative size or either past that is no block of any document,
+// and answers nil, which every reader of a tree refuses as a nil node.
+func StandIn(index, size int) *Node {
+	if index < 0 || size < 0 || index >= math.MaxInt32-1 || size >= math.MaxInt32-1 {
+		return nil
+	}
+	return &Node{Type: standInType, live: int32(index) + 1, span: int32(size) + 1}
+}
+
+// standInType is the node type of an unfilled stand-in: no type the Proof schema holds, so a
+// reader that passes one over rather than refusing it names a type no document carries, and the
+// node is never taken for an empty block of a type a document does carry. Nothing reads it: a
+// stand-in is told from every other node by its own fields (Unfilled, LiveIndex).
+const standInType = "standIn"
+
+// Unfilled reports whether n is a stand-in no Fill has given its block yet, which holds none of
+// that block's content.
+func (n *Node) Unfilled() bool {
+	return n != nil && n.span != 0
+}
+
+// LiveIndex is the top-level index of the live document's block n stands for, and whether n
+// stands for one: true for a stand-in, filled or not, and false for every other node. A copy of a
+// node (cloneNode, shallowCopy, and so every path copy an operation makes) is a block the edit
+// changed and stands for none, so a changed block carries no live index and SparseRuns reads it
+// as changed or inserted.
+func (n *Node) LiveIndex() (index int, ok bool) {
+	if n == nil || n.live == 0 {
+		return 0, false
+	}
+	return int(n.live) - 1, true
+}
+
+// standInSize is an unfilled stand-in's size in ProseMirror positions.
+func (n *Node) standInSize() int {
+	return int(n.span) - 1
+}
+
+// Fill gives an unfilled stand-in the block it stands for, in place: n becomes that block, keeping
+// the live index it stands for, so every tree that shares n's pointer holds the block from then
+// on. block is the caller's no longer - nothing copies it - and nothing writes to it here.
+//
+// It refuses a node that is no unfilled stand-in, so a block is filled once and a block the edit
+// changed is never overwritten, and it refuses a block whose size (the ProseMirror positions it
+// takes) differs from the stand-in's: a read that disagrees with the bounds the stand-in was built
+// from would move every position after it, and is a fault to answer rather than a tree to keep.
+func (n *Node) Fill(block *Node) error {
+	if !n.Unfilled() {
+		return fmt.Errorf("%w: only an unfilled stand-in takes a block", ErrStandIn)
+	}
+	index := int(n.live) - 1
+	if block == nil || block.Unfilled() {
+		return fmt.Errorf("%w: block %d was filled with no block", ErrStandIn, index)
+	}
+	if size := nodeSize(block); size != n.standInSize() {
+		return fmt.Errorf("%w: block %d reads as %d positions, and stands in for %d", ErrStandIn, index, size, n.standInSize())
+	}
+	live := n.live
+	*n = *block
+	n.live, n.span = live, 0
+	return nil
+}
+
+// holdsStandIn reports whether doc is a top-level block no edit read or holds one. An unfilled
+// stand-in stands nowhere but a document's own children (validateNode), so this reads the node
+// itself and those children, and nothing under them.
+func holdsStandIn(doc *Node) bool {
+	if doc == nil {
+		return false
+	}
+	if doc.Unfilled() {
+		return true
+	}
+	for _, child := range doc.Children {
+		if child.Unfilled() {
+			return true
+		}
+	}
+	return false
+}
+
+// wholeDocumentStandIn is the refusal reader gives over a sparse document: it reads the whole
+// document, and a sparse one holds blocks whose content no edit read, so its answer would be the
+// answer for another document. It is nil for every document holding no unfilled stand-in, which is
+// every document outside an agent edit.
+func wholeDocumentStandIn(doc *Node, reader string) error {
+	if !holdsStandIn(doc) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s reads the whole document, and this edit read only the blocks it touched", ErrStandIn, reader)
+}
+
+// missingBlock is the refusal of a block id no node of doc carries: ErrTargetNotFound, as every
+// lookup by id has always given it, or ErrStandIn where doc holds a block no edit read, since the
+// id may well be in one of those and answering "not found" would lose the caller's block. An
+// operation names its block by an id a locator over the live document (LiveFinder.BlockIndex)
+// already found, so the block it names is one the edit read.
+func missingBlock(doc *Node, blockID string) error {
+	if holdsStandIn(doc) {
+		return fmt.Errorf("%w: block %q is in none of the blocks this edit read", ErrStandIn, blockID)
+	}
+	return fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+}
+
+// standInWithin is the refusal of a range an operation cannot answer over a sparse document: one
+// whose start or end lies strictly inside an unfilled stand-in, where the step would have to read
+// a block no edit read. A range that lies at a stand-in's edges or covers it whole names blocks
+// rather than their content, and every operation answers that as it does over the live document.
+//
+// A document holding no stand-in, which is every document outside an agent edit, costs one pass
+// over its top-level children and measures none of them.
+func standInWithin(doc *Node, r Range) error {
+	if !holdsStandIn(doc) {
+		return nil
+	}
+	pos := 0
+	for _, child := range doc.Children {
+		end := pos + nodeSize(child)
+		if child.Unfilled() && (pos < r.From && r.From < end || pos < r.To && r.To < end) {
+			index, _ := child.LiveIndex()
+			return fmt.Errorf("%w: the range %d-%d lies inside block %d, which this edit did not read", ErrStandIn, r.From, r.To, index)
+		}
+		pos = end
+	}
+	return nil
+}
+
+// standInAmong is the refusal of a write of blocks holding an unfilled stand-in: a stand-in holds
+// none of its block's content, so writing it would empty that block. A change that moves a block
+// of a sparse document moves the stand-in itself (SparseRuns reads a moved block as a deletion and
+// an insertion), and only a block the edit read can be written back.
+func standInAmong(blocks []*Node, writer string) error {
+	for _, block := range blocks {
+		if block.Unfilled() {
+			index, _ := block.LiveIndex()
+			return fmt.Errorf("%w: %s writes block %d, which this edit did not read", ErrStandIn, writer, index)
+		}
+	}
+	return nil
+}
+
+// SparseRuns is the change from the live document, of liveBlocks top-level blocks, to doc, a
+// sparse document of it that an edit's operations have changed: the runs and the blocks that
+// NewSubstitutedFinder, UpdateDocumentBlocks, StreamDocumentToken and Layout.AgentSplice take.
+//
+// A child standing for a live block whose index follows the last one the runs kept is BlockKept.
+// A child standing for no live block - every node an operation made, since a copy carries no live
+// index - is BlockChanged where it stands in the place of a live block the runs have not taken
+// yet, one for one, and BlockInserted beyond that; a live block no child stands for is
+// BlockDeleted. A child standing for a live block the runs have taken already, which a move
+// leaves, stands for none of them here: a block moved is a deletion and an insertion, as BlockRun
+// reads a change.
+//
+// It reads each child's live index and nothing under it, so it costs the document's top-level
+// blocks and never their content.
+func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
+	if doc == nil || liveBlocks < 0 {
+		return nil, nil
+	}
+	children := doc.Children
+	// next is the live block no run has taken yet, and the pending children, from first, are the
+	// ones standing for no live block, which the gap before the next kept block decides.
+	next, first, pending := 0, 0, 0
+	gap := func(upTo int) {
+		skipped := upTo - next
+		changed := min(pending, skipped)
+		if changed > 0 {
+			runs = AppendBlockRun(runs, BlockChanged, changed)
+			blocks = append(blocks, children[first:first+changed]...)
+		}
+		if inserted := pending - changed; inserted > 0 {
+			runs = AppendBlockRun(runs, BlockInserted, inserted)
+			blocks = append(blocks, children[first+changed:first+pending]...)
+		}
+		if deleted := skipped - changed; deleted > 0 {
+			runs = AppendBlockRun(runs, BlockDeleted, deleted)
+		}
+		next, pending = upTo, 0
+	}
+	for index, child := range children {
+		live, ok := child.LiveIndex()
+		if !ok || live < next || live >= liveBlocks {
+			if pending == 0 {
+				first = index
+			}
+			pending++
+			continue
+		}
+		gap(live)
+		runs = AppendBlockRun(runs, BlockKept, 1)
+		next++
+	}
+	gap(liveBlocks)
+	return runs, blocks
+}

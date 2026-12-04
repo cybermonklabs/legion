@@ -56,6 +56,9 @@ func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 }
 
 func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	if err := wholeDocumentStandIn(n, "a document token"); err != nil {
+		return nil, err
+	}
 	encoder := tokenEncoder{blocks: blocks}
 	encoded, err := encoder.node(nil, n)
 	if err != nil {

@@ -304,12 +304,19 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 // renderer writes as it stands, where no block reads as its own bytes alone (Layout.ParseBlocks)
 // and Layout.AgreeWithReadBack answers from the whole document, which a caller holding only the
 // blocks first to last does on a whole read of its own.
+//
+// A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
+// copied into no new node and dropped by no half, as AgreeWithReadBack leaves one: the read-back
+// of such a block refuses, so the answer is doc as it was.
 func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
 	if l == nil || !l.measuredBlocks {
 		return nil, false
 	}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
+		if doc.Children[index].Unfilled() {
+			continue
+		}
 		out.Children[index] = cloneNode(doc.Children[index])
 	}
 	if halves {
@@ -317,7 +324,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last
+			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
 				dropUnwrittenHalves(child)
 			}

@@ -92,6 +92,7 @@ func (l *Layout) measure(written *Node, markdown []byte) {
 		own := string(markdown[l.start(index):l.ends[index]])
 		l.blocks[index] = measureBlock(block, own, index == 0, keys)
 		l.recordUncreatable(index, block)
+		l.recordApproval(index, block)
 		carry = l.recordCarry(index, carry, own)
 	}
 }
@@ -105,6 +106,7 @@ func (s *splicer) measure(written *Node, start int) {
 	own := string(s.r.b.Bytes()[start:])
 	s.next.blocks = append(s.next.blocks, measureBlock(written, own, index == 0, s.labelKeys()))
 	s.next.recordUncreatable(index, written)
+	s.next.recordApproval(index, written)
 	s.scan = s.next.recordCarry(index, s.scan, own)
 }
 
@@ -142,6 +144,7 @@ func (s *splicer) carry(old int, markdown string) {
 		}
 	}
 	s.carryScan(old, int(index), markdown)
+	s.carryApproval(old, int(index))
 }
 
 // measureBlock is the record of one top-level block: its task items, the cells the parser pads
@@ -241,14 +244,33 @@ func (l *Layout) UncreatableElements(touched []int) []Element {
 }
 
 // Tasks is the task items the document l was recorded with holds and the checked ones, the sums
-// of its blocks' (CountTasks).
+// of its blocks' (CountTasks). A layout that holds no record of its blocks answers none, which
+// is what a document with no task item answers too: TasksRecorded tells the two apart.
 func (l *Layout) Tasks() TaskProgress {
+	progress, _ := l.TasksRecorded()
+	return progress
+}
+
+// TasksRecorded is Layout.Tasks and whether l holds what that sum is taken from: a record of
+// every top-level block, which a whole render writes and a splice keeps (measure, splicer.carry).
+// A layout holding fewer records than blocks answers the zero TaskProgress and false, so a caller
+// writing a version's task counts does not write 0 tasks for a document whose tasks it could not
+// count.
+//
+// It asks nothing of measuredBlocks, which Layout.Measure asks of its own counts: a block's task
+// items are counted from the block's node (CountTasks), not from a parse of the block's bytes, so
+// a document the render measured whole (text the renderer writes as it stands) still has every
+// block's task count recorded.
+func (l *Layout) TasksRecorded() (TaskProgress, bool) {
+	if l == nil || len(l.blocks) != len(l.ends) {
+		return TaskProgress{}, false
+	}
 	var progress TaskProgress
 	for _, record := range l.blocks {
 		progress.Total += int(record.tasks)
 		progress.Done += int(record.checked)
 	}
-	return progress
+	return progress, true
 }
 
 // Measure is what the blocks of markdown, the rendering l was recorded with, weigh and count: the

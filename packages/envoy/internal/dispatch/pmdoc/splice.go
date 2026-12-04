@@ -17,6 +17,9 @@ func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
 		return nil, err
 	}
 	doc := d.doc
+	if err := standInWithin(doc, r); err != nil {
+		return nil, err
+	}
 	if err := validateTransformed(with, doc); err != nil {
 		return nil, err
 	}
@@ -62,6 +65,9 @@ func (d ValidDocument) BlockBoundary(target Range, after bool) (int, error) {
 	if d.doc == nil {
 		return 0, wantsDocument("BlockBoundary")
 	}
+	if err := standInWithin(d.doc, target); err != nil {
+		return 0, err
+	}
 	_, start, end, err := documentBlock(d.doc, target)
 	if err != nil {
 		return 0, err
@@ -97,6 +103,9 @@ func documentBlock(doc *Node, target Range) (index, start, end int, err error) {
 func (d ValidDocument) ListBoundary(target Range, after bool) (position int, inList bool, err error) {
 	if d.doc == nil {
 		return 0, false, wantsDocument("ListBoundary")
+	}
+	if err := standInWithin(d.doc, target); err != nil {
+		return 0, false, err
 	}
 	found, ok := listAnchor(d.doc, target)
 	if !ok {
@@ -196,6 +205,9 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	doc := d.doc
 	if doc == nil {
 		return nil, false, wantsDocument("InsertTableRows")
+	}
+	if err := standInWithin(doc, target); err != nil {
+		return nil, false, err
 	}
 
 	var tablePath []int
@@ -356,8 +368,11 @@ func validateInserted(candidate *Node, path []int, index, count int) error {
 	return validateChanged(candidate, inserted...)
 }
 
+// childBoundary is the index of node's child the position pos is the boundary before, and whether
+// pos is a boundary between node's children at all. A node that holds no child the tree can reach
+// - an opaque node, and a block of a sparse document no edit read - has no such boundary.
 func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return 0, false
 	}
 	childPos := nodeStart + boundaryTokens(node.Type)/2

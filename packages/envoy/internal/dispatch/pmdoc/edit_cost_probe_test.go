@@ -146,6 +146,49 @@ import (
 //     where frontMatter says. WholeWork(run func()) (int, int): runs run and answers how many times
 //     it entered RefuseMisreadWrite's whole check and how many renders of a whole document it made
 //     (renderDocument of a document, not ReadBackBlock's or renderSpanless' one-block wrappers).
+//     BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error)
+//     and BlockQuestionBlocksIn(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int):
+//     the version's index reading the blocks a write derived (the plan's section 8) - the
+//     mentions and the question blocks of the top-level blocks first to last, and of each block
+//     after them the scan no longer stands at the recorded state of, with the last block read.
+//     TasksRecorded(layout *Layout) (TaskProgress, bool): Layout.Tasks and whether the layout
+//     records every block it is summed from.
+//     BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer: the `block[]` references
+//     one typed block holds, read off its id, type and attributes, which is what BlockPointers
+//     lists for that block in a tree, the repeated-id rule aside.
+//     The approval carry's reads of section 6. AskAttributeBlocks(layout *Layout, names []string) ([]int, bool):
+//     the top-level blocks holding an ask block that carries one of names, in document order,
+//     and whether the layout can say. MarkedCheckBlocks(layout *Layout) []int and
+//     MarkedCheckIDs(layout *Layout, index int) []string: the top-level blocks holding a check
+//     block that carries a mark (`subject` or `program` written), and the ids of those checks in
+//     one of them, both in document order.
+//     SpliceSum(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string):
+//     sha256.Sum256 of the markdown AgentSplice answers for that change, with AgentSplice's ok
+//     and cause.
+//     The sparse document of section 6, which the base cannot build at all (it has no stand-in),
+//     so every one of these is head only. SparseStandIn(index, size int) *Node: the block a sparse
+//     document stands in for the live document's top-level block index, size ProseMirror positions
+//     long, holding none of its content. SparseFill(standIn, block *Node) error: that stand-in
+//     given its block in place, refusing a node that is no unfilled stand-in and a block of
+//     another size. SparseLiveIndex(node *Node) (int, bool, bool): the live block a node stands
+//     for, whether it stands for one, and whether it is still unfilled.
+//     SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node): the change from the live
+//     document of liveBlocks blocks to that sparse document, as every per-block primitive takes a
+//     change. BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error):
+//     how many blocks of the live document carry each stored block id (blockIDCounts of the whole
+//     tree) and the top-level index of every block EnsureBlockIDsCount would stamp anything in,
+//     ascending, read in one streamed pass.
+//     BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFragment) (ids, blocks, repairs int, error):
+//     that same census with nothing copied out of it, which an allocation measure of the pass
+//     itself calls: how many block ids it holds, how many top-level blocks, and how many of them a
+//     stamp would write into. SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error):
+//     EnsureBlockIDsCount of that sparse document against the census, giving the ids the whole
+//     document's stamp gives and the count it gives.
+//     SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error:
+//     RepeatedBlockID(live, next, named) over the sparse document before and after one operation.
+//     StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) ([]string, []Attrs, error):
+//     the type and attributes of every mark P1's pass reads beside its token, in document order,
+//     which is the sequence Walk over the whole tree's nodes' Marks gives.
 type blockPrimitives struct {
 	// probe is the value BlockPrimitivesForTest answered, invalid where the tree has none.
 	probe reflect.Value

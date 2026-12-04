@@ -189,6 +189,9 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 		}
 		return nil, fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
 	}
+	if err := wholeDocumentStandIn(doc, "a render"); err != nil {
+		return nil, err
+	}
 	if validate {
 		if err := doc.Validate(); err != nil {
 			return nil, err

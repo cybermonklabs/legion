@@ -303,6 +303,153 @@ func (editCostPrimitives) BlockQuestionBlocks(_ string, layout *Layout) []Questi
 	return layout.QuestionBlocks()
 }
 
+// BlockMentionsIn is the index's scan of the top-level blocks first to last, and of each block
+// after them the scan no longer stands at the recorded state of, with the last block it read.
+func (editCostPrimitives) BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error) {
+	return layout.MentionsIn(markdown, first, last, origins, resolver)
+}
+
+// BlockQuestionBlocksIn is the question blocks those same blocks declare, with the last block
+// read.
+func (editCostPrimitives) BlockQuestionBlocksIn(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int) {
+	return layout.QuestionBlocksIn(markdown, first, last)
+}
+
+// TasksRecorded is the task items the layout's blocks hold and whether it records them all.
+func (editCostPrimitives) TasksRecorded(layout *Layout) (TaskProgress, bool) {
+	return layout.TasksRecorded()
+}
+
+// BlockPointersOf is the pointers of one typed block, read off its id, type and attributes.
+func (editCostPrimitives) BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer {
+	return BlockPointersOf(id, blockType, attrs)
+}
+
+// AskAttributeBlocks is the top-level blocks the layout says hold an ask block carrying one of
+// names, and whether it can say.
+func (editCostPrimitives) AskAttributeBlocks(layout *Layout, names []string) ([]int, bool) {
+	return layout.AskAttributeBlocks(names)
+}
+
+// MarkedCheckBlocks is the top-level blocks holding a check block that carries a mark, and
+// MarkedCheckIDs the ids of those checks in one of them.
+func (editCostPrimitives) MarkedCheckBlocks(layout *Layout) []int {
+	return layout.MarkedCheckBlocks()
+}
+
+func (editCostPrimitives) MarkedCheckIDs(layout *Layout, index int) []string {
+	return layout.MarkedCheckIDs(index)
+}
+
+// SpliceSum is the SHA-256 of the markdown the agent edit's splice answers, taken over the
+// splice's own bytes.
+func (editCostPrimitives) SpliceSum(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string) {
+	return layout.SpliceSum(markdown, offsets, runs, read)
+}
+
+// BlockIDCensus is P3 (a)'s census of the live document: how many blocks carry each stored block
+// id, and the top-level index of every block a stamp of the whole document would write an id into.
+func (editCostPrimitives) BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (counts map[string]int, repair []int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		counts = make(map[string]int, census.held)
+		for at := range census.held {
+			counts[census.id(at)] = census.Count(census.id(at))
+		}
+		repair = census.RepairBlocks()
+	})
+	return counts, repair, err
+}
+
+// BlockIDCensusSize is that same census with nothing copied out of it: how many block ids it
+// holds, how many top-level blocks, and how many of them a stamp would write into. It is what an
+// allocation measure of the pass itself calls, where BlockIDCensus above builds a map of the
+// document's ids for the caller and that map is the caller's own cost.
+func (editCostPrimitives) BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFragment) (ids, blocks, repairs int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		ids, blocks, repairs = census.held, census.Blocks(), len(census.RepairBlocks())
+	})
+	return ids, blocks, repairs, err
+}
+
+// SparseStandIn is the sparse document's stand-in for the live document's top-level block index,
+// size positions long, and SparseFill gives one the block a read of the live document gave.
+func (editCostPrimitives) SparseStandIn(index, size int) *Node {
+	return StandIn(index, size)
+}
+
+// SparseFill fills a stand-in in place with the block it stands for.
+func (editCostPrimitives) SparseFill(standIn, block *Node) error {
+	return standIn.Fill(block)
+}
+
+// SparseLiveIndex is the live block a node of a sparse document stands for, and whether it
+// stands for one, with whether it is still unfilled.
+func (editCostPrimitives) SparseLiveIndex(node *Node) (int, bool, bool) {
+	index, ok := node.LiveIndex()
+	return index, ok, node.Unfilled()
+}
+
+// SparseRuns is the change from the live document of liveBlocks blocks to the sparse document
+// doc, as the runs and blocks every per-block primitive takes.
+func (editCostPrimitives) SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node) {
+	return SparseRuns(doc, liveBlocks)
+}
+
+// SparseStamp is the stamp of the sparse document sparse against the live document's census: the
+// ids EnsureBlockIDsCount gives the whole document, and how many it wrote.
+func (editCostPrimitives) SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (stamped int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		stamped, err = EnsureBlockIDsSparse(sparse, census)
+	})
+	return stamped, err
+}
+
+// SparseRepeatedBlockID is RepeatedBlockID's verdict over a sparse document: live and next are
+// that document before and after an operation, and named is what the operation wrote.
+func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) (err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		var census BlockIDCensus
+		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
+			return
+		}
+		err = RepeatedBlockIDSparse(live, next, named, census)
+	})
+	return err
+}
+
+// StreamedMarks is the marks P1's pass reads beside its token, in document order: the type of
+// each and its attributes, as a walk of the document's nodes over their marks gives them.
+func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []Attrs, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, markAttrs Attrs) {
+			types = append(types, markType)
+			attrs = append(attrs, ownedAttrs(markAttrs))
+		})
+	})
+	return types, attrs, err
+}
+
+// StreamedMarkCount is the same pass with a visitor that keeps nothing: how many marks it read
+// and its token, which is what the pass itself costs beside the visitor's own work.
+func (editCostPrimitives) StreamedMarkCount(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (marks int, token string, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(string, Attrs) { marks++ })
+	})
+	return marks, token, err
+}
+
 // ReadBackPadding is P8's two counts for each top-level block, as the layout keeps them.
 func (editCostPrimitives) ReadBackPadding(doc *Node, layout *Layout) ([]int, []int) {
 	return layout.readBackPadding()

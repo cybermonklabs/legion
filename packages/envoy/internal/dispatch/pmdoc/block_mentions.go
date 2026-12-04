@@ -308,43 +308,104 @@ func (l *Layout) QuestionBlocks() []QuestionBlock {
 // block alone from the state the render recorded at the block's start, with their offsets in the
 // document, in document order. The resolver is asked by each block's scan for what that block
 // holds, which is at most what one scan of the whole markdown asks it for, and every error of its
-// is returned.
-//
-// It is the whole document's scan here, so it reads every block; an index that reads the blocks a
-// write derived scans those blocks alone, each from the state kept for it (carriedAt). A layout
-// that was not recorded with this markdown reads it whole, as Layout.Measure measures it whole.
+// is returned. A layout that was not recorded with this markdown reads it whole, as Layout.Measure
+// measures it whole.
 func (l *Layout) Mentions(markdown string, origins text.Origins, resolver text.Resolver) ([]text.Located, error) {
 	if l == nil || len(l.ends) == 0 || int(l.ends[len(l.ends)-1]) > len(markdown) {
 		return text.Mentions(markdown, origins, resolver)
 	}
+	located, _, err := l.MentionsIn(markdown, 0, len(l.ends)-1, origins, resolver)
+	return located, err
+}
+
+// MentionsIn is the mentions the top-level blocks first to scannedLast of markdown hold, the
+// rendering l was recorded with: exactly the mentions text.Mentions finds in those blocks' bytes
+// over the whole markdown, at their offsets there, in document order, which is what a version's
+// index needs of the blocks a write derived while it keeps every other block's stored rows
+// (INFRA-7453's plan, section 8). Its work and what it allocates are in proportion to the bytes
+// of the blocks it scans.
+//
+// It scans blocks first to last, each from the state the one before it leaves and the first from
+// the state the render recorded at its start (carriedAt), and then goes on block by block while
+// the state a block leaves differs from the state the record of the block after it holds: a block
+// the scan now stands in another state at reads otherwise than it was recorded, so its mentions
+// are the scan's too. scannedLast is the last block it read, which is last where the records of
+// the blocks after it are the ones its markdown makes, and first-1 where it read none: l holds no
+// such range of blocks, or markdown is not the rendering it was recorded with.
+func (l *Layout) MentionsIn(markdown string, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error) {
+	index, carry, ok := l.scanFrom(markdown, first, last)
+	if !ok {
+		return nil, first - 1, nil
+	}
 	located := []text.Located{}
-	at := 0
-	for index := range l.ends {
-		var carry blockCarry
-		carry, at = l.carriedFrom(at, index)
-		start := l.start(index)
-		scan, prefix := carry.mentionText(markdown[start:l.ends[index]])
+	for {
+		start, own := l.start(index), l.blockMarkdown(markdown, index)
+		scan, prefix := carry.mentionText(own)
 		found, err := text.Mentions(scan, origins, resolver)
 		if err != nil {
-			return nil, err
+			return nil, first - 1, err
 		}
 		for _, mention := range found {
 			mention.Offset += start - prefix
 			located = append(located, mention)
 		}
+		if carry = carry.after(own, index == 0); l.scanned(index, last, carry) {
+			return located, index, nil
+		}
+		index++
 	}
-	return located, nil
 }
 
-// carriedFrom is what the scan carries into top-level block index and the place in l.carried to
-// read the next block's from: the records are kept in block order and every reader walks the
-// blocks in that order, so each is found in one step.
-func (l *Layout) carriedFrom(at, index int) (blockCarry, int) {
-	for at < len(l.carried) && l.carried[at].block < int32(index) {
-		at++
+// QuestionBlocksIn is the question blocks the top-level blocks first to scannedLast of markdown
+// declare, in document order and the first of each id: what QuestionBlocks of the whole markdown
+// reads in those blocks' lines. It reads the blocks MentionsIn reads, from the same states and
+// for the same reason, and scannedLast is MentionsIn's.
+func (l *Layout) QuestionBlocksIn(markdown string, first, last int) ([]QuestionBlock, int) {
+	index, carry, ok := l.scanFrom(markdown, first, last)
+	if !ok {
+		return nil, first - 1
 	}
-	if at < len(l.carried) && l.carried[at].block == int32(index) {
-		return l.carried[at].carry, at + 1
+	var blocks []QuestionBlock
+	var seen map[string]struct{}
+	for {
+		own := l.blockMarkdown(markdown, index)
+		for _, question := range QuestionBlocks(carry.questionText(own, index == 0)) {
+			if _, found := seen[question.ID]; found {
+				continue
+			}
+			if seen == nil {
+				seen = map[string]struct{}{}
+			}
+			seen[question.ID] = struct{}{}
+			blocks = append(blocks, question)
+		}
+		if carry = carry.after(own, index == 0); l.scanned(index, last, carry) {
+			return blocks, index
+		}
+		index++
 	}
-	return blockCarry{}, at
+}
+
+// scanFrom is where a scan of the top-level blocks first to last begins: that block, the state
+// the render recorded at its start, and false where l reads no such range - it records no block,
+// markdown is not the rendering it was recorded with, or the range is not one of its blocks.
+func (l *Layout) scanFrom(markdown string, first, last int) (int, blockCarry, bool) {
+	if l == nil || len(l.ends) == 0 || int(l.ends[len(l.ends)-1]) > len(markdown) ||
+		first < 0 || last < first || last >= len(l.ends) {
+		return 0, blockCarry{}, false
+	}
+	return first, l.carriedAt(first), true
+}
+
+// scanned reports whether a scan that has just read top-level block index, leaving it in carry,
+// has read every block it must: block last, and then each block the scan no longer stands at the
+// recorded state of.
+func (l *Layout) scanned(index, last int, carry blockCarry) bool {
+	return index >= last && (index+1 >= len(l.ends) || carry == l.carriedAt(index+1))
+}
+
+// blockMarkdown is the own bytes of top-level block index of markdown, the rendering l was
+// recorded with.
+func (l *Layout) blockMarkdown(markdown string, index int) string {
+	return markdown[l.start(index):l.ends[index]]
 }

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"crypto/sha256"
 	"math"
 	"slices"
 )
@@ -57,6 +58,16 @@ type Layout struct {
 	// (Layout.QuestionBlocks), kept in place of a read of the whole markdown. A document that
 	// declares none holds none.
 	questions []blockQuestion
+	// askAttributes is, for each top-level block holding an ask block that carries an attribute
+	// its type declares, which of those attributes its ask blocks carry
+	// (Layout.AskAttributeBlocks), in document order: the blocks an approval carry re-renders
+	// with the server-owned ones taken off. A document holding no ask block holds none.
+	askAttributes []askBlockAttributes
+	// checkMarks is, for each top-level block holding a check block that carries a mark, the
+	// block ids of those checks (Layout.MarkedCheckIDs), in document order: the blocks an
+	// approval carry re-renders with the marks they gained taken off. Almost every document
+	// holds none.
+	checkMarks []checkBlockMarks
 	// spanCells is how many empty cells the tables' spans added in all (tableGrid).
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
@@ -453,25 +464,71 @@ func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []Bloc
 	return l.spliceRendering(markdown, offsets, runs, read, true)
 }
 
+// SpliceSum is the SHA-256 of the markdown AgentSplice answers for the same change, which is
+// sha256.Sum256 of that markdown, with ok and the cause AgentSplice's: a decline sums nothing
+// (INFRA-7453's plan, section 6, the approval carry's edit side).
+//
+// It builds the new document once, in the renderer's own buffer, where each block it renders
+// reads back the bytes before it as a whole render's does, and sums those bytes in place: no
+// string of the new document is made, and nothing of it is copied for the sum, so a caller that
+// wants only the sum holds no second document. A change that keeps every block sums the
+// rendering l was recorded with, through one buffer of its own.
+func (l *Layout) SpliceSum(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string) {
+	spliced, kept, cause := l.spliceDecision(markdown, offsets, runs, read, true, true)
+	switch {
+	case cause != "":
+		return [32]byte{}, false, cause
+	case kept:
+		return markdownSum(markdown), true, ""
+	}
+	return spliced.sum, true, ""
+}
+
 // spliceRendering is Splice, and AgentSplice where agent says so.
 func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
+	spliced, kept, cause := l.spliceDecision(markdown, offsets, runs, read, agent, false)
+	switch {
+	case cause != "":
+		return "", nil, nil, false, cause, nil
+	case kept:
+		return markdown, offsets, l, true, "", nil
+	}
+	return spliced.markdown, spliced.offsets, spliced.layout, true, "", spliced.rendered
+}
+
+// spliceDecision is what Splice, AgentSplice and SpliceSum share: the declines a change takes
+// before a byte of it is written, the change that keeps every block, which is the rendering l
+// was recorded with itself (kept, with no splice made), and the splice otherwise, summed in
+// place of written out where summed says so. cause is the decline, "" where there is none.
+func (l *Layout) spliceDecision(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent, summed bool) (*splicedRendering, bool, string) {
 	if agent {
 		if cause := l.verbatimCause(); cause != "" {
-			return "", nil, nil, false, cause, nil
+			return nil, false, cause
 		}
 	}
 	if l != nil && keepsEvery(runs, len(l.ends)) {
-		return markdown, offsets, l, true, "", nil
+		return nil, true, ""
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read, agent)
+	spliced, err := l.splice(markdown, offsets, runs, read, agent, summed)
 	switch {
 	case err != nil || spliced == nil:
 		// A panic the recovery caught: a bug here, not a shape of the change (recoverPanic).
-		return "", nil, nil, false, causeBlockRefused, nil
+		return nil, false, causeBlockRefused
 	case spliced.cause != "":
-		return "", nil, nil, false, spliced.cause, nil
+		return nil, false, spliced.cause
 	}
-	return spliced.markdown, spliced.offsets, spliced.layout, true, "", spliced.rendered
+	return spliced, false, ""
+}
+
+// markdownSum is sha256.Sum256 of markdown, read into the sum through one buffer on the stack:
+// a document of any size costs those bytes and no copy of itself.
+func markdownSum(markdown string) [32]byte {
+	sum := sha256.New()
+	var buffer [4096]byte
+	for at := 0; at < len(markdown); at += len(buffer) {
+		sum.Write(buffer[:copy(buffer[:], markdown[at:])])
+	}
+	return [32]byte(sum.Sum(nil))
 }
 
 // verbatimCause is "verbatim text" where a block of l holds text the renderer writes as it stands
@@ -532,11 +589,14 @@ type splicedRendering struct {
 	// rendered is the index in the new document of each block the splice rendered beyond the
 	// change's changed and inserted ones, ascending (G5).
 	rendered []int
+	// sum is sha256.Sum256 of the new document's bytes, taken where the caller asked for the
+	// sum in place of the markdown (SpliceSum), which leaves markdown "".
+	sum [32]byte
 	// cause is why the splice declined, "" where it did not.
 	cause string
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent bool) (spliced *splicedRendering, err error) {
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent, summed bool) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return &splicedRendering{cause: causeNotSpliceable}, nil
@@ -614,6 +674,11 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if len(answered) == 0 {
 		// A render that identifies no block answers none (RenderWithLayout).
 		answered = nil
+	}
+	if summed {
+		// The sum reads the buffer the splice wrote, so the new document is never copied into
+		// a string of its own.
+		return &splicedRendering{sum: sha256.Sum256(s.r.b.Bytes()), offsets: answered, layout: s.next, rendered: s.rendered}, nil
 	}
 	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next, rendered: s.rendered}, nil
 }

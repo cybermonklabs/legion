@@ -398,9 +398,17 @@ func differingSpan(wanted, read string) string {
 // before holds unchanged under its id whose spread already read back otherwise there (or when
 // before does not read back): that spread is not the write's, and it is kept. Blocks outside
 // first to last are doc's own.
+//
+// A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
+// copied into no new node and dropped by no half: the whole read-back below refuses such a
+// document (ErrStandIn), so the answer is doc as it was, which is the answer a document whose
+// read-back fails always gets.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
+		if doc.Children[index].Unfilled() {
+			continue
+		}
 		out.Children[index] = cloneNode(doc.Children[index])
 	}
 	if halves {
@@ -408,7 +416,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last
+			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
 				dropUnwrittenHalves(child)
 			}

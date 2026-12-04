@@ -33,7 +33,7 @@ import (
 // edit.
 func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
 	stream := newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
@@ -46,7 +46,7 @@ func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, tou
 // answer, as FindMarks leaves an orphan out.
 func StreamDocumentTokenAndAnchors(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, keys []MarkRef) (string, map[MarkRef]MarkFound, error) {
 	stream, anchors := newTokenStream(), newAnchorQuotes(keys)
-	if err := streamDocument(txn, fragment, touched, blocks, stream, anchors); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, anchors, nil); err != nil {
 		return "", nil, err
 	}
 	return stream.token(), anchors.found(), nil
@@ -56,10 +56,33 @@ func StreamDocumentTokenAndAnchors(txn *crdt.Transaction, fragment *crdt.YXmlFra
 // a caller that needs no token: the same answer FindMarks gives over the whole tree.
 func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys []MarkRef) (map[MarkRef]MarkFound, error) {
 	anchors := newAnchorQuotes(keys)
-	if err := streamDocument(txn, fragment, nil, nil, nil, anchors); err != nil {
+	if err := streamDocument(txn, fragment, nil, nil, nil, anchors, nil); err != nil {
 		return nil, err
 	}
 	return anchors.found(), nil
+}
+
+// MarkVisitor takes one mark of a document, in document order: its type and its attributes as the
+// document holds them, which the visitor reads and does not keep - the pass hands it the mark's
+// own values, copying nothing, and the next mark may reuse what it holds. A node's marks arrive in
+// the order a read of that node puts them in (sortMarks), so the sequence is the one a walk of the
+// document's nodes over their Marks gives.
+type MarkVisitor func(markType string, attrs Attrs)
+
+// StreamDocumentTokenAndMarks is StreamDocumentToken and, in the same pass, every mark the
+// document's text carries, handed to visit in document order: a write that weighs its anchor
+// marks (docs' anchorText) takes both from one walk of the document, at no cost in proportion to
+// its text.
+//
+// The marks are the marks of the document the token is of: a touched block's are its node's, and
+// every other block's are read from the live text's formatting, as a read of that text would
+// build them.
+func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, visit MarkVisitor) (string, error) {
+	stream := newTokenStream()
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, visit); err != nil {
+		return "", err
+	}
+	return stream.token(), nil
 }
 
 // StreamBlockToken is a block precondition's token: "sha256:" and the hex SHA-256 of the token
@@ -101,9 +124,9 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 	return stream.token(), true, nil
 }
 
-// streamDocument is one streaming pass over the document fragment holds, feeding the token stream
-// and the anchor quotes it was given, either of which may be absent.
-func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes) error {
+// streamDocument is one streaming pass over the document fragment holds, feeding the token stream,
+// the anchor quotes and the mark visitor it was given, any of which may be absent.
+func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes, visit MarkVisitor) error {
 	if txn == nil {
 		return fmt.Errorf("%w: a streamed token requires a transaction", ErrSchema)
 	}
@@ -131,12 +154,20 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 			stream.openText(attrs)
 		}
 		buffering = false
-		if anchors == nil || walk.inLeaf > 0 {
+		if visit == nil && (anchors == nil || walk.inLeaf > 0) {
 			return nil
 		}
 		var err error
 		if marks, err = marksOfYAttributes(marks[:0], attrs); err != nil {
 			return err
+		}
+		if visit != nil {
+			for _, mark := range marks {
+				visit(mark.Type, mark.Attrs)
+			}
+		}
+		if anchors == nil || walk.inLeaf > 0 {
+			return nil
 		}
 		buffering = anchors.wants(marks)
 		runText.Reset()
@@ -191,6 +222,9 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 				if anchors != nil {
 					anchors.fromNode(block, walk.pos)
 				}
+				if visit != nil {
+					visitBlockMarks(block, visit)
+				}
 				walk.pos += nodeSize(block)
 				return true
 			}
@@ -215,6 +249,18 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		stream.closeDocument()
 	}
 	return nil
+}
+
+// visitBlockMarks hands visit every mark of a block the pass holds as a node, a touched block, in
+// document order: the marks a walk of that block's nodes reads, which is what the pass reports of
+// a block it streams from the live document.
+func visitBlockMarks(block *Node, visit MarkVisitor) {
+	Walk(block, func(node *Node) bool {
+		for _, mark := range node.Marks {
+			visit(mark.Type, mark.Attrs)
+		}
+		return true
+	})
 }
 
 // tokenStreamBuffer is how many bytes the stream holds before it hashes them, and

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2560,13 +2561,48 @@ func questionResolver(markdown string) editCostResolver {
 	return editCostResolver{questions: questions}
 }
 
+// mentionCarryRow is one document whose rendering carries a code context from a top-level block
+// into the one after it, and a write to it: a fence a front-matter node opens runs on until a
+// later line closes it, so the scan reads the blocks under it as code wherever the parser reads
+// that node. inCode is whether the reference of the document's last block is in code before the
+// write, and inCodeNext whether it is after it.
+type mentionCarryRow struct {
+	name               string
+	doc                *Node
+	change             func(doc *Node) blockChange
+	inCode, inCodeNext bool
+}
+
+// mentionCarryRows is those documents: a write beside a node the parser reads as closed front
+// matter whose tilde fence the scan carries on, a write that closes a fence the scan held open,
+// and a write that opens one the scan then carries on.
+func mentionCarryRows(t testing.TB) []mentionCarryRow {
+	t.Helper()
+	return []mentionCarryRow{
+		// The parser reads the first row's node as closed front matter; the mention scan, which
+		// parses no block, carries its tilde fence through into the blocks after it.
+		{"a write beside a closed front-matter node holding a tilde fence",
+			document(frontmatterOf("---\n~~~\n---"), paragraphOf(textOf("See dispatch://ACME-1 here."))),
+			func(doc *Node) blockChange { return editedAt(t, doc, 1) }, true, true},
+		{"a write that closes a fence the scan held open",
+			document(frontmatterOf("~~~"), paragraphOf(textOf("See dispatch://ACME-2 here."))),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the fence closed").replace(frontmatterOf("~~~\n~~~")).done()
+			}, true, false},
+		{"a write that opens a fence the scan carries on",
+			document(frontmatterOf("~~~\n~~~"), paragraphOf(textOf("See dispatch://ACME-3 here."))),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the fence opened").replace(frontmatterOf("~~~")).done()
+			}, false, true},
+	}
+}
+
 // TestTheBlocksMentionsEqualTheWholeScan holds the layout's per-block reads: the union of each
 // block's mention candidates, their offsets mapped to the document, equals text.Mentions over the
 // whole markdown, and the blocks' question blocks equal QuestionBlocks' answer; over the corpus and
 // over rows whose reference sits in inline code, in a fenced code block, across a hard break and
-// beside a paragraph break on either side, a question block after front matter, a write beside a
-// closed front-matter node holding a tilde fence, and a write that closes a fence the scan held
-// open.
+// beside a paragraph break on either side, a question block after front matter, and the writes
+// that carry a fence from one block into the next or stop carrying it (mentionCarryRows).
 func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -2616,27 +2652,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 			}
 		})
 	}
-	// A fence a front-matter node opens runs on until a later one closes it, so the scan reads
-	// the blocks after it as code: a write beside the node, and one that closes the fence.
-	for _, row := range []struct {
-		name string
-		doc  *Node
-		// change is the write, and inCode whether the reference of the last block is in code
-		// before it and after it.
-		change             func(doc *Node) blockChange
-		inCode, inCodeNext bool
-	}{
-		// The parser reads the first row's node as closed front matter; the mention scan, which
-		// parses no block, carries its tilde fence through into the blocks after it.
-		{"a write beside a closed front-matter node holding a tilde fence",
-			document(frontmatterOf("---\n~~~\n---"), paragraphOf(textOf("See dispatch://ACME-1 here."))),
-			func(doc *Node) blockChange { return editedAt(t, doc, 1) }, true, true},
-		{"a write that closes a fence the scan held open",
-			document(frontmatterOf("~~~"), paragraphOf(textOf("See dispatch://ACME-2 here."))),
-			func(doc *Node) blockChange {
-				return newBlockChanger(doc, "changed", "the fence closed").replace(frontmatterOf("~~~\n~~~")).done()
-			}, true, false},
-	} {
+	for _, row := range mentionCarryRows(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			doc := identified(row.doc)
@@ -2654,6 +2670,466 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 				t.Errorf("the whole scan reads the reference in code %v before the write and %v after; want %v and %v", before[0].InCode, after[0].InCode, row.inCode, row.inCodeNext)
 			}
 		})
+	}
+}
+
+// TestTheScannedBlocksEqualTheWholeScan holds the scan a version's index makes of the blocks a
+// write derived (INFRA-7453's plan, section 8): for a range of top-level blocks, MentionsIn and
+// QuestionBlocksIn answer exactly what text.Mentions and QuestionBlocks of the whole markdown
+// answer in the bytes of the blocks they read, at their offsets there; the blocks of a document
+// read one at a time, and in two halves, give the whole scan's answer again; the scan of a
+// layout recorded with its own markdown stops at the block it was asked for; and it goes on past
+// that block where a block leaves it in another state than the record of the block after it
+// holds. Over the corpus, the carry rows before and after their write, and a layout whose
+// records are another rendering's. It runs at the head alone: the two methods are the head's.
+func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
+	questionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int)](t, probe, "BlockQuestionBlocksIn")
+	origins := text.NewOrigins("https://dispatch.example.com")
+	check := func(t *testing.T, name string, r editCostRendering) {
+		t.Helper()
+		resolver := questionResolver(r.markdown)
+		whole, err := text.Mentions(r.markdown, origins, resolver)
+		if err != nil {
+			t.Fatalf("%s: the whole scan: %v", name, err)
+		}
+		wholeQuestions := QuestionBlocks(r.markdown)
+		blocks := len(r.layout.ends)
+		// one holds the scan of blocks first to last to the whole scan's answer in the bytes it
+		// read, and answers what it read.
+		one := func(first, last int) ([]text.Located, []QuestionBlock) {
+			got, scanned, err := mentionsIn(r.markdown, r.layout, first, last, origins, resolver)
+			if err != nil {
+				t.Fatalf("%s: the mentions of blocks %d to %d: %v", name, first, last, err)
+			}
+			if scanned != last {
+				t.Fatalf("%s: the scan of blocks %d to %d read up to block %d; want block %d, since the layout's records are its own markdown's", name, first, last, scanned, last)
+			}
+			want := []text.Located{}
+			from, to := r.layout.start(first), int(r.layout.ends[last])
+			for _, mention := range whole {
+				if mention.Offset >= from && mention.Offset < to {
+					want = append(want, mention)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: blocks %d to %d hold the mentions\n%+v\nthe whole scan reads there\n%+v", name, first, last, got, want)
+			}
+			declared, read := questionsIn(r.markdown, r.layout, first, last)
+			if read != scanned {
+				t.Errorf("%s: the question blocks of blocks %d to %d were read up to block %d; the mentions up to block %d", name, first, last, read, scanned)
+			}
+			return got, declared
+		}
+		// The ranges of a partition of the document together hold what the whole scan holds:
+		// every block by itself, and the document in two halves.
+		for _, partition := range [][][2]int{singleBlockRanges(blocks), halfBlockRanges(blocks)} {
+			var mentions []text.Located
+			var questions []QuestionBlock
+			for _, part := range partition {
+				found, declared := one(part[0], part[1])
+				mentions = append(mentions, found...)
+				questions = append(questions, declared...)
+			}
+			if !slices.Equal(mentions, whole) {
+				t.Errorf("%s: the ranges %v hold the mentions\n%+v\nthe whole scan\n%+v", name, partition, mentions, whole)
+			}
+			if first := firstOfEachQuestion(questions); !slices.Equal(first, wholeQuestions) {
+				t.Errorf("%s: the ranges %v declare the question blocks %+v; the whole scan %+v", name, partition, first, wholeQuestions)
+			}
+		}
+	}
+	shapes := 0
+	for _, shape := range editCostCorpus(t) {
+		check(t, shape.name, renderingOf(t, shape.tree))
+		shapes++
+	}
+	t.Logf("shapes: %d", shapes)
+	for _, row := range mentionCarryRows(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc := identified(row.doc)
+			r := renderingOf(t, doc)
+			check(t, row.name+", before the write", r)
+			next, ok := renderingAfter(r, row.change(doc))
+			if !ok {
+				t.Fatal("the written document does not render")
+			}
+			check(t, row.name+", after the write", next)
+		})
+	}
+	// A layout whose records are another rendering's, of the same bytes: a front-matter node
+	// that leaves a fence open stands where one that closed it stood, so the scan of the first
+	// block ends in a state the record of the block after it does not hold, and goes on into
+	// that block - whose reference the whole scan reads in code.
+	t.Run("a block the scan no longer stands at the recorded state of", func(t *testing.T) {
+		t.Parallel()
+		reference := paragraphOf(textOf("See dispatch://ACME-4 here."))
+		stale := renderingOf(t, document(frontmatterOf("~~~\n~~~"), cloneNode(reference)))
+		live := renderingOf(t, document(frontmatterOf("~~~\nxxx"), cloneNode(reference)))
+		if !slices.Equal(stale.layout.ends, live.layout.ends) {
+			t.Fatalf("the two renderings do not end their blocks alike: %q and %q", stale.markdown, live.markdown)
+		}
+		resolver := questionResolver(live.markdown)
+		whole, err := text.Mentions(live.markdown, origins, resolver)
+		if err != nil || len(whole) != 1 || !whole[0].InCode {
+			t.Fatalf("the whole scan of %q reads %+v (%v); want one reference, in code", live.markdown, whole, err)
+		}
+		got, scanned, err := mentionsIn(live.markdown, stale.layout, 0, 0, origins, resolver)
+		if err != nil {
+			t.Fatalf("the mentions of block 0: %v", err)
+		}
+		if scanned != 1 {
+			t.Errorf("the scan of block 0 read up to block %d; want block 1, whose recorded state it no longer stands at", scanned)
+		}
+		if !slices.Equal(got, whole) {
+			t.Errorf("the scan reads %+v; the whole scan %+v", got, whole)
+		}
+	})
+}
+
+// singleBlockRanges is each of blocks top-level blocks as a range of its own.
+func singleBlockRanges(blocks int) [][2]int {
+	ranges := make([][2]int, blocks)
+	for index := range ranges {
+		ranges[index] = [2]int{index, index}
+	}
+	return ranges
+}
+
+// halfBlockRanges is blocks top-level blocks as two ranges, or as one where the document holds a
+// single block.
+func halfBlockRanges(blocks int) [][2]int {
+	if blocks < 2 {
+		return [][2]int{{0, blocks - 1}}
+	}
+	return [][2]int{{0, blocks/2 - 1}, {blocks / 2, blocks - 1}}
+}
+
+// firstOfEachQuestion is questions with the first declaration of each id kept, in order, as
+// QuestionBlocks keeps them over a whole document.
+func firstOfEachQuestion(questions []QuestionBlock) []QuestionBlock {
+	first := make([]QuestionBlock, 0, len(questions))
+	seen := map[string]bool{}
+	for _, question := range questions {
+		if seen[question.ID] {
+			continue
+		}
+		seen[question.ID] = true
+		first = append(first, question)
+	}
+	return first
+}
+
+// TestTheLayoutSaysWhetherItRecordsTheTasks holds Layout.TasksRecorded: a whole render's layout
+// records every top-level block, so it answers the document's own task counts and true, and a
+// layout holding fewer records than blocks answers none and false, which a caller writing a
+// version's task counts tells from a document that holds no task. It runs at the head alone: the
+// method is the head's.
+func TestTheLayoutSaysWhetherItRecordsTheTasks(t *testing.T) {
+	t.Parallel()
+	tasks := headPrimitive[func(layout *Layout) (TaskProgress, bool)](t, editCostProbe(t), "TasksRecorded")
+	doc := parsedTree(t, "- [ ] one\n- [x] two\n\nText.\n")
+	if want := CountTasks(doc); want.Total == 0 {
+		t.Fatalf("the document holds %+v; the row needs task items", want)
+	}
+	if got, recorded := tasks(renderingOf(t, doc).layout); !recorded || got != CountTasks(doc) {
+		t.Errorf("the layout records the tasks %+v (%v); the document holds %+v", got, recorded, CountTasks(doc))
+	}
+	for name, layout := range map[string]*Layout{"a nil layout": nil, "a layout recording no block of two": {ends: []uint32{1, 2}}} {
+		if got, recorded := tasks(layout); recorded || got != (TaskProgress{}) {
+			t.Errorf("%s answers %+v (%v); want no task and false", name, got, recorded)
+		}
+	}
+}
+
+// TestTheBlocksPointersEqualTheWholePointers holds BlockPointersOf, which the version's index
+// reads the pointers of the blocks a write derived with: the pointers BlockPointers reads of a
+// whole tree are, in document order, the ones BlockPointersOf answers for each typed block that
+// is the first holder of its id - the rule the caller applies and the method does not. Over
+// every shape of the corpus and over a document holding every `block[]` attribute the manifest
+// declares, each with a canonical reference, a second one, a value no reference, and beside it a
+// typed block repeating an id, one carrying none, a nested one and a value that is no list of
+// strings. It runs at the head alone: the method is the head's.
+func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
+	t.Parallel()
+	pointersOf := headPrimitive[func(id, blockType string, attrs Attrs) []BlockPointer](t, editCostProbe(t), "BlockPointersOf")
+	check := func(t *testing.T, name string, tree *Node) int {
+		t.Helper()
+		var got []BlockPointer
+		held := map[string]bool{}
+		Walk(tree, func(node *Node) bool {
+			if _, typed := typedBlock(node.Type); !typed {
+				return true
+			}
+			id, _ := node.Attrs[BlockIDAttr].(string)
+			if id = nulAsReplacement(id); id != "" {
+				if held[id] {
+					return true
+				}
+				held[id] = true
+			}
+			got = append(got, pointersOf(id, node.Type, node.Attrs)...)
+			return true
+		})
+		want := BlockPointers(tree)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the blocks hold the pointers\n%+v\nthe whole tree's are\n%+v", name, got, want)
+		}
+		return len(want)
+	}
+	shapes, pointed := 0, 0
+	for _, shape := range editCostCorpus(t) {
+		pointed += check(t, shape.name, shape.tree)
+		shapes++
+	}
+	t.Logf("shapes: %d, pointers over the corpus: %d", shapes, pointed)
+
+	const (
+		first  = "dispatch://CORE-1/spec#b-r1"
+		second = "dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v3"
+	)
+	manifest := active.Load()
+	blocks, attributes := []*Node{paragraphOf(textOf("Intro."))}, 0
+	for _, blockType := range typedBlockNames() {
+		names := manifest.pointerAttributes[blockType]
+		if len(names) == 0 {
+			continue
+		}
+		attrs := Attrs{BlockIDAttr: "b-" + blockType}
+		for _, name := range names {
+			attrs[name] = []any{first, "no reference at all", second}
+			attributes++
+		}
+		blocks = append(blocks, &Node{Type: blockType, Attrs: attrs, Children: []*Node{paragraphOf(textOf("Body."))}})
+	}
+	if attributes == 0 {
+		t.Fatal("the manifest declares no block[] attribute, so the rows hold no pointer")
+	}
+	t.Logf("block[] attributes the manifest declares: %d over %d typed blocks", attributes, len(blocks)-1)
+	pointing := blocks[len(blocks)-1]
+	repeated := cloneNode(pointing)
+	nameless := cloneNode(pointing)
+	nameless.Attrs = withAttr(nameless.Attrs, BlockIDAttr, "")
+	unlisted := cloneNode(pointing)
+	unlisted.Attrs = withAttr(unlisted.Attrs, BlockIDAttr, "b-unlisted")
+	unlisted.Attrs = withAttr(unlisted.Attrs, manifest.pointerAttributes[unlisted.Type][0], first)
+	nested := &Node{Type: "blockquote", Children: []*Node{cloneNode(pointing)}}
+	nested.Children[0].Attrs = withAttr(nested.Children[0].Attrs, BlockIDAttr, "b-nested")
+	for name, tree := range map[string]*Node{
+		"every block[] attribute the manifest declares": document(blocks...),
+		"a typed block repeating the id of one before it": document(append(slices.Clone(blocks),
+			repeated, paragraphOf(textOf("After.")))...),
+		"a typed block carrying no id":       document(append(slices.Clone(blocks), nameless)...),
+		"a value that is no list of strings": document(append(slices.Clone(blocks), unlisted)...),
+		"a typed block inside a quote":       document(append(slices.Clone(blocks), nested)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if found := check(t, name, tree); found == 0 {
+				t.Error("the whole tree holds no pointer, so the row holds nothing to compare")
+			}
+		})
+	}
+}
+
+// askServerAttributes is the attributes the installed schema marks as the server's on an ask
+// block (BlockAttributeSchema.Server), which are the eight docs' askServerAttributeNames froze
+// to: the names an approval carry reads the layout against. This file names none of them: the
+// list is docs' own, and the layout keeps which declared attributes a block's ask blocks carry,
+// whatever a caller asks it for.
+func askServerAttributes(t testing.TB) []string {
+	t.Helper()
+	declared, ok := BlockTypeAttributes("ask")
+	if !ok {
+		t.Fatal("the installed schema declares no ask block")
+	}
+	var names []string
+	for _, attr := range declared {
+		if attr.Server {
+			names = append(names, attr.Name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("the installed schema marks no attribute of an ask block as the server's")
+	}
+	return names
+}
+
+// wholeAskAttributeBlocks is the index of each top-level block of doc holding an ask block that
+// carries one of names, read off the whole tree, which is what Layout.AskAttributeBlocks answers
+// from the blocks.
+func wholeAskAttributeBlocks(doc *Node, names []string) []int {
+	var blocks []int
+	for index, block := range doc.Children {
+		held := false
+		Walk(block, func(node *Node) bool {
+			for _, name := range names {
+				if _, carries := node.Attrs[name]; carries && node.Type == "ask" {
+					held = true
+				}
+			}
+			return !held
+		})
+		if held {
+			blocks = append(blocks, index)
+		}
+	}
+	return blocks
+}
+
+// wholeMarkedCheckIDs is the block ids of the check blocks of block that carry a mark, read off
+// the whole tree: `subject` or `program` held as a non-empty string, as docs' checkBlockMarked
+// reads a check block.
+func wholeMarkedCheckIDs(block *Node) []string {
+	var ids []string
+	Walk(block, func(node *Node) bool {
+		if node.Type != "check" {
+			return true
+		}
+		subject, _ := node.Attrs["subject"].(string)
+		program, _ := node.Attrs["program"].(string)
+		if subject != "" || program != "" {
+			id, _ := node.Attrs[BlockIDAttr].(string)
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
+}
+
+// TestTheBlocksApprovalFactsEqualTheWholeTree holds what an approval carry reads off the layout
+// (INFRA-7453's plan, section 6): the top-level blocks holding an ask block that carries one of
+// the names the caller asks for, and the ids of the marked check blocks each block holds, are
+// the ones a walk of the whole tree finds. Over every shape of the corpus, with the server's ask
+// attributes, one attribute of the caller's own, a name no ask block declares and no name at
+// all, and over rows holding an answered ask, an ask carrying an attribute no markdown writes, a
+// check with each mark, one with both, one with neither, a check carrying no id, and two marked
+// checks in one block. It runs at the head alone: the methods are the head's.
+func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	askBlocks := headPrimitive[func(layout *Layout, names []string) ([]int, bool)](t, probe, "AskAttributeBlocks")
+	markedBlocks := headPrimitive[func(layout *Layout) []int](t, probe, "MarkedCheckBlocks")
+	markedIDs := headPrimitive[func(layout *Layout, index int) []string](t, probe, "MarkedCheckIDs")
+	server := askServerAttributes(t)
+	check := func(t *testing.T, name string, doc *Node) (asks, marked int) {
+		t.Helper()
+		layout := renderingOf(t, doc).layout
+		for _, names := range [][]string{server, {"urgency"}, {"no_such_attribute"}, nil} {
+			got, ok := askBlocks(layout, names)
+			want := wholeAskAttributeBlocks(doc, names)
+			if !ok {
+				t.Fatalf("%s: the layout cannot say which blocks hold %v", name, names)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: the blocks holding an ask block carrying %v are %v; the whole tree's are %v", name, names, got, want)
+			}
+		}
+		var wantMarked []int
+		for index, block := range doc.Children {
+			ids := wholeMarkedCheckIDs(block)
+			if len(ids) > 0 {
+				wantMarked = append(wantMarked, index)
+			}
+			if got := markedIDs(layout, index); !slices.Equal(got, ids) {
+				t.Errorf("%s: block %d holds the marked checks %v; the whole tree's are %v", name, index, got, ids)
+			}
+			marked += len(ids)
+		}
+		if got := markedBlocks(layout); !slices.Equal(got, wantMarked) {
+			t.Errorf("%s: the blocks holding a marked check are %v; the whole tree's are %v", name, got, wantMarked)
+		}
+		return len(wholeAskAttributeBlocks(doc, server)), marked
+	}
+	shapes, asks, marked := 0, 0, 0
+	for _, shape := range editCostCorpus(t) {
+		shapeAsks, shapeMarked := check(t, shape.name, shape.tree)
+		asks, marked = asks+shapeAsks, marked+shapeMarked
+		shapes++
+	}
+	t.Logf("shapes: %d, blocks holding an ask block with a server attribute: %d, marked checks: %d", shapes, asks, marked)
+
+	answered := ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport?\n\n- REST: one\n- gRPC: two\n:::\n"
+	open := ":::ask{#ask-2 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n"
+	unwritten := parsedTree(t, "Intro.\n\n"+open)
+	unwritten.Children[1].Attrs = withAttr(unwritten.Children[1].Attrs, "invalid", "the ask is void")
+	twoChecks := parsedTree(t, ":::check{#b-c1 subject=\"production\"}\nOne.\n:::\n\n:::check{#b-c2 program=\"dispatch\"}\nTwo.\n:::\n")
+	for name, doc := range map[string]*Node{
+		"an answered ask beside an open one":              parsedTree(t, answered+"\n"+open),
+		"an ask carrying an attribute no markdown writes": unwritten,
+		"a check with each mark, one with both and one with neither": parsedTree(t,
+			":::check{#b-c1 subject=\"code\"}\nOne.\n:::\n\n:::check{#b-c2 program=\"dispatch\"}\nTwo.\n:::\n\n:::check{#b-c3 subject=\"graph\" program=\"legion\"}\nThree.\n:::\n\n:::check{#b-c4 run=\"go test\"}\nFour.\n:::\n"),
+		"two marked checks in one block": document(paragraphOf(textOf("Intro.")),
+			&Node{Type: "blockquote", Children: twoChecks.Children}),
+		"a quoted ask and a marked check carrying no id": parsedTree(t,
+			"> :::ask{#ask-3 urgency=\"med\" multiple=\"false\" state=\"resolved\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n:::check{subject=\"code\"}\nBody.\n:::\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if asks, marked := check(t, name, doc); asks == 0 && marked == 0 {
+				t.Error("the row holds no ask attribute and no marked check, so it compares nothing")
+			}
+		})
+	}
+}
+
+// TestTheSplicedSumEqualsTheWholeRendersSum holds Layout.SpliceSum, which the approval carry
+// compares its two sides with (INFRA-7453's plan, section 6): for every shape of the corpus and
+// every write of corpusWrites, the sum it answers is sha256.Sum256 of the markdown AgentSplice
+// answers for the same change and of the whole render of the written document, and it declines
+// exactly where AgentSplice declines, with its cause. It runs at the head alone: the method is
+// the head's.
+func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	spliceSum := headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string)](t, probe, "SpliceSum")
+	agentSplice := primitive(t, probe, "AgentSplice", wholeAgentSplice)
+	spliced, declined := 0, 0
+	check := func(t *testing.T, name string, r editCostRendering, change blockChange) {
+		t.Helper()
+		read := func(index int) (*Node, error) { return change.next.Children[index], nil }
+		markdown, _, _, ok, cause, _ := agentSplice(r.markdown, r.offsets, r.layout, change.runs, read)
+		sum, gotOK, gotCause := spliceSum(r.markdown, r.offsets, r.layout, change.runs, read)
+		if gotOK != ok || gotCause != cause {
+			t.Errorf("%s: the sum answers %v (%q); the splice %v (%q)", name, gotOK, gotCause, ok, cause)
+			return
+		}
+		if !ok {
+			declined++
+			if sum != ([32]byte{}) {
+				t.Errorf("%s: the declined sum is %x; want none", name, sum)
+			}
+			return
+		}
+		spliced++
+		if want := sha256.Sum256([]byte(markdown)); sum != want {
+			t.Errorf("%s: the sum is %x; sha256 of the splice's markdown %x", name, sum, want)
+		}
+		whole, _, _, err := RenderWithLayout(change.next)
+		if err != nil {
+			t.Fatalf("%s: render the written document: %v", name, err)
+		}
+		if want := sha256.Sum256([]byte(whole)); sum != want {
+			t.Errorf("%s: the sum is %x; sha256 of the whole render %x", name, sum, want)
+		}
+	}
+	shapes := 0
+	for _, shape := range editCostCorpus(t) {
+		r := renderingOf(t, shape.tree)
+		for _, change := range corpusWrites(t, shape.tree) {
+			check(t, shape.name+": "+change.name, r, change)
+		}
+		// A change that keeps every block is the rendering itself, summed through no splice.
+		kept := newBlockChanger(shape.tree, "kept", "every block kept").done()
+		check(t, shape.name+": every block kept", r, kept)
+		shapes++
+	}
+	t.Logf("shapes: %d, changes summed: %d, declined: %d", shapes, spliced, declined)
+	if declined == 0 {
+		t.Error("no change declined, so the sum's decline is never compared")
 	}
 }
 
@@ -3310,4 +3786,172 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 	if cause(closed, false) == "" {
 		t.Error("a front-matter node the parser reads as closed front matter is not flagged after the first block; want it flagged there")
 	}
+}
+
+// TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument holds the primitives of the sparse
+// document (the plan's section 6) through the probe: a stand-in takes the positions of the block
+// it stands for and the block a read gives it, the change an operation leaves reads as runs and
+// blocks that make the operation's own document of the live one, and the census, the stamp and the
+// repeated-id check answer what the whole document answers. It runs at the head alone: the base
+// has no stand-in, so it can build no sparse document at all.
+func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	standIn := headPrimitive[func(index, size int) *Node](t, probe, "SparseStandIn")
+	fill := headPrimitive[func(standIn, block *Node) error](t, probe, "SparseFill")
+	liveIndex := headPrimitive[func(node *Node) (int, bool, bool)](t, probe, "SparseLiveIndex")
+	sparseRuns := headPrimitive[func(doc *Node, liveBlocks int) ([]BlockRun, []*Node)](t, probe, "SparseRuns")
+	census := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error)](t, probe, "BlockIDCensus")
+	stamp := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error)](t, probe, "SparseStamp")
+	repeated := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error](t, probe, "SparseRepeatedBlockID")
+	readBlock := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)
+	bounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
+
+	// stampedBlocks is the top-level index of each block EnsureBlockIDsCount writes an id into,
+	// taken from the stamp itself: the ids a block carries before and after it differ.
+	stampedBlocks := func(tree *Node) []int {
+		ids := func(block *Node) string {
+			var held []string
+			Walk(block, func(node *Node) bool {
+				if node.Type != "doc" && !isInlineNodeType(node.Type) {
+					if id, ok := node.Attrs[BlockIDAttr].(string); ok && id != "" && !strings.ContainsRune(id, 0) {
+						held = append(held, id)
+					}
+				}
+				return true
+			})
+			return fmt.Sprint(held)
+		}
+		stamped := cloneNode(tree)
+		EnsureBlockIDsCount(stamped)
+		var blocks []int
+		for index, block := range tree.Children {
+			if ids(block) != ids(stamped.Children[index]) {
+				blocks = append(blocks, index)
+			}
+		}
+		return blocks
+	}
+	for _, shape := range editCostCorpus(t) {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			whole := identified(cloneNode(shape.tree))
+			doc, fragment := yjsDocument(t, whole)
+			at, err := bounds(doc, fragment, nil)
+			if err != nil {
+				t.Fatalf("the blocks' bounds: %v", err)
+			}
+			if len(at) != len(whole.Children) {
+				t.Fatalf("the document holds %d blocks and %d bounds", len(whole.Children), len(at))
+			}
+			// The sparse document: a stand-in at each block's own bounds, with the block an
+			// operation touches filled from its read.
+			sparse := &Node{Type: "doc", Children: make([]*Node, len(at))}
+			for index, r := range at {
+				sparse.Children[index] = standIn(index, r.To-r.From)
+				if live, ok, unfilled := liveIndex(sparse.Children[index]); !ok || live != index || !unfilled {
+					t.Fatalf("the stand-in for block %d answers %d, %v, unfilled %v", index, live, ok, unfilled)
+				}
+			}
+			touched := len(at) / 2
+			block, _, err := readBlock(doc, fragment, touched)
+			if err != nil {
+				t.Fatalf("read block %d: %v", touched, err)
+			}
+			if err := fill(sparse.Children[touched], block); err != nil {
+				t.Fatalf("fill block %d: %v", touched, err)
+			}
+			if _, _, unfilled := liveIndex(sparse.Children[touched]); unfilled {
+				t.Error("a filled stand-in answers unfilled")
+			}
+
+			// The operation: the touched block deleted, which is a block of the live document the
+			// change no longer holds.
+			next := document(append(append([]*Node{}, sparse.Children[:touched]...), sparse.Children[touched+1:]...)...)
+			runs, brought := sparseRuns(next, len(at))
+			if len(brought) != 0 {
+				t.Errorf("a delete brings %d blocks; it brings none", len(brought))
+			}
+			// The runs make the operation's own document of the live one: the kept blocks as they
+			// stand, the changed and inserted ones from the blocks the change brought, and the
+			// deleted ones left out, as every reader of a change applies them.
+			built, err := appliedRuns(cloneNode(whole), runs, brought)
+			if err != nil {
+				t.Fatalf("the runs %v of a delete do not cover the live document: %v", runs, err)
+			}
+			want := document(append(append([]*Node{}, whole.Children[:touched]...), whole.Children[touched+1:]...)...)
+			if !built.Equal(want) {
+				t.Errorf("the runs of a delete make %q; the whole document holds %q", renderedOrNil(built), renderedOrNil(want))
+			}
+
+			counts, repair, err := census(doc, fragment)
+			if err != nil {
+				t.Fatalf("the block id census: %v", err)
+			}
+			if got, want := fmt.Sprint(counts), fmt.Sprint(blockIDCounts(whole)); got != want {
+				t.Errorf("the census counts %s; the whole tree counts %s", got, want)
+			}
+			if got, want := fmt.Sprint(repair), fmt.Sprint(stampedBlocks(whole)); got != want {
+				t.Errorf("the census names %s for the stamp; the whole stamp writes into %s", got, want)
+			}
+
+			stamped := cloneNode(whole)
+			if got, err := stamp(doc, fragment, sparse); err != nil || got != EnsureBlockIDsCount(stamped) {
+				t.Errorf("the sparse stamp writes %d ids (%v); the whole stamp writes %d", got, err, EnsureBlockIDsCount(stamped))
+			}
+			// A write naming the id of a block the edit did not read is refused, as it is over the
+			// whole document.
+			for _, index := range []int{0, len(whole.Children) - 1} {
+				id := blockIDOf(whole.Children[index])
+				if id == "" {
+					continue
+				}
+				named := document(&Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}, Children: []*Node{textOf("Written.")}})
+				inserted := document(append(append([]*Node{}, next.Children...), cloneNode(named.Children[0]))...)
+				wholeInserted := document(append(append([]*Node{}, want.Children...), cloneNode(named.Children[0]))...)
+				got := repeated(doc, fragment, next, inserted, named)
+				if diff := errorDiff(RepeatedBlockID(want, wholeInserted, named), got); diff != "" {
+					t.Errorf("a write naming block %d's id: %s", index, diff)
+				}
+			}
+		})
+	}
+}
+
+// appliedRuns is tree with the change runs and blocks describe applied to its top-level blocks: a
+// kept run's blocks as they stand, a changed and an inserted run's taken from blocks, a deleted
+// run's left out, as wholeSubstitutedDocument applies a change to a document read whole.
+func appliedRuns(tree *Node, runs []BlockRun, blocks []*Node) (*Node, error) {
+	next := &Node{Type: tree.Type, Attrs: tree.Attrs}
+	old, taken := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept, BlockChanged, BlockDeleted:
+			if old+run.Blocks > len(tree.Children) {
+				return nil, fmt.Errorf("a run of %d blocks at block %d of %d", run.Blocks, old, len(tree.Children))
+			}
+		}
+		switch run.Edit {
+		case BlockKept:
+			next.Children = append(next.Children, tree.Children[old:old+run.Blocks]...)
+			old += run.Blocks
+		case BlockChanged, BlockInserted:
+			if taken+run.Blocks > len(blocks) {
+				return nil, fmt.Errorf("a run of %d new blocks at block %d of %d", run.Blocks, taken, len(blocks))
+			}
+			next.Children = append(next.Children, blocks[taken:taken+run.Blocks]...)
+			taken += run.Blocks
+			if run.Edit == BlockChanged {
+				old += run.Blocks
+			}
+		case BlockDeleted:
+			old += run.Blocks
+		default:
+			return nil, fmt.Errorf("a run of no edit at block %d", old)
+		}
+	}
+	if old != len(tree.Children) || taken != len(blocks) {
+		return nil, fmt.Errorf("the runs take %d of %d blocks and %d of %d new ones", old, len(tree.Children), taken, len(blocks))
+	}
+	return next, nil
 }

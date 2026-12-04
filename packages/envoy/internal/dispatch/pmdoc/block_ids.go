@@ -98,9 +98,24 @@ func EnsureBlockIDs(tree *Node) bool {
 // would move the id, and the ask row or anchor keyed on it, onto whichever of the blocks comes
 // first. Only a typed block's markdown can name its id, so what this finds is markdown naming one
 // id twice, or naming an id live holds outside the text the write replaces.
+//
+// It counts the ids of both documents whole, so it refuses a sparse document, whose blocks the
+// edit did not read hold ids it cannot count (ErrStandIn): that verdict is
+// RepeatedBlockIDSparse's, which takes them from the census.
 func RepeatedBlockID(live, next, named *Node) error {
-	held := blockIDCounts(live)
-	written := blockIDCounts(next)
+	if err := wholeDocumentStandIn(live, "RepeatedBlockID"); err != nil {
+		return err
+	}
+	if err := wholeDocumentStandIn(next, "RepeatedBlockID"); err != nil {
+		return err
+	}
+	return repeatedBlockID(blockIDCounts(live), blockIDCounts(next), named)
+}
+
+// repeatedBlockID is RepeatedBlockID's verdict from the counts of the two documents: how many
+// blocks of the document before the write carry each id, and how many of the one it would store.
+// A sparse document counts its own way (RepeatedBlockIDSparse) and is judged here.
+func repeatedBlockID(held, written map[string]int, named *Node) error {
 	var repeated error
 	walkBlockIDs(named, func(id string) bool {
 		if written[id] > 1 && written[id] > held[id] {
@@ -121,9 +136,15 @@ func blockIDCounts(tree *Node) map[string]int {
 	return counts
 }
 
+// walkBlockIDs visits every stored block id of tree, in document order: the id of every node but
+// the document's own and the inline ones, which is the node set a stamp writes into.
+//
+// A top-level block of a sparse document the edit did not read (an unfilled stand-in) holds no id
+// and is passed over: the ids its block holds are the census's (BlockIDCensus), and writing one
+// into a stand-in would write it into every tree of the edit that shares the stand-in.
 func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok {
@@ -136,7 +157,7 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok {
@@ -160,9 +181,16 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 
 // ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
-	seen := make(map[string]struct{})
+	return ensureBlockIDsSeen(tree, make(map[string]struct{}), mint)
+}
+
+// ensureBlockIDsSeen is ensureBlockIDs over one tree of a document whose other trees the ids in
+// seen come from: the stamp of a sparse document walks each block the edit read this way, with
+// one seen for the whole document, so a block keeps an id only where no block before it in
+// document order carries it (EnsureBlockIDsSparse).
+func ensureBlockIDsSeen(tree *Node, seen map[string]struct{}, mint func() string) (stamped int) {
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok {
@@ -201,9 +229,16 @@ func storedBlockID(node *Node) (string, bool) {
 	return id, id != "" && strings.IndexByte(id, 0) < 0
 }
 
+// BlockIDForRange is the block id of the innermost block of tree holding r, "" where the blocks
+// holding it carry none, and ErrTargetNotFound where tree is no document. A range inside a block
+// of a sparse document the edit did not read is ErrStandIn: the block carries an id, and only the
+// block itself holds it.
 func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {
 		return "", ErrTargetNotFound
+	}
+	if err := standInWithin(tree, r); err != nil {
+		return "", err
 	}
 	var blockID string
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {

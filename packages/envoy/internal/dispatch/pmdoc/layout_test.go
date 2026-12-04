@@ -935,11 +935,13 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 		}
 	}
 	// The head holds for each block its end, its flags, the measure of it and the schema
-	// version it needs (layoutBlockBytes), beside the layout's own fields and the few bytes it
-	// keeps for the blocks that define a footnote label, charge span cells or hold an element
-	// this build cannot create yet, which this fixture's typed blocks do.
-	if size, want := layoutSize(layout), 5*layoutBlockBytes+int(unsafe.Sizeof(Layout{})); size < want || size > want+256 {
-		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)
+	// version it needs (layoutBlockBytes), the ask attributes of each of the two blocks holding
+	// an ask block, and the layout's own fields, beside the few bytes it keeps for the blocks
+	// that define a footnote label, charge span cells or hold an element this build cannot
+	// create yet, which this fixture's typed blocks do.
+	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{}))
+	if size := layoutSize(layout); size < want || size > want+256 {
+		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)
 	}
 }
 
@@ -950,8 +952,8 @@ const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(b
 
 // layoutSize is how many bytes l holds: its own fields, the arrays of its per-block slices -
 // the ends, the flags, the records and the sinces - and the labels, the span charges, the
-// uncreatable elements, the carried scan states and the question blocks it keeps for the blocks
-// that hold them.
+// uncreatable elements, the carried scan states, the question blocks, the ask attributes and the
+// marked check ids it keeps for the blocks that hold them.
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) +
 		cap(l.ends)*int(unsafe.Sizeof(uint32(0))) +
@@ -962,7 +964,9 @@ func layoutSize(l *Layout) int {
 		cap(l.charges)*int(unsafe.Sizeof(blockCharge{})) +
 		cap(l.uncreatable)*int(unsafe.Sizeof(blockElements{})) +
 		cap(l.carried)*int(unsafe.Sizeof(blockCarried{})) +
-		cap(l.questions)*int(unsafe.Sizeof(blockQuestion{}))
+		cap(l.questions)*int(unsafe.Sizeof(blockQuestion{})) +
+		cap(l.askAttributes)*int(unsafe.Sizeof(askBlockAttributes{})) +
+		cap(l.checkMarks)*int(unsafe.Sizeof(checkBlockMarks{}))
 	for _, block := range l.labels {
 		for _, label := range block.labels {
 			size += int(unsafe.Sizeof("")) + len(label)
@@ -973,6 +977,11 @@ func layoutSize(l *Layout) int {
 	}
 	for _, declared := range l.questions {
 		size += len(declared.question.ID) + len(declared.question.CopiedFrom)
+	}
+	for _, block := range l.checkMarks {
+		for _, id := range block.ids {
+			size += int(unsafe.Sizeof("")) + len(id)
+		}
 	}
 	return size
 }

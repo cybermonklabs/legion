@@ -35,6 +35,9 @@ func MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
 	if err := attrNestingError("mark", mark.Type, mark.Attrs, maxMarkAttrNesting); err != nil {
 		return nil, err
 	}
+	if err := standInWithin(doc, r); err != nil {
+		return nil, err
+	}
 	spans := markedTextSpans(doc, r)
 	if len(spans) == 0 {
 		return nil, ErrTargetNotFound
@@ -120,10 +123,11 @@ func (f *textSpanFinder) children(parent *Node, path []int, pos int, textblock s
 			f.done = true
 			return pos
 		}
-		if isOpaqueNodeType(child.Type) {
+		if isOpaqueNode(child) {
 			// A leaf's children take no position and hold no text a mark reaches, as the position
-			// walk and yFragmentLocations leave them unread.
-			pos += opaqueNodeSize(child.Type, child.Text)
+			// walk and yFragmentLocations leave them unread, and a block no edit read holds none
+			// the tree can reach either: both take the positions their size gives them.
+			pos += nodeSize(child)
 			continue
 		}
 		inner := textblock

@@ -18,12 +18,23 @@ type Mark struct {
 	Attrs Attrs
 }
 
+// Node is one node of a document tree. The two fields after its content are a stand-in's
+// (sparse.go): their zero value is an ordinary node, which every node a parse, a read or a copy
+// makes is, and they hold the eight bytes Go's 96-byte size class has over the 88 the content
+// takes, so no node costs an allocation for them (TestANodeStaysInItsSizeClass).
 type Node struct {
 	Type     string
 	Attrs    Attrs
 	Text     string
 	Marks    []Mark
 	Children []*Node
+
+	// live is a stand-in's top-level index in the live document plus one, filled or not, and 0
+	// for every other node: a node of a sparse document that stands for no live block.
+	live int32
+	// span is an unfilled stand-in's size in ProseMirror positions plus one, and 0 for a filled
+	// stand-in and for every other node: a node whose content is the node's own.
+	span int32
 }
 
 var ErrSchema = errors.New("outside Proof schema")
@@ -159,6 +170,15 @@ func (n *Node) Validate() error {
 func validateNode(n *Node, depth int) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
+	}
+	// An unfilled stand-in holds none of its block's content, so there is nothing under it to
+	// validate: it is valid where it stands for a top-level block of the live document and
+	// nowhere else (sparse.go).
+	if n.Unfilled() {
+		if depth == 1 {
+			return nil
+		}
+		return fmt.Errorf("%w: a stand-in stands only for a document's own top-level block", ErrSchema)
 	}
 	if err := treeDepthError(depth); err != nil {
 		return err
@@ -550,9 +570,13 @@ func childrenAre(children []*Node, typeName string) bool {
 	return true
 }
 
+// childrenAreBlocks reports whether every child stands at document level. An unfilled stand-in
+// does, as the top-level block of the live document it stands for did: validateNode refuses one
+// anywhere but a document's own children before any parent's content rule reads it, so the two
+// other rules that ask this (a blockquote's and a footnote definition's) never see one.
 func childrenAreBlocks(children []*Node) bool {
 	for _, child := range children {
-		if child == nil || !isBlockNodeType(child.Type) {
+		if child == nil || !isBlockNodeType(child.Type) && !child.Unfilled() {
 			return false
 		}
 	}
@@ -684,6 +708,12 @@ func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
 func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
 	if n == nil || o == nil {
 		return n == o
+	}
+	// An unfilled stand-in holds no content to compare: it equals a stand-in for the same block
+	// of the same live document, and nothing else. Two sparse documents of one live document
+	// share their untouched stand-ins, so this answers by pointer for all but a rebuilt one.
+	if n.Unfilled() || o.Unfilled() {
+		return n.live == o.live && n.span == o.span
 	}
 	if n.Type != o.Type || n.Text != o.Text || !attrs(n.Type, n.Attrs, o.Attrs) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false

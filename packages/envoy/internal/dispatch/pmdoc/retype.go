@@ -23,7 +23,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, 
 
 	targetPath, _, found := findBlock(doc, blockID)
 	if !found {
-		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return nil, missingBlock(doc, blockID)
 	}
 	target := nodeAtPath(doc, targetPath)
 	_, typed := typedBlock(target.Type)
