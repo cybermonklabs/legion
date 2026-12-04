@@ -819,19 +819,36 @@ func (s *seeder) writeAncestors(ctx context.Context, tx pgx.Tx, shape Shape, at 
 	return keys, s.writeIssues(ctx, tx, issues)
 }
 
-// writeAdvances writes each issue's advances (§5, advances): a priority node priority-<n> for each
-// of its tuples, live for the first `live` and gone for the rest, and an asserted advances tuple
-// from the issue to each.
+// writeAdvances writes the advances (§5, advances) of each of keys, the shape's issue and then its
+// ancestors, nearest first: an asserted advances tuple from the issue to each of its `tuples`
+// priorities, the first `live` of them live and the rest gone. The issue read answers the union of
+// the issue's own live advances and those it inherits from the issues above it, an id held both
+// ways once and marked its own (the api package's advancesScan.resolve). The census counts each
+// level's advances and says not which of them name one priority, and production's trees advance
+// their root's priorities: PRJA-121, of one live advance under a parent of one, reads one advance
+// on production, where a seed of ids of each level's own read two (the third rehearsal's
+// read-back). So an ancestor's live advances name the live priorities of the levels below it, the
+// issue's own first and then each nearer ancestor's new ones, as far as its count goes, and only
+// the rest are new nodes priority-<n>: the issue reads back as many advances as its largest level
+// holds live, its own marked so. A gone priority is a node of each tuple's own, since the read
+// names none and its state is the node's.
 func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, advances []AdvancesFacts) error {
-	var issues, priorities, states []string
+	var issues, targets, priorities, states []string
+	// live is the live priorities the levels written so far advance, in the order they were made.
+	var live []string
 	for index, key := range keys {
 		for n := range advances[index].Tuples {
-			state := "gone"
-			if n < advances[index].Live {
-				state = "live"
+			alive := n < advances[index].Live
+			if alive && n < len(live) {
+				issues, targets = append(issues, key), append(targets, live[n])
+				continue
 			}
-			issues, states = append(issues, key), append(states, state)
-			priorities = append(priorities, "priority-"+strconv.Itoa(s.placeholder("priority")))
+			priority, state := "priority-"+strconv.Itoa(s.placeholder("priority")), "gone"
+			if alive {
+				state, live = "live", append(live, priority)
+			}
+			priorities, states = append(priorities, priority), append(states, state)
+			issues, targets = append(issues, key), append(targets, priority)
 		}
 	}
 	if len(issues) == 0 {
@@ -846,7 +863,7 @@ func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, ad
 	if _, err := tx.Exec(ctx, `
 		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'issue', t.issue, 'advances', 'priority', t.priority, now(), $3::jsonb, 0, true
-		from unnest($1::text[], $2::text[]) t(issue, priority)`, issues, priorities, shapeActor); err != nil {
+		from unnest($1::text[], $2::text[]) t(issue, priority)`, issues, targets, shapeActor); err != nil {
 		return fmt.Errorf("write %d advances: %w", len(issues), err)
 	}
 	return nil

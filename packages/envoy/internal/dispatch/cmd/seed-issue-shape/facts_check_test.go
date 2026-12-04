@@ -28,21 +28,24 @@ const (
 	factsChild     = `{"id":"session-10","kind":"session","owner":"owner-10@example.com"}`
 )
 
-// factsShapes are the two shapes of the checked list that give every fact (§4), which no shape
+// factsShapes are the three shapes of the checked list that give every fact (§4), which no shape
 // before them gave:
 //
 //   - PRJB-1, closed and done, of no priority or repository of its own under three ancestors
 //     (two of its project, the second of a priority and a repository and the first of components,
 //     and one of project ANC), its project of a default repository, two labels, an assignee, a
 //     live session's claim, a role route whose holder is unresponsive, two blockers, three
-//     external links, two design gates, a merged pull request, a task count, advances of its own,
-//     three children of two tuples, asks of six groups (open questions handed on, anchored, edited
-//     and replied to, an open approval of two documents handed back, an open block ask, answered
-//     questions and an answered approval, a resolved question), and documents whose approvals stand
-//     approved, stale, changes requested and awaiting (two documents), versions dealt their
+//     external links, two design gates, a merged pull request, a task count, advances of its own
+//     (two, one live, which its parent and its ancestor of ANC each advance live too), three
+//     children of two tuples, asks of six groups (open questions handed on, anchored, edited and
+//     replied to, an open approval of two documents handed back, an open block ask, answered
+//     questions and an answered approval, a resolved question), and documents whose approvals
+//     stand approved, stale, changes requested and awaiting (two documents), versions dealt their
 //     authors, summaries, names and mimes, and a text target the block ask must not name;
 //   - project PRJB's document awaiting an approval request that moved, which names it and a
-//     document since removed.
+//     document since removed;
+//   - PRJB-2, of one live advance under a parent of two live and one gone and a grandparent of two
+//     live, which advance more priorities than the issue.
 func factsShapes() []Shape {
 	created := checkedCreatedAt
 	yes, no, human, agent, merged := true, false, "human", "agent", "merged"
@@ -133,6 +136,13 @@ func factsShapes() []Shape {
 					Facts: &ArtifactFacts{CreatedBy: raw(factsCreator), Approval: &ApprovalFacts{Request: &ApprovalRequestFacts{
 						Documents: 2, Moved: true, Replies: 2, LastTurn: &human, Author: raw(factsRequester)}}}},
 			},
+		},
+		{
+			Source: "TestSeedIssueShape's checked list: an issue under ancestors of more advances", Key: "PRJB-2",
+			Facts: &IssueFacts{Advances: AdvancesFacts{Tuples: 1, Live: 1}, Ancestors: []AncestorFacts{
+				{SameProject: true, Advances: AdvancesFacts{Tuples: 3, Live: 2}},
+				{SameProject: true, Advances: AdvancesFacts{Tuples: 2, Live: 2}},
+			}},
 		},
 	}
 }
@@ -284,9 +294,9 @@ type factsIssue struct {
 
 // checkTheFacts reads the facts shapes back through Dispatch's routes, each fact the way
 // production's reads answer it (factsShapes): PRJB-1's v1 read, its asks by state, its documents'
-// and its file's reads, and project PRJB's document's; and PRJA-1, a shape with no facts, whose
-// versions read as every version did before the facts. A fact the seed does not write fails here,
-// named.
+// and its file's reads, and project PRJB's document's; PRJB-2's advances; and PRJA-1, a shape with
+// no facts, whose versions read as every version did before the facts. A fact the seed does not
+// write fails here, named.
 func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 	ctx := t.Context()
 	lookup := func(query string, args ...any) string {
@@ -313,14 +323,7 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		children[child.Status+" links "+strconv.Itoa(len(child.ExternalLinks))+" needs "+strconv.Itoa(len(child.Needs))+
 			" claimed "+strconv.FormatBool(claimed)]++
 	}
-	ownAdvances, inherited := 0, 0
-	for _, advance := range issue.Advances {
-		if advance.Inherited {
-			inherited++
-		} else {
-			ownAdvances++
-		}
-	}
+	ownAdvances, inherited := advancesRead(issue.Advances)
 	kinds := map[string]int{}
 	for _, link := range issue.ExternalLinks {
 		kinds[link.Kind]++
@@ -354,7 +357,7 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 			issue.DesignGates},
 		{"pull_request", issue.PullRequest != nil && issue.PullRequest.State == "merged", issue.PullRequest},
 		{"progress.tasks", issue.Progress.Tasks != nil && *issue.Progress.Tasks == model.ProgressCount{Done: 2, Total: 5}, issue.Progress.Tasks},
-		{"advances, own and inherited", ownAdvances == 1 && inherited == 2, issue.Advances},
+		{"advances, one of its own that its ancestors advance too", ownAdvances == 1 && inherited == 0, issue.Advances},
 		{"components", issue.Components.Mode == "explicit" && len(issue.Components.IDs) == 2 && len(issue.Components.Unknown) == 1 &&
 			issue.Components.Reason == nil && issue.Components.InheritedFrom != nil && *issue.Components.InheritedFrom == nearest,
 			issue.Components},
@@ -365,6 +368,13 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		if !fact.held {
 			t.Errorf("PRJB-1's %s reads back %+v, not the facts' (factsShapes)", fact.name, fact.read)
 		}
+	}
+	// PRJB-2's parent advances the issue's one live priority and one more, and its grandparent
+	// those two: the read answers two, the issue's own and one inherited (writeAdvances).
+	under := readJSON[factsIssue](t, handler, "/api/v1/issues/PRJB-2", false)
+	if own, inherited := advancesRead(under.Advances); own != 1 || inherited != 1 {
+		t.Errorf("PRJB-2's advances read back %+v, %d of its own and %d inherited; want one of each (factsShapes)",
+			under.Advances, own, inherited)
 	}
 	doc := func(name string) string { return id("PRJB-1/" + name) }
 	asked := map[string]int{}
@@ -503,4 +513,17 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		t.Errorf("PRJB-1 read at %s, after its creation, answers status %s, labels %v and blocked_by %v: its issue.created states no row of its facts",
 			after, atCut.Status, atCut.Labels, atCut.BlockedBy)
 	}
+}
+
+// advancesRead counts the advances an issue's read answers: those of its own and those it
+// inherits.
+func advancesRead(advances []model.IssueAdvance) (own, inherited int) {
+	for _, advance := range advances {
+		if advance.Inherited {
+			inherited++
+		} else {
+			own++
+		}
+	}
+	return own, inherited
 }

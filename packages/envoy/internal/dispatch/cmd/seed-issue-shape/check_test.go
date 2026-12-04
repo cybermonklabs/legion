@@ -62,8 +62,8 @@ var checkedCreatedAt = time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 // the newest version of the checked issue's file.
 const largestFile = 21148902
 
-// checkedShapes is the list of five shapes the check seeds, the first three each a shape
-// production holds that the seed before could not write, and the last two (factsShapes) shapes
+// checkedShapes is the list of six shapes the check seeds, the first three each a shape
+// production holds that the seed before could not write, and the last three (factsShapes) shapes
 // that give every fact of dispatch://INFRA-7290/artifact/facts-contract-md §4, which no shape
 // before them gave:
 //
@@ -77,7 +77,8 @@ const largestFile = 21148902
 //   - project PRJA's own documents, one of which was converted from a file, its version 1 a PDF
 //     from the file store and its version 2 Markdown;
 //   - session-1's picture, every version of which the census read;
-//   - PRJB-1, an issue of every fact, and project PRJB's document awaiting approval (factsShapes).
+//   - PRJB-1, an issue of every fact, project PRJB's document awaiting approval, and PRJB-2, an
+//     issue under ancestors that advance more priorities than it (factsShapes).
 func checkedShapes() []Shape {
 	created := checkedCreatedAt
 	return append([]Shape{
@@ -301,8 +302,8 @@ func checkTheCounts(t *testing.T) {
 	for _, mismatch := range report.Mismatches {
 		t.Errorf("read back: %s", mismatch)
 	}
-	if len(report.Issues) != 3 || report.Written.Objects != 4 {
-		t.Errorf("the report names %d issues and %d served objects, want 3 and 4: %+v", len(report.Issues), report.Written.Objects, report)
+	if len(report.Issues) != 4 || report.Written.Objects != 4 {
+		t.Errorf("the report names %d issues and %d served objects, want 4 and 4: %+v", len(report.Issues), report.Written.Objects, report)
 	}
 	// The one-object shape keeps the layout the seed before gave it: its sources under SHAPE-2 and
 	// its children SHAPE-3 and SHAPE-4.
