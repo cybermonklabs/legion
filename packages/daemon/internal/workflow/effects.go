@@ -983,7 +983,7 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // brings back — its promotion, or the admission pass that finds the tree running when its design
 // gate opened first (admit's startMidPhaseMembers, returnMembersOfRunningTrees) — on the resume
 // task of the phase it stands in (resumeTaskOn), on s, the scope of the task of the role's step
-// (PromotedScope), and the entry it raises, which the start ends, for the tester of a parent, with
+// (StepScope), and the entry it raises, which the start ends, for the tester of a parent, with
 // the sentence that asks it to test the head merged with its base's tip (enter). Both are the
 // promotion's start here: the pass's return is the one the promotion would have made. Its start
 // names the plan task of the step (startRequest), as every start of a run with plan rows does.

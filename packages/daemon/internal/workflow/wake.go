@@ -1121,14 +1121,6 @@ func IssueAtStep(issue record.Issue, step record.RunningStep) record.Issue {
 	return issue
 }
 
-// PromotedOwners is the roles a promotion brings back on a member's own work (admit's
-// startMidPhaseMembers): the role of each of its steps that take work (OpenStepsOf), in task id
-// order, each once. A held member and one at an architect's step (accepting) have none, and so
-// has one that stands at no step.
-func PromotedOwners(member record.Issue) []claim.Role {
-	return OpenWorkers(member)
-}
-
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is
 // the run of the issue's open retro after its close where token is that retro's agent, and
 // architect is true where issue is its tree's root, token is that root's own architect and the tree

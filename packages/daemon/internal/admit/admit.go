@@ -4025,16 +4025,15 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		role  claim.Role
 		token claim.Token
 	}
+	type promotedOwner struct {
+		roleToken
+		scope workflow.TaskScope
+		at    phase.Phase
+	}
 	type midPhaseMember struct {
 		issue record.Issue
-		// owners are the roles whose phase workers the return starts for the member, one for each
-		// of its steps that take work, none wherever it starts none: a step an architect works
-		// (accepting), a phase no step runs at, a member in awaiting_children, and a merging
-		// member whose pull request has merged.
-		owners []claim.Role
-		// scopes are the scopes the owners start on, one for each owner in its order: the scope of
-		// the task of the owner's step (workflow's PromotedScope).
-		scopes []workflow.TaskScope
+		// The owners start work on their steps. The other roles only get their sessions back.
+		owners []promotedOwner
 		roles  []roleToken
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
@@ -4075,53 +4074,61 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			members = append(members, midPhaseMember{issue: member})
 			return nil
 		}
-		// Accepting's role is an architect, which no phase start brings back here: the root's is
-		// promotion's own start, and a child's own comes back below with the member's other roles
-		// that have run. The owners are the roles of the member's steps that take work, read with
-		// the member (workflow.PromotedOwners).
-		owners := workflow.PromotedOwners(member)
-		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a
-		// merged root stands in merging for as long as the rest of its tree runs, and giving its
-		// merger that phase's task again at every promotion would hand it work the merge has
-		// already done. It is read here, where the owners are decided, rather than beside the start
-		// below, so the member's other roles come back as they do for any phase with no owner.
-		if len(owners) > 0 {
+		// Accepting's architect comes back with the member's other roles, not with the
+		// workers of steps that take work. A merger has no work once its PR has merged.
+		steps := workflow.OpenStepsOf(member)
+		if len(steps) > 0 {
 			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
 			if err != nil {
 				return err
 			}
 			if finished {
-				owners = nil
+				steps = nil
 			}
 		}
-		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
-		// Each owner starts on the scope of the task of its step (workflow's PromotedScope), whose
-		// copy stands in that task's phase.
-		for _, owner := range owners {
-			scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+		standing := midPhaseMember{issue: member, carriedSlot: carried}
+		for _, step := range steps {
+			token, named, err := record.StepAgentClaim(project, member.Key, step)
 			if err != nil {
 				return err
 			}
-			standing.scopes = append(standing.scopes, scope)
+			if !named {
+				if !slices.Contains(claim.Roles, step.Role) {
+					continue
+				}
+				token, err = claim.NewToken(project, member.Key, step.Role)
+				if err != nil {
+					return err
+				}
+			}
+			if slices.ContainsFunc(standing.owners, func(owner promotedOwner) bool { return owner.token == token }) {
+				continue
+			}
+			scope, err := a.engine.StepScope(ctx, tx, member, step)
+			if err != nil {
+				return err
+			}
+			at := member.Phase
+			if step.ClaimsByTask {
+				at = step.Phase
+			}
+			standing.owners = append(standing.owners, promotedOwner{roleToken{step.Role, token}, scope, at})
+			keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: step.Role, Generation: member.Generation})
 		}
 		for _, role := range claim.Roles {
-			// The tree's architect is promotion's own start, with the task that hands it its
-			// tree; a member's own architect, which the daemon started with that member's first
-			// phase, is no phase worker and comes back with the rest.
+			// Promotion starts the root's architect separately, with the task that hands it
+			// its tree. A child's own architect can come back here.
 			if claim.IsTreeArchitect(role, member.Key, member.Tree) {
 				continue
 			}
 			token, err := claim.NewToken(project, member.Key, role)
 			if err != nil {
-				// An issue whose key yields no claim token holds no claim row at all, so no role
-				// of it has ever run and none of the roles this brings back is started, as the
-				// slot repair passes over such an issue rather than failing the whole fact
-				// (resumeSlottedWorkers). The phase's own role is the member's work rather than
-				// a session brought back, and its token's refusal stays the fact's, as it was.
-				if !slices.Contains(owners, role) {
-					continue
-				}
-				return err
+				continue
+			}
+			if slices.ContainsFunc(standing.owners, func(owner promotedOwner) bool {
+				return owner.role == role || owner.token == token
+			}) {
+				continue
 			}
 			standing.roles = append(standing.roles, roleToken{role: role, token: token})
 			keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: role, Generation: member.Generation})
@@ -4161,13 +4168,12 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// R9 judges the member before any role of it comes back, as startMidPhaseMembers' doc says.
 		var held, started bool
 		var err error
-		for i, owner := range standing.owners {
-			at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner })
-			if held || at < 0 || !workflow.StartFor(runs[standing.roles[at].token], root, member.Generation, member.Phase) {
+		for _, owner := range standing.owners {
+			if held || !workflow.StartFor(runs[owner.token], root, member.Generation, owner.at) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.scope, owner.role, standing.carriedSlot); err != nil {
 				return err
 			}
 		}
@@ -4184,7 +4190,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// No claim row, so the role has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by
 			// a message.
-			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
+			if runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,

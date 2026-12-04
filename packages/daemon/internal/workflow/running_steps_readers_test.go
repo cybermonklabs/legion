@@ -273,7 +273,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("a promotion", func(t *testing.T) {
-		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
+		if got := OpenWorkers(stored); !slices.Equal(got, reached) {
 			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
 		}
 	})
