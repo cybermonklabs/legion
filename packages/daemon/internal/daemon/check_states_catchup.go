@@ -104,18 +104,18 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 //
 // It treats each event as the live Dispatch consumer does. An event of any other type is passed
 // over before it is decoded: the issue's other events are the live consumer's and the asks'
-// catch-up's. A state event the decoder refuses is logged and passed over for good, since the live
-// consumer terminates it as poison and no release reads it otherwise; its serial is held nowhere,
-// so a testing move whose fence reaches it waits. A state event whose state is a word this release
-// does not know (intake.ErrUnknownCheckStateWord) is refused the same way, and its serial is held
-// nowhere either, but it is a state a later contract of Dispatch's added: the cursor stops just
-// below it, so each boot reads it again and the first boot of a release that reads the word holds
-// its state and its serial, and the move decides on the states it then holds. A state event whose
-// fact fails to apply — the handler's error, or the database's — is logged, and the rest of the log
-// is still applied, but the cursor stops just below it, so the next boot reads it again, as the
-// live consumer retries it until it applies; that matters once an outage outlasts the notification
-// stream's retention, when the event log is the only place the event is still held. Only the boot's
-// own end (ctx) stops it.
+// catch-up's. A state event with no readable identity is logged and passed over for good, since
+// the live consumer terminates it as poison and the decoder cannot tie its serial to the issue.
+// If the identity reads but the rest does not, the catch-up applies the same serial-only fact as
+// the live consumer: the serial counts toward the fence without changing any set or state. An
+// otherwise readable state event with a state word this release does not know
+// (intake.ErrUnknownCheckStateWord) leaves its serial unheld and stops the cursor just below it.
+// Each boot reads it again; once a release reads the word, it holds the state and serial and
+// decides the move again. If a fact fails to apply — the handler's error, or the database's —
+// the error is logged and the rest of the log is still applied. The cursor stops just below that
+// event, so the next boot reads it again, as the live consumer retries it until it applies.
+// That matters once an outage outlasts the notification stream's retention, when the event log
+// is the only place the event is still held. Only the boot's own end (ctx) stops it.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkStatesIssue) error {
 	events, err := w.dispatch.EventsAfter(ctx, issue.key, issue.cursor)
 	if err != nil {

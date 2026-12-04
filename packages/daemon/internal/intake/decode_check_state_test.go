@@ -82,12 +82,12 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // place in the issue's event log. Both forms of the shared fixture decode, the set form with no
 // check and no state. An event of another project's issue is no fact. A CI case outside contracts'
 // closed list that is a word of the list's form is one a later contract added, kept as Dispatch
-// wrote it and named unread. A payload the workflow cannot read is an error, so the consumer
-// terminates it as poison rather than passing it over in silence: a payload with no serial, or a
-// serial below 1, is one, since the tester's move counts each serial toward its fence. A state word
-// of the list's form outside the three is that error wrapped in ErrUnknownCheckStateWord, which the
-// boot's catch-up reads again at each boot, and no other error is. The payload's pull requests and
-// check version are not read.
+// wrote it and named unread. If the payload names another issue or has no serial from 1 up, the
+// consumer terminates it as poison. When only the rest is unreadable, both decoders return the
+// identity and its unread reason, with no set or state, so the serial can count toward the
+// tester's fence. A state word of the contract's form outside the three is
+// ErrUnknownCheckStateWord only when the rest reads, so the boot's catch-up reads it again at
+// each boot. The payload's pull requests and check version are not read.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -155,6 +155,45 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		shape   string
+		payload json.RawMessage
+		names   string
+	}{
+		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
+		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
+		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
+		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
+		{"a repo that is no string", withPayloadField(t, fixture.CheckForm, "repo", 3), "repo"},
+		{"a state that is no word", withPayloadField(t, fixture.CheckForm, "state", "Pass!"), `state "Pass!"`},
+		{"a state that is no string", withPayloadField(t, fixture.CheckForm, "state", true), "state"},
+		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
+		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
+		{"a CI case that is no word", withPayloadField(t, fixture.CheckForm, "ci_case", "Not a case"), "ci_case"},
+		{"a later state word with no repo", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "repo", nil), "repo"},
+	} {
+		t.Run(tc.shape, func(t *testing.T) {
+			// The unreadable fact must carry the serial from the payload, not a default.
+			payload := withPayloadField(t, withPayloadField(t, tc.payload, "issue", "ACME-1"), "serial", 7)
+			event := checkStateEvent(t, fixture, "ACME-1", 46, payload)
+			check := func(decoder string, fact Fact, unread []string, err error) {
+				t.Helper()
+				got, ok := fact.(DispatchCheckState)
+				want := DispatchCheckState{Key: "ACME-1", Mark: record.EventMark{Seq: 46, At: checkStateEventAt}, Serial: 7, Unreadable: got.Unreadable}
+				if err != nil || !ok || !reflect.DeepEqual(got, want) || !strings.Contains(got.Unreadable, tc.names) ||
+					len(unread) != 1 || unread[0] != got.Unreadable {
+					t.Fatalf("%s decoded %s to %#v, unread %q, %v; want only the identity and a reason naming %s in both the fact and unread",
+						decoder, tc.shape, fact, unread, err, tc.names)
+				}
+			}
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil,
+				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)))
+			check("the live consumer", live.Fact, live.Unread, err)
+			fact, unread, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+			check("DecodeDispatchEvent", fact, unread, err)
+		})
+	}
+
 	for _, poison := range []struct {
 		shape   string
 		payload json.RawMessage
@@ -162,20 +201,13 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		// later is whether the error is ErrUnknownCheckStateWord: a state a later contract added.
 		later bool
 	}{
-		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`, false},
-		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head", false},
-		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo", false},
-		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo", false},
 		{"a state word outside the three", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`, true},
-		{"a state that is no word", withPayloadField(t, fixture.CheckForm, "state", "Pass!"), `state "Pass!"`, false},
-		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state", false},
-		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state", false},
 		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9", false},
 		{"no serial", withPayloadField(t, fixture.CheckForm, "serial", nil), "serial", false},
 		{"serial 0", withPayloadField(t, fixture.CheckForm, "serial", 0), "serial 0", false},
 		{"a negative serial", withPayloadField(t, fixture.CheckForm, "serial", -3), "serial -3", false},
-		// A case outside contracts' closed list is kept only where it is a word of the list's form.
-		{"a CI case that is no word", withPayloadField(t, fixture.CheckForm, "ci_case", "Not a case"), "ci_case", false},
+		{"a serial that is no integer", withPayloadField(t, fixture.CheckForm, "serial", "1"), "serial", false},
+		{"a repo and a serial of the wrong types", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "repo", 3), "serial", "1"), "serial", false},
 		// The state's identity reads first: a later state word of another issue is that issue's
 		// error, never one the catch-up reads again.
 		{"a later state word of another issue", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "issue", "ACME-9"), "ACME-9", false},

@@ -665,26 +665,22 @@ var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // contract of Dispatch's added (decodeCheckState); anything else is a payload no Dispatch writes.
 var contractWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
-// ErrUnknownCheckStateWord is a check.state_changed whose issue, repository, head, serial and check
-// read, and whose state is a word of the contract's form (contractWord) outside `yes`, `no` and
-// `unknown`: a state a later contract of Dispatch's added, which this release cannot judge. The
-// event is refused as poison, as every payload the decoder cannot read is, so its serial is held
-// nowhere and no testing move whose fence reaches it decides on the states held; and the boot's
-// catch-up keeps its cursor below the event, so the first boot of a release that reads the state
-// applies it (daemon's catchUpIssueStates).
+// ErrUnknownCheckStateWord is a check.state_changed that otherwise reads, but whose state is a
+// word of the contract's form (contractWord) outside `yes`, `no` and `unknown`. This release
+// cannot judge the state, so the live consumer terminates the event as poison and its serial is
+// held nowhere. The boot's catch-up keeps its cursor below the event, so the first boot of a
+// release that reads the word applies it (daemon's catchUpIssueStates).
 var ErrUnknownCheckStateWord = errors.New("a check state word this release does not know")
 
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
-// check at a head and moves a tested issue by. A payload of another issue, with no repository, a
-// head that is no full commit id, no serial from 1 up, a CI case that is no word, a check with no
-// state, a state of no check, or a state outside `yes`, `no` and `unknown` cannot be kept as a
-// state or counted toward a tester's fence, so each is an error and the consumer terminates the
-// event as poison: a fact the workflow cannot read must not pass in silence, as a nil fact would,
-// and the serial it does not hold keeps every testing move whose fence reaches it waiting, so no
-// state the daemon could not read counts toward a pass. A state word of the contract's form outside
-// the three is that error wrapped in ErrUnknownCheckStateWord, which the boot's catch-up reads
-// again at each boot.
+// check at a head and moves a tested issue by. If the payload does not read as JSON, names
+// another issue or has no serial from 1 up, the live consumer terminates the event as poison:
+// the decoder cannot tie a serial to the issue. If only the rest of the payload is unreadable,
+// the fact holds the issue, event mark, serial and reason, and the reason is named in unread.
+// The serial counts toward the tester's fence, but the event supplies no set or state.
+// An unknown state word returns ErrUnknownCheckStateWord only if the rest reads: when another
+// part is unreadable, no release that learns the word could apply that payload as a state.
 //
 // A CI case outside the closed list (cicase.Known) that is a word of the contract's form is a case
 // a later contract added, and the state is kept with it as Dispatch wrote it, named in unread: the
@@ -693,8 +689,12 @@ var ErrUnknownCheckStateWord = errors.New("a check state word this release does 
 // judgeStates), so the unknown case turns no state that names no result into a fail and passes no
 // check that does not read yes. The payload's pull requests and check version are not read.
 func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
+	type identity struct {
+		Issue  string `json:"issue"`
+		Serial int64  `json:"serial"`
+	}
 	var payload struct {
-		Issue  string   `json:"issue"`
+		identity
 		Repo   string   `json:"repo"`
 		Head   string   `json:"head"`
 		Checks []string `json:"checks"`
@@ -703,44 +703,59 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		Reason string   `json:"reason"`
 		Roles  []string `json:"roles"`
 		CICase string   `json:"ci_case"`
-		Serial int64    `json:"serial"`
 	}
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
+	decodeErr := json.Unmarshal(event.Payload, &payload)
+	if decodeErr != nil {
+		if _, ok := decodeErr.(*json.UnmarshalTypeError); !ok {
+			return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", decodeErr)
+		}
+		// One type error can hide another. Read the identity alone before counting the serial.
+		if err := json.Unmarshal(event.Payload, &payload.identity); err != nil {
+			return nil, fmt.Errorf("decode Dispatch check.state_changed payload identity: %w", err)
+		}
 	}
 	switch {
 	case payload.Issue != event.IssueKey:
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
-	case payload.Repo == "":
-		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
 	case payload.Serial < 1:
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no serial from 1 up (serial %d)", payload.Serial)
-	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts, nor a word a later schema could add", payload.CICase)
 	}
-	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
-		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase, Serial: payload.Serial}
-	if payload.Check == nil {
-		if payload.State != nil {
-			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)
-		}
-		noteUnknownCICase(payload.CICase, unread)
+	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Serial: payload.Serial}
+	unreadable := func(reason string) (Fact, error) {
+		*unread = append(*unread, reason)
+		fact.Unreadable = reason
 		return fact, nil
 	}
-	if payload.State == nil {
-		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of check %q", *payload.Check)
+	switch {
+	case decodeErr != nil:
+		return unreadable(decodeErr.Error())
+	case payload.Repo == "":
+		return unreadable("payload has no repo")
+	case !commitHead.MatchString(payload.Head):
+		return unreadable(fmt.Sprintf("payload head %q is not 40 lowercase hex digits", payload.Head))
+	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):
+		return unreadable(fmt.Sprintf("payload ci_case %q is no case the event's schema accepts, nor a word a later schema could add", payload.CICase))
 	}
-	switch *payload.State {
-	case "yes", "no", "unknown":
-	default:
-		if contractWord.MatchString(*payload.State) {
-			return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown: %w", *payload.State, ErrUnknownCheckStateWord)
+	if payload.Check == nil {
+		if payload.State != nil {
+			return unreadable(fmt.Sprintf("payload has state %q of no check", *payload.State))
 		}
-		return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown", *payload.State)
+	} else {
+		if payload.State == nil {
+			return unreadable(fmt.Sprintf("payload has no state of check %q", *payload.Check))
+		}
+		switch *payload.State {
+		case "yes", "no", "unknown":
+		default:
+			if contractWord.MatchString(*payload.State) {
+				return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown: %w", *payload.State, ErrUnknownCheckStateWord)
+			}
+			return unreadable(fmt.Sprintf("payload state %q is not yes, no or unknown", *payload.State))
+		}
+		fact.Check, fact.State = *payload.Check, *payload.State
 	}
-	fact.Check, fact.State = *payload.Check, *payload.State
+	fact.Repo, fact.Head, fact.Checks = payload.Repo, payload.Head, payload.Checks
+	fact.Reason, fact.Roles, fact.CICase = payload.Reason, payload.Roles, payload.CICase
 	noteUnknownCICase(payload.CICase, unread)
 	return fact, nil
 }

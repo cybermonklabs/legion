@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -52,6 +53,72 @@ func TestOnlyTheStateEventMovesTheTester(t *testing.T) {
 
 	r.complete(headOne, 2)
 	assertPhase(t, r.pool, phase.Reviewing)
+}
+
+// An unreadable event whose identity reads holds only serial 3, so the test record decides
+// whether it names 3 or a later serial. If the completion is already waiting for 3, the
+// unreadable event decides it as soon as it is applied. An otherwise readable event with an
+// unknown state word leaves the gap, so the same passing states do not move the issue.
+func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		name    string
+		head    string
+		state   string
+		through int64
+		want    phase.Phase
+	}{
+		{"a later record", "not-a-commit", "no", 4, phase.Reviewing},
+		{"a record already waiting for the unreadable serial", "not-a-commit", "no", 3, phase.Reviewing},
+		{"a new state word", headOne, "pending", 4, phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
+			before := r.held(headOne)
+			if tc.through == 3 {
+				r.complete(headOne, tc.through)
+				assertPhase(t, r.pool, phase.Testing)
+			}
+
+			seq := checkstatetest.Seq(3)
+			state := ofSet(stateOf("k2", tc.state, "fail"), "k1", "k2")
+			state.Serial = 3
+			event := checkstatetest.Event(t, issue, statesRepo, tc.head, seq, state)
+			fact, _, decodeErr := intake.DecodeDispatchEvent("LEGION", issue, event)
+			laterWord := tc.state == "pending"
+			if decodeErr != nil && !(laterWord && errors.Is(decodeErr, intake.ErrUnknownCheckStateWord)) {
+				t.Fatalf("decode the event at serial 3: %v", decodeErr)
+			}
+			if decodeErr == nil {
+				result, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", checkstatetest.EventID(issue, seq), fact, r.engine, admissionStub{})
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("apply the event at serial 3: %+v, %v", result.Refusal, err)
+				}
+			}
+			if after := r.held(headOne); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the event at serial 3 changed the held set or states from %+v to %+v", before, after)
+			}
+
+			if tc.through == 4 {
+				r.states(headOne, 4, ofSet(passOf("k1", "tester"), "k1", "k2"))
+				r.complete(headOne, tc.through)
+			}
+			assertPhase(t, r.pool, tc.want)
+
+			const warn = "workflow: only the serial of an unreadable check state event is held"
+			lines := r.lines(warn)
+			if laterWord {
+				if !errors.Is(decodeErr, intake.ErrUnknownCheckStateWord) || len(lines) != 0 {
+					t.Fatalf("the new state word decoded with %v and logged %v; want ErrUnknownCheckStateWord and no workflow warning", decodeErr, lines)
+				}
+			} else if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != issue ||
+				lines[0]["serial"] != float64(3) || !strings.Contains(fmt.Sprint(lines[0]["reason"]), tc.head) {
+				t.Fatalf("the unreadable event logged %v; want one warning naming %s, serial 3 and the invalid head %q", lines, issue, tc.head)
+			}
+		})
+	}
 }
 
 // The move reads the states at the head the tester's record names, not at the head of the pull

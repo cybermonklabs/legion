@@ -786,6 +786,8 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // in the issue's Dispatch event log: the store keeps the state of the newest sequence
 // (record.Store.PutCheckState), and the tester's move waits for every serial through its
 // handoff's (record.Store.StatesFenceReached).
+// If only the identity reads, Unreadable says why there is no state or set, and only Key, Mark
+// and Serial are set alongside it. The serial still counts toward the tester's fence.
 type DispatchCheckState struct {
 	Key        string
 	Mark       record.EventMark
@@ -797,6 +799,7 @@ type DispatchCheckState struct {
 	Roles      []string
 	CICase     string
 	Serial     int64
+	Unreadable string
 }
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }

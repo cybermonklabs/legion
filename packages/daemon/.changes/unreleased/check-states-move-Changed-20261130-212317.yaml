@@ -25,7 +25,9 @@ body: |-
     clears its earlier completion. A `check.state_changed` whose `ci_case` this release does not know
     is held with that case, and a state of it with no result waits as one whose CI job has not ended;
     one whose state word this release does not know is refused, its serial counts toward no fence,
-    and the boot's catch-up reads it again at every boot. Migrations
+    and the boot's catch-up reads it again at every boot. An event with a readable issue and serial
+    but another unreadable field counts toward the testing move's fence without changing any set
+    or state, even if it also names a new state word. Migrations
     `20261130205627_check_state_serials` (also sets every `issues.check_states_seq` back to 0, so
     the first boot holds the serial of every state event an earlier boot read),
     `20261130205628_phase_verdict_gone` (keeps `phases.verdict` with the default `''`, adds the

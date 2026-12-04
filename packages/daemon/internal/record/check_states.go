@@ -88,7 +88,8 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	return held, nil
 }
 
-// PutCheckStateSerial records that the daemon applied the issue's state event of serial.
+// PutCheckStateSerial records that the daemon applied the issue's state event of serial, even if
+// the payload supplied no readable set or state.
 func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error {
 	if serial < 1 {
 		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
@@ -102,9 +103,9 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 
 // StatesFenceReached: true where serial is 0, or where the daemon holds serial and every serial
 // from the lowest it holds of the issue through serial. A serial below the lowest it holds is
-// reached too: its event came before the first the daemon applied. The serial of an event the
-// intake refused is held nowhere (intake's decodeCheckState), so no fence through it is reached,
-// and no state the daemon could not read counts toward a pass.
+// reached too: its event came before the first the daemon applied. An event with a readable
+// identity counts even if its set or state cannot be read. An otherwise readable event with an
+// unknown state word does not count until a release that reads the word applies it.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil

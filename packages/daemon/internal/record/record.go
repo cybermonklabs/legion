@@ -2851,13 +2851,13 @@ type Store interface {
 	// where none is held, and the newest state of each check it holds a state of.
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
 	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
-	// refusing a serial below 1.
+	// whether or not it held a set or state from that event. It refuses a serial below 1.
 	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
 	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
 	// store holds: true where serial is 0, a handoff that carries none, or where the daemon holds
 	// every serial of the issue from the lowest it holds through serial. A serial below the lowest
 	// held is reached, since its event came before the first the daemon applied; with none held,
-	// no serial above 0 is.
+	// no serial above 0 is. An otherwise readable event with an unknown state word does not count.
 	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// PullRequest, PullRequestByBranch and PullRequestByNumber read one pull request whole, what it
 	// remembers of its settled heads with it, for a fact's handling that may write the record back

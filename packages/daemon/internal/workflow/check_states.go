@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The words of a check state the testing move reads, as Dispatch publishes them in
@@ -334,15 +335,15 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 
 // checkState holds one of Dispatch's check.state_changed events of an issue the workflow records,
 // in the fact's own transaction, so the state, the head's set and the serial commit together with
-// the event's record as processed, and never apart from it: the head's set of checks every event
-// carries (record.Store.PutCheckSet), the state of the check a check event names
-// (PutCheckState), each behind the store's guard that a lower Dispatch sequence changes nothing,
-// and the event's serial, which the testing move's fence counts (PutCheckStateSerial). It logs
-// only an event that changed a state or a set. An event of an issue the workflow does not record
-// is no state of its work and is held nowhere.
+// the event's record as processed, and never apart from it. A readable event holds the head's set
+// (record.Store.PutCheckSet) and any check state it names (PutCheckState), each behind the guard
+// that a lower Dispatch sequence changes nothing. An unreadable fact holds only its serial.
+// Both serials count toward the testing move's fence (PutCheckStateSerial). The handler logs a
+// changed set or state, or warns that it held only the serial and why. An event of an issue the
+// workflow does not record is held nowhere.
 //
 // After the tester has completed, the event decides the testing move again (redecideTesting),
-// whatever head it names: an event at another head can still be the one the fence waits for. A
+// whether or not it names a head: its serial can still be the one the fence waits for. A
 // changed pull request head also decides the move again, since a wait for CI at a former head can
 // no longer rely on Dispatch's CI reconcile pass. Before the tester completes, or outside
 // testing, the event is held and moves nothing.
@@ -351,25 +352,32 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if fact.Check != "" {
-		state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
-			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
+	if fact.Unreadable == "" {
+		changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		changed = changed || stateChanged
+		if fact.Check != "" {
+			state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
+				State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
+			stateChanged, err := e.store.PutCheckState(ctx, tx, state)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			changed = changed || stateChanged
+		}
+		if changed {
+			e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
+				"state", fact.State, "reason", fact.Reason)
+		}
 	}
 	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
 		return intake.Result{}, err
 	}
-	if changed {
-		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
-			"state", fact.State, "reason", fact.Reason)
+	if fact.Unreadable != "" {
+		store.OnCommit(ctx, func() {
+			e.log.Warn("workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
+		})
 	}
 	return intake.Result{}, e.redecideTesting(ctx, tx, *issue, nil)
 }
