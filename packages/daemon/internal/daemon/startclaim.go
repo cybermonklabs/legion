@@ -79,15 +79,13 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 // stands rather than acting on a phase, an entry or a production check's look. A start that names no
 // agent and is one of these finishes on a claim the step preparation suspended (Claim.StepSuspends),
 // since it would run the session of the agent that holds the claim: the boot's rule resume
-// (RuleResume), a cancelled idle release's resume (the daemon's releaseResume) and a wake (workflow's
-// wakeRow and PauseWakeRow), and the retro wake of a tree root's architect (RetroWake). Every one but
-// the rule resume names no phase, no entry and no look; the rule resume carries its phase and entry
-// (workflow's started) and its own mark says so. A start that must act — an owner's step, an
-// architect's start, a walk with no plan rows, a production check's look — carries a phase, an entry
-// or a look and is not of this set, so it waits on the suspension instead of finishing.
+// (RuleResume), a cancelled idle release's resume (ReleaseResume, the daemon's releaseResume) and a
+// wake (WakeKind, which workflow's wakeRow, PauseWakeRow and the retro wake all carry). Each carries
+// a mark of its own, so the set is read from the marks rather than guessed from a row's missing
+// fields. A start that must act — an owner's step, an architect's start, a walk with no plan rows, a
+// production check's look — carries none of them and waits on the suspension instead of finishing.
 func resumeOrWake(payload record.SuperviseRequest) bool {
-	return payload.RuleResume || payload.RetroWake || payload.WakeKind != "" ||
-		(payload.Phase == "" && payload.Entry == 0 && payload.CheckLook == 0 && payload.RetroRun == 0)
+	return payload.RuleResume || payload.ReleaseResume || payload.WakeKind != ""
 }
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the

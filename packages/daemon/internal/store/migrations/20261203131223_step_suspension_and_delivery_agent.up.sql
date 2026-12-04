@@ -27,12 +27,18 @@
 -- records no agent, and a running claim that records none takes the next named start's agent as
 -- before this release numbered them.
 --
+-- This release also writes a new key of a supervise start, `releaseResume`, the mark a cancelled
+-- idle release's resume carries (record.SuperviseRequest.ReleaseResume), by which a start that names
+-- no agent finishes on a step-suspended claim. The release before refuses a row that carries it
+-- (DisallowUnknownFields), so the way back takes the key off each queued supervise row, and that
+-- release then resumes the claim as it did.
+--
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
--- ways back of the migrations it goes past newest first. The drops and the delete of this migration's
--- row go together: the delete makes the version the store reports that release's own again, and both
+-- ways back of the migrations it goes past newest first. The update, the drops and the delete of this
+-- migration's row go together: the delete makes the version the store reports that release's own again, and both
 -- are owed to the roll-forward, which adds the columns again at their defaults. What the drops cost
 -- is the record of each claim's step suspension and each delivery's agent: after the roll-forward a
 -- claim records no step suspension, so a start that names no agent resumes one the step preparation
@@ -40,6 +46,7 @@
 -- named start's agent, each as the release before had it.
 --
 -- begin;
+-- update outbox set payload = payload - 'releaseResume' where kind = 'supervise' and payload ? 'releaseResume';
 -- alter table pending_task_deliveries drop column if exists agent;
 -- alter table claims drop column if exists step_suspended;
 -- delete from schema_version where version = 20261203131223;

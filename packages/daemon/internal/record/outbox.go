@@ -1523,6 +1523,14 @@ type SuperviseRequest struct {
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
+	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
+	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent,
+	// which a step-suspended claim must not run into the other agent's session (resumeOrWake). It is
+	// that producer's mark, as RuleResume is the boot's resume's, so the set a no-agent start finishes
+	// a step-suspended claim for is read from marks rather than a row's missing fields. A release
+	// before this field refuses a row that carries it (DisallowUnknownFields), so the way back of
+	// 20261203131223_step_suspension_and_delivery_agent takes the key off each queued supervise row.
+	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that

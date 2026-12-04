@@ -114,9 +114,9 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 		return m.suspendOverADeadProcess(ctx, request)
 	}
 	// The flag and the deadline are the asker's own: suspendRequest hands a request weaker than a
-	// held operator's or controller's suspension, or a held step suspension, that hold's own source,
-	// which must not give the request the stop timeout too, nor hold a request whose asker reports a
-	// refusal as nothing having happened.
+	// held suspension it cannot take over (outranks) — an operator's or controller's, or a step
+	// preparation's — that hold's own source, which must not give the request the stop timeout too,
+	// nor hold a request whose asker reports a refusal as nothing having happened.
 	if ev.(RequestSuspend).NeverHold {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
@@ -129,7 +129,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	case m.held == nil:
 		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
-	case (request.By.Holds() || request.StepSuspend) && suspensionRank(request.By) > suspensionRank(m.held.By):
+	case request.outranks(*m.held):
 		// A suspension that holds — an operator's or the controller's — and a step preparation's,
 		// which does not hold but takes a weaker held one (an idle release's) over, take the held
 		// suspension over; the mark it lands with follows below.
@@ -220,10 +220,10 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 //
 // A hold already standing is replaced by the newest request, as it always was, with two
 // exceptions that keep a stronger hold's own words: a released request — the idle release's or a
-// pause's — leaves a held daemon's suspension its source and reason (an operator's, a controller's
-// and a held step suspension are kept unchanged against a weaker request by suspendRequest before
-// this reads it), and the idle release's leaves a pause's hold its pause, so that hold still fires
-// for the pause and is dropped once that pause ends (dropEndedPauseHold).
+// pause's — leaves a held daemon's suspension its source and reason (a held suspension a weaker
+// request cannot take over is returned unchanged by suspendRequest before this reads it, outranks),
+// and the idle release's leaves a pause's hold its pause, so that hold still fires for the pause and
+// is dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
@@ -316,11 +316,21 @@ func suspensionRank(source SuspendSource) int {
 	}
 }
 
+// outranks is whether a suspension by r takes a suspension by held over: r holds — an operator's or
+// the controller's — or is a step preparation's (StepSuspend), which does not hold but takes a
+// weaker held one over, and r's source outranks held's (suspensionRank). It is the one statement of
+// the rank rule, read where a held suspension changes under a request (holdSuspension) and where a
+// request lands over one and keeps it unchanged (suspendRequest).
+func (r RequestSuspend) outranks(held RequestSuspend) bool {
+	return (r.By.Holds() || r.StepSuspend) && suspensionRank(r.By) > suspensionRank(held.By)
+}
+
 // stepMark is the step-suspension mark a claim or a held suspension carries after request lands over
 // it, by source and mark now: a step preparation's suspension marks it, every other suspension of a
 // rank at least the current one's clears it, and a weaker one that does not take the claim over
 // leaves the mark where it stands (Claim.StepSuspended, RequestSuspend.StepSuspend). It is the one
-// statement of the rank rule, read where the claim is suspended again (suspendedAgain) and where its
+// statement of the step mark's rule — whether a request takes the claim over is outranks's
+// (RequestSuspend.outranks) — read where the claim is suspended again (suspendedAgain) and where its
 // held suspension changes (holdSuspension).
 func stepMark(source SuspendSource, mark bool, request RequestSuspend) bool {
 	if suspensionRank(request.By) >= suspensionRank(source) {
@@ -404,20 +414,13 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 	if err := m.current().HeldAgainst(request.By); err != nil {
 		return RequestSuspend{}, &RefusedError{State: m.claim.State, Request: "suspend", Err: err}
 	}
-	// A held suspension that holds — an operator's or the controller's — and a held step suspension
-	// are both kept unchanged against a weaker request, on every path that lands the request rather
-	// than holding it: a held stop retried in registered, ready or idle (suspend, suspendNow), a paced
-	// relaunch's pause stop (holdSuspendUntilReady), and a stop over a process found gone
-	// (suspendOverADeadProcess). A hold wins everywhere — launching, registered, ready while its stop
-	// retries, and working — over every request it outranks until it completes, so a later daemon
-	// linger or leave, or a project pause's stop, uses that hold's source rather than change a
-	// deliberate hold into a rule-resumable daemon suspension or a released one; and a step suspension
-	// keeps the claim suspended for its step's own agent (Claim.StepSuspended) rather than reading the
-	// weaker source with no mark. The held request is returned unchanged, so the step's held request
-	// carries none of the weaker one's pause (Pause): the pause's stop then ends as taken over (the
-	// daemon's pauseStop, store.PauseStopTakenOver) rather than its pause being held onto the step hold
-	// and dropping it once that pause ends (dropEndedPauseHold).
-	if m.held != nil && (m.held.By.Holds() || m.held.StepSuspend) && suspensionRank(request.By) < suspensionRank(m.held.By) {
+	// A held suspension a weaker request cannot take over is returned unchanged (outranks): an
+	// operator's or the controller's hold, which a later daemon linger or leave, or a project pause's
+	// stop, must not change into a rule-resumable daemon suspension or a released one; and a step
+	// preparation's, which keeps the claim suspended for its step's own agent (Claim.StepSuspended)
+	// with no pause of the weaker request, so a pause's stop that meets it records none of its own and
+	// ends as taken over once the hold lands (the daemon's pauseStop, store.PauseStopTakenOver).
+	if m.held != nil && m.held.outranks(request) {
 		return *m.held, nil
 	}
 	return request, nil

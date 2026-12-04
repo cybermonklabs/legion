@@ -1948,10 +1948,8 @@ func acked(m *Machine, ctx context.Context, ev Event) error {
 		// The task's turn started and ended before this acknowledgement reached the machine, which
 		// kept the task pending with its confirmation (settle). The agent ran that turn, so a running
 		// claim that records no agent takes it here too; nothing else moves.
-		if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
-			return err
-		}
-		return nil
+		_, err := m.recordSessionAgent(ctx, p)
+		return err
 	}
 	m.markRead(p)
 	m.copyTurnNews(p)
