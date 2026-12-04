@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // stepStands is a request's standing (Standing) for a step its issue still asks for.
@@ -209,4 +210,59 @@ func TestARoleChangeIsToldToAGenerationThatHoldsNoTask(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A phase row's entry is its role's own (record.PhaseRowOf), so the tester's first entry on a key
+// is 1 whatever entry the implementer's step reached. A key's claim given the implementer's entry 1,
+// whose worker served it, takes the tester's role for the tester's step at the tester's entry 1:
+// the re-role starts over the numbers the claim keeps of the entries it was handed (Claim.GivenEntry,
+// ServedEntry and Handshake) in the write that stores the role, so the claim the store holds reads
+// as given nothing until the tester's start queues its task, which is what the record reads as a
+// role owed its entry (workflow.OwedEntry). The tester's start then queues its task, the claim is
+// recorded as given the tester's entry 1 with a handshake of that task, and the relaunched agent is
+// sent the task at its ready. A claim that kept the implementer's numbers declines the tester's
+// task as work it was given already (queue's given), and reads as level with that entry.
+func TestAReroledClaimIsGivenTheNewRolesEntryThoughTheEarlierRoleReachedIt(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
+		Phase: phase.Implementing, Generation: 7, Entry: 1})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
+	if c := h.claim(); c.GivenEntry != 1 || c.ServedEntry != 1 || c.Handshake.Entry != 1 || c.Handshake.ConfirmedAt.IsZero() {
+		t.Fatalf("the implementer's claim was given entry %d and served entry %d with the handshake %+v, want entry 1 given, served and confirmed: the case's premise",
+			c.GivenEntry, c.ServedEntry, c.Handshake)
+	}
+	h.must(RequestSuspend{Claim: testToken, Reason: "its agent's next work on LEGION-208 is the tester's", By: SuspendedByDaemon})
+
+	if err := h.m.Rerole(stepStands(context.Background()), claim.RoleTester); err != nil {
+		t.Fatalf("give the suspended claim the tester's role: %v", err)
+	}
+	for where, c := range map[string]Claim{"in memory": h.claim(), "in the store": h.store.load(testToken)} {
+		if c.Role != claim.RoleTester || c.GivenEntry != 0 || c.ServedEntry != 0 || !sameHandshake(c.Handshake, EntryHandshake{}) {
+			t.Fatalf("%s the re-roled claim holds the role %s, given entry %d and served entry %d with the handshake %+v; want the tester's, given and served no entry, with no handshake: the tester's entry 1 is owed to it",
+				where, c.Role, c.GivenEntry, c.ServedEntry, c.Handshake)
+		}
+	}
+
+	// The tester's start brings the claim back and then hands it the step's task, as the outbox's
+	// start does.
+	before := len(h.prompts())
+	h.must(RequestRuleResume{Claim: testToken, Reason: "its agent's next step is the tester's"})
+	h.must(RequestDeliver{Claim: testToken, Task: "test the change", ID: "outbox:41", Row: 41,
+		Phase: phase.Testing, Generation: 7, Entry: 1})
+	queued := h.claim().Pending
+	if queued == nil || queued.ID != "outbox:41" || queued.Entry != 1 {
+		t.Fatalf("the tester's start of its entry 1 left %+v pending, want its task queued: the claim was given none of the tester's entries", queued)
+	}
+	h.relaunched()
+	sent := h.prompts()[before:]
+	if len(sent) == 0 || !strings.Contains(sent[0].Message, "test the change") {
+		t.Fatalf("the relaunched tester was sent %+v, want the tester's task in its first prompt", sent)
+	}
+	want := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued.QueuedAt}
+	if c := h.claim(); c.GivenEntry != 1 {
+		t.Fatalf("after the tester's task the claim was given entry %d, want the tester's 1", c.GivenEntry)
+	}
+	h.wantHandshake("once the tester's task is queued,", want)
 }

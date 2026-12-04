@@ -275,16 +275,18 @@ type Claim struct {
 	// is below the entry its role's phases row names (record.PhaseRow.Entry) is owed that
 	// entry's own task, and one level with it is already holding it. Zero is a claim that has
 	// been queued no task carrying an entry, which every claim of a daemon upgraded in place is
-	// until its role's next start. Three decisions write it: queue, in the transaction that
+	// until its role's next start. Four decisions write it: queue, in the transaction that
 	// writes the delivery carrying the entry; retirePending, which puts it back to ServedEntry
-	// when it retires that entry's task unconfirmed, so the entry is owed again; and EntryGiven,
+	// when it retires that entry's task unconfirmed, so the entry is owed again; EntryGiven,
 	// for the start whose task the outbox holds back because the claim holds that entry's task
-	// already.
+	// already; and Rerole, which puts it back to zero with the role it writes, since the entries
+	// it is read against are that role's own.
 	GivenEntry int64
 	// ServedEntry is the phase entry of the last confirmed delivery this claim retired, the
 	// entry side of ServingGeneration: what ServingEntry answers with once no delivery backs the
 	// worker's turn. Zero is a claim that has retired no confirmed task of an entry, which every
-	// claim of a daemon upgraded in place is until its role's next start.
+	// claim of a daemon upgraded in place is until its role's next start, and which a re-role
+	// leaves (Rerole).
 	ServedEntry int64
 	// Handshake is the handshake between the daemon and this claim's worker over the last phase
 	// entry the claim was queued a task of: that entry, the issue generation the task was of, when
@@ -294,15 +296,16 @@ type Claim struct {
 	// (api.Issue.EntryQueuedAt and EntryConfirmedAt), and for a tree's own root it is its
 	// architect's in every phase the root stands in. The zero value names no entry, which every
 	// claim of a daemon upgraded in place is until its role's next start: the two times read as
-	// absent there. Four decisions write it, each beside GivenEntry or the delivery it records:
+	// absent there. Five decisions write it, each beside GivenEntry or the delivery it records:
 	// queue and EntryGiven, where the claim is given an entry's work; confirmCarrying, where a
-	// turn confirms a task of that entry; and the take-back of that confirmation where it was never
+	// turn confirms a task of that entry; the take-back of that confirmation where it was never
 	// shown to be the worker's — a refusal or a busy answer (takeBackPending, refused), or a
 	// let-go that cut off a turn that confirmed the task while its prompt's send was in flight or
 	// a prompt of it still waited on its result (interrupted, confirmationInDoubt) — which clears
-	// the handshake's own. A queue of another entry replaces it, and nothing else clears it: a
-	// retirement, a turn's end, a hold and a let-go's take-back of a confirmation a turn of the
-	// task did take, its prompt's result come or no send or prompt of it outstanding, each leave it.
+	// the handshake's own; and Rerole, which clears it with the role it writes. A queue of another
+	// entry replaces it, and nothing but a re-role clears it: a retirement, a turn's end, a hold
+	// and a let-go's take-back of a confirmation a turn of the task did take, its prompt's result
+	// come or no send or prompt of it outstanding, each leave it.
 	Handshake EntryHandshake
 	// ServingCheckLook is the last confirmed look this claim retired. Phase tasks and
 	// tasks without a look leave it alone; a later look replaces it. The request's

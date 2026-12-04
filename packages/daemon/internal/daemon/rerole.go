@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -233,10 +234,11 @@ func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what str
 // waits here, and the sweep then opens the round over the pod at once (waitingStartDrift,
 // runtime.DriftCredentialWait), whose replacement, or the pod's release, brings launchers that say
 // both. A runtime with no pods answers nothing, and a start that re-roles nothing never asks. A
-// slot with no launcher connected answers that it waits, which is what a daemon that has just
-// restarted reads of every slot. slot is the slot the claim runs in, which the outbox's start read
-// from its token (claim.Token.Slot). A slot the runtime refuses is refused: no launcher serves it,
-// so no answer that it waits can stand.
+// slot with no launcher connected is unread (runtime.ErrSlotLauncherUnread), which is what a daemon
+// that has just restarted reads of every slot: the start goes on, and the launch judges the
+// launcher it reaches (the sandbox runtime's relaunch, runtime.PodRefusal). slot is the slot the
+// claim runs in, which the outbox's start read from its token (claim.Token.Slot). A slot the
+// runtime refuses is refused: no launcher serves it, so no answer that it waits can stand.
 func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token,
 	slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
@@ -244,10 +246,12 @@ func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.Outbox
 		return nil
 	}
 	pod, waits, err := podRoles.SlotWaitsForCredential(issue.Key, slot)
-	if err != nil {
+	switch {
+	case errors.Is(err, runtime.ErrSlotLauncherUnread):
+		return nil
+	case err != nil:
 		return fmt.Errorf("the re-role of %s into %s: %w", token, role, err)
-	}
-	if waits {
+	case waits:
 		return nil
 	}
 	return r.podWait(ctx, row, issue.Key, slot, role, pod, "before "+launchersWaitedForCredential)

@@ -17,10 +17,11 @@ import (
 // claim token (SlotWaitsForCredential, launchers.credentialWaits): a launcher that lacks either
 // member, of an image before the credential wait or before that role-init, answers its pod's uid
 // and false, which a re-role into its slot waits out; a launcher that said both answers true; and a
-// slot with no launcher connected, or one whose connection closed, answers true, since the launch
-// then builds or waits for a pod of this release. Each member is read on its own: a launcher that
-// said one of them and not the other answers false. The tester's slot is asked, whose token the
-// launchers are registered under (workerToken).
+// slot with no launcher connected, as every slot is right after a daemon restart, or one whose
+// connection closed, is unread (runtime.ErrSlotLauncherUnread), since what its launcher says cannot
+// be read until one connects. Each member is read on its own: a launcher that said one of them and
+// not the other answers false. The tester's slot is asked, whose token the launchers are registered
+// under (workerToken).
 func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())
@@ -34,7 +35,13 @@ func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 			t.Fatalf("the slot %s %s = %q, %t, %v; want %q, %t", slot, when, pod, waits, err, wantPod, wantWaits)
 		}
 	}
-	ask("with no launcher connected", "", true)
+	unread := func(when string) {
+		t.Helper()
+		if pod, waits, err := r.SlotWaitsForCredential(testTree, slot); !errors.Is(err, runtime.ErrSlotLauncherUnread) || pod != "" || waits {
+			t.Fatalf("the slot %s %s = %q, %t, %v; want it unread, runtime.ErrSlotLauncherUnread", slot, when, pod, waits, err)
+		}
+	}
+	unread("with no launcher connected")
 	old := r.launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "old"})
 	ask("with a launcher that said neither", "pod-1", false)
 	r.launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "role-init", StartRoleInit: true})
@@ -47,7 +54,7 @@ func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 		t.Fatal("the earlier launcher's connection is still open: the case's premise")
 	}
 	r.launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-5", LauncherID: "newest"}).close()
-	ask("after the launcher's connection closed", "", true)
+	unread("after the launcher's connection closed")
 }
 
 // A launch into a kept pod judges the launcher it reached, whatever the outbox judged before it:
@@ -118,6 +125,61 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 			}
 			if frames := g.sent(keyed)[sent:]; len(frames) > 0 {
 				t.Errorf("the refused launch sent its launcher %#v, want nothing", frames)
+			}
+		})
+	}
+}
+
+// A plan agent's slot is named for the agent, `implementer-2`, a name no role has, and the build
+// gives it the App of the agent's first step (builtSlotApp), here the implementer's. So a launch of
+// the agent's claim as the implementer into the kept pod the tree's architect's launch built, whose
+// launcher does not wait for a start's credential, starts the slot as the App its gh files hold:
+// launched first, the slot's Secret recording no launch, and launched again, the Secret recording
+// that first launch's role. Read by the slot's name, each launch would be refused as one of another
+// App. The control is the same slot launched again as the tester, a role of the review App: it is
+// refused, runtime.ErrAwaitsPodUpdate, as a runtime.PodRefusal naming the pod.
+func TestALaunchIntoAPlanAgentsSlotOfItsFirstStepsAppStartsThoughItsLauncherDoesNotWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		again   bool
+		role    claim.Role
+		refused bool
+	}{
+		{name: "launched first as the implementer", role: claim.RoleImplementer},
+		{name: "launched again as the implementer", again: true, role: claim.RoleImplementer},
+		{name: "control: launched again as the tester, a role of another App", again: true, role: claim.RoleTester, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withoutCredentialWait(), withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+			loc := g.spawn(rootSpec(t))
+			launch := testSpec(t, secondImplementer, tc.role, testTree)
+			if tc.again {
+				first := testSpec(t, secondImplementer, claim.RoleImplementer, testTree)
+				g.spawn(first)
+				launch.Generation = first.Generation + 1
+			}
+			g.clearActions()
+			g.launcher(secondImplementer)
+			sent := len(g.sent(secondImplementer))
+
+			_, err := g.r.Spawn(g.ctx, launch)
+			starts := slices.ContainsFunc(g.sent(secondImplementer)[sent:], func(frame shimwire.Frame) bool {
+				start, ok := frame.(shimwire.LauncherStart)
+				return ok && start.Generation == launch.Generation
+			})
+			if !tc.refused {
+				if err != nil || !starts {
+					t.Fatalf("the launch of the slot implementer-2 as the %s = %v, sending a start: %t; want it started", tc.role, err, starts)
+				}
+				return
+			}
+			var refusal runtime.PodRefusal
+			if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !errors.As(err, &refusal) || refusal.Pod != loc.Sandbox.PodUID {
+				t.Fatalf("the launch of the slot implementer-2 as the %s = %v, want a runtime.PodRefusal of the pod %s", tc.role, err, loc.Sandbox.PodUID)
+			}
+			if starts {
+				t.Errorf("the refused launch sent its launcher a start")
 			}
 		})
 	}
@@ -208,19 +270,20 @@ func TestALaunchOfAnotherRoleIntoASlotWhoseLauncherReadiesByTheSlotIsRefused(t *
 }
 
 // A slot whose name no claim token carries is refused, never answered as a slot whose launcher
-// waits for the credential: that answer lets a re-role into the slot start with no credential wait
-// (the daemon's reroleWaitsForCredential). The control: the slot of an agent's name with no
-// launcher connected still answers that the launch waits.
+// waits for the credential nor as one whose launcher is unread (runtime.ErrSlotLauncherUnread):
+// either answer lets a re-role into the slot start with no credential wait (the daemon's
+// reroleWaitsForCredential). The control: the slot of an agent's name with no launcher connected
+// is unread.
 func TestASlotNoTokenCarriesIsRefusedRatherThanLetThrough(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pod, waits, err := r.SlotWaitsForCredential(testTree, "implementer"); err != nil || pod != "" || !waits {
-		t.Fatalf("the slot implementer with no launcher connected = %q, %t, %v; want none, waits", pod, waits, err)
+	if pod, waits, err := r.SlotWaitsForCredential(testTree, "implementer"); !errors.Is(err, runtime.ErrSlotLauncherUnread) || pod != "" || waits {
+		t.Fatalf("the slot implementer with no launcher connected = %q, %t, %v; want it unread, runtime.ErrSlotLauncherUnread", pod, waits, err)
 	}
-	if pod, waits, err := r.SlotWaitsForCredential(testTree, "Implementer"); err == nil {
-		t.Fatalf("the slot Implementer, a name no claim token carries = %q, %t: a re-role into it would start with no credential wait; want a refusal", pod, waits)
+	if pod, waits, err := r.SlotWaitsForCredential(testTree, "Implementer"); err == nil || errors.Is(err, runtime.ErrSlotLauncherUnread) {
+		t.Fatalf("the slot Implementer, a name no claim token carries = %q, %t, %v: a re-role into it would start with no credential wait; want a refusal", pod, waits, err)
 	}
 }

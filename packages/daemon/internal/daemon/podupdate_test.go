@@ -2085,9 +2085,9 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	// No launcher has connected to the second daemon yet, so it reads every slot's launcher as one
-	// that waits for a start's credential (oldLaunchers nil), as the Sandbox runtime does right after
-	// a restart.
+	// No launcher has connected to the second daemon yet. The rig reads every slot's launcher as one
+	// that waits for a start's credential (oldLaunchers nil), where the Sandbox runtime reads it as
+	// unread until it connects (runtime.ErrSlotLauncherUnread, slotLauncherUnread).
 	swept := sweptRuntime(rt, r.podLacks, nil, r.slotsDrift)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())

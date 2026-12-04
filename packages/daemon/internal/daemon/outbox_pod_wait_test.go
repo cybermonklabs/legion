@@ -61,9 +61,10 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 }
 
 // SlotWaitsForCredential answers the pod's uid and false for a slot of oldLaunchers while its
-// pod stands, and otherwise true, as the Sandbox runtime answers a launcher of this release (which
-// says both credentialWait and startRoleInit) and a slot with no launcher connected: the pod that
-// replaces an old one is built by this release.
+// pod stands, and otherwise true, as the Sandbox runtime answers a connected launcher of this
+// release (which says both credentialWait and startRoleInit): the pod that replaces an old one is
+// built by this release. It reads no slot as one whose launcher has not connected
+// (runtime.ErrSlotLauncherUnread), which slotLauncherUnread answers.
 func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
 	pod, old := r.oldLaunchers[slot]
 	if !old || r.replaced(pod) {

@@ -611,13 +611,23 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 
 // slotAppChanges is whether a launch of l into pod, a pod it keeps, would start its claim's slot
 // as another App than the slot's gh files may hold: the App of the role the launch's process runs
-// as against that of the slot's own name, the role a slot of a pod the release before built ran
-// as, and that of the role the slot's last launch recorded on its Secret (launchedRoleAnnotation),
-// where it records one, each the App the deployment gives that role (appauth.AppRoleFor). A
-// recorded role that acts as no App the deployment defines is another App. A launch whose own
-// role acts as none changes nothing here: the write of its slot's credential refuses it, naming
-// that role (writeLaunchCredential). It reads the slot's Secret and writes nothing; relaunch asks
-// it only of a launcher that does not wait for a start's credential.
+// as against that of the role the slot was built for, and that of the role the slot's last launch
+// recorded on its Secret (launchedRoleAnnotation), where it records one, each the App the
+// deployment gives that role (appauth.AppRoleFor). A recorded role that acts as no App the
+// deployment defines is another App. A launch whose own role acts as none changes nothing here:
+// the write of its slot's credential refuses it, naming that role (writeLaunchCredential). It
+// reads the slot's Secret and writes nothing; relaunch asks it only of a launcher that does not
+// wait for a start's credential.
+//
+// The role the slot was built for is read as builtSlotApp reads it for a slot no stored claim runs
+// in: the first step's role of the plan agent the slot is named for (l.agentRoles), else the slot's
+// own name, a role's. That is the role the build read for the slot's claim too, unless that claim
+// had taken another role by then; a launcher that does not wait is of an image from before any
+// claim took another role. The slot's stored claim is not read: it is this launch's own, and a
+// re-role writes its role before the launch (supervise.Machine.Rerole), so it names the role this
+// launch runs as and nothing of the App the build gave the slot. Read by its name alone, a plan
+// agent's slot such as `implementer-2` names a role the deployment does not define, and every
+// launch into it would be refused.
 //
 // A failed read of the Secret is an error the launch retries, never a slot read as starting
 // another App: that answer holds the launch for the pod's update round (runtime.PodRefusal), which
@@ -638,7 +648,7 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch)
 	if err != nil {
 		return false, err
 	}
-	held := []claim.Role{launcherOf(slot)}
+	held := []claim.Role{r.builtSlotApp(&l, nil, "", launcherOf(slot))}
 	if _, launched, ok := readLaunched(secret.Annotations[launchedRoleAnnotation]); ok {
 		held = append(held, launched)
 	}

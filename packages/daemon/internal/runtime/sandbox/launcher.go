@@ -282,27 +282,28 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from, and
+// credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from,
 // whether its hello said both that it starts a child only once the slot's gh files hold the start's
 // credential (launcherSession.credentialWait) and that its role-init readies a child by the start's
-// role (launcherSession.startRoleInit): a launcher that lacks either cannot start the slot's claim
-// in another role, as the App the slot's gh files held or in the workspace of the slot's role. It
-// answers "" and true where no launcher of the slot is connected, as for every slot right after a
-// daemon restart, though a pod the release before built may still stand: the launch itself then
-// reaches the launcher and reads its hello.
-func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
+// role (launcherSession.startRoleInit), and whether such a launcher is connected at all. A launcher
+// that lacks either member cannot start the slot's claim in another role, as the App the slot's gh
+// files held or in the workspace of the slot's role. Where none is connected, as for every slot
+// right after a daemon restart, though a pod the release before built may still stand, neither
+// answer can be read: the caller reads it as unread (runtime.ErrSlotLauncherUnread), and the launch
+// itself reaches the launcher and reads its hello.
+func (d *launchers) credentialWaits(token claim.Token) (pod string, waits, connected bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
 	d.mu.Unlock()
 	if session == nil {
-		return "", true
+		return "", false, false
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.closed {
-		return "", true
+		return "", false, false
 	}
-	return session.podUID, session.credentialWait && session.startRoleInit
+	return session.podUID, session.credentialWait && session.startRoleInit, true
 }
 
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it

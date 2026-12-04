@@ -585,12 +585,22 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 // wait, or before that role-init, which a start that gives the slot's claim another role waits out
 // until the pod's update round, which that waiting start opens (DriftCredentialWait,
 // internal/daemon's waitingStartDrift), or its release. SlotWaitsForCredential refuses a slot no
-// claim token of the issue carries, which no launcher of it can serve. A runtime with no pods
+// claim token of the issue carries, which no launcher of it can serve, and answers
+// ErrSlotLauncherUnread for a slot no launcher of which is connected. A runtime with no pods
 // (tmux) does not implement it.
 type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 	SlotWaitsForCredential(issue string, slot claim.Agent) (pod string, waits bool, err error)
 }
+
+// ErrSlotLauncherUnread is IssuePodRoles.SlotWaitsForCredential's answer for a slot no launcher of
+// which is connected, as every slot is right after the daemon restarts until the launchers of the
+// pods that stand connect again: whether that slot's launcher waits for a start's credential cannot
+// be read yet. A start that gives the slot's claim another role goes on, and the launch judges the
+// launcher it reaches (internal/daemon's reroleWaitsForCredential), and a round open at the boot is
+// not ended while a start that waits on its pod runs in such a slot (internal/daemon's
+// waitingStartDrift), since that start may be the one the round was opened for.
+var ErrSlotLauncherUnread = errors.New("no launcher of the slot is connected, so whether it waits for a start's credential is not read yet")
 
 // PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
 // decides rather than the configuration: a plan that names an agent whose name no role has, such

@@ -618,6 +618,21 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 // move back or a later entry, or a look or a retro that has ended since, is ErrStepLeft, and the
 // claim keeps the role it holds. A role is never stored for work the record no longer asks for,
 // whatever reaches the claim next.
+//
+// The numbers the claim keeps of the phase entries it was handed start over with the role, in the
+// same write: the entry it was last given (Claim.GivenEntry), the entry it last served
+// (ServedEntry) and the handshake of the last entry it was given (Handshake). A phase row's entry
+// is its role's own (record.PhaseRowOf), so the new role's entries count from 1 whatever the earlier
+// role reached, and each of the three is read against the entry of the role the claim holds: queue
+// declines a task of an entry at or below GivenEntry as given already (given), the record reads a
+// claim given that entry as owed nothing (workflow.OwedEntry), a completion is weighed against
+// ServedEntry once no task backs the turn (ServingEntry), and the state shows the handshake's two
+// times beside the role's entry. Kept, the earlier role's numbers would decline the new role's
+// first task wherever its entry is not above them, and the record would read the claim as level
+// with work it was never given. Nothing they held is needed again: a role's later step is a move
+// into it, which raises its row's entry above every entry it had (workflow's effects), and the
+// claim runs nothing here, so no turn of the earlier role is left to complete. Kept for each role
+// instead, they would need a claims column for every role a key holds.
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -639,5 +654,6 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 		m.claim.RoleChange = RoleChange{From: m.claim.Role}
 	}
 	m.claim.Role = role
+	m.claim.GivenEntry, m.claim.ServedEntry, m.claim.Handshake = 0, 0, EntryHandshake{}
 	return m.persist(ctx)
 }

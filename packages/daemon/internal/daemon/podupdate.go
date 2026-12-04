@@ -741,12 +741,16 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
 	}
-	if drift.reading == podRead && drift.recordUnread && !drift.reasons.OpensRound() && open != "" && s.bootRoundUnread(group, open) {
+	if drift.reading == podRead && (drift.recordUnread || drift.waitUnread) && !drift.reasons.OpensRound() && open != "" && s.bootRoundUnread(group, open) {
 		// The first reading since the boot of a round found open then, where nothing the reading
-		// holds breaks or is waited on by a start, and the repository the issue's record holds
-		// cannot be read: the issue may have left the pod's repository, a drift that breaks the pod
-		// (runtime.DriftRepository), so the round is not ended as one over drift that drains. It is
-		// read as an unread pod is, and the next sweep reads it again.
+		// holds breaks or is waited on by a start, and the reading lacks what could say either: the
+		// repository the issue's record holds cannot be read, and the issue may have left the pod's
+		// repository, a drift that breaks the pod (runtime.DriftRepository); or a start that waits
+		// on the pod runs in a slot whose launcher has not connected since the boot, so whether the
+		// start waits on that launcher (runtime.DriftCredentialWait), the wait the round may have
+		// been opened for, cannot be read yet (runtime.ErrSlotLauncherUnread). So the round is not
+		// ended as one over drift that drains. It is read as an unread pod is, and the next sweep
+		// reads it again.
 		drift.reading = podUnread
 	}
 	if drift.reading != podRead {
@@ -3019,7 +3023,9 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // that names the pod's repository, add no reason. Where nothing else breaks or is waited on by a
 // start, a record that cannot be read is an error, as an unread drift is: nobody has read whether
 // the issue left the pod's repository, so the reading decides nothing of the round
-// (errBootRecordUnread).
+// (errBootRecordUnread). So is a start that waits on the pod in a slot whose launcher has not
+// connected since the boot (waitingStartDrift's unread): nobody has read whether that start waits
+// on the launcher, the wait the round may have been opened for (errBootLauncherUnread).
 func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart) (runtime.DriftReasons, error) {
 	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
 	if err != nil {
@@ -3030,7 +3036,8 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 		return nil, err
 	}
 	reasons = reasons.Union(slotReasons...)
-	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	waitReasons, waitUnread := s.waitingStartDrift(issue, pod, waiting)
+	reasons = reasons.Union(waitReasons...)
 	built := roundRepository(group, round)
 	recorded, read := s.recordedLeft(ctx, issue, built)
 	if !read && !reasons.OpensRound() {
@@ -3039,6 +3046,9 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	if !recorded.IsZero() {
 		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: repositoryReason(built, recorded)})
 	}
+	if waitUnread && !reasons.OpensRound() {
+		return nil, errBootLauncherUnread
+	}
 	return reasons, nil
 }
 
@@ -3046,6 +3056,12 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 // cannot be read: a round found open at the boot is ended only over drift read to drain, and a
 // repository the issue may have left would break the pod (runtime.DriftRepository).
 var errBootRecordUnread = errors.New("the repository this issue's record holds cannot be read, so whether the issue has left the pod's repository is unknown")
+
+// errBootLauncherUnread is a boot reading's answer where a start that waits on the pod runs in a
+// slot no launcher of which has connected since the boot (runtime.ErrSlotLauncherUnread): a round
+// found open at the boot is ended only over drift read to drain, and that start may wait on the
+// slot's launcher (runtime.DriftCredentialWait), which is what the round may have been opened for.
+var errBootLauncherUnread = errors.New("a start waits on the pod in a slot whose launcher has not connected since the boot, so whether it waits on that launcher is unknown")
 
 // sweepEnded is whether round is the round of issue that the sweep has ended and a claim of the
 // issue may still record (podUpdateEnded, keepEndedRound).
@@ -4341,6 +4357,12 @@ type podDrift struct {
 	// pod's repository. No round opens on that unknown, and a round found open at the boot is not
 	// ended on it (reconcileIssuePodUpdate).
 	recordUnread bool
+	// waitUnread is whether a start that waits on the pod runs in a slot whose launcher has not
+	// connected since the boot (waitingStartDrift), so reasons hold no reason of
+	// runtime.DriftCredentialWait for it though that start may wait on the launcher. No round opens
+	// on that unknown, and a round found open at the boot is not ended on it
+	// (reconcileIssuePodUpdate).
+	waitUnread bool
 }
 
 // groupDrift is why pod has drifted, the one pod the group's claims record (the walk reads a
@@ -4421,7 +4443,8 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	waitReasons, waitUnread := s.waitingStartDrift(issue, pod, waiting)
+	reasons = reasons.Union(waitReasons...)
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
 	if err != nil {
 		if ctx.Err() == nil {
@@ -4433,7 +4456,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	if reason != "" {
 		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: reason})
 	}
-	return podDrift{reasons: reasons, repository: built, reading: podRead, recordUnread: !read}
+	return podDrift{reasons: reasons, repository: built, reading: podRead, recordUnread: !read, waitUnread: waitUnread}
 }
 
 // planSlotsDrift is the slots the issue's plan names that the pod podUID was built without
@@ -4500,18 +4523,24 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 //
 // A start whose slot and role the pod holds with a launcher that said both, another pod or none, and a
 // runtime with no pods add none: the start goes on at its row's next try.
-func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
-	var reasons runtime.DriftReasons
+//
+// unread is whether a start whose claim the daemon supervises runs in a slot no launcher of which
+// has connected since the boot (runtime.ErrSlotLauncherUnread), as every slot is right after a
+// restart: whether that start waits on the slot's launcher cannot be read yet, so it adds no reason
+// of runtime.DriftCredentialWait, and a round open at the boot, which may have been opened for that
+// very wait, is not ended while it stands (reconcileIssuePodUpdate, bootIssuePodDrift).
+func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) (reasons runtime.DriftReasons, unread bool) {
 	for _, start := range waiting {
-		lack, credential := startWait(s.runtime, s.supervisor, issue, pod, start)
+		lack, credential, launcherUnread := startWait(s.runtime, s.supervisor, issue, pod, start)
 		if lack.Any() {
 			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack, pod)})
 		}
 		if credential {
 			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftCredentialWait, Text: credentialWaitReason(start.Role, start.Slot, pod)})
 		}
+		unread = unread || launcherUnread
 	}
-	return reasons
+	return reasons, unread
 }
 
 // startWait is what start, a start of waiting, waits on in pod, issue's pod, by waitingStartDrift's
@@ -4519,23 +4548,24 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // role of its step (startPodLack), and credential, whether that claim is one the daemon supervises
 // and the pod's launcher of its slot was built before the credential wait or before role-init by
 // the start's role (runtime.IssuePodRoles.SlotWaitsForCredential, which answers the live pod's uid
-// only for such a launcher). It is the one reading of whether a start waits on the pod, which the
-// walk dates the
-// oldest wait by too (waitBegan), so a start of either kind is dated as it opens the round. A
-// runtime with no pods, no pod, a live pod other than pod, and a slot the runtime refuses answer
-// neither.
-func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (lack runtime.PodLack, credential bool) {
+// only for such a launcher). unread is whether that claim is one the daemon supervises and no
+// launcher of its slot is connected, so the second test cannot be read yet
+// (runtime.ErrSlotLauncherUnread). It is the one reading of whether a start waits on the pod,
+// which the walk dates the oldest wait by too (waitBegan), so a start of either kind is dated as it
+// opens the round. A runtime with no pods, no pod, a live pod other than pod, and a slot the
+// runtime refuses answer neither.
+func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (lack runtime.PodLack, credential, unread bool) {
 	lack = startPodLack(rt, issue, pod, start.Slot, start.Role)
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || pod == "" {
-		return lack, false
+		return lack, false, false
 	}
 	if _, supervised := sup.Machine(start.Token); supervised {
-		if live, waits, err := podRoles.SlotWaitsForCredential(issue, start.Slot); err == nil && !waits && live == pod {
-			credential = true
-		}
+		live, waits, err := podRoles.SlotWaitsForCredential(issue, start.Slot)
+		credential = err == nil && !waits && live == pod
+		unread = errors.Is(err, runtime.ErrSlotLauncherUnread)
 	}
-	return lack, credential
+	return lack, credential, unread
 }
 
 // startPodLack is what the issue's live pod, still pod, was built without of a start whose claim
@@ -4575,7 +4605,7 @@ func waitBegan(rt runtime.Runtime, sup *supervisor, issue, pod string, group []s
 		}
 	}
 	for _, start := range waiting {
-		if lack, credential := startWait(rt, sup, issue, pod, start); lack.Any() || credential {
+		if lack, credential, _ := startWait(rt, sup, issue, pod, start); lack.Any() || credential {
 			older(start.Since)
 		}
 	}

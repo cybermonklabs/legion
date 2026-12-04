@@ -1986,7 +1986,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // (the build without a dropped role's slot). But the launching claim's own slot, where it is
 // a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
 // step's role names no App fails to mint that slot's bundle and is refused, naming the role:
-// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
+// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as. A
+// launch into a kept pod reads it with no holders and no launching slot, for the role the build
+// gave the slot it launches into (slotAppChanges).
 func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
