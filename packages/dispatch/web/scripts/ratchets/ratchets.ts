@@ -28,8 +28,9 @@
  *
  * It prints UNKNOWN and exits 2 where it reads 0 rules: no reader, or no entry on either side. It
  * exits 2 as well on a bad flag, printing the usage; on a ref that names no commit; on a reader file
- * that does not load or default-exports no reader; on a reader that throws; and on a git command
- * that fails.
+ * that does not load or default-exports no reader; on a reader that throws; on a reader that gives
+ * one rule and key more than once over either side while an entry of them has a size, since a size
+ * is held to its base only where its rule and key name one entry; and on a git command that fails.
  */
 import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,7 +81,8 @@ interface Row {
   head: number;
 }
 
-/** How many entries of one rule and key a side holds, and the largest size among them. */
+/** How many entries of one rule and key a side holds, and the size an entry of them carries:
+ *  `entriesOf` refuses a side where a rule and key with a size appear more than once. */
 interface Keyed {
   readonly rule: string;
   readonly key: string;
@@ -167,13 +169,23 @@ async function readersOf(directory: string): Promise<RatchetReader[]> {
   return readers;
 }
 
-/** What `reader` gives over the tree at `root`, the `side`. */
+/** What `reader` gives over the tree at `root`, the `side`; throws where the reader throws, and
+ *  where it gives one rule and key more than once while an entry of them has a size. */
 async function entriesOf(reader: RatchetReader, root: string, side: Side) {
+  let entries: RatchetEntry[] | null;
   try {
-    return await reader.read(root);
+    entries = await reader.read(root);
   } catch (error) {
     throw new Error(`the reader ${reader.name} threw over the ${side}: ${messageOf(error)}`);
   }
+  for (const { rule, key, count, size } of keyed(entries ?? []).values()) {
+    if (count > 1 && size !== undefined) {
+      throw new Error(
+        `the reader ${reader.name} gave ${count} entries of the rule ${rule} and the key ${key} over the ${side}, and a rule and key with a size may have only one`
+      );
+    }
+  }
+  return entries;
 }
 
 /** The directories directly under the registry that the head adds: each holds a file git tracks
@@ -230,7 +242,7 @@ function keyed(entries: readonly RatchetEntry[]): Map<string, Keyed> {
     const id = JSON.stringify([rule, key]);
     const held = keys.get(id) ?? { rule, key, count: 0 };
     held.count += 1;
-    if (size !== undefined) held.size = Math.max(size, held.size ?? size);
+    if (size !== undefined) held.size = size;
     keys.set(id, held);
   }
   return new Map([...keys].sort(([one], [other]) => (one < other ? -1 : one > other ? 1 : 0)));

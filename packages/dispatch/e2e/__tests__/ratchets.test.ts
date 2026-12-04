@@ -221,6 +221,43 @@ test(
 );
 
 test(
+  "one rule and key twice with a size exits 2 naming the reader, side, rule and key, at the head and at the base, and twice with no size counts as two entries",
+  async () => {
+    const repository = await countsRepository(of("none/a", "none/a"));
+    const unsized = await repository.ratchets();
+    repository.write(entries("counts", of("none/a", "none/a", "none/a")));
+    const unsizedAbove = await repository.ratchets();
+    repository.write(entries("counts", of("none/a/400", "none/a/500")));
+    const atHead = await repository.ratchets();
+    const sizedBase = await countsRepository(of("none/a/400", "none/a/400"));
+    sizedBase.write(entries("counts", of("none/a/400")));
+    const atBase = await sizedBase.ratchets();
+    expect(
+      [unsized, unsizedAbove].map((run) => [run.code, tableOf(run.stdout), failuresOf(run.stdout)])
+    ).toEqual([
+      [0, [["counts", "r", "none", "2", "2", "same"]], []],
+      [
+        1,
+        [["counts", "r", "none", "2", "3", "more"]],
+        [
+          "fail (count above the base): counts | r | none: base 2, head 3",
+          "fail (entry with no equal at the base): counts | r | a: base 2, head 3",
+        ],
+      ],
+    ]);
+    const twice = (side: string) =>
+      `ratchets: the reader counts gave 2 entries of the rule r and the key a over the ${side}, and a rule and key with a size may have only one`;
+    expect(
+      [atHead, atBase].map((run) => [run.code, tableOf(run.stdout), run.output.split("\n").at(-2)])
+    ).toEqual([
+      [2, [], twice("head")],
+      [2, [], twice("base")],
+    ]);
+  },
+  rowLimit("short", "short", "short", "short", "short", "short")
+);
+
+test(
   "a reader that gives null at the base prints its rows new and passes",
   async () => {
     const repository = await countsRepository(null);
