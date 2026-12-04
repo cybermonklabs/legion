@@ -1,0 +1,285 @@
+[
+  {
+    "filePath": "/repo/packages/dispatch/e2e/flow-clean.ts",
+    "messages": [],
+    "suppressedMessages": [],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/e2e/flow-steps.ts",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "sonarjs/cognitive-complexity",
+        "severity": 2,
+        "message": "Refactor this function to reduce its Cognitive Complexity from 16 to the 15 allowed.",
+        "line": 1,
+        "column": 17,
+        "nodeType": null,
+        "messageId": "refactorFunction",
+        "endLine": 1,
+        "endColumn": 27,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "export function stepWeight(n: number): number {\n  let total = 0;\n  if (n > 1) {\n    total += 1;\n  }\n  if (n > 2) {\n    total += 2;\n  }\n  if (n > 3) {\n    total += 3;\n  }\n  if (n > 4) {\n    total += 4;\n  }\n  if (n > 5) {\n    total += 5;\n  }\n  if (n > 6) {\n    total += 6;\n  }\n  if (n > 7) {\n    total += 7;\n  }\n  if (n > 8) {\n    total += 8;\n  }\n  if (n > 9) {\n    total += 9;\n  }\n  if (n > 10) {\n    total += 10;\n  }\n  if (n > 11) {\n    total += 11;\n  }\n  if (n > 12) {\n    total += 12;\n  }\n  if (n > 13) {\n    total += 13;\n  }\n  if (n > 14) {\n    total += 14;\n  }\n  if (n > 15) {\n    total += 15;\n  }\n  if (n > 16) {\n    total += 16;\n  }\n  return total;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "react-hooks/refs",
+        "severity": 2,
+        "message": "Error: Cannot access refs during render\n\nReact refs are values that are not needed for rendering. Refs should only be accessed outside of render, such as in event handlers or effects. Accessing a ref value (the `current` property) during render can cause your component not to update as expected (https://react.dev/reference/react/useRef).\n\n/repo/packages/dispatch/web/src/features/doc/ProofDocument.tsx:7:3\n   5 | export function ProofDocument({ mode }: { mode: Mode }) {\n   6 |   const latest = useRef(mode);\n>  7 |   latest.current = mode;\n     |   ^^^^^^^^^^^^^^ Cannot update ref during render\n   8 |   return <p>{modeLabel(mode)}</p>;\n   9 | }\n  10 |",
+        "line": 7,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 17,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      },
+      {
+        "ruleId": "@typescript-eslint/switch-exhaustiveness-check",
+        "severity": 2,
+        "message": "Switch is not exhaustive. Cases not matched: \"review\"",
+        "line": 12,
+        "column": 11,
+        "nodeType": "Identifier",
+        "messageId": "switchIsNotExhaustive",
+        "endLine": 12,
+        "endColumn": 15,
+        "suggestions": [
+          {
+            "messageId": "addMissingCases",
+            "fix": {
+              "range": [373, 373],
+              "text": "\n    case \"review\": { throw new Error('Not implemented yet: \"review\" case') }"
+            },
+            "desc": "Add branches for missing cases."
+          }
+        ],
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { useRef } from \"react\";\n\nexport type Mode = \"read\" | \"edit\" | \"review\";\n\nexport function ProofDocument({ mode }: { mode: Mode }) {\n  const latest = useRef(mode);\n  latest.current = mode;\n  return <p>{modeLabel(mode)}</p>;\n}\n\nfunction modeLabel(mode: Mode): string {\n  switch (mode) {\n    case \"read\":\n      return \"Reading\";\n    case \"edit\":\n      return \"Editing\";\n  }\n  return \"\";\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "react-hooks/refs",
+        "severity": 2,
+        "message": "Error: Cannot access refs during render\n\nReact refs are values that are not needed for rendering. Refs should only be accessed outside of render, such as in event handlers or effects. Accessing a ref value (the `current` property) during render can cause your component not to update as expected (https://react.dev/reference/react/useRef).\n\n/repo/packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx:5:3\n  3 | export function LatestTitle({ title }: { title: string }) {\n  4 |   const latest = useRef(title);\n> 5 |   latest.current = title;\n    |   ^^^^^^^^^^^^^^ Cannot update ref during render\n  6 |   return <h1>{title}</h1>;\n  7 | }\n  8 |",
+        "line": 5,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 17,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { useRef } from \"react\";\n\nexport function LatestTitle({ title }: { title: string }) {\n  const latest = useRef(title);\n  latest.current = title;\n  return <h1>{title}</h1>;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/issue-page/useIssueTree.ts",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "react-hooks/refs",
+        "severity": 2,
+        "message": "Error: Cannot access refs during render\n\nReact refs are values that are not needed for rendering. Refs should only be accessed outside of render, such as in event handlers or effects. Accessing a ref value (the `current` property) during render can cause your component not to update as expected (https://react.dev/reference/react/useRef).\n\n/repo/packages/dispatch/web/src/features/issue-page/useIssueTree.ts:6:3\n  4 |   const seen = useRef(0);\n  5 |   const last = useRef(depth);\n> 6 |   seen.current = depth;\n    |   ^^^^^^^^^^^^ Cannot update ref during render\n  7 |   last.current = depth;\n  8 |   return { last, seen };\n  9 | }",
+        "line": 6,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 15,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      },
+      {
+        "ruleId": "react-hooks/refs",
+        "severity": 2,
+        "message": "Error: Cannot access refs during render\n\nReact refs are values that are not needed for rendering. Refs should only be accessed outside of render, such as in event handlers or effects. Accessing a ref value (the `current` property) during render can cause your component not to update as expected (https://react.dev/reference/react/useRef).\n\n/repo/packages/dispatch/web/src/features/issue-page/useIssueTree.ts:7:3\n   5 |   const last = useRef(depth);\n   6 |   seen.current = depth;\n>  7 |   last.current = depth;\n     |   ^^^^^^^^^^^^ Cannot update ref during render\n   8 |   return { last, seen };\n   9 | }\n  10 |",
+        "line": 7,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 7,
+        "endColumn": 15,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      },
+      {
+        "ruleId": "sonarjs/cognitive-complexity",
+        "severity": 2,
+        "message": "Refactor this function to reduce its Cognitive Complexity from 16 to the 15 allowed.",
+        "line": 11,
+        "column": 17,
+        "nodeType": null,
+        "messageId": "refactorFunction",
+        "endLine": 11,
+        "endColumn": 27,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { useRef } from \"react\";\n\nexport function useIssueTree(depth: number) {\n  const seen = useRef(0);\n  const last = useRef(depth);\n  seen.current = depth;\n  last.current = depth;\n  return { last, seen };\n}\n\nexport function treeWeight(n: number): number {\n  let total = 0;\n  if (n > 1) {\n    total += 1;\n  }\n  if (n > 2) {\n    total += 2;\n  }\n  if (n > 3) {\n    total += 3;\n  }\n  if (n > 4) {\n    total += 4;\n  }\n  if (n > 5) {\n    total += 5;\n  }\n  if (n > 6) {\n    total += 6;\n  }\n  if (n > 7) {\n    total += 7;\n  }\n  if (n > 8) {\n    total += 8;\n  }\n  if (n > 9) {\n    total += 9;\n  }\n  if (n > 10) {\n    total += 10;\n  }\n  if (n > 11) {\n    total += 11;\n  }\n  if (n > 12) {\n    total += 12;\n  }\n  if (n > 13) {\n    total += 13;\n  }\n  if (n > 14) {\n    total += 14;\n  }\n  if (n > 15) {\n    total += 15;\n  }\n  if (n > 16) {\n    total += 16;\n  }\n  return total;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/margin/MarginNote.tsx",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "react-hooks/set-state-in-effect",
+        "severity": 2,
+        "message": "Error: Calling setState synchronously within an effect can trigger cascading renders\n\nEffects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:\n* Update external systems with the latest state from React.\n* Subscribe for updates from some external system, calling setState in a callback function when external state changes.\n\nCalling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).\n\n/repo/packages/dispatch/web/src/features/margin/MarginNote.tsx:6:5\n  4 |   const [shown, setShown] = useState(\"\");\n  5 |   useEffect(() => {\n> 6 |     setShown(text);\n    |     ^^^^^^^^ Avoid calling setState() directly within an effect\n  7 |   }, [text]);\n  8 |   return <p>{shown}</p>;\n  9 | }",
+        "line": 6,
+        "column": 5,
+        "nodeType": null,
+        "endLine": 6,
+        "endColumn": 13,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { useEffect, useState } from \"react\";\n\nexport function MarginNote({ text }: { text: string }) {\n  const [shown, setShown] = useState(\"\");\n  useEffect(() => {\n    setShown(text);\n  }, [text]);\n  return <p>{shown}</p>;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/margin/margin-gap.ts",
+    "messages": [
+      {
+        "ruleId": null,
+        "message": "'// eslint-disable-next-line sonarjs/cognitive-complexity' has no effect because you have 'noInlineConfig' setting in your config.",
+        "line": 1,
+        "column": 1,
+        "endLine": 1,
+        "endColumn": 57,
+        "severity": 1,
+        "nodeType": null
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 1,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "// eslint-disable-next-line sonarjs/cognitive-complexity\nexport const marginGap = 8;\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/margin/margin-side.ts",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "@typescript-eslint/switch-exhaustiveness-check",
+        "severity": 2,
+        "message": "Switch is not exhaustive. Cases not matched: \"right\"",
+        "line": 4,
+        "column": 11,
+        "nodeType": "Identifier",
+        "messageId": "switchIsNotExhaustive",
+        "endLine": 4,
+        "endColumn": 15,
+        "suggestions": [
+          {
+            "messageId": "addMissingCases",
+            "fix": {
+              "range": [137, 137],
+              "text": "\n    case \"right\": { throw new Error('Not implemented yet: \"right\" case') }"
+            },
+            "desc": "Add branches for missing cases."
+          }
+        ],
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "export type Side = \"left\" | \"right\";\n\nexport function marginEdge(side: Side): number {\n  switch (side) {\n    case \"left\":\n      return 0;\n  }\n  return 1;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/dispatch/web/src/features/margin/useMarginWidth.ts",
+    "messages": [
+      {
+        "ruleId": "react-hooks/refs",
+        "severity": 2,
+        "message": "Error: Cannot access refs during render\n\nReact refs are values that are not needed for rendering. Refs should only be accessed outside of render, such as in event handlers or effects. Accessing a ref value (the `current` property) during render can cause your component not to update as expected (https://react.dev/reference/react/useRef).\n\n/repo/packages/dispatch/web/src/features/margin/useMarginWidth.ts:5:3\n  3 | export function useMarginWidth(width: number) {\n  4 |   const latest = useRef(width);\n> 5 |   latest.current = width;\n    |   ^^^^^^^^^^^^^^ Cannot update ref during render\n  6 |   return latest;\n  7 | }\n  8 |",
+        "line": 5,
+        "column": 3,
+        "nodeType": null,
+        "endLine": 5,
+        "endColumn": 17
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 1,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { useRef } from \"react\";\n\nexport function useMarginWidth(width: number) {\n  const latest = useRef(width);\n  latest.current = width;\n  return latest;\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "/repo/packages/proof-editor/tests/long-branches.js",
+    "messages": [],
+    "suppressedMessages": [
+      {
+        "ruleId": "sonarjs/cognitive-complexity",
+        "severity": 2,
+        "message": "Refactor this function to reduce its Cognitive Complexity from 16 to the 15 allowed.",
+        "line": 1,
+        "column": 17,
+        "nodeType": null,
+        "messageId": "refactorFunction",
+        "endLine": 1,
+        "endColumn": 29,
+        "suppressions": [{ "kind": "file", "justification": "" }]
+      }
+    ],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "export function branchWeight(n) {\n  let total = 0;\n  if (n > 1) {\n    total += 1;\n  }\n  if (n > 2) {\n    total += 2;\n  }\n  if (n > 3) {\n    total += 3;\n  }\n  if (n > 4) {\n    total += 4;\n  }\n  if (n > 5) {\n    total += 5;\n  }\n  if (n > 6) {\n    total += 6;\n  }\n  if (n > 7) {\n    total += 7;\n  }\n  if (n > 8) {\n    total += 8;\n  }\n  if (n > 9) {\n    total += 9;\n  }\n  if (n > 10) {\n    total += 10;\n  }\n  if (n > 11) {\n    total += 11;\n  }\n  if (n > 12) {\n    total += 12;\n  }\n  if (n > 13) {\n    total += 13;\n  }\n  if (n > 14) {\n    total += 14;\n  }\n  if (n > 15) {\n    total += 15;\n  }\n  if (n > 16) {\n    total += 16;\n  }\n  return total;\n}\n",
+    "usedDeprecatedRules": []
+  }
+]

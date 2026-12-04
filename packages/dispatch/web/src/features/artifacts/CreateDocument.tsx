@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -97,7 +97,7 @@ export function CreateDocument({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = title.trim();
     if (name === "" || refusal !== null) {

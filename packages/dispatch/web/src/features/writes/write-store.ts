@@ -1350,7 +1350,7 @@ export class Writes {
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
             else this.#refused(entry, refusal);
           }
-          turn.settled.reject(refusal);
+          return turn.settled.reject(refusal);
         }
       );
     void decided().finally(() => clearTimeout(deadline));

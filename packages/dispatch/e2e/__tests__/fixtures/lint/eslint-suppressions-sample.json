@@ -1,0 +1,43 @@
+{
+  "packages/dispatch/e2e/flow-steps.ts": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/ProofDocument.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useIssueTree.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/MarginNote.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/margin-side.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/proof-editor/tests/long-branches.js": {
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    }
+  }
+}

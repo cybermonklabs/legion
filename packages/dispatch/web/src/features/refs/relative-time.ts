@@ -47,4 +47,5 @@ export function relativeTimeLabel(
       return formatter.format(Math.round(deltaMs / ms), unit);
     }
   }
+  return undefined;
 }

@@ -24,6 +24,7 @@ import {
 } from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
+import { pressContentsKey } from "./contents-keys";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";
 import { MenuMark } from "./IssuePresets";
@@ -315,38 +316,8 @@ export function ContentsList({
     setStop(id);
     list.current?.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(id)}"]`)?.focus();
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) => {
-    const row = rows[at];
-    if (row === undefined) return;
-    const id = row.entry.node.id;
-    const holds = row.entry.children.length > 0;
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => moveTo(ids[at + 1]),
-      ArrowLeft: () => {
-        if (holds && !folded.has(id)) fold(id, true);
-        else
-          moveTo(
-            rows
-              .slice(0, at)
-              .filter((above) => above.depth < row.depth)
-              .at(-1)?.entry.node.id
-          );
-      },
-      ArrowRight: () => {
-        if (holds && folded.has(id)) fold(id, false);
-        else if (holds) moveTo(ids[at + 1]);
-      },
-      ArrowUp: () => moveTo(ids[at - 1]),
-      End: () => moveTo(ids.at(-1)),
-      Enter: () => onGo(id),
-      Home: () => moveTo(ids[0]),
-    };
-    const run = keys[event.key];
-    if (run === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    run();
-  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) =>
+    pressContentsKey(event, at, { folded, ids, rows }, { fold, go: onGo, moveTo });
 
   return (
     <>
@@ -390,6 +361,18 @@ export function ContentsList({
           // under all of them, on a line of its own at the entry's indent, and the row grows to
           // hold it (R3).
           const under = line.under || line.wraps;
+          // A guide for each level above the entry, which is all a guide is: its level keys it.
+          const guides: ReactNode[] = [];
+          for (let level = 0; level < depth; level += 1) {
+            guides.push(
+              <i
+                aria-hidden="true"
+                className={`absolute inset-y-0 w-px ${pageGuideBg}`}
+                key={level}
+                style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
+              />
+            );
+          }
           return (
             <div
               aria-expanded={holds ? !folded.has(node.id) : undefined}
@@ -413,15 +396,7 @@ export function ContentsList({
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
-              {Array.from({ length: depth }, (_, level) => (
-                <i
-                  aria-hidden="true"
-                  className={`absolute inset-y-0 w-px ${pageGuideBg}`}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-                  key={level}
-                  style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
-                />
-              ))}
+              {guides}
               {holds ? (
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}

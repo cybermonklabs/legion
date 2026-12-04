@@ -14,7 +14,7 @@
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
 // and the server refuses the rest; its refusal is shown under the form as it wrote it.
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
@@ -227,7 +227,7 @@ export function LegionDaemonsSection(): ReactNode {
   // disabled: the control the reader pressed or submitted from keeps the focus, and a press or a
   // submit then sends nothing.
   const writing = saveDaemon.isPending || removeDaemon.isPending;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (writing) return;
     // The project list is a button, which no `required` holds: an empty one files nothing here.

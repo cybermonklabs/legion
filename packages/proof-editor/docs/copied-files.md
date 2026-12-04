@@ -6,7 +6,7 @@ The copies and the generated `upstream/` keep their MIT license (`LICENSE`); leg
 
 A file copied from the fork differs from its counterpart only by the kinds of edit below, and by no others.
 Diff it against `jj --ignore-working-copy -R <proof-sdk> file show -r 24a5fc94 root:src/<file>`: every line that differs is one of these kinds.
-Biome's formatter, linter and `assist` are off over the copies, in the first override of the root `biome.json`, so that this diff stays readable; an editor that organizes imports on save still reorders them.
+Biome's formatter, linter and `assist` are off over the copies, in the root `biome.json`'s override for `packages/proof-editor/src/**`, so that this diff stays readable; an editor that organizes imports on save still reorders them.
 
 1. The import specifiers of upstream modules.
 
@@ -60,6 +60,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `src/lib-headless.ts` calls `relaxAskContentCheck` after building its schema, and its `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` require the typed node's content to match the body, so a block is never retyped into an ask it cannot be.
+    `canRetype` takes no `schema`, which it never read, and its one call passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 

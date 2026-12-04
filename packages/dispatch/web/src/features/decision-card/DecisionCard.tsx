@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, DisplayTree } from "../../api/types";
@@ -598,7 +598,7 @@ function ChangeForm({
   const [body, setBody] = useState("");
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
     change.change(body, () => {

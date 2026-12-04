@@ -1,9 +1,9 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
-  type FormEvent,
   type ReactNode,
   type SetStateAction,
+  type SubmitEvent,
   useCallback,
   useEffect,
   useRef,
@@ -204,7 +204,7 @@ export interface AskAnswerForm {
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   readonly startChanging: () => void;
-  readonly submit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
   readonly submitGuard: SubmitGuard;
   /** Whether the press that opened the change gives its focus to the newly drawn form. */
   readonly takeChangeFocus: () => boolean;
@@ -648,7 +648,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // The buttons swallow their own refused clicks, but Ctrl/Cmd+Enter in the field submits the
     // form without passing through one, so the form owes the same refusal.

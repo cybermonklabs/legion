@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, type SubmitEvent, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
@@ -338,7 +338,7 @@ function DeliverySettingsFields({
   // A refusal speaks of the fields as the reader had them, so it goes once a new stored record
   // fills them again.
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A held Save is only `aria-disabled`, so its press still submits the form: that submit sends
     // nothing.

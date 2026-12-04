@@ -1,5 +1,6 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./packages/dispatch/biome-lengths.json"],
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -93,6 +94,18 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["packages/dispatch/**", "packages/proof-editor/**"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noDeprecatedImports": "error" },
+          "correctness": {
+            "noNestedComponentDefinitions": "error",
+            "noUnusedFunctionParameters": "error"
+          }
+        }
+      }
+    },
     {
       "includes": [
         "packages/proof-editor/src/**",

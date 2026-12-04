@@ -36,7 +36,11 @@ editor's typecheck and tests, the web lane, the build and the asset checks;
 dispatch-ui-harness runs the contracts build the harness's Playwright spawn reads, the
 dashboard's typecheck, zsh's install and the harness lane. Both lanes still run on a runner of
 their own with the package's `test` script's commands and its `--parallel=8`, so no row runs
-under more load than it did.
+under more load than it did. Since dispatch://INFRA-7727, dispatch-ui-harness also runs the lint
+of the dashboard and the proof editor after the dashboard's typecheck; the comment of that step
+in ci-job-dispatch-ui.yaml says why it runs there. dispatch-ui runs the check that the dashboard's
+lint baselines only shrink, "Check the baselines only shrink", right after `bun install`, and the
+comment of that step says what it holds.
 
 What a run of the split costs and gains, read from the jobs API for each pair of jobs (the
 three attempts of run 46036413948 and run 46045442090), every reading:

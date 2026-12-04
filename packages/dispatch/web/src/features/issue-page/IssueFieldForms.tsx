@@ -1,4 +1,10 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type SubmitEvent,
+  type SubmitEventHandler,
+  useEffect,
+  useRef,
+} from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -150,7 +156,7 @@ function EditorForm({
 }: {
   cancel: () => void;
   children: ReactNode;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: SubmitEventHandler<HTMLFormElement>;
 }): ReactNode {
   return (
     <form
@@ -196,7 +202,7 @@ function RouteForm({
   useEffect(() => {
     input.current?.focus();
   }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestRouteSubmit()) {
       onClose();
@@ -257,7 +263,7 @@ function ParentForm({
   useEffect(() => {
     input.current?.focus();
   }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestParentSubmit()) {
       onClose();

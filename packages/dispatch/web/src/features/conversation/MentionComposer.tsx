@@ -5,11 +5,11 @@ import {
 } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
 import {
-  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type Ref,
+  type SubmitEvent,
   type SyntheticEvent,
   useCallback,
   useEffect,
@@ -1498,7 +1498,7 @@ export function MentionComposer({
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (canSubmit) send();
     // Enter on the issue page's line is a press of its Send (`sendOnEnter`).
