@@ -142,7 +142,7 @@ type State struct {
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
-	// ProjectRelease is the newest project release of the project (dispatch://INFRA-3583 R7: a
+	// ProjectRelease is the newest project release of the project (a
 	// released daemon still serves its API, and `legion state --json` shows the release and its
 	// result): its record's id, times and bound, who ended it, and its result as the release last
 	// recorded it, the same body its own `GET /legion/v1/operator/project/release` answers.

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-3583 R6: the release asks each running role of a pod with the text built for
+// The release asks each running role of a pod with the text built for
 // that role. Both roles run in one pod with unpushed work, so the release asks both of them in one
 // ask, and each role is asked once, with the text supervise.ReleaseTask builds for that role's
 // own claim, the release's round, the issue and the release's bound. The reviewer creates no

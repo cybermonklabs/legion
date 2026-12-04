@@ -4853,8 +4853,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		token claim.Token
 	}
 	finished := false
-	// finishOwed finishes owed, a row the fences end, as the outbox's fence would, and finishPast
-	// does so and says so.
 	finishOwed := func(owed record.OwedStart) error {
 		// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
 		// either none at all or the one a dead lane left on it, and the delete names that token:
@@ -4887,9 +4885,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			kept = append(kept, owedRow{owed: owed})
 			continue
 		}
-		// The issue has left the row's phase alone: the row is finished below, once the claim of
-		// its role's worker is read, which says whether that claim's start takes the row's place
-		// (record.ReleaseStoppedStart).
 		if runs && owed.Phase != "" {
 			moved = append(moved, owedRow{owed: owed})
 			continue

@@ -1,6 +1,6 @@
 package sandbox
 
-// Review round 13's first finding on cybermonklabs/legion#4049 (dispatch://INFRA-3583): the project
+// The project
 // release settles the standing records of a pod's replacements under the pod's launch turn that its
 // delete holds (runtime.IssueSuspender's settle, internal/daemon's settleReplacements). The runtime
 // runs each settle hook under that turn, once the Sandbox is found and before its first write, and
@@ -32,7 +32,6 @@ type settleReads struct {
 	writes         []action
 }
 
-// settle is a settle hook that records what it read in reads, of the Sandbox whose pod is pod.
 func (reads *settleReads) settle(g *rig, pod string) func(context.Context, runtime.ActRead) error {
 	return func(ctx context.Context, read runtime.ActRead) error {
 		reads.calls++
@@ -44,8 +43,6 @@ func (reads *settleReads) settle(g *rig, pod string) func(context.Context, runti
 	}
 }
 
-// want holds reads to one call under the pod's launch turn, before any write, that read the pod's
-// own act not made and an earlier pod's made.
 func (reads *settleReads) want(t *testing.T) {
 	t.Helper()
 	if reads.calls != 1 {
@@ -112,7 +109,7 @@ func TestSuspendIssueRunsItsSettleUnderThePodsLaunchTurnBeforeItsFirstWrite(t *t
 	})
 }
 
-// The first way the finding names, at the runtime: a launch into a pod a round covers asks
+// A launch into a pod a round covers asks
 // RoundPodEnds, which answers yes with the release's mark still clear; the mark is set then, and the
 // launch is refused (releaseHolds) before it reads, records or suspends anything, so the pod runs
 // on as the Sandbox's own. The release's delete then runs its settle under the pod's launch turn,

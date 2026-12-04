@@ -15,29 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// releaseFenceRow is one row of the repair of a held tester start whose issue has left testing.
-// Every row is the same fixture — a member standing in held, where a hold moved it after its
-// tester's start was written, owing that start and holding no slot, with the tester's claim
-// suspended — and each row changes the one thing it is about, which why names.
 type releaseFenceRow struct {
-	name string
-	// root and key are the tree's root and the member owed the start.
-	root, key string
-	// generation is the member's; the start it owes names generation 1.
+	name       string
+	root, key  string
 	generation uint64
-	// lingers records the root as a park left it (seedTreeAndMember).
-	lingers bool
-	// status is the member's Dispatch status, "" for the in_progress seedTreeAndMember writes.
-	status string
-	// by is who suspended the tester's claim.
-	by supervise.SuspendSource
-	// started is whether the pass leaves the tester a start in place of the one it ends.
-	started bool
-	why     string
+	lingers    bool
+	status     string
+	by         supervise.SuspendSource
+	started    bool
+	why        string
 }
 
-// seedReleaseFenceRow records row's fixture: its tree, the member, the tester's claim and the
-// start of testing the member owes.
 func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, phase.Held, row.generation, row.lingers)
@@ -97,9 +85,9 @@ func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supe
 // where the outbox's phase fence would have started that claim — the issue in the workflow, its
 // tree running, at the row's generation, and the claim stored suspended by the project release —
 // the repair writes that start in the row's place: resumed by rule and naming no phase, task,
-// entry or slot mark, so a lane runs it at once. Every other row it ends alone, as it did: one
-// whose claim the daemon suspended, one whose root lingers, one whose issue left the workflow and
-// one of an earlier generation.
+// entry or slot mark, so a lane runs it at once. Every other row it ends alone: one whose claim
+// the daemon suspended, one whose root lingers, one whose issue left the workflow and one of an
+// earlier generation.
 func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	rows := []releaseFenceRow{
 		{name: "a tester the project release stopped", root: "LEGION-910", key: "LEGION-911", generation: 1,

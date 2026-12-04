@@ -12,8 +12,8 @@ const projectReleaseVersion = 20261115073241
 
 // The project release's migration adds its record (project_releases) and the source its stops
 // write (claims.suspended_by `project_release`), on a database holding the rows a deployment has
-// today: a claim of every source the check took before, the controller's own (#4065's
-// 20261115060739) among them, an idle release in flight with its rows, and a queued delivery.
+// today: a claim of every source the check took before, the controller's own among them, an idle
+// release in flight with its rows, and a queued delivery.
 // Before it, a claim suspended by the project release is refused and the record has no table,
 // which is the negative control read first. After it, every row it found stands as it was, the new
 // source is taken and a source that is none is still refused, and a record written with its three
@@ -24,10 +24,7 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, projectReleaseVersion-1)
-	// tokenOf is the token the daemon gives the claim of role on issue.
 	tokenOf := func(issue, role string) string { return "legion-legion-" + strings.ToLower(issue) + "-" + role }
-	// claimOf seeds the claim of role on issue, a member of LEGION-208's tree, in state and suspended
-	// by by, under that token.
 	claimOf := func(issue, role, state, by string) error {
 		_, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
@@ -42,8 +39,7 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 		{"LEGION-208", "tester", "suspended", "daemon"},
 		{"LEGION-208", "reviewer", "suspended", "exit"},
 		{"LEGION-208", "merger", "suspended", "released"},
-		// The controller's own suspension, which #4065's 20261115060739 took before this
-		// migration: a list here that left it out would refuse this row and the upgrade with it.
+		// A list that left out the controller's own suspension would refuse this row and the upgrade with it.
 		{"LEGION-210", "architect", "suspended", "controller"},
 	}
 	for _, c := range today {

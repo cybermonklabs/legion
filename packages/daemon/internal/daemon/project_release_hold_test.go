@@ -1,7 +1,5 @@
 package daemon
 
-// The end of a pod's hold streaks when the project release deletes the pod.
-
 import (
 	"context"
 	"slices"

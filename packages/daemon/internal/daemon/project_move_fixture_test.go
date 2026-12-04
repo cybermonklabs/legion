@@ -1,11 +1,5 @@
 package daemon
 
-// The project move tests' shared fixture (dispatch://INFRA-3583 R9, project_move_test.go): the
-// project they move on the idle rig, one issue for each case (projectMove, newProjectMove), the
-// daemon's configuration in both tests (moveConfiguration), what they read of its claims
-// (moveClaim, claimsNow), each release they run and what they read around it (moveRelease,
-// release, runRelease, awaitLine), and a release's line as the daemon serves it (lineJSON).
-
 import (
 	"context"
 	"encoding/json"
@@ -32,7 +26,6 @@ import (
 // cost the run little.
 const moveBound = 20 * time.Second
 
-// moveOlderImage is the image of the pod an older daemon made: another digest of the worker image.
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 // moveOtherAccount is the Kubernetes service account the operator's pod runs on: another than the
@@ -44,8 +37,6 @@ const moveOtherAccount = "legion-worker-before"
 // which knows no such command.
 const moveRefusal = "Unknown command: read-unpushed"
 
-// projectMove is one project the move tests move, on the idle rig: its issues, one for each case
-// of dispatch://INFRA-3583 R9, and the `legion` the operator runs.
 type projectMove struct {
 	rig    *idleWakeRig
 	legion string
@@ -78,10 +69,6 @@ type projectMove struct {
 	resumes map[string]chan idleRigCommand
 }
 
-// newProjectMove readies the project on the first cluster: each case's pod running, its workspace
-// holding its work, a pod update round open over the older daemon's pod and over the operator's
-// pod, and in flight the first launch of the pod no role process starts in and the launch of the
-// role that starts again.
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
 	implementer := []claim.Role{claim.RoleImplementer}
@@ -121,7 +108,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	rig.work.work(t, m.held.pod, []string{"held-unpushed.txt"}, "")
 	// A round opens over a pod one of its claims records a process in, so the operator's pod
 	// drifts while its role still runs, and the operator's suspension then holds a claim in its
-	// round. Only drift that breaks a pod opens a round (dispatch://INFRA-4754): the older daemon's
+	// round. Only drift that breaks a pod opens a round: the older daemon's
 	// contract below the floor, and the operator's pod's account.
 	if !rig.kube.madeByAnOlderDaemon(m.old.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
@@ -185,9 +172,6 @@ func moveConfiguration(cfg *config.Config) {
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{}
 }
 
-// leaveWork leaves the work of one move in the three workspaces whose roles hold work: two
-// commits and a working-copy change for the role that pushes, and one commit each for the role
-// that answers with no push and the one that does not answer. Each file is named for the move.
 func (m *projectMove) leaveWork(t *testing.T, move string) {
 	t.Helper()
 	work := m.rig.work
@@ -196,7 +180,6 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	work.work(t, m.silent.pod, []string{"silent-" + move + ".txt"}, "")
 }
 
-// operator has the operator act on one role's claim over its route: stop or suspend.
 func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, role claim.Role) {
 	t.Helper()
 	token := m.rig.roleToken(issue, role)
@@ -205,7 +188,6 @@ func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, rol
 	}
 }
 
-// controllerToken is the project controller's claim, which the daemon launches in a pod of its own.
 func (m *projectMove) controllerToken() claim.Token { return claim.ControllerToken(m.rig.project) }
 
 // resumeTask is the resume task the daemon sends the worker of issue's phase, as the record holds
@@ -231,7 +213,6 @@ func (m *projectMove) resumeTask(t *testing.T, issue string) string {
 	return task
 }
 
-// awaitController waits until the project controller the daemon launched runs, registered.
 func (m *projectMove) awaitController(t *testing.T) {
 	t.Helper()
 	r := m.rig
@@ -241,12 +222,10 @@ func (m *projectMove) awaitController(t *testing.T) {
 	})
 }
 
-// issues is every issue of the move, in seed order.
 func (m *projectMove) issues() []idleRigIssue {
 	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.held, m.old, m.unstarted, m.restarting}
 }
 
-// askCounts is how many release asks each role of the move was given so far, by issue and role.
 func (m *projectMove) askCounts() map[string]int {
 	counts := map[string]int{}
 	for _, issue := range m.issues() {
@@ -258,9 +237,6 @@ func (m *projectMove) askCounts() map[string]int {
 	return counts
 }
 
-// moveClaim is what the move test reads of one claim, to hold the claim's next run to: its state
-// and who suspended it, its session, its launch failures and deaths, the pod its process runs in,
-// its pending task, and how many processes of its role have registered and tasks it was given.
 type moveClaim struct {
 	issue, state, suspendedBy, session, pod, pending, pendingTask string
 	launchFailures, deaths                                        int
@@ -268,7 +244,6 @@ type moveClaim struct {
 	registeredAt                                                  time.Time
 }
 
-// claimsNow is every claim of the project as moveClaim reads it, by token.
 func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 	r := m.rig
 	now := map[claim.Token]moveClaim{}
@@ -285,8 +260,6 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 	return now
 }
 
-// agentKey is the key the rig's service files a claim's role processes under: its issue, or the
-// controller's pod.
 func agentKey(c api.OperatorClaim) string {
 	if c.Issue == "" {
 		return idleRigControllerPod
@@ -294,7 +267,6 @@ func agentKey(c api.OperatorClaim) string {
 	return c.Issue
 }
 
-// askedRoles is the roles a line names as asked, in its order.
 func askedRoles(line api.ReleasedSandbox) []claim.Role {
 	roles := make([]claim.Role, len(line.Asked))
 	for i, asked := range line.Asked {
@@ -303,7 +275,6 @@ func askedRoles(line api.ReleasedSandbox) []claim.Role {
 	return roles
 }
 
-// sameRoles is whether got names exactly want, in any order.
 func sameRoles(got, want []claim.Role) bool {
 	got, want = slices.Clone(got), slices.Clone(want)
 	slices.Sort(got)
@@ -311,7 +282,6 @@ func sameRoles(got, want []claim.Role) bool {
 	return slices.Equal(got, want)
 }
 
-// runningRoles is the roles of issue whose claim runs now, the roles a release asks.
 func (m *projectMove) runningRoles(issue idleRigIssue) []claim.Role {
 	claims := m.rig.claimsByToken()
 	var running []claim.Role
@@ -353,12 +323,10 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	return task
 }
 
-// moveRelease is one release of the move and what the test read around it.
 type moveRelease struct {
 	name    string
 	command idleRigCommand
 	release api.ProjectReleaseResponse
-	// before is every claim as the release found it, and running each issue's running roles.
 	before  map[claim.Token]moveClaim
 	running map[string][]claim.Role
 	// stopped is the claims the release stops: every claim running or starting at its start.
@@ -400,7 +368,7 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 // moveStarting is whether a claim's state is one a role process coming up is behind: launching,
 // its shim connected, or registered and not yet ready. With the states a live role process is
 // behind (idleRigWorking) these are the states of the claims a release stops, "those whose role
-// process runs or starts at the release" (dispatch://INFRA-3583 R6).
+// process runs or starts at the release".
 func moveStarting(state string) bool {
 	switch supervise.ClaimState(state) {
 	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
@@ -409,8 +377,6 @@ func moveStarting(state string) bool {
 	return false
 }
 
-// release runs `legion project release --bound <bound> --json` to its end, running during while
-// the release runs once it has deleted the clean pod, and answers what it read.
 func (m *projectMove) release(t *testing.T, name string, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
@@ -431,7 +397,6 @@ func (m *projectMove) release(t *testing.T, name string, during func(rd *moveRel
 	return rd
 }
 
-// moveCommand is one run of the release command, as runRelease answers it.
 type moveCommand struct {
 	command idleRigCommand
 	release api.ProjectReleaseResponse
@@ -452,8 +417,6 @@ func (m *projectMove) runRelease(bound time.Duration) <-chan moveCommand {
 	return done
 }
 
-// awaitLine waits until the running release's line of the Sandbox name reads outcome, or any
-// deleted outcome when outcome is api.ReleaseDeleted.
 func (m *projectMove) awaitLine(t *testing.T, name string, outcome api.ReleaseOutcome) {
 	t.Helper()
 	r := m.rig

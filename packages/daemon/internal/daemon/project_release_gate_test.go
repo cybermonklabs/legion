@@ -1,6 +1,6 @@
 package daemon
 
-// The released daemon starts nothing (dispatch://INFRA-3583 R7). Each gate the project release's
+// The released daemon starts nothing. Each gate the project release's
 // mark is read by is driven here twice, the mark held and the mark clear, over the same act: the
 // launch check every machine launch makes, the runtime refusal a launch that raced the mark meets,
 // the task a turn's end would hand, the periodic work, and the outbox. The mark is set directly:
@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// releasedMark is a project release mark already set, as the release sets it before its record.
 func releasedMark(t *testing.T) *projectRelease {
 	t.Helper()
 	release := &projectRelease{}
@@ -43,17 +42,10 @@ func releasedMark(t *testing.T) *projectRelease {
 	return release
 }
 
-// isReleaseRefusal is whether err is the project release's refusal of a start: a wait, in the
-// sentence the routes give.
 func isReleaseRefusal(err error) bool {
 	return errors.Is(err, wait.ErrWaiting) && strings.Contains(err.Error(), api.ProjectReleaseHeldSentence)
 }
 
-// The launch check every launch makes, and the admission of every claim started again, refuse
-// while the mark holds, whatever the claim, the project's controller included; the store behind
-// is asked nothing. With the mark clear both reach the store. Through a machine, a spawn the mark
-// refuses launches nothing, and a death's relaunch it refuses starts nothing and is charged
-// nothing.
 func TestProjectReleaseHoldsEveryLaunchCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -193,9 +185,6 @@ func TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure(t *testing.T) {
 	})
 }
 
-// A role whose turn ends while the release holds is handed no task: the task stays pending on the
-// claim, unsent. A release whose record did not commit clears the mark, and the task the machine
-// held is sent then, with no other event reaching the claim.
 func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -239,10 +228,6 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 	})
 }
 
-// The daemon's periodic work does nothing that makes a pod or starts a role while the release
-// holds, and does it with the mark clear: the sweep's orphan reconciliation (with its cache sweep),
-// the relaunch of the launches the last process left unfinished, the idle and unowned ticks, and
-// the controller keeper. The wakes' hold is the delivery test's below (wakePass).
 func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep", func(t *testing.T) {
@@ -345,12 +330,12 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // does. The reconcile of a tree's news (design_changes) and the two reads of Dispatch for a root's
 // design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed) run: each tells
 // a role only through a start or a notice, which waits. The project's three state events run too
-// (state_change, state_admission and state_boot, dispatch://INFRA-3931): they publish to Dispatch
+// (state_change, state_admission and state_boot): they publish to Dispatch
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
 // state_change rows, each claim it stops a change of that claim's state, which a held row would
 // keep from Dispatch, holding every later state event of the project behind it on the project's
-// one state lane. Both shapes of a Dispatch claim's release run (claim_release,
-// dispatch://INFRA-3144), the one a claim write queues for a session it left behind among them: it
+// one state lane. Both shapes of a Dispatch claim's release run (claim_release), the one a claim
+// write queues for a session it left behind among them: it
 // starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
 // The publish of the project's controller to Dispatch (project_controller_publish) and the GitHub
 // branch of a task of an issue's plan (task_branch) run: neither starts or prompts a role.
@@ -476,15 +461,12 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 	})
 }
 
-// outboxRowState is a row's attempts and last error, and whether it is still in the outbox, of
-// the one reading of the row (readHeldRow).
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {
 	t.Helper()
 	row, present := readHeldRow(t, pool, issue)
 	return row.attempts, row.lastError, present
 }
 
-// runDue runs every row of the project due at now through runner, as a lane runs each.
 func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	t.Helper()
 	rows, err := runner.listDue(context.Background(), "", nil, now)
@@ -499,9 +481,6 @@ func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	return len(rows)
 }
 
-// dispatch://INFRA-3583 R7: a delivery, a notice and a backstop that come due during the release
-// wait in the database while it holds, and reach their claims in the next process, whose mark is
-// clear.
 func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivery", func(t *testing.T) {

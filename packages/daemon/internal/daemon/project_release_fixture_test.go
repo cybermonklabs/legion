@@ -1,9 +1,5 @@
 package daemon
 
-// The project release's shared fixtures: a store with the release's own record in memory
-// (releaseRecord), a runtime's part of a release over the Sandboxes it lists (releasePods), and
-// the release a test builds and runs over them (testReleaser, runRelease).
-
 import (
 	"cmp"
 	"context"
@@ -94,7 +90,6 @@ func (s *releaseRecord) FinishProjectRelease(_ context.Context, id int64, result
 	return nil
 }
 
-// finishWrites is how many finish writes the store was asked.
 func (s *releaseRecord) finishWrites() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,7 +164,6 @@ func (s *releaseRecord) ClaimActivity(ctx context.Context, token claim.Token, ge
 	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}, true, nil
 }
 
-// claimReads is how many reads of the claims the store was asked.
 func (s *releaseRecord) claimReads() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,8 +183,6 @@ func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error)
 // real one.
 func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
 
-// PodReplacements is replacements, the standing records of the replacements of the project's
-// issue pods, or replacementsErr where it is set.
 func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodReplacement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,8 +192,6 @@ func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodRep
 	return slices.Clone(s.replacements), nil
 }
 
-// ForgetPodReplacement takes the record of operation out of replacements and adds operation to
-// forgot, or answers forgetErr, taking nothing, where it is set.
 func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operation string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -296,8 +286,6 @@ func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool) 
 	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
 }
 
-// launcherAnswer is one answer of a pod's launcher to a read of its workspace: the work it found,
-// or its refusal where err is set.
 type launcherAnswer struct {
 	work runtime.WorkspaceWork
 	err  error
@@ -364,9 +352,6 @@ func (p *releasePods) ReleaseProjectController(_ context.Context, token claim.To
 // try follow a failed one at once.
 const releaseRetry = 10 * time.Millisecond
 
-// testReleaser is a project release of the project legion over mark, st, sup's machines and pods,
-// as the release's tests build one: a default bound of a minute, a stop timeout and a re-read of a
-// second, a poll of 10ms, and releaseRetry between two tries and between two lists.
 func testReleaser(ctx context.Context, mark *projectRelease, st projectReleaseStore, sup *supervisor, pods *releasePods) *projectReleaser {
 	return &projectReleaser{ctx: ctx, project: "legion", dispatchProject: "LEGION", mark: mark, store: st, machines: sup, pods: pods,
 		defaultBound: time.Minute, stopTimeout: time.Second, reread: time.Second, poll: 10 * time.Millisecond,

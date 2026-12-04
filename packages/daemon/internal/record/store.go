@@ -2069,8 +2069,6 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 	return claims, nil
 }
 
-// SuspendedClaims reads every claim of the project on an issue suspended by source, in token
-// order (the interface's own doc). project is the claim project token, as ProjectClaims takes it.
 func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
 	rows, err := tx.Query(ctx, `select token, issue, role from claims
 		where project = $1 and issue <> '' and state = $2 and suspended_by = $3 order by token`,
@@ -4864,8 +4862,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	// The row taken out is one that waits for what row waits for, read from the payload the
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
-	// waits for no slot. The insert named stopped writes, in place of the row taken out, the
-	// payload ReleaseStoppedStart builds (the doc above).
+	// waits for no slot.
 	if _, err := tx.Exec(ctx, `with owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`

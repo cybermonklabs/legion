@@ -426,11 +426,6 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	// dispatch://INFRA-3583 R13: while a project release runs — its record neither finished nor
-	// ended by a boot — a pause answers PROJECT_RELEASING at both doors, naming the release, and
-	// writes nothing: no pause, no stop of a live role, no `pause_stop` row, no flag. Once the
-	// release has finished, a pause is taken and stops the live roles as any pause does, though
-	// the release's mark still holds every start until the next boot.
 	t.Run("a pause while a project release runs answers PROJECT_RELEASING and is taken once it finished", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		grant := h.controllerSession()

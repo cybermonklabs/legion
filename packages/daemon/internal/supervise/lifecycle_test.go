@@ -498,10 +498,10 @@ var errReleaseHolds = fmt.Errorf("launch %s: %w", testToken, wait.Routine(wait.N
 // passes (launchAfter) and a let-go of the claim's process (letGo), here the check of the retry
 // that starts the process again and the retirement of that process.
 //
-// The negative controls are relaunchRefused logging every refusal at Warn, a wait's included, as
-// it did before: the refusal that begins the wait then writes no line at Info; and relaunchRefused
-// answering the wait with its error, as it did before: the timer then writes its line at the
-// refusal that begins the wait and at each retry the release refuses.
+// The negative controls are relaunchRefused logging every refusal at Warn, a wait's included:
+// the refusal that begins the wait then writes no line at Info; and relaunchRefused answering the
+// wait with its error: the timer then writes its line at the refusal that begins the wait and at
+// each retry the release refuses.
 func TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateRegistered)
@@ -528,7 +528,6 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo(t *testing
 			}
 		}
 	}
-	// written is how many records the log holds, and began the index of the newest wait's line.
 	written := func() int {
 		return len(h.records.since(0))
 	}
@@ -595,7 +594,7 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo(t *testing
 // the project asked for it, and a line at Error every probe interval for each such claim would
 // send whoever reads the log to look at nothing.
 //
-// The negative control is fire logging every decision's error at Error, as it did before: the
+// The negative control is fire logging every decision's error at Error: the
 // deadline and each of its retries then write the timer's line at Error.
 func TestARegistrationDeadlineTheReleaseHoldsLogsNothingAtWarnAtAnyRetry(t *testing.T) {
 	h := newHarness(t)
@@ -636,7 +635,7 @@ func TestARegistrationDeadlineTheReleaseHoldsLogsNothingAtWarnAtAnyRetry(t *test
 // at every probe interval.
 //
 // The negative control is DecisionErrorLevel keeping at Debug any error whose chain holds the mark
-// anywhere, as it did before: the timer then writes its lines at Debug.
+// anywhere: the timer then writes its lines at Debug.
 func TestARegistrationDeadlineWhoseCheckJoinsTheReleasesWaitToAFaultLogsTheTimerAtError(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateRegistered)
@@ -658,7 +657,7 @@ func TestARegistrationDeadlineWhoseCheckJoinsTheReleasesWaitToAFaultLogsTheTimer
 // its error, which the timer that retries it logs at Error.
 //
 // The negative control is relaunchRefused telling the quiet wait from the rest by
-// errors.Is(err, wait.ErrWaiting), as it did before: this refusal then writes the wait's line at
+// errors.Is(err, wait.ErrWaiting): this refusal then writes the wait's line at
 // Info and Debug, and nothing at Warn.
 func TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn(t *testing.T) {
 	h := newHarness(t)
@@ -693,7 +692,7 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn(t
 // holds is not dropped from the decision's answer.
 //
 // The negative control is relaunchRefused taking the quiet branch wherever the mark is in the
-// chain, as it did before: the refusal then writes the wait's line at Info and Debug and nothing
+// chain: the refusal then writes the wait's line at Info and Debug and nothing
 // at Warn, and the decision answers only the claim's write, so the timer writes no line and the
 // store's fault is answered to nobody.
 func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLoggedAtWarnAndAnswered(t *testing.T) {

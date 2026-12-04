@@ -133,11 +133,9 @@ type Runtime struct {
 	conns                   runtime.Conns
 	launchers               *launchers
 	launcherAuth            launcherCredentials
-	// projectReleaseHolds is Options.ProjectReleaseHolds: whether the daemon's project release
-	// holds every pod now (releaseHolds). Nil holds nothing.
-	projectReleaseHolds func() bool
-	now                 func() time.Time
-	log                 *slog.Logger
+	projectReleaseHolds     func() bool
+	now                     func() time.Time
+	log                     *slog.Logger
 	// launchedMu guards slotFences and the state of each entry.
 	launchedMu sync.Mutex
 	slotFences map[slotKey]*slotFence

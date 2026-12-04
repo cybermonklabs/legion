@@ -559,7 +559,7 @@ type Options struct {
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
 	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
-	// now (internal/daemon's projectRelease, dispatch://INFRA-3583 R7). While it answers true the
+	// now (internal/daemon's projectRelease). While it answers true the
 	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
 	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
 	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is

@@ -95,13 +95,6 @@ func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
 	}
 }
 
-// The rule resumes every suspension but the two that hold, the operator's and the controller's:
-// the daemon's, a root's own exit, one suspended before migration 0038 recorded its source
-// (unknown, or none), as main resumed those on the same triggers, and the project release's, which
-// the next boot's start resumes. The operator's holds until the operator resumes the agent, and
-// the controller's until the controller or the operator does. (The boot's resume by rule, the one
-// trigger main did not have, filters for daemon and exit itself, leaving a released claim to its
-// role's wake: workflow's booted.)
 func TestTheRuleResumesEverySuspensionButTheOperators(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

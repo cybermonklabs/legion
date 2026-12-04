@@ -1,12 +1,5 @@
 package daemon
 
-// The project release over the retro Legion runs after an issue's close (dispatch://INFRA-5602):
-// the release stops that retro's agent as it stops every live claim, though the agent's issue has
-// left the workflow, and the daemon's next boot starts it again where the closed issue still runs
-// it (dispatch://INFRA-3583 R8, workflow.OutOfWorkflowStartOf). The release's line of each claim
-// it stops says whether that boot starts it, read by the same rule (writeClaims, dryRun,
-// outbox.bootLeaves).
-
 import (
 	"context"
 	"encoding/json"
@@ -141,7 +134,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 }
 
 // A project release while a retro after a close is open stops that retro's agent, and the next
-// boot starts it again for its report (dispatch://INFRA-3583 R8, review 6101094086). The agent was
+// boot starts it again for its report. The agent was
 // sent the retro's task, and the release stopped it before a turn took the task. The next process
 // builds the claim from the store, stopped `project_release`, and its boot writes the claim's one
 // start: the retro's, naming its run and carrying no task (workflow's startReleaseStopped). The
@@ -269,10 +262,10 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 // tree takes a retro's wake (workflow's startStoppedRetroWake) is of that wake's kind, a role
 // message, though no message raised it: it is marked ruleResume and carries no task. The outbox's
 // run of it resumes the architect and marks the claim for no message, in the store or in its
-// machine (dispatch://INFRA-5682 R1), so the resume takes no place in the pacing's message queue
+// machine, so the resume takes no place in the pacing's message queue
 // and is never read as late for a message. The same row without the ruleResume mark, a wake a
 // message raised, marks the claim at the row's time. Negative control: the executor marking every
-// start of a message's kind, as it did, marks the claim for the boot's start too.
+// start of a message's kind marks the claim for the boot's start too.
 func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

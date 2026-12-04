@@ -166,7 +166,7 @@ type Options struct {
 	// ended when the call failed with something that is not that ending. Nil is never.
 	Stopping context.Context
 	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
-	// project now (internal/daemon's projectRelease, dispatch://INFRA-3583 R7). While it answers
+	// project now (internal/daemon's projectRelease). While it answers
 	// true an operator's spawn, retry, resume and deliver, and either door's fresh session and
 	// compaction, which start or prompt a role, are refused 409 with ProjectReleaseHeldSentence
 	// (releaseRefused), and nothing of the claim is asked. A role's own calls still record their
@@ -448,12 +448,10 @@ type server struct {
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
 	// stopping and drained are Options.Stopping and Options.Drained, decisions Options.Decisions.
-	stopping  context.Context
-	drained   context.Context
-	decisions *RouteDecisions
-	// releaseHolds is Options.ProjectReleaseHolds; nil holds nothing.
-	releaseHolds func() bool
-	// projectRelease is Options.ProjectRelease; nil serves no release.
+	stopping       context.Context
+	drained        context.Context
+	decisions      *RouteDecisions
+	releaseHolds   func() bool
 	projectRelease ProjectRelease
 	log            *slog.Logger
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
@@ -873,10 +871,9 @@ const projectReleased = "PROJECT_RELEASED"
 // releaseRefused answers 409 and reports true while the daemon's project release holds every
 // start (Options.ProjectReleaseHolds), for a request that would start or prompt a role: an
 // operator's spawn, retry, resume and deliver, either door's fresh session and compaction, and the
-// controller's agent retry and resume and its pod update (dispatch://INFRA-3583 R7, which holds
-// every start of a role until the next boot). Each such route asks it before it asks the claim
-// anything, so the refused request changes nothing, except at the agent door, whose read of an
-// operator's hold (agentDoor) answers SUSPENDED_BY_OPERATOR first. Each route that both refusals
+// controller's agent retry and resume and its pod update. Each such route asks it before it asks
+// the claim anything, so the refused request changes nothing, except at the agent door, whose read
+// of an operator's hold (agentDoor) answers SUSPENDED_BY_OPERATOR first. Each route that both refusals
 // guard — the spawn, retry, resume, deliver, fresh session, compaction and pod update — asks this
 // one before the project pause's (refusedWhilePaused, refusedForPause), so while a release holds
 // and the project is paused too, a request gets PROJECT_RELEASED.

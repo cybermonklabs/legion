@@ -272,9 +272,6 @@ type operatorDaemon struct {
 	tokenFile       string
 }
 
-// newOperatorDaemon is the daemon's operator surface over memory claims; each of options changes
-// the routes' options before the server is built, which is how a test gives the routes a
-// collaborator of its own (api.Options.ProjectRelease).
 func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1208,17 +1205,6 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift, and
-// dispatch://INFRA-3583 says the same of a claim the project release stopped, which the daemon's
-// next boot starts. A claim of an agent the project's controller suspended says so too (#4065), so
-// the operator tells that suspension from its own: the controller's resume_agent lifts the
-// controller's suspension, where the operator's own is the operator's alone to lift. Every other
-// claim prints the state it is in, suspended by an operator among them. None of them is in an
-// update round, in a tool call or refused by the leak check, so each line ends in the round,
-// head, call and leak-check cause columns' `-`, and none carries a failure record — the failed
-// one is a claim served by a daemon older than that record — so each prints `-` for the cause
-// beside its state as well (TestTheClaimsListPrintsTheCause reads a line that carries one).
 func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

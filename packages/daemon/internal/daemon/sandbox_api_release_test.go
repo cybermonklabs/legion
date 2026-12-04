@@ -1,11 +1,5 @@
 package daemon
 
-// The disks of the Kubernetes stand-in's Sandboxes, each named by an id no other disk of the API
-// had (newDiskLocked, disk, diskID), and what the project release and move tests
-// (dispatch://INFRA-3583) read and do of a cluster through the stand-in: the Sandboxes it holds and
-// the ones a daemon made, a Sandbox and pod an older daemon made, and a person's delete of every
-// Sandbox.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -17,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// newDiskLocked gives the Sandbox name a new disk, named by an id no other disk of this API had.
 func (a *issueSandboxAPI) newDiskLocked(name string) {
 	a.diskCount++
 	a.disks[name], a.diskIDs[name] = true, fmt.Sprintf("%sdisk-%d", a.prefix, a.diskCount)
@@ -50,7 +43,6 @@ func (a *issueSandboxAPI) sandboxNames() []string {
 	return names
 }
 
-// createdNames is every Sandbox a daemon made through this API, in the order it made them.
 func (a *issueSandboxAPI) createdNames() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -63,8 +55,8 @@ func (a *issueSandboxAPI) createdNames() []string {
 // daemon built it to, image and all (the pod-shape annotation, which the pod update sweep reads,
 // sandbox's podShapeDrift), and that daemon's contract, one below the floor of this daemon's
 // version.go (the contract annotation, sandbox's floorDrift). The image and the shape are drift
-// the pod's roles keep working under; the floor is what breaks the pod and opens its update round
-// (dispatch://INFRA-4754). It answers whether the API held both.
+// the pod's roles keep working under; the floor is what breaks the pod and opens its update round.
+// It answers whether the API held both.
 func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

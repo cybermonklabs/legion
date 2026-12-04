@@ -20,10 +20,8 @@ import (
 // starts the project release and reads it through its two routes
 // (internal/api/project_release.go). pause stops every role of the project but the controller and
 // holds every launch, task and admission until resume lets the held work out through the wake
-// pacing (dispatch://INFRA-3759); release is the project release of dispatch://INFRA-3583;
-// set-p0-bound and clear-p0-bound change how many P0 issues may hold a slot outside the admission
-// cap while the daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none
-// names one.
+// pacing; set-p0-bound and clear-p0-bound change how many P0 issues may hold a slot outside the
+// admission cap while the daemon runs. The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
@@ -290,9 +288,6 @@ var projectReleasePoll = 5 * time.Second
 // left pod's claims come after it.
 const projectReleaseWaitBeyondBound = 30 * time.Minute
 
-// releaseGoesOn ends each sentence this command's wait makes about a release the daemon answered:
-// the release is the daemon's, which no bound of this command cancels, and the command run again
-// reads it.
 const releaseGoesOn = "the release goes on in the daemon. Run this command again to read it"
 
 // releaseMayNotHaveStarted ends the sentence this command's wait makes when it ends before the
@@ -302,11 +297,9 @@ const releaseGoesOn = "the release goes on in the daemon. Run this command again
 // answer lost. Either way the command run again starts the release or reads the one that runs.
 const releaseMayNotHaveStarted = "the release may not have started. Run this command again: it starts the release, or reads the one the daemon started"
 
-// releaseDryRunStartsNothing ends the sentence this command's wait makes, in place of
-// releaseMayNotHaveStarted, when it ends before the daemon answered a dry run's POST.
 const releaseDryRunStartsNothing = "a dry run records and starts nothing"
 
-// runProjectRelease releases every pod of the project (R6): it asks the daemon to start the
+// runProjectRelease releases every pod of the project: it asks the daemon to start the
 // release, which a daemon that already ran one in this process answers with that release, reads
 // the release every projectReleasePoll until it finished or --wait ends, and prints it — one line
 // for each Sandbox of the project and one for each claim the release stopped. --dry-run asks for
@@ -332,9 +325,6 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 		return 1
 	}
 	began := time.Now()
-	// The call is bounded from its start. Until the daemon names the release's bound, the bound
-	// the command was given stands in for it, and a bound the daemon chooses moves the end once
-	// the daemon has named it (waitUntil).
 	c.until = waitUntil(began, wait, bound)
 	request := api.ProjectReleaseRequest{DryRun: dryRun}
 	if bound > 0 {
@@ -418,8 +408,6 @@ func releaseRequest(ctx context.Context, c *operatorCall, op operator, method st
 	return release, answer, false, true
 }
 
-// waitUntil is when the command's call ends: --wait from its start when one was given, and
-// otherwise the release's bound plus projectReleaseWaitBeyondBound.
 func waitUntil(began time.Time, wait, bound time.Duration) time.Time {
 	if wait > 0 {
 		return began.Add(wait)
@@ -427,11 +415,6 @@ func waitUntil(began time.Time, wait, bound time.Duration) time.Time {
 	return began.Add(bound + projectReleaseWaitBeyondBound)
 }
 
-// printProjectRelease prints release, as the daemon served it under --json and as its lines
-// otherwise, and answers the command's exit: 0 for a dry run, and for a release that finished
-// leaving no Sandbox of the project; 1 for one that left a Sandbox or stopped short. A release a
-// boot ended before it finished is one that stopped short. The exit of a release that has not
-// finished is its caller's.
 func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, answer []byte, asJSON bool) int {
 	if asJSON {
 		if err := writeAnswer(c.stdout, answer); err != nil {
@@ -472,15 +455,6 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 	return code
 }
 
-// releasedSandboxLine is one Sandbox's line: `sandbox <name> <kind> <issue> <outcome>`, then what
-// the outcome carries — the workspace's unpushed commits and whether its working copy held a
-// change at the last read, or at an earlier read where no role process that works in the issue
-// workspace ran at the last one, the shim's refusal, why the Sandbox was left, or the other
-// reasons an issue pod's line gives — then a pod that runs another image than the daemon's own,
-// and each role on the pod's line — until the bound each role the ask was written to, at it the
-// roles the ask reached or that answered — with when it answered or that the bound passed. On a
-// dry run the outcome is the one a release would give from the reads now, without the settle of
-// replacement records, and the asked roles are the ones it would ask.
 func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	words := []string{"sandbox", line.Name, string(line.Kind), orNone(line.Issue), string(line.Outcome)}
 	var details []string
@@ -541,8 +515,6 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	return strings.Join(words, " ") + ": " + strings.Join(details, "; ")
 }
 
-// releasedClaimLine is one stopped claim's line: `claim <token> <issue> <role> <session>`, how it
-// ended, and whether the daemon's next boot starts it.
 func releasedClaimLine(line api.ReleasedClaim, dryRun bool) string {
 	words := []string{"claim", string(line.Token), orNone(line.Issue), string(line.Role), orNone(line.Session), orNone(string(line.Ended))}
 	switch {

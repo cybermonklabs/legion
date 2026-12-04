@@ -154,9 +154,7 @@ var allSuspendSources = []SuspendSource{
 // the one list a test outside this package walks to cover each source, and the list a project
 // release's words for how a claim ended are built from (api.ReleasedClaimEnds). They are the
 // values the store's check constraint allows beside the empty source of a claim that is not
-// suspended (internal/store/migrations/20261115073241_project_release.up.sql, which wrote the
-// check last, with 20261115060739_claim_suspended_by_controller.up.sql's controller in it). It is
-// a copy, so no caller changes the package's own list.
+// suspended. It is a copy, so no caller changes the package's own list.
 func SuspendSources() []SuspendSource {
 	return slices.Clone(allSuspendSources)
 }
@@ -991,8 +989,7 @@ func (c Claim) RuleMayResume() bool {
 // (RuleMayResume): a suspension by the daemon, by a root's exit, by an idle release, by the
 // project release, or by an unknown source. Such a claim runs no process and no turn in the pod,
 // so an ask reaches no session. A wake or a resume for the ask would override the reason the
-// daemon stopped the claim. For a released claim that reason is the approved decision of
-// dispatch://INFRA-2981: an idle-released pod is not woken to be asked, because it holds no turn
+// daemon stopped the claim. An idle-released pod is not woken to be asked, because it holds no turn
 // to interrupt. A claim the project release stopped comes back only at the daemon's next boot
 // (SuspendedByProjectRelease), so a round that waited for its answer would wait for that boot; its
 // stop also takes it out of the round it was in (leaveRoundForRelease).
@@ -1504,7 +1501,7 @@ type Deps struct {
 	// (internal/daemon's refreshStalePlugins).
 	NoPluginInstall func(c Claim) bool
 	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
-	// project now (internal/daemon's projectRelease, dispatch://INFRA-3583 R7). While it answers
+	// project now (internal/daemon's projectRelease). While it answers
 	// true no claim is handed a task (sendPending): a role whose turn ends while the release waits
 	// on its pod — the turn that answered the release's ask among them — keeps its pending task,
 	// which is sent once the daemon's next boot has started the claim again, rather than starting
@@ -6453,7 +6450,6 @@ func (m *Machine) fire(ev Timer) {
 	}
 }
 
-// timerLine is the line fire writes for the error a timer's decision answered.
 const timerLine = "supervise: timer"
 
 // DecisionErrorLevel is the level a decision's error is logged at where it goes back to no caller,
@@ -6988,7 +6984,7 @@ func HoldsCapability(state ClaimState) bool {
 // starts it on that session where its issue still runs it (workflow's startReleaseStopped,
 // OutOfWorkflowStartOf for a closed issue) rather than a wake: a delivery for it waits for that
 // start (internal/daemon's bootStartComing). The controller is the one claim that
-// boot may start on a fresh session (the controller keeper's rule, dispatch://INFRA-2045), and it
+// boot may start on a fresh session (the controller keeper's rule), and it
 // holds no issue's role in the set Dispatch reads (internal/store's holdsIssueRole). Any other
 // suspension stops the agent until a rule or a resume starts it again, and one the operator or the
 // controller holds (SuspendSource.Holds) until that holder's resume, or one that outranks it,

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dispatch://INFRA-3583 R6: "The claims that the release stops are those whose role process runs or
+// "The claims that the release stops are those whose role process runs or
 // starts at the release." A claim whose start the wake pacing parked is launching with no process,
 // and its issue has no pod of the project yet. The release stops it as it stops the others
 // (podlessStops): the claim is stored suspended by the project release, and its line says that the

@@ -1,7 +1,7 @@
 package daemon
 
-// Review round 13's first finding on cybermonklabs/legion#4049 (dispatch://INFRA-3583): a record of
-// a replacement of an issue pod (pod_replacements) that the project release's mark left standing
+// A record of a replacement of an issue pod (pod_replacements) that the project release's mark
+// left standing
 // must not outlive the pod the release deletes. Once the pod is gone, the next boot's sweep reads
 // the recorded act made (finishReplacements; the Sandbox runtime answers runtime.ActMade for a
 // Sandbox that is gone) and tells the issue's architect of a replacement that never took the pod.
@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// roundReleasePod is the Sandbox of the pod update rig's issue.
 const roundReleasePod = "legion-legion-legion-484"
 
 // releaseForgotLine is the release's line for a record of a replacement it forgot before its
@@ -66,9 +65,6 @@ func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, allHeads
 	return p.rt.PodWorkspaceWork(ctx, issue, allHeads)
 }
 
-// roundReleaser is a project release of the rig's project over mark that lives for ctx, on the
-// rig's store and machines, with the issue's one pod listed and the release's lines in the rig's
-// log.
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {
 	listed := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: roundReleasePod, Kind: runtime.ProjectSandboxIssue,
 		Issue: podUpdateIssue, Tree: podUpdateIssue, PodUID: podUpdatePod, ConfiguredImage: true}}}
@@ -77,8 +73,6 @@ func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) 
 	return release
 }
 
-// releaseRoundPod runs a project release of the rig's project over mark (roundReleaser), and
-// answers the issue's pod's line once the release finished (roundReleaseLine).
 func (r *podUpdateRig) releaseRoundPod(mark *projectRelease) api.ReleasedSandbox {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -89,8 +83,6 @@ func (r *podUpdateRig) releaseRoundPod(mark *projectRelease) api.ReleasedSandbox
 	return r.roundReleaseLine()
 }
 
-// roundReleaseLine waits for the project release of the rig's project to finish, and answers the
-// line of the issue's pod.
 func (r *podUpdateRig) roundReleaseLine() api.ReleasedSandbox {
 	r.t.Helper()
 	var finished store.ProjectRelease
@@ -106,8 +98,6 @@ func (r *podUpdateRig) roundReleaseLine() api.ReleasedSandbox {
 	return releaseLine(r.t, view, roundReleasePod)
 }
 
-// standingOperation is the operation of the one record of a replacement of the rig's issue that
-// the store holds; the test fails unless the store holds exactly one record of the issue.
 func (r *podUpdateRig) standingOperation() string {
 	r.t.Helper()
 	standing, err := r.st.PodReplacements(r.ctx, podUpdateProject)
@@ -121,11 +111,6 @@ func (r *podUpdateRig) standingOperation() string {
 	return standing[0].Operation
 }
 
-// wantSettledByTheRelease runs the project release over mark, the mark the rig's supervision
-// reads, and holds it to the rig's one record, of a replacement that took nothing, forgotten
-// before the delete, with the release's line naming the issue, the pod and the operation; the pod
-// deleted once, with what its launcher read, since no role process runs in it; and no notice to
-// the issue's architect at the next boot.
 func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.t.Helper()
 	operation := r.standingOperation()
@@ -147,10 +132,6 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.wantNoNoticeAtTheNextBoot()
 }
 
-// wantNoNoticeAtTheNextBoot restarts the rig as the next boot does, on a runtime whose Sandbox of
-// the issue holds no pod, as the release left it, has that boot's sweep finish the records that
-// stand (finishReplacements), and holds it to no workspace-taken notice to the issue's architect
-// and no record left.
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
 	next := r.restart()
@@ -321,7 +302,7 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 // runs there, and its one claim is suspended already).
 const sweepInFlightWindow = 2 * time.Second
 
-// The simplify pass over review round 13's fixes on cybermonklabs/legion#4049: a pass of the sweep
+// A pass of the sweep
 // that read the release's mark clear before the mark was set (sweepOnce) runs on into the pod
 // update sweep, whose round over a drift that breaks the pod writes the record of its replacement
 // by issue (recordRoundReplacement) once the release has begun. The release waits for that pass

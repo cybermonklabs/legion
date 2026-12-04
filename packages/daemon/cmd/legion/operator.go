@@ -71,9 +71,6 @@ func (c *operatorCall) withWait(usage string) {
 	c.wait = c.flags.Duration("wait", defaultWait, usage)
 }
 
-// bound is ctx under the command's deadline (until), and ctx itself while none is set. check sets
-// it from --wait, or a command that bounds its call otherwise sets it itself (waitUntil), so every
-// request shares it.
 func (c *operatorCall) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.until.IsZero() {
 		return ctx, func() {}

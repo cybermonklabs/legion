@@ -376,9 +376,8 @@ func (s *server) logStartEnded(token claim.Token, request string, err error) {
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
 }
 
-// deliverEvent is the operator's task for a claim, which a project release refuses as it refuses
-// every request that would prompt a role (releaseRefused), and which starts a turn the pause holds
-// for every claim but the controller's (refusedWhilePaused). The release's refusal is asked first.
+// deliverEvent is the operator's task for a claim, which starts a turn the pause holds for every
+// claim but the controller's (refusedWhilePaused).
 func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
 	if s.releaseRefused(w, r, "deliver") {
 		return nil, false
@@ -397,9 +396,8 @@ func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (su
 	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator}, true
 }
 
-// resumeEvent is the operator's resume of a suspended claim, which a project release refuses as
-// it refuses every request that would start a role (releaseRefused), and a launch the pause holds
-// for every claim but the controller's (refusedWhilePaused). The release's refusal is asked first.
+// resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
+// claim but the controller's (refusedWhilePaused).
 func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
 	if s.releaseRefused(w, r, "resume") {
 		return nil, false

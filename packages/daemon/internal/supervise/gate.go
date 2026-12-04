@@ -108,9 +108,9 @@ package supervise
 // release, whose launch check refuses every retry while the release holds, until its stop lets the
 // claim go (letGo), it is up to the release's bound. The lane pays that rather than make the retry
 // wait: a retry that gave its credit back would have to wait for a free one before it entered the
-// pacing, and a launch of a claim that records no process waits for no credit
-// (dispatch://INFRA-4110 R2). The release's share costs the lane nothing, since the release holds
-// the lane's pass too (relaunchLater). A wake the pause's gate holds keeps it until the pause's stop
+// pacing, and a launch of a claim that records no process waits for no credit. The release's share
+// costs the lane nothing, since the release holds the lane's pass too (relaunchLater). A wake the
+// pause's gate holds keeps it until the pause's stop
 // drops the wake or the resume lets it out; and a try parked at its issue pod's start gate keeps
 // it until the grant. In two refresh waves of the INFRA daemon on 2026-11-25, 3 of 30 and 4 of 31
 // lane wakes parked at the pod's start gate, for 20 to 101 s, so about one credit in ten was held

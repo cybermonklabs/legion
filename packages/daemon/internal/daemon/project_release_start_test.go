@@ -1,7 +1,5 @@
 package daemon
 
-// A project release's start, which gives up at its own deadline when the store does not answer.
-
 import (
 	"context"
 	"errors"
@@ -21,7 +19,7 @@ func (unansweredStart) StartProjectRelease(ctx context.Context, _, _ string, _ f
 	return store.ProjectRelease{}, nil, nil, ctx.Err()
 }
 
-// dispatch://INFRA-3583 R7: a start whose record the store does not commit answers the store's
+// A start whose record the store does not commit answers the store's
 // error at a deadline of its own, a tenth of the bound and at least projectReleaseStartFloor
 // (projectReleaseStartBound), and not at the end of the request, which the command holds open long
 // past the bound. The mark is clear again, so the daemon starts the project's work as before and

@@ -1,10 +1,5 @@
 package daemon
 
-// How a project release stops claims and decides that each has settled: the suspensions it asks
-// and the refusals the machines answer (stopClaims, suspend), the wait until each claim stands
-// settled both as its machine holds it and as the store holds it (awaitSettled, stopSettled), and
-// each stopped claim's line of the result as the store then holds the claim (writeClaims).
-
 import (
 	"context"
 	"errors"
@@ -51,13 +46,10 @@ func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
 	return from.Add(r.stopTimeout)
 }
 
-// stopWaitRanOut is how a line says that the wait for a stop ran out (stopDeadline).
 func (r *projectReleaser) stopWaitRanOut() string {
 	return "not stored suspended within the stop timeout of " + r.stopTimeout.String() + " after the later of its stop and the bound"
 }
 
-// refusals is where the machines' refusals of the suspensions a release asked are written as they
-// come, by claim.
 type refusals struct {
 	mu  sync.Mutex
 	why map[claim.Token]string
@@ -78,9 +70,6 @@ func (f *refusals) of(token claim.Token) (string, bool) {
 	return why, ok
 }
 
-// suspend asks each of tokens request's suspension, each on a goroutine of its own under a store
-// mark of its own, and writes each refusal to refused as it comes: a token the daemon supervises
-// no machine for at once, and a machine's refusal once it answers (requestSuspend).
 func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, request supervise.RequestSuspend, refused *refusals) *refusals {
 	for _, token := range tokens {
 		m, ok := r.machines.Machine(token)
@@ -179,8 +168,6 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 	}
 }
 
-// storedSettled is whether c, which its machine holds settled as a stop byOperator asks, is stored
-// settled too (stopSettled), and how the two stand when it is not.
 func (r *projectReleaser) storedSettled(ctx context.Context, c supervise.Claim, byOperator bool) (string, bool) {
 	row, found, err := r.store.ReadClaim(ctx, c.Token)
 	if err == nil && found && stopSettled(row, byOperator) {
@@ -196,8 +183,6 @@ func (r *projectReleaser) storedSettled(ctx context.Context, c supervise.Claim, 
 	return stands + ", and the store holds it " + claimStanding(row), false
 }
 
-// claimStanding is how c stands, as a line names it: its state, and the source of its suspension
-// when it is suspended.
 func claimStanding(c supervise.Claim) string {
 	if c.State == supervise.StateSuspended && c.SuspendedBy != "" {
 		return string(c.State) + " by " + string(c.SuspendedBy)
@@ -221,7 +206,6 @@ func stopSettled(c supervise.Claim, byOperator bool) bool {
 	return false
 }
 
-// releaseStopTokens is the tokens of claims, in their order.
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {
 	tokens := make([]claim.Token, len(claims))
 	for i, c := range claims {
@@ -230,7 +214,6 @@ func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {
 	return tokens
 }
 
-// pendingWords is pending as one sentence, claim by claim in token order.
 func pendingWords(pending map[claim.Token]string) string {
 	tokens := slices.Sorted(maps.Keys(pending))
 	words := make([]string, len(tokens))

@@ -1,7 +1,7 @@
 package daemon
 
-// A delivery the project release held reaches its claim after the claim's start
-// (dispatch://INFRA-3583 R8), and a row the release holds spends no attempt. A release ends with
+// A delivery the project release held reaches its claim after the claim's start, and a row the
+// release holds spends no attempt. A release ends with
 // its process, so the tests of a delivery stand in a later process: the claims they read are ones
 // that process's boot found stopped by the release (releaseStoppedClaims), read from the store as
 // openSupervision reads them, and the set, the outbox and the supervisor's durable-state callback
@@ -53,8 +53,6 @@ var releaseDeliveries = []struct {
 	{"a hook prompt", claim.RoleImplementer, true, func(claim.Token) record.OutboxPayload { return firedHook }},
 }
 
-// releaseDeliveryRig is an outbox over an isolated database holding LEGION-208 in implementing,
-// with a listener that answers each role topic as held or unheld, and one clock the test moves.
 type releaseDeliveryRig struct {
 	pool      *store.Pool
 	st        *store.Store
@@ -68,8 +66,6 @@ type releaseDeliveryRig struct {
 	clock *heldClock
 }
 
-// newReleaseDeliveryRig wires the rig and boots it over boot, the claims the boot read from the
-// store (releaseDeliveryRig.boot).
 func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDeliveryRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -151,27 +147,22 @@ func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supe
 	return machine
 }
 
-// enqueue writes payload's row for LEGION-208, due at the rig's clock.
 func (r *releaseDeliveryRig) enqueue(t *testing.T, payload record.OutboxPayload) {
 	t.Helper()
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, "LEGION-208", payload, r.clock.Now()))
 }
 
-// run moves the clock past any backoff and runs every row due then, as a lane runs each.
 func (r *releaseDeliveryRig) run(t *testing.T) {
 	t.Helper()
 	r.runAfter(t, 5*time.Minute)
 }
 
-// runAfter moves the clock on by d and runs every row due then, as a lane runs each.
 func (r *releaseDeliveryRig) runAfter(t *testing.T, d time.Duration) {
 	t.Helper()
 	r.clock.advance(d)
 	runDue(t, r.runner, r.clock.Now())
 }
 
-// waits runs the row and requires that it waited: nothing was published or tried, and the row is
-// still in the outbox with a wait as its last error.
 func (r *releaseDeliveryRig) waits(t *testing.T, when string) {
 	t.Helper()
 	r.run(t)
@@ -183,8 +174,6 @@ func (r *releaseDeliveryRig) waits(t *testing.T, when string) {
 	}
 }
 
-// endsUndelivered runs the row and requires the outbox's rule for a role nobody holds: one
-// refused publish, nothing delivered beyond what was, and the row finished.
 func (r *releaseDeliveryRig) endsUndelivered(t *testing.T, when string, attemptsBefore, deliveredBefore int) {
 	t.Helper()
 	r.run(t)
@@ -309,16 +298,12 @@ func (r *releaseDeliveryRig) start(t *testing.T, machine *supervise.Machine, hel
 	}
 }
 
-// comeUp starts held's claim as the boot's start does (start) and brings its process up to
-// registered: launched, its shim connected and its agent registered, with no ready yet.
 func (r *releaseDeliveryRig) comeUp(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	r.start(t, machine, held)
 	r.register(t, machine, held)
 }
 
-// register brings machine's launching claim up to registered: its shim connects and its agent
-// registers on held's session.
 func (r *releaseDeliveryRig) register(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	generation := machine.Claim().Generation
@@ -509,7 +494,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 			rig.publisher.setAbsent(topic)
 			rig.enqueue(t, tc.payload(stored.Token))
 
-			// The first boot's start of the claim: the claim is written launching.
 			rig.start(t, machine, stored)
 			if got := machine.Claim().State; got != supervise.StateLaunching {
 				t.Fatalf("after the first boot's start the claim is %s, want it launching", got)
@@ -808,7 +792,6 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 	}
 }
 
-// heldRow is the one outbox row of issue as the store holds it.
 type heldRow struct {
 	attempts  int
 	nextAt    time.Time

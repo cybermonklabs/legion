@@ -1,10 +1,5 @@
 package daemon
 
-// A project release's inventory: the result's first lines, one per Sandbox and one per claim of
-// the stop set (inventory, listSandboxes), each issue pod's class from its claims
-// (classifyReleasePod), and the reads of the claims the release decides by (heldBy,
-// runningClaims, inTurn, viewsByIssue, issueViews).
-
 import (
 	"slices"
 	"strings"
@@ -15,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// inventory writes the result's first lines — one per Sandbox, each waiting (listSandboxes), and
-// one per claim of the stop set — and answers each issue pod, classified, and the lines of the
-// other Sandboxes.
 func (r *projectReleaser) inventory(run *releaseRun, sandboxes []runtime.ProjectSandbox) ([]*releasePod, []int) {
 	pods, others := r.listSandboxes(run, sandboxes)
 	run.mu.Lock()
@@ -28,9 +20,6 @@ func (r *projectReleaser) inventory(run *releaseRun, sandboxes []runtime.Project
 	return pods, others
 }
 
-// listSandboxes writes a waiting line for each of sandboxes after the lines the result holds, and
-// classifies each issue pod from its claims as the machines hold them now (classifyReleasePod),
-// with the claims of the stop set on its issue. The other Sandboxes are answered by their lines.
 func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.ProjectSandbox) ([]*releasePod, []int) {
 	views := r.viewsByIssue()
 	stopByIssue := map[string][]store.ProjectReleaseClaim{}
@@ -113,7 +102,6 @@ func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	return running
 }
 
-// inTurn is whether any of claims is in a turn (workingClaims).
 func inTurn(claims []supervise.ClaimView) bool {
 	return slices.ContainsFunc(claims, func(c supervise.ClaimView) bool { return c.State == supervise.StateWorking })
 }
@@ -152,7 +140,6 @@ func (r *projectReleaser) issueViews(issue string) []supervise.ClaimView {
 	return views
 }
 
-// byViewToken orders claim views by token.
 func byViewToken(a, b supervise.ClaimView) int {
 	return strings.Compare(string(a.Token), string(b.Token))
 }

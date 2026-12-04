@@ -42,9 +42,9 @@ func seedReleaseStopped(t *testing.T, pool *pgxpool.Pool, issue string, role cla
 	return token
 }
 
-// The daemon's next boot starts again each claim the project release stopped, whatever its role
-// (dispatch://INFRA-3583/spec R8), one start each, at its wake pace, on the session the claim
-// kept; a claim one of the boot's other steps already started gets none, and the controller's
+// The daemon's next boot starts again each claim the project release stopped, whatever its role,
+// one start each, at its wake pace, on the session the claim kept; a claim one of the boot's
+// other steps already started gets none, and the controller's
 // claim is left to its keeper. Each case is one role kind of the tree, read off one boot:
 //
 //   - the tree's architect, which the resume by rule never starts: a start with no task and no
@@ -128,7 +128,6 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
-	// one is the one start the case reads, after asserting there is exactly one.
 	one := func(t *testing.T, issue string, role claim.Role) record.SuperviseRequest {
 		t.Helper()
 		starts := roleStartsOf(t, pool, issue, role)
@@ -137,15 +136,12 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 		}
 		return starts[0]
 	}
-	// taskless is a start that hands the role no work and resumes it by rule.
 	taskless := func(t *testing.T, start record.SuperviseRequest, wantPhase phase.Phase) {
 		t.Helper()
 		if start.Task != "" || start.Entry != 0 || start.Phase != wantPhase || !start.RuleResume || start.NeedsSlot || start.CheckLook != 0 {
 			t.Fatalf("the boot's start = %+v, want one with no task, no entry, phase %q, the ruleResume mark and no slot", start, wantPhase)
 		}
 	}
-	// resuming is a level phase owner's start: its phase, the phase's resume task marked as one,
-	// and the ruleResume mark, with no entry and no slot.
 	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue) {
 		t.Helper()
 		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask || start.Entry != 0 || start.Phase != issue.Phase ||
@@ -205,7 +201,7 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 
 // A root's architect the project release stopped at admitted comes back as it does in every other
 // phase: one start with no task, no entry and no phase, marked ruleResume, though phase.RoleFor
-// answers the architect for admitted (dispatch://INFRA-2614) and its phases row names an entry
+// answers the architect for admitted and its phases row names an entry
 // above the one its claim was given. startStoppedClaim reads no architect as a phase owner, so the
 // boot sends it no entry's work and names no phase the outbox's phase fence could end the start
 // on; the work of its entry is admission's sweep's to send, as for an architect the resume by rule
@@ -247,7 +243,6 @@ func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// startsSince is every start of key's outbox rows newer than mark, oldest first.
 func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -260,7 +255,7 @@ func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []rec
 }
 
 // The project release stops the agent of a retro after a close as it stops every live claim,
-// though the issue that retro serves has left the workflow (dispatch://INFRA-5602). The next boot
+// though the issue that retro serves has left the workflow. The next boot
 // starts that agent again all the same, since the retro is what the closed issue still runs
 // (OutOfWorkflowStartOf): one start naming the retro's run and no phase, with no task, no entry
 // and no look, marked ruleResume, so the outbox resumes the claim and its resume sends the
@@ -278,10 +273,8 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 		// delivered stands for the outbox having run the retro's start before the release, and
 		// ended for the retro's report before the boot.
 		delivered, ended bool
-		// stopped is the role of the child's claim the release stopped.
-		stopped claim.Role
-		// starts is whether the boot writes that claim a start of its own.
-		starts bool
+		stopped          claim.Role
+		starts           bool
 	}{
 		{name: "the agent of the open retro", started: true, delivered: true, stopped: claim.RoleImplementer, starts: true},
 		{name: "a start of the retro the release held", started: true, stopped: claim.RoleImplementer},
@@ -469,7 +462,7 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 
 // A message to the role topic of a root architect the project release stopped, while a retro after
 // a close is open in its tree, and the boot after it give that architect one start in all, which
-// resumes it (dispatch://INFRA-3583 R8):
+// resumes it:
 //
 //   - in a tree that still runs, a retro after the close of a child open in it: the message wakes
 //     nothing, since the root stands in the workflow and its architect is the boot's to start

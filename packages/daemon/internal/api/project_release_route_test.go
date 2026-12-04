@@ -22,24 +22,17 @@ import (
 // real one): the first start records a release, and every start after it answers that release and
 // starts nothing, a dry run's among them.
 type fakeProjectRelease struct {
-	mu sync.Mutex
-	// noPod is a daemon on a runtime that runs no pod.
-	noPod bool
-	// paused is what every start answers while it is set, before anything of the release acts, as
-	// the daemon's release answers a *store.ProjectPausedError while a pause holds the project.
-	paused error
-	// started is this process's release once one started.
+	mu      sync.Mutex
+	noPod   bool
+	paused  error
 	started *ProjectReleaseResponse
-	// starts is every bound a start recorded a release with, and dryRuns how many dry runs ran.
 	starts  []time.Duration
 	dryRuns int
 	round   string
 	answers []fakeReleaseAnswer
-	// refuse is what Answer answers, nil for an answer it records.
-	refuse error
+	refuse  error
 }
 
-// fakeReleaseAnswer is one answer the route handed the release.
 type fakeReleaseAnswer struct {
 	token      claim.Token
 	session    string
@@ -47,7 +40,6 @@ type fakeReleaseAnswer struct {
 	head       string
 }
 
-// fakeReleaseStarted is the record the fake's release starts with.
 var fakeReleaseStarted = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
 func (f *fakeProjectRelease) Start(_ context.Context, bound time.Duration, dryRun bool) (ProjectReleaseResponse, bool, error) {
@@ -103,15 +95,12 @@ func (f *fakeProjectRelease) Answer(_ context.Context, token claim.Token, sessio
 	return nil
 }
 
-// progress is the release as the fake's next read answers it: lines added, or finished.
 func (f *fakeProjectRelease) progress(change func(*ProjectReleaseResponse)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	change(f.started)
 }
 
-// projectReleaseRouteHarness is the daemon's API with release, the routes' project release,
-// over real claim machines, as newHarness builds them.
 func projectReleaseRouteHarness(t *testing.T, release *fakeProjectRelease) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -124,10 +113,6 @@ func projectReleaseRouteHarness(t *testing.T, release *fakeProjectRelease) *harn
 	return h
 }
 
-// The release's two routes (dispatch://INFRA-3583 R6): the first POST starts
-// the release with the bound it names and answers its record 202; a second POST, and a dry run
-// after it, answer that same release 200 and start nothing; GET answers the release's progress,
-// then its result once it finished.
 func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T) {
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
@@ -205,7 +190,6 @@ func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T)
 	})
 }
 
-// A dry run before any release answers its report 200 and records nothing.
 func TestProjectReleaseRouteAnswersADryRunWithItsReport(t *testing.T) {
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
@@ -221,8 +205,6 @@ func TestProjectReleaseRouteAnswersADryRunWithItsReport(t *testing.T) {
 	wantRefusal(t, h.operator(http.MethodGet, ProjectReleaseRoute, nil), http.StatusNotFound, "no project release of this project was recorded")
 }
 
-// A daemon on the tmux runtime runs no pod, and refuses the release 409 with a sentence that says
-// so.
 func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
 	h := projectReleaseRouteHarness(t, &fakeProjectRelease{noPod: true})
 	for _, body := range []ProjectReleaseRequest{{}, {DryRun: true}} {
@@ -238,14 +220,6 @@ func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3583 R13: a release the daemon's release refuses because a pause holds the
-// project (store.ProjectPausedError) is answered 409 PROJECT_PAUSED, a dry run's included: the
-// body names the pause that stands and each pod a pause still holds, with the claims of it stored
-// suspended by `released`, and the sentence names those pods, the resume that ends each hold, and
-// the release of a pod no claim owns and the update round that end a hold with no role resumed.
-// A refusal that names only held pods, once the project runs again, names no pause and tells the
-// operator to resume a role of each pod rather than the project. The daemon's own release over a
-// real store is TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject (internal/daemon).
 func TestProjectReleaseRouteAnswersPausedWhileAPauseHoldsTheProject(t *testing.T) {
 	held := store.HeldPausePod{Issue: "LEGION-208", Pause: 7, HeldAt: fakeReleaseStarted, Claims: []claim.Token{"legion-legion-legion-208-implementer"}}
 	standing := store.Pause{ID: 7, Project: "LEGION", Since: fakeReleaseStarted, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}
@@ -287,7 +261,6 @@ func TestProjectReleaseRouteAnswersPausedWhileAPauseHoldsTheProject(t *testing.T
 	}
 }
 
-// A bound that is no positive Go duration is refused before anything starts.
 func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) {
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
@@ -302,10 +275,6 @@ func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) 
 	}
 }
 
-// dispatch://INFRA-3583 R6: a role's ready_for_update naming the running release's round is handed
-// to the release, with the claim's session, generation and head, and the claim's machine records
-// nothing of it; the release's refusal is the route's answer. A round no release runs reaches the
-// machine, which refuses a round its claim is not in.
 func TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease(t *testing.T) {
 	release := &fakeProjectRelease{round: "release:7"}
 	h := projectReleaseRouteHarness(t, release)

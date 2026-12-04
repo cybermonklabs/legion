@@ -98,7 +98,6 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 	}
 }
 
-// startRow is one supervise row of an issue: its id and its payload, strictly decoded.
 type startRow struct {
 	id      int64
 	request SuperviseRequest
@@ -136,7 +135,6 @@ func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	return starts
 }
 
-// putSuspendedClaim records role's claim on key, the root of its own tree, as suspended by by.
 func putSuspendedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, by supervise.SuspendSource) {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")

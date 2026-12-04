@@ -137,8 +137,6 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	return p
 }
 
-// idleRigPodKey is a pod's place among the rig's running pods: the cluster that holds it, by the
-// prefix of that cluster's Kubernetes stand-in (issueSandboxAPI.prefix), and its name.
 func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 
 // podReady starts a launcher for each role of the pod, with that role's own launcher token and
@@ -269,7 +267,6 @@ func (p *idleRigPods) podGone(cluster, pod string) {
 	p.stop(idleRigPodKey(cluster, pod))
 }
 
-// stop stops the launchers of the pod at key and waits for them.
 func (p *idleRigPods) stop(key string) {
 	p.mu.Lock()
 	processes, live := p.running[key]

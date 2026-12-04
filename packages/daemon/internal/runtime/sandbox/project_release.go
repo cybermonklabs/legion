@@ -54,8 +54,6 @@ func (r *Runtime) ProjectSandboxesFromAPI(ctx context.Context) ([]runtime.Projec
 	return listed, nil
 }
 
-// appendProjectSandbox appends u to listed as ProjectSandboxes lists it (projectSandbox), unless u
-// is already being deleted.
 func (r *Runtime) appendProjectSandbox(listed []runtime.ProjectSandbox, u *unstructured.Unstructured) []runtime.ProjectSandbox {
 	if u.GetDeletionTimestamp() != nil {
 		return listed
@@ -63,12 +61,10 @@ func (r *Runtime) appendProjectSandbox(listed []runtime.ProjectSandbox, u *unstr
 	return append(listed, r.projectSandbox(u))
 }
 
-// sortProjectSandboxes puts listed in name order.
 func sortProjectSandboxes(listed []runtime.ProjectSandbox) {
 	slices.SortFunc(listed, func(a, b runtime.ProjectSandbox) int { return strings.Compare(a.Name, b.Name) })
 }
 
-// projectSandbox is u as ProjectSandboxes lists it.
 func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSandbox {
 	labels := u.GetLabels()
 	listed := runtime.ProjectSandbox{Name: u.GetName(), Kind: projectSandboxKind(labels)}

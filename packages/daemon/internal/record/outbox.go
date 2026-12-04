@@ -218,7 +218,7 @@ func OutboxLanes() []OutboxLane {
 }
 
 // HeldByProjectRelease is whether a project release holds an outbox row of payload until the
-// daemon's next boot (dispatch://INFRA-3583 R7): the outbox answers such a row a wait, and it runs
+// daemon's next boot: the outbox answers such a row a wait, and it runs
 // once the boot has ended the release and started again the claims the release stopped. A held
 // row is one that would start or prompt a role, which a released daemon does for nobody:
 //
@@ -2130,7 +2130,7 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // since the message is of a moment that has passed by the time anyone claims the role, and every
 // recipient can read the pull request's checks on GitHub for itself. The exception is a role the
 // daemon's boot starts after a project release: the row waits until that role's session holds the
-// role again and is published then (the daemon's roleMessage, dispatch://INFRA-3583 R8).
+// role again and is published then (the daemon's roleMessage).
 //
 // A role whose claim is released is told nothing either, and is not woken for the message: the
 // row finishes without a publish. The message's three senders in the workflow - tellChecks (a CI
@@ -2145,7 +2145,7 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // exception above says. The one exception among released roles is a row a project's pause held
 // for a role a pause stopped: without the pause the role would have had the message, so the row
 // is published to the role after the resume, and that publish wakes it (internal/daemon's
-// outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// outbox.roleMessage).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
@@ -2848,8 +2848,6 @@ type UpdateAsk struct {
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
 
-// ClaimOf is the claim p, an update ask of issue, goes to: the claim it names, else its role's own
-// token (claim.NewToken). project is the project's token.
 func (p UpdateAsk) ClaimOf(project, issue string) (claim.Token, error) {
 	if p.Claim != "" {
 		return p.Claim, nil

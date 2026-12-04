@@ -41,10 +41,6 @@ func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 	}
 }
 
-// A wait marked routine is the wait it marks: errors.Is matches ErrWaiting and the wait's own
-// sentinel, UntilAt reads the moment of a routine Until, and the message is the wait's. OnlyRoutine
-// finds the mark through %w and errors.Join; a routine wait joined to a fault is still a wait, and
-// not routine. A refusal that is no wait stays no wait once marked.
 func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 	held := New("the project release holds every start until the daemon's next boot")
 	routine := Routine(held)
@@ -85,10 +81,6 @@ func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 	}
 }
 
-// An error is only routine where every error in its chain is marked: a routine wait alone,
-// wrapped with %w, or joined to another routine wait. A routine wait joined to a failure or to a
-// wait nobody marked is not, though its mark is in the chain. A plain wait, a plain Until, a
-// failure and nil are not routine.
 func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 	held := Routine(New("the project release holds every start until the daemon's next boot"))
 	parked := Routine(Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"))

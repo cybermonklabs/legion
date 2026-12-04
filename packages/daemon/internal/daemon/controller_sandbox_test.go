@@ -408,7 +408,7 @@ func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 
 // runtimeFor is the runtime factory a boot on cfg runs with: the real Sandbox runtime
 // (sandbox.New) over the fake cluster, built from the daemon's own options (sandboxOptions) and
-// the worker stream, store, connection directory and project release mark the boot hands it, as
+// the worker stream, store and connection directory the boot hands it, as
 // idleWakeRig.newRuntime builds it, with what the controller's launch reads beside them: its
 // GitHub bundle and the owners' directories, the provisioning tokens and repository set every
 // runtime is refused without (checkSupervision), and the rig's `legion` and agent command.

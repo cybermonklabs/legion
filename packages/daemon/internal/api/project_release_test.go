@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// projectReleaseHarness is the daemon both doors of every start are driven against, with the
-// project release's mark the test sets (Options.ProjectReleaseHolds): the operator's bearer and a
-// controller grant on one server, with the workflow's phase restarts recorded, as the fresh
-// session's and the compaction's own harnesses build it. The server logs at Debug into
-// h.serverLog.
 func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 	t.Helper()
 	h := newHarness(t)
@@ -39,8 +34,6 @@ func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 	return h, released
 }
 
-// wantReleaseRefusal holds recorder to the project release's refusal: 409, its code, and a
-// sentence that names the request and the release.
 func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, request string) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -54,7 +47,7 @@ func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, reque
 	}
 }
 
-// dispatch://INFRA-3583 R7: while the daemon's project release holds every start, the operator's
+// While the daemon's project release holds every start, the operator's
 // spawn, retry, resume and deliver, and either door's fresh session and compaction, are refused
 // 409 with a sentence naming the release, and the claim is asked nothing: no runtime call, no
 // task, no state change. The same request on the same claim with the mark clear goes through, so
@@ -226,7 +219,7 @@ func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-3583 R7, at the controller's own doors: while the daemon's project release
+// At the controller's own doors: while the daemon's project release
 // holds every start, the controller's resume of an agent it suspended, its retry of an agent its
 // stop retired, and its pod update of an issue are refused 409 PROJECT_RELEASED with a sentence
 // naming the release (releaseRefused in resumeAgent's event builder, in retryAgent and in
@@ -236,9 +229,8 @@ func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
 // answer, so the refusal is the mark's and nothing else's.
 //
 // The negative control is any of the three releaseRefused calls undone: the resume and the retry
-// reach the agent and are answered 202 with the claim launching, their starts under way
-// (dispatch://INFRA-5649 R4), and the pod update is answered 404 NO_POD by this daemon, which runs
-// no pod update rounds.
+// reach the agent and are answered 202 with the claim launching, their starts under way, and the
+// pod update is answered 404 NO_POD by this daemon, which runs no pod update rounds.
 func TestProjectReleaseRefusesTheControllersResumeRetryAndPodUpdate(t *testing.T) {
 	h, released := projectReleaseHarness(t)
 	// The implementer the controller suspended, which its resume would lift, and the tester its
@@ -304,7 +296,7 @@ func TestProjectReleaseRefusesTheControllersResumeRetryAndPodUpdate(t *testing.T
 // project asked for it, so the line of the start's end is at Debug (logStartEnded,
 // supervise.DecisionErrorLevel), where any other failure of the start is at Error.
 //
-// The negative control is logStartEnded logging every error through logFailure, as it did before:
+// The negative control is logStartEnded logging every error through logFailure:
 // the end of the start the release refused is logged at Error.
 func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *testing.T) {
 	for _, tc := range []struct {

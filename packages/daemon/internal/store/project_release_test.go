@@ -15,20 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// releaseStart and releaseBound are the start and the bound every release of this file records,
-// and releaseLength the bound a start of one is given, from releaseStart to releaseBound.
 var (
 	releaseStart  = time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
 	releaseBound  = releaseStart.Add(releaseLength)
 	releaseLength = 30 * time.Minute
 )
 
-// atReleaseStart is the clock a release of this file is started on: it reads releaseStart every
-// time, so each run of the start records the same start.
 func atReleaseStart() time.Time { return releaseStart }
 
-// seedProjectClaim writes one claim of project in state, suspended by by when it is suspended,
-// with a session of its own. The controller's claim is on no issue and no tree.
 func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(project)
@@ -47,7 +41,6 @@ func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim
 	return token
 }
 
-// queueReleaseRow queues one outbox row of issue and answers its id.
 func queueReleaseRow(t *testing.T, st *Store, issue, kind, payload string) int64 {
 	t.Helper()
 	var id int64
@@ -58,8 +51,6 @@ func queueReleaseRow(t *testing.T, st *Store, issue, kind, payload string) int64
 	return id
 }
 
-// markIdleRelease writes the mark an idle release of issue in project leaves, over the rows first
-// through last, of kind with the roles its stops have suspended so far.
 func markIdleRelease(t *testing.T, st *Store, project, issue, kind string, first, last int64, suspended ...string) {
 	t.Helper()
 	role := "architect"
@@ -76,7 +67,6 @@ func markIdleRelease(t *testing.T, st *Store, project, issue, kind string, first
 	}
 }
 
-// outboxIDs is every outbox row's id, in id order.
 func outboxIDs(t *testing.T, st *Store) []int64 {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select id from outbox order by id`)
@@ -98,8 +88,6 @@ func outboxIDs(t *testing.T, st *Store) []int64 {
 	return ids
 }
 
-// faultedStore is st's database through a commit-fault proxy, opened as a store of its own: the
-// start runs on it, and st reads what committed.
 func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 	t.Helper()
 	dsn, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
@@ -126,8 +114,8 @@ func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 // is finished too. Another project's idle release and close check are none of this release's,
 // though a claim of this project names that project's issue (the operator's spawn of it): only that
 // project's daemon runs the issue's rows (claim.KeyOfProject). A release of this project on another
-// project's issue, marked before #4115 refused a row keyed so, is taken over whole, its workspace
-// check with it, though that check's key is not the project's.
+// project's issue, whose idle release was marked with a row keyed so, is taken over whole, its
+// workspace check with it, though that check's key is not the project's.
 //
 // The stop set: every claim of the project stored in a state whose process is up or coming up,
 // launching through idle, the controller's and the one on another project's issue among them, with
@@ -184,8 +172,7 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 	markIdleRelease(t, st, "legion", "LEGION-210", releaseKindUnowned, unowned, unowned)
 	// An idle release of OTHER-2 under this project's token (the operator's spawn of another
-	// project's issue), written before #4115, since which insertOutboxRow refuses a row keyed by
-	// another project's issue: its workspace check and its teardown. The check's key is not the
+	// project's issue): its workspace check and its teardown. The check's key is not the
 	// project's, so only the delete of the mark's own rows finishes it.
 	otherCheck := queueReleaseRow(t, st, "OTHER-2", "issue_bundle", `{"tree":"OTHER-2","generation":3,"treeGeneration":1,"role":"architect"}`)
 	otherTeardown := queueReleaseRow(t, st, "OTHER-2", "issue_release", `{"tree":"OTHER-2","generation":3,"treeGeneration":1}`)
@@ -472,7 +459,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3583 R13: a pause that holds the project refuses a project release before it
+// A pause that holds the project refuses a project release before it
 // records anything. While the project is paused, the refusal names the pause that stands and each
 // pod a pause holds, with the claims of the pod stored suspended by `released` in token order. Once
 // the resume has ended the pause, a pod whose hold still stands — no role of it has run again —
@@ -641,15 +628,13 @@ func releaseRefusedBy(t *testing.T, st *Store, project, dispatchProject string) 
 	return refusals
 }
 
-// sameHeldPods is whether got names the held pods of want, in order, each with its pause, the
-// moment its hold began and its claims.
 func sameHeldPods(got, want []HeldPausePod) bool {
 	return slices.EqualFunc(got, want, func(g, w HeldPausePod) bool {
 		return g.Issue == w.Issue && g.Pause == w.Pause && g.HeldAt.Equal(w.HeldAt) && slices.Equal(g.Claims, w.Claims)
 	})
 }
 
-// dispatch://INFRA-3583 R13: while a project release runs — recorded, not finished and not ended
+// While a project release runs — recorded, not finished and not ended
 // by a boot — a pause is refused with a *ProjectReleasingError naming the release, and writes
 // nothing: no pause, no stop and no `pause_stop` row of the live roles. A pause is taken once the
 // release has finished, and once a boot ended a release that had not.

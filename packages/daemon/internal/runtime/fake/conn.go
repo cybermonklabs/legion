@@ -270,14 +270,12 @@ func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time
 	return *c.unpushed, nil
 }
 
-// SetUnpushedWork is what the agent's side reads in its workspace for unpushed work from now on.
 func (c *Conn) SetUnpushedWork(w runtime.UnpushedWork) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.unpushed = &w
 }
 
-// UnpushedReads is every read for unpushed work asked over this connection, in order.
 func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
 	c.mu.Lock()
 	defer c.mu.Unlock()

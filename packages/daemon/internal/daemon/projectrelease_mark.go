@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// projectRelease is the daemon-wide mark of a project release (dispatch://INFRA-3583 R7): while
+// projectRelease is the daemon-wide mark of a project release: while
 // it is held, the daemon starts nothing of its project until its process ends. Every layer that
 // could make a pod or start or prompt a role reads it:
 //
@@ -252,7 +252,7 @@ var errProjectReleased = wait.Routine(wait.New(api.ProjectReleaseHeldSentence))
 const roleTakenMargin = 15 * time.Second
 
 // releaseStoppedClaims is the claims this process's boot read that a project release stopped
-// and whose sessions do not hold their roles yet (dispatch://INFRA-3583 R8). The boot starts such
+// and whose sessions do not hold their roles yet. The boot starts such
 // a claim again through an outbox start, which the wake pacing lets out in its turn (workflow's
 // booted), and from that start until its session holds its role the claim reads as any claim
 // coming up does. So the set is what tells it from a claim no release stopped: a delivery waits
@@ -371,8 +371,7 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 // would end a role message undelivered, and a phase-ended message or a hook prompt would be kept
 // by a listener that keeps such a publish for one hour, which can end before the claim's session
 // holds the role, or, refused by a listener that keeps nothing for it, would end at the row's own
-// hour, which does not run while this wait stands (publishKeptToRole, wakeComing)
-// (dispatch://INFRA-3583 R8).
+// hour, which does not run while this wait stands (publishKeptToRole, wakeComing).
 // Which claims wait is bootStartComing's decision.
 //
 // A role message reads only this call (roleMessage), so the park of a claim coming back is read

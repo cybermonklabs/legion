@@ -4061,9 +4061,8 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 //
 // The text is the round's own terms, as its claims recorded them: the reasons the round opened
 // with (roundReasons), never the drift this tick read, and the moment the round ends at the
-// latest, its recorded opening plus pod_update_grace_minutes (supervise.UpdateTask, which also
-// takes the role, since the reviewer creates no commit). So every role of one round reads the
-// same reasons and the same moment, and the record an operator reads names the same reasons
+// latest, its recorded opening plus pod_update_grace_minutes (supervise.UpdateTask). So every
+// role of one round reads one text, and the record an operator reads names the same reasons
 // (dispatch://INFRA-2981 R9).
 //
 // It marks nothing. A claim is asked once an ask reached a session, and the outbox's row is what
@@ -5334,9 +5333,9 @@ func workingClaims(group []supervise.Claim) []string {
 }
 
 // backgroundHold is the background hold over a round's pod replacement
-// (dispatch://INFRA-4203 R1) as backgroundClaims reads it, and over a project release's delete of
-// an issue pod (dispatch://INFRA-3583 R6) as projectReleaser.background reads it, each claim by
-// one rule (weigh): running is each role whose activity report names background work that runs,
+// as backgroundClaims reads it, and over a project release's delete of an issue pod as
+// projectReleaser.background reads it, each claim by one rule (weigh): running is each role
+// whose activity report names background work that runs,
 // with the kinds that report names, and unreported is each role that has sent no report since
 // its last turn started, in the group's order. It holds the replacement, or the delete, when it
 // names a role; the zero value names none.

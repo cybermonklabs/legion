@@ -1,9 +1,5 @@
 package daemon
 
-// A project release's dry run (`legion project release --dry-run`): what a release would do from
-// the reads now, without the settle of replacement records, read with no ask, no stop and no
-// record.
-
 import (
 	"context"
 	"fmt"

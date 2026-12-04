@@ -1,12 +1,5 @@
 package daemon
 
-// The project release's hold for a role's background work (dispatch://INFRA-3583 R6, check E19),
-// run on the idle rig through the `legion` an operator runs: the whole daemon on a scratch
-// Postgres, the Sandbox runtime over the rig's stand-in cluster, a real NATS and Envoy listener,
-// and a scripted role process in each pod, which reports its session's background work through
-// the daemon's own activity route as the Oh My Pi extension does (idleRigPlan.Background). Each
-// line the test logs begins with its check's name.
-
 import (
 	"slices"
 	"strings"
@@ -18,18 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// E19 (dispatch://INFRA-3583 R6): a release asks and waits for a role that reports a running
-// subagent or background job, as for a role in a turn, and its dry run names it. Two pods read
-// clean, and no role of either is in a turn. The role of the first reports a running subagent;
-// the role of the second reported an async job and then, once that job ended, that nothing runs.
-// Both reports come after each role's last turn, so each is read against that turn
-// (claim.ReadSessionWork). The dry run names the first pod's role as one a release would ask, and
-// no role of the second. The release then asks the first pod's role, in an ask that states the
-// rule the pod is held to, and the role answers. The release holds that pod while the report
-// names the subagent, past a reread of the pod after the answer; once the subagent ends and the
-// session reports that nothing runs, the pod is read a last time and deleted, before the bound.
-// The second pod's role is asked nothing, and its pod is deleted at once after its last read,
-// while the first pod is still held.
 func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	const check = "E19"
@@ -100,7 +81,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		}
 		return finished
 	}
-	// endedGone is when the second pod's Sandbox was first seen gone, and noteEndedGone looks.
 	var endedGone time.Time
 	noteEndedGone := func() {
 		if endedGone.IsZero() && rig.kube.sandbox(ended.pod) == nil {

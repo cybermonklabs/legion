@@ -585,9 +585,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 					}
 				}
 			}
-			// A pod below the project release entry's number (entryNumber(projectReleaseContract))
-			// is served no `projectRelease`, the one key that entry added to the state
-			// (withoutProjectRelease).
 			if !tc.release {
 				delete(want, "projectRelease")
 			}

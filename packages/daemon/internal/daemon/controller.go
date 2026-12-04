@@ -114,9 +114,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// keep is one look at the controller's claim, and the one request its state calls for. While the
-// project release holds every start it looks at nothing: no claim is created, launched, resumed or
-// retried, and no retry's wait is counted.
+// keep is one look at the controller's claim, and the one request its state calls for.
 func (k *controllerKeeper) keep() error {
 	if k.release.held() {
 		return nil

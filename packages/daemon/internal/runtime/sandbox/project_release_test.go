@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// heldRig is a rig whose runtime reads held as the daemon's project release mark
-// (Options.ProjectReleaseHolds), with options applied after it.
 func heldRig(t *testing.T, options ...rigOption) (*rig, *atomic.Bool) {
 	t.Helper()
 	held := &atomic.Bool{}
@@ -45,8 +43,6 @@ func madePods(g *rig) []string {
 	return made
 }
 
-// wantReleased holds err to the runtime's refusal under the project release, and the rig to no
-// write that makes a pod.
 func wantReleased(t *testing.T, g *rig, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, runtime.ErrProjectReleased) {
@@ -57,7 +53,7 @@ func wantReleased(t *testing.T, g *rig, what string, err error) {
 	}
 }
 
-// dispatch://INFRA-3583 R7: while the daemon's project release holds every pod, the Sandbox
+// While the daemon's project release holds every pod, the Sandbox
 // runtime makes none, whatever path asks — a launch into an issue with no Sandbox, a relaunch into
 // a Suspended one, a repository cache made or its pod made again, an image probe, a pod update
 // round's replacement through a claim's process (ReplacePod) or by issue (ReplaceIssuePod) — and
@@ -357,7 +353,7 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 	}
 }
 
-// dispatch://INFRA-3583 R6: a project release lists the project's Sandboxes once more before it
+// A project release lists the project's Sandboxes once more before it
 // takes the controller and the caches, from the API server (ProjectSandboxesFromAPI), since a
 // create the runtime sent just before the release's mark can land after the release's first list,
 // which reads the informer's store. That list holds a Sandbox the store has not heard of yet, told

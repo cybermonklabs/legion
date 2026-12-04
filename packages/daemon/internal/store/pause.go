@@ -90,8 +90,8 @@ func (e *NotPausedError) Error() string {
 	return fmt.Sprintf("project %s is not paused", e.Project)
 }
 
-// ProjectReleasingError is a pause refused because a project release of the project runs
-// (dispatch://INFRA-3583 R13): its record is neither finished nor ended by a boot
+// ProjectReleasingError is a pause refused because a project release of the project runs: its
+// record is neither finished nor ended by a boot
 // (ProjectRelease.Runs). The release reads each pod's unpushed work through a running role and
 // asks those roles to push it; a pause would stop them, and the release would then read their pods
 // only through their launchers, with a narrower count, and delete them with nobody asked to push.

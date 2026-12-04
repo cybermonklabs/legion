@@ -25,8 +25,7 @@ import (
 // issue's branch `legion/<KEY>`, and on each pod's disk a workspace where a pod's provisioning
 // puts one (workspace.Location): one clone of the remote, and the issue's jj workspace of that
 // clone on the issue's branch. The rig makes it with git and jj run on the remote directly
-// (provision), not with workspace.Provision: since cybermonklabs/legion#5646 removed the feed a
-// pod's provisioning could read from, Provision reaches the repository at
+// (provision), not with workspace.Provision: Provision reaches the repository at
 // https://github.com/<repo> alone (workspace.GitHubURL), and every process it starts may use no
 // transport but https, so it can reach no local remote. So a pod's workspace holds what the
 // remote holds when the pod starts, and nothing the test wrote by hand anywhere else; a pod the
@@ -55,8 +54,6 @@ type idleRigWorkspaces struct {
 	live map[string]idleRigWorkspace
 }
 
-// idleRigWorkspace is one running pod's workspace: the cluster that holds the pod, and its
-// directory.
 type idleRigWorkspace struct {
 	cluster, dir string
 }
@@ -109,12 +106,8 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	return w
 }
 
-// idleRigBranchFile is the file the remote's branch of issue key holds and main does not.
 func idleRigBranchFile(key string) string { return strings.ToLower(key) + ".txt" }
 
-// env is the environment every git and jj of the rig's workspaces runs under, the role processes'
-// included (idleRigAgents' workspace answer): the home of the workspaces, an identity, no
-// transport but local files, and the leak check every push runs.
 func (w *idleRigWorkspaces) env() []string {
 	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"), "PUBLIC_LEAK_CHECK="+w.leakCheck)
 }
@@ -193,7 +186,6 @@ func (w *idleRigWorkspaces) readyDisk(ctx context.Context, diskRoot string, ws w
 	return w.run(ctx, ws.Clone, "jj", "workspace", "add", ws.Dir, "--name", filepath.Base(ws.Dir), "--revision", ws.Bookmark)
 }
 
-// idleRigPathExists is whether path exists, answering a stat that fails for any other reason.
 func idleRigPathExists(path string) (bool, error) {
 	_, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -202,8 +194,6 @@ func idleRigPathExists(path string) (bool, error) {
 	return err == nil, err
 }
 
-// run runs one jj command of a provision in dir under the rig's environment, bounded at two
-// minutes, answering its failure with its output.
 func (w *idleRigWorkspaces) run(ctx context.Context, dir string, argv ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -225,7 +215,6 @@ func (w *idleRigWorkspaces) podGone(cluster, pod string) {
 	}
 }
 
-// running is the workspace of the pod while it runs.
 func (w *idleRigWorkspaces) running(pod string) (idleRigWorkspace, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -233,7 +222,6 @@ func (w *idleRigWorkspaces) running(pod string) (idleRigWorkspace, bool) {
 	return live, ok
 }
 
-// dir is the workspace of the running pod, failing t when the pod runs none.
 func (w *idleRigWorkspaces) dir(t *testing.T, pod string) string {
 	t.Helper()
 	live, ok := w.running(pod)
@@ -243,8 +231,6 @@ func (w *idleRigWorkspaces) dir(t *testing.T, pod string) string {
 	return live.dir
 }
 
-// jj runs one jj command in the pod's workspace, as an agent of the pod would, and answers its
-// output.
 func (w *idleRigWorkspaces) jj(t *testing.T, pod string, args ...string) string {
 	t.Helper()
 	dir := w.dir(t, pod)
@@ -265,14 +251,12 @@ func (w *idleRigWorkspaces) work(t *testing.T, pod string, commits []string, cha
 	}
 }
 
-// holds is whether the pod's workspace holds the file in its working copy.
 func (w *idleRigWorkspaces) holds(t *testing.T, pod, file string) bool {
 	t.Helper()
 	_, err := os.Stat(filepath.Join(w.dir(t, pod), file))
 	return err == nil
 }
 
-// remoteHolds is whether the remote's branch of issue key holds the file.
 func (w *idleRigWorkspaces) remoteHolds(t *testing.T, key, file string) bool {
 	t.Helper()
 	out, err := fixturegit.Runner{TB: t, Env: w.env()}.Try(w.root, "git", "--git-dir="+w.remote, "cat-file", "-e", "refs/heads/legion/"+key+":"+file)

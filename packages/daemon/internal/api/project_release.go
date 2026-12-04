@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ProjectReleaseRoute is the operator's route of the project release (dispatch://INFRA-3583 R6):
+// ProjectReleaseRoute is the operator's route of the project release:
 // `POST` starts it, or a dry run of it, and `GET` reads the newest release of the project.
 const ProjectReleaseRoute = "/legion/v1/operator/project/release"
 
@@ -28,7 +28,6 @@ const ProjectReleaseRunsNoPod = "the tmux runtime runs no pod; a project release
 // the route answers 409 with ProjectReleaseRunsNoPod.
 var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 
-// projectReleaseNoPod is the code of that refusal (Failure.Code).
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
 // ProjectRelease is the daemon's project release as the routes reach it (internal/daemon's
@@ -42,7 +41,7 @@ type ProjectRelease interface {
 	// run answers its report with started false. A runtime that runs no pod answers
 	// ErrProjectReleaseRunsNoPod. A pause that holds the project — the project paused, or a pod a
 	// pause stopped still held — answers every other start a *store.ProjectPausedError, a dry run's
-	// included, before anything of the release acts (dispatch://INFRA-3583 R13).
+	// included, before anything of the release acts.
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	// Read is the newest release of the project as its record holds it, and whether one ran.
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
@@ -133,7 +132,6 @@ const (
 var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost,
 	ReleaseDeletedReadRefused, ReleaseDeleted, ReleaseLeft}
 
-// releaseDeletedOutcomes is every outcome of a Sandbox the release deleted (ReleasedSandbox.Deleted).
 var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused, ReleaseDeleted}
 
 // ReleasedSandbox is one Sandbox's line of a release: its name, its kind (issue, controller, cache,
@@ -165,8 +163,6 @@ type ReleasedSandbox struct {
 	Asked              []ReleasedAsk              `json:"asked,omitempty"`
 }
 
-// Deleted is whether the release deleted the line's Sandbox: an issue pod by any of its four
-// deleted outcomes, any other Sandbox as ReleaseDeleted. A line left, or still waiting, is not.
 func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
 
 // ReleasedAsk is one asked claim on a pod's line (ReleasedSandbox.Asked): its token, its role, and
@@ -192,8 +188,6 @@ type ReleasedClaimEnd string
 // it at the release's end: the next boot starts no claim it holds no record of.
 const ReleasedClaimUnrecorded ReleasedClaimEnd = "unrecorded"
 
-// ReleasedClaimEndOf is how c ended, by the rule above: the source of its suspension when it is
-// suspended, its state otherwise.
 func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
 	if c.State == supervise.StateSuspended {
 		return ReleasedClaimEnd(c.SuspendedBy)
@@ -211,7 +205,6 @@ func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
 // this list, and fails that golden test and then the contracts suite until the enum names it.
 var ReleasedClaimEnds = releasedClaimEnds()
 
-// releasedClaimEnds builds ReleasedClaimEnds.
 func releasedClaimEnds() []ReleasedClaimEnd {
 	states, sources := supervise.States(), supervise.SuspendSources()
 	ends := make([]ReleasedClaimEnd, 0, len(states)+len(sources))
@@ -335,9 +328,9 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, view)
 }
 
-// releasePausedFailure is the refusal of a project release a pause holds (store.ProjectPausedError,
-// dispatch://INFRA-3583 R13): PROJECT_PAUSED, naming the pause that stands where one does, and each
-// pod a pause still holds with its claims stored suspended by `released`. Its sentence says why the
+// releasePausedFailure is the refusal of a project release a pause holds (store.ProjectPausedError):
+// PROJECT_PAUSED, naming the pause that stands where one does, and each pod a pause still holds
+// with its claims stored suspended by `released`. Its sentence says why the
 // release waits — it reads a pod in which no role runs only through the pod's launcher, which does
 // not count every commit its roles did not push, and deletes it with no role asked to push — that
 // nothing was recorded, stopped or deleted, and how an operator ends each hold: the resume of the
@@ -376,9 +369,6 @@ func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	return body
 }
 
-// heldPodClaimsWords is the claims of a held pod as the release's refusal names them: the ones
-// whose resume ends the hold, or, where the store holds none of the pod's claims suspended by
-// `released`, where to find the pod's claims.
 func heldPodClaimsWords(claims []claim.Token) string {
 	if len(claims) == 0 {
 		return "no claim of it is stored suspended by `released`; legion claims list names its claims"

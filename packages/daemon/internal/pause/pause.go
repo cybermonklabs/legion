@@ -40,7 +40,7 @@ const (
 	// 409.
 	CodeNotPaused = "PROJECT_NOT_PAUSED"
 	// CodeReleasing is a pause while a project release of the project runs
-	// (*store.ProjectReleasingError, dispatch://INFRA-3583 R13), answered 409: the release reads
+	// (*store.ProjectReleasingError), answered 409: the release reads
 	// each pod's work through a running role, and a pause would stop those roles.
 	CodeReleasing = "PROJECT_RELEASING"
 )

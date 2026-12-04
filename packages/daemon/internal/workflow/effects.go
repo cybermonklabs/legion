@@ -1065,7 +1065,7 @@ const (
 // still started, with no task, by a row the same statement writes in its place
 // (record.ReleaseStoppedStart). Where there is no row to take out — the first start, or one the
 // lane has already leased because the slot came — the same statement writes the caller's own
-// row, which is what the daemon has always done for back-to-back transitions.
+// row.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row the

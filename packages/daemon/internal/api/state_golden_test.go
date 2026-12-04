@@ -428,8 +428,6 @@ func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, w
 	operatorRouteAnswer(t, Options{Pause: svc}, target, body, want, into)
 }
 
-// operatorRouteAnswer is pauseRouteAnswer over the services opts names: the pause service, and the
-// project release for a route of the release's.
 func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -459,11 +457,7 @@ func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, wa
 // held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
 // the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
 // that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands. The
-// two refusals between the pause and the project release (dispatch://INFRA-3583 R13) have one
-// each too: a pause while a release runs (PROJECT_RELEASING), which names the release in its
-// sentence alone, and a release while a pause holds the project (PROJECT_PAUSED, through the
-// release's own route), naming the pause that stands and each pod a pause holds.
+// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
 func TestPauseRouteGoldens(t *testing.T) {
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
 	reason := OperatorPauseRequest{Reason: apifixture.Pause(false).Reason}

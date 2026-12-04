@@ -199,8 +199,7 @@ type idleRigOptions struct {
 	// secondCluster makes the stand-in for a second cluster beside the first, and aimSecond boots
 	// the daemon on it first.
 	secondCluster, aimSecond bool
-	// configure changes the configuration before the first boot.
-	configure func(*config.Config)
+	configure                func(*config.Config)
 	// controllerPlan is the plan the project controller's role process follows, set before the
 	// first boot, which launches it where configure names `controller: daemon`; nil leaves the
 	// rig's own.
@@ -264,7 +263,6 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 	return newIdleWakeRigWith(t, idleRigOptions{}, plans, issues...)
 }
 
-// newIdleWakeRigWith is newIdleWakeRig with what options asks beyond it.
 func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
 	t.Helper()
 	for name := range plans {
@@ -405,8 +403,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	return rig
 }
 
-// serveCluster serves the stand-in for one cluster, writes the kubeconfig that reaches it, and runs
-// its controller stand-in, whose pods start the rig's launchers.
 func (r *idleWakeRig) serveCluster(cluster *issueSandboxAPI) {
 	r.t.Helper()
 	cluster.serve(r.t)
@@ -432,7 +428,6 @@ func (r *idleWakeRig) aimAt(cluster *issueSandboxAPI) {
 	r.cfg.Runtime.Kubernetes = &k
 }
 
-// aimed is the cluster the configuration names, the one the running daemon reaches.
 func (r *idleWakeRig) aimed() *issueSandboxAPI {
 	r.t.Helper()
 	for cluster, kubeconfig := range r.kubeconfigs {
@@ -588,8 +583,8 @@ const idleRigControllerPod = "controller"
 // the rig makes workspaces, and records where each launcher writes its generations so the role
 // process can be handed its boot token. An issue pod starts its root architect's launcher too,
 // beside the roles of its seed: that architect has a claim only where a seed names it or a subtest
-// starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose woken
-// process must get the message sent to its role topic). The pod of an issue the rig holds back
+// starts it (the wakes of a closed tree's root architect, whose woken process must get the message
+// sent to its role topic). The pod of an issue the rig holds back
 // (idleRigSeed.heldBack) readies nothing and starts no launcher until the test lets it start
 // (letStart), or at all when the pod goes first.
 func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles map[string]string) {
@@ -636,7 +631,6 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
-// podGone stops the launchers of the cluster's pod, and its workspace is no live pod's any more.
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
 	r.pods.podGone(cluster.prefix, pod)
 	if r.work != nil {
@@ -925,9 +919,9 @@ func (r *idleWakeRig) restart() {
 }
 
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
-// (sandbox.New) over the rig's Kubernetes API, with the worker stream, store, connection
-// directory and project release mark the boot hands it, and the rig's own tools — a `legion`
-// that is the role process stand-in, and an agent command it never has to run.
+// (sandbox.New) over the rig's Kubernetes API, with the worker stream, store and connection
+// directory the boot hands it, and the rig's own tools — a `legion` that is the role process
+// stand-in, and an agent command it never has to run.
 func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
@@ -1089,7 +1083,6 @@ func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 	return r.roleToken(issue, issue.role)
 }
 
-// roleToken is the claim token of one role of the issue.
 func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue.key, role)

@@ -1,9 +1,5 @@
 package supervise
 
-// The pod start harness's role of a claim stored suspended by another than the daemon: the project
-// release's suspension (dispatch://INFRA-3583), whose claims the daemon's boot starts in
-// TestTheBootsStartsOfTheClaimsAProjectReleaseStoppedGoAsNoRequestRaisedThem.
-
 import (
 	"testing"
 

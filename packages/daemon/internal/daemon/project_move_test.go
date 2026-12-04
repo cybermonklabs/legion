@@ -1,14 +1,5 @@
 package daemon
 
-// The move of a project's pods between two clusters (dispatch://INFRA-3583 R9), run on the idle
-// rig with each of the abilities the move needs: two stand-ins for two
-// clusters, each with a namespace of the same name; a daemon whose runtime reaches the cluster its
-// kubeconfig names; restarts on one database that keep the worker stream's and the API's ports,
-// so a pod a restart did not end is adopted; the wall clock, so a turn the bound cuts is cut;
-// several roles in one pod, the project controller's own pod among the pods; and a workspace in
-// every issue pod made from a remote where a pod's provisioning puts one (idleRigWorkspaces),
-// which the role processes read with the shim's own read and push to.
-
 import (
 	"fmt"
 	"maps"
@@ -27,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkMove holds a release that moves the project to what the move reads of it: each
-// case's pod's line, the asks and their answers, each stopped claim's line and its stored
-// suspension, the remote's branch of the role that pushed, the exit and the Sandboxes left in the
-// cluster, and no charge and no pod the released daemon made. left names the pods the
-// release leaves, and refusedImage whether the pod whose shim refuses the read runs another image.
 func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIssue, refusedImage bool) {
 	t.Helper()
 	r := m.rig
@@ -167,10 +153,6 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIss
 	m.checkNoCharge(t, rd.before, "the "+rd.name+" release")
 }
 
-// checkAsks holds the release's asks: each running role of the five pods with work, a
-// refused read or a turn got one ask, and no other role got one; the ask gives the bound's time
-// and the ask's id, names legion/<KEY>, and says that work not pushed by then is lost with the
-// pod.
 func (m *projectMove) checkAsks(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	asked := map[string]bool{}
@@ -205,7 +187,6 @@ func (m *projectMove) checkAsks(t *testing.T, rd *moveRelease) {
 	}
 }
 
-// checkNoCharge holds every claim to the launch failures and deaths it had in before.
 func (m *projectMove) checkNoCharge(t *testing.T, before map[claim.Token]moveClaim, when string) {
 	t.Helper()
 	for token, now := range m.claimsNow() {
@@ -220,10 +201,6 @@ func (m *projectMove) checkNoCharge(t *testing.T, before map[claim.Token]moveCla
 	}
 }
 
-// restartOn stops the daemon and boots it again on the same database and state directory with
-// its runtime aimed at cluster, and waits until each claim the release stopped runs again there:
-// in a pod of that cluster, on a process that registered after the restart. It records the newest
-// start written before the daemon stopped (heldThrough) and the most wakes the pacing held at once.
 func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease) (wakesHeld int) {
 	t.Helper()
 	r := m.rig
@@ -258,13 +235,6 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 	return wakesHeld
 }
 
-// checkStarts holds the boot after a release to dispatch://INFRA-3583 R8: each stopped claim runs
-// again on its session in a pod of cluster, or, for a claim stopped in its first launch, on the
-// session its first role process makes, with no charge; each got one start, every start the
-// boot wrote carries the ruleResume mark, and they went through the wake pace; no wake from
-// outside the daemon started any; the claim whose turn the release cut is sent that turn's task
-// again, no claim is sent the ask again, and no claim holds an open update round; and each new
-// pod's workspace holds the issue's pushed branch and nothing that was not pushed.
 func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease, wakesHeld int) {
 	t.Helper()
 	r := m.rig
@@ -352,8 +322,6 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		}
 	}
 
-	// Each new pod's workspace holds the issue's pushed branch: the role that pushed finds its
-	// work there, working-copy change and all, and the two whose work was lost find none of it.
 	for _, issue := range []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.old, m.unstarted, m.restarting} {
 		live, ok := r.work.running(issue.pod)
 		if !ok || live.cluster != cluster.prefix {
@@ -384,7 +352,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 
 // checkLeft holds the pod the release left in cluster: it keeps its disk, and its claims
 // stay held as an operator's suspension, each in no update round, the claim an operator suspended
-// before the release among them (dispatch://INFRA-3583 R6: the release leaves no round open on
+// before the release among them (the release leaves no round open on
 // any claim). A round left on a claim of that pod could replace the pod, and the disk the release
 // left it to keep, once the operator resumed its claims.
 func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
@@ -408,8 +376,8 @@ func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
 }
 
 // TestAProjectMovesToAnotherClusterAndBack is the move of a project's pods to another cluster with
-// `legion project release` and a restart, and back, on one database, each case of
-// dispatch://INFRA-3583 R9 a pod of its own (projectMove). Each step is a named subtest, in the
+// `legion project release` and a restart, and back, on one database, each case a pod of its own
+// (projectMove). Each step is a named subtest, in the
 // order the move happens, and each later step reads what the earlier ones left, so a failed step
 // stops the run.
 //
@@ -535,13 +503,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	t.Logf("the move test ran %s", time.Since(began).Round(time.Second))
 }
 
-// checkCutShort holds the first release to dispatch://INFRA-3583 R6 for a pod in which no role
-// process ran because a launch of its claim was in flight: the pod no role process ever started
-// in, whose claim never ran, and the pod whose role was starting again, whose claim ran before
-// (ran). The release stopped that claim for the boot to start, naming the session it had, which
-// is none for a claim that never ran, and deleted the pod with no read and nobody asked, no role
-// process of it having registered since and no launcher of it running to read it either. The
-// operator's resume, whose launch that stop cut short, has been answered.
 func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRigIssue, ran bool) {
 	t.Helper()
 	r := m.rig
@@ -568,9 +529,6 @@ func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRig
 	}
 }
 
-// checkStartedAgain holds the boot to dispatch://INFRA-3583 R8 for a claim whose launch the
-// release cut short: it runs in a pod of cluster on one role process more than it had run, which
-// registered after the restart. For the claim that never ran that process is its first.
 func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease, issue idleRigIssue) {
 	t.Helper()
 	r := m.rig
@@ -584,15 +542,6 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 	}
 }
 
-// dryRun is the dry run's step: before any release, `legion project release --dry-run` names the
-// roles a release would ask in each pod whose workspace holds unpushed work, whose shim refuses
-// the read, or that has a role in a turn, with each count or the refusal; it names the clean pod
-// as one a release deletes with nothing unpushed, the pod no role runs in as one its launcher
-// reads clean, the pod no role process started in and the pod whose role starts again, in which
-// no launcher runs either, as ones it deletes unread, the claims
-// of the last two among the claims a release would stop, the operator's pod as left, and the
-// older daemon's pod as running another image. It asks nothing, stops nothing and records
-// nothing.
 func (m *projectMove) dryRun(t *testing.T) {
 	r := m.rig
 	before := m.claimsNow()
@@ -700,9 +649,6 @@ func (m *projectMove) recover(t *testing.T) {
 	m.recovered = rd
 }
 
-// restartDuringRelease restarts the daemon on the same configuration while a release still waits
-// for two pods, the one whose role does not answer and the one in a turn: the boot ends the
-// release, starts every claim it had stopped, and adopts the two pods it had not reached.
 func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")

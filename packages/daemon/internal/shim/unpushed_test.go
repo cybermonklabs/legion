@@ -105,8 +105,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		name string
 		// head leaves the case's head in the issue workspace's clone, with no working copy and no
 		// bookmark on it, and answers its commit.
-		head func(f *workFixture) string
-		// merged is whether the read says the issue's pull request merged.
+		head   func(f *workFixture) string
 		merged bool
 		want   int
 	}{
@@ -283,9 +282,6 @@ func unpushedEnv(home string) []string {
 	return append(fixtureenv.Isolated(home), "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
-// requireUnpushed holds a read of the issue workspace ws to answer want, through the real shim of
-// a role run under the fixture's home (unpushedShim) and through shim.ReadUnpushed under env, and
-// holds that the shim's read ran no git.
 func requireUnpushed(t *testing.T, home, ws string, env []string, request shimwire.ReadUnpushed, want shim.Unpushed) {
 	t.Helper()
 	p, record := unpushedShim(t, home, ws)
@@ -321,8 +317,6 @@ func newUnpushedWorkFixture(t *testing.T) *workFixture {
 	return newWorkFixture(t)
 }
 
-// describedSideHead leaves a side head with no bookmark beside a new working copy on main, as
-// sideHead does, described with message, and answers the side head's commit.
 func describedSideHead(f *workFixture, message string) string {
 	f.t.Helper()
 	f.jj(f.ws, "describe", "-R", f.ws, "-m", message)
@@ -357,14 +351,11 @@ func (f *podWorkspace) write(path, content string) {
 	}
 }
 
-// run runs one jj or git command of the fixture in dir, the directory it reads its repository from.
 func (f *podWorkspace) run(dir string, args ...string) string {
 	f.t.Helper()
 	return fixturegit.Runner{TB: f.t, Env: f.env}.Run(dir, args...)
 }
 
-// readUnpushed sends the shim request and returns its answer, held to carry nothing but the
-// members of its frame: the line the shim wrote is the line those members encode to.
 func readUnpushed(t *testing.T, p *peer, request shimwire.ReadUnpushed) shimwire.ReadUnpushedResult {
 	t.Helper()
 	p.send(t, request)
@@ -436,7 +427,6 @@ func recordingGit(t *testing.T) string {
 	return record
 }
 
-// gitRecord is every git command the recording git was given so far, one a line.
 func gitRecord(t *testing.T, record string) string {
 	t.Helper()
 	body, err := os.ReadFile(record)

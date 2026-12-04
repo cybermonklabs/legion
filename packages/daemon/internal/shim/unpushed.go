@@ -29,7 +29,7 @@ import (
 const unpushedCandidates = `~::(remote_bookmarks() | tags()) ~ root() ~ (empty() & description(exact:""))`
 
 // unpushedRevset is the commits of the issue's unpushed work as read asks for them, the term
-// "Unpushed work" of dispatch://INFRA-3583's spec: of unpushedCandidates, each commit under a working
+// "Unpushed work": of unpushedCandidates, each commit under a working
 // copy or a local bookmark, which is the set of the pod update round's read
 // (workspace.WorkRevset); each commit with a change and no description; and, while the issue's pull
 // request has not merged (read.Merged), each commit whose description has a line
@@ -39,8 +39,7 @@ const unpushedCandidates = `~::(remote_bookmarks() | tags()) ~ root() ~ (empty()
 // No other visible head is counted, because a pod's clone keeps every head visible
 // (git.abandon-unreachable-commits = false, workspace's ensureFetchConfiguration): after any role's
 // `jj git fetch`, the commits of each branch origin deleted or rewrote stay visible with no
-// bookmark. The spec cites INFRA-3582's pod, which held 19 such heads, each with another issue's
-// trailer or none: a read of every head would name them as this issue's work, and the release would
+// bookmark. A read of every head would name them as this issue's work, and the release would
 // ask the pod's roles about work that is not theirs.
 //
 // The trailers tell the issue's own side heads from those. A role's commits carry
@@ -95,13 +94,10 @@ func trailerRevset(key, value string) string {
 // (shimwire.ReadUnpushed.Validate), but the quoted `.` of a session id is a `\`.
 var jjStringEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
-// jjStringLiteral is s as a double-quoted jj string literal.
 func jjStringLiteral(s string) string {
 	return `"` + jjStringEscapes.Replace(s) + `"`
 }
 
-// workingCopyChangedRevset is the workspace's own working copy when it holds a change, and nothing
-// when it holds none.
 const workingCopyChangedRevset = `@ & ~empty()`
 
 // Unpushed is the issue's unpushed work in a workspace as ReadUnpushed counts it, and nothing of

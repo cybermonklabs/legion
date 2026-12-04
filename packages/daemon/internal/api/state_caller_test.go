@@ -466,9 +466,6 @@ func withoutRepositoryAppsKey(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
-// withoutProjectReleaseKey is a state body with no `projectRelease`, which is what a caller below
-// the project release entry's number (entryNumber(projectReleaseContract)) is served of a state
-// (api's withoutProjectRelease). It serves the table below as withoutQuietKeys does.
 func withoutProjectReleaseKey(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var served map[string]any

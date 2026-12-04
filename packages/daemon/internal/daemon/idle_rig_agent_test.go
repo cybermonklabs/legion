@@ -121,7 +121,7 @@ type idleRigAdoption struct {
 // start, far sooner than an Oh My Pi does, and a test that needs the daemon's publish to meet a
 // role its woken session has not claimed yet would be racing it.
 //
-// The rest is what the process answers a project release (dispatch://INFRA-3583). Unpushed is
+// The rest is what the process answers a project release. Unpushed is
 // what its shim reads of the workspace's unpushed work (`read-unpushed`) when the plan scripts the
 // read; with none, a process whose pod has a workspace (idleRigWorkspaces) reads that workspace as
 // the shim does (shim.ReadUnpushed), and one whose pod has none reads nothing unpushed. RefuseRead,
@@ -204,9 +204,7 @@ type idleRigAgents struct {
 	roles   map[string]*idleRigRole
 	plans   map[string]idleRigPlan
 	// plan is the plan a role with none of its own gets.
-	plan idleRigPlan
-	// workspace is the workspace of a running pod by pod name, which the rig sets where its pods
-	// have one (idleRigWorkspaces); nil answers none.
+	plan      idleRigPlan
 	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
 }
 
@@ -238,8 +236,6 @@ func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
 	a.plans[idleRigKey(pod, role)] = plan
 }
 
-// planOf is the plan the role's process reads now (servePlan): its own, or the rig's where the
-// role has none.
 func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -249,8 +245,6 @@ func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 	return a.plan
 }
 
-// setWorkspaces is how the service finds the workspace of a running pod for the pod's role
-// processes.
 func (a *idleRigAgents) setWorkspaces(lookup func(pod string) (idleRigWorkspaceAnswer, bool)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -551,7 +545,6 @@ type idleRigRoleProcess struct {
 	natsURLs   string
 	connect    string
 	tokenFile  string
-	// helloToken is the hello's boot token, which every dial of this generation sends.
 	helloToken string
 
 	// writeMu orders the frames this process writes, and guards the connection, which a redial
@@ -764,8 +757,6 @@ func (p *idleRigRoleProcess) run() error {
 	return nil
 }
 
-// serveRedialling serves the daemon's frames (serve) until a shutdown arrives, and dials the
-// worker stream again (redial) each time the daemon drops it.
 func (p *idleRigRoleProcess) serveRedialling() error {
 	for {
 		if shutdown, err := p.serve(); shutdown || err != nil {
@@ -819,7 +810,6 @@ func (p *idleRigRoleProcess) redial() error {
 	}
 }
 
-// closeConn closes the worker stream connection this process holds, if it holds one.
 func (p *idleRigRoleProcess) closeConn() {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -828,7 +818,6 @@ func (p *idleRigRoleProcess) closeConn() {
 	}
 }
 
-// write writes one frame to the daemon, ordered with every other this process writes.
 func (p *idleRigRoleProcess) write(frame shimwire.Frame) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -1224,8 +1213,6 @@ func (p *idleRigRoleProcess) reportActivity() error {
 // so a subagent that ends is reported within a second rather than within the rig's waits.
 const idleRigActivityPeriod = time.Second
 
-// idleRigTurnReportDelay is how long after a turn's last frame a role process reports again; it
-// reports a last time idleRigActivityPeriod after that frame (prompted).
 const idleRigTurnReportDelay = 250 * time.Millisecond
 
 // watchActivity is the extension's managed interval between turns: every idleRigActivityPeriod
@@ -1233,10 +1220,7 @@ const idleRigTurnReportDelay = 250 * time.Millisecond
 // from what the daemon last took, or when the daemon took nothing last time, and sends nothing
 // otherwise. A reading it cannot make is skipped, as the next one comes a period later. Each
 // reading is made under reportMu, as reportActivity's is, so the report the daemon holds last is
-// always of the latest reading: none read before a change lands after one read since. A reading
-// whose plan no longer stays in a turn ends the turn StayInTurn began (endTurn), and reports as
-// every turn's end does. A reading whose plan no longer withholds the role topic takes it
-// (claimRole) if the process holds it not yet, and a take that fails is made at the next reading.
+// always of the latest reading: none read before a change lands after one read since.
 func (p *idleRigRoleProcess) watchActivity() {
 	ticker := time.NewTicker(idleRigActivityPeriod)
 	defer ticker.Stop()
@@ -1266,9 +1250,6 @@ func (p *idleRigRoleProcess) watchActivity() {
 	}
 }
 
-// endTurn ends the turn StayInTurn began, as a turn the agent ends on its own: the agent's end and
-// the prompt's result, the frames a plan that takes a turn writes (prompted). It answers whether a
-// turn ran to end.
 func (p *idleRigRoleProcess) endTurn() (bool, error) {
 	p.turnMu.Lock()
 	defer p.turnMu.Unlock()
@@ -1396,8 +1377,7 @@ func (p *idleRigRoleProcess) adopted(adopt shimwire.AdoptWorkingCopy) error {
 
 // prompted records the task and, when the rig's plan says so, takes a turn on it. A plan that
 // takes no turn acknowledges the prompt and nothing else, which is a resume whose woken role
-// never reaches its first turn; a plan that stays in its turn begins one, which lasts until the
-// plan no longer says so (watchActivity, endTurn) or the claim is stopped.
+// never reaches its first turn.
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	if err := p.post(p.rig+"/agent/record", map[string]any{
 		"pod": p.pod, "role": p.role, "kind": "prompt", "id": prompt.ID, "delivery": prompt.DeliveryID, "text": prompt.Message,

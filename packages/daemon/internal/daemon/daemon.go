@@ -1601,8 +1601,6 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
-	// podStartClock is the pod start gate's clock (overrides.podStartClock), the machines' clock
-	// where no test gives it one.
 	podStartClock supervise.Clock
 	orphanSweep   time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
@@ -1635,9 +1633,7 @@ type plan struct {
 	strandedReported func()
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
-	// checkLaunch is overrides.checkLaunch; nil adds no refusal of a test's to the launch check
-	// (gateLaunch), so every launch the release does not hold reaches the real store's own check.
-	checkLaunch func(context.Context, supervise.Claim) error
+	checkLaunch          func(context.Context, supervise.Claim) error
 	// release is the daemon-wide mark of a project release (projectRelease): the launch check,
 	// the runtime, the machines, the periodic work, the outbox and the operator's routes all read
 	// it. One per process, never nil: a daemon starts with the mark clear.
@@ -2651,12 +2647,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.podStartClock),
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: p.pluginRelaunchable,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		// The machines hand no claim its task while the project release holds every start.
+		RefreshGate:         refreshGate,
+		PodStarts:           podStarts(cfg, p.podStartClock),
+		PluginContract:      api.DaemonAPIVersion(),
+		PluginRelaunchable:  p.pluginRelaunchable,
+		NoPluginInstall:     func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
 		ProjectReleaseHolds: p.release.held,
 	}
 	if pauses != nil {
@@ -3420,11 +3415,10 @@ func noPluginInstall(cfg config.Config, c supervise.Claim) bool {
 }
 
 // podStarts is the gate the machines of this daemon start their roles' processes through
-// (supervise.Deps.PodStarts, dispatch://INFRA-5297): one per daemon, on the machines' own clock
-// unless a test gives it one of its own (overrides.podStartClock), under the Kubernetes runtime
-// alone, where every role of an issue runs in the issue's one pod under one memory limit. tmux runs
-// each role in a pane of the host's, with no pod for two loads to meet in, so it gets none and no
-// start waits.
+// (supervise.Deps.PodStarts, dispatch://INFRA-5297): one per daemon, on the machines' own clock,
+// under the Kubernetes runtime alone, where every role of an issue runs in the issue's one pod
+// under one memory limit. tmux runs each role in a pane of the host's, with no pod for two loads
+// to meet in, so it gets none and no start waits.
 func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil
@@ -3693,58 +3687,56 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
-		ConsumerLag:        consumerLag,
-		Intake:             giveUps,
-		CallerPod:          callerPodOf(s.runtime),
-		Ready:              ready.serving,
-		Supervisor:         s.supervisor,
-		AwaitStream:        s.awaitStream,
-		PodUpdateRounds:    s.podUpdateRoundsView,
-		RequestPodUpdate:   s.requestPodUpdate,
-		BootTokens:         s.tokens,
-		Project:            p.project,
-		DispatchProject:    cfg.Project,
-		OperatorToken:      p.operatorToken,
-		Controller:         st,
-		Steps:              cfg.Gates.Steps(),
-		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
-		ControllerLaunched: keeper != nil,
-		PluginRelaunchable: p.pluginRelaunchable,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		Backend:            cfg.BackendFor,
-		Stopping:           s.stopping,
-		Drained:            s.draining,
-		Decisions:          s.decided,
-		Log:                s.log,
-		Pool:               st.Pool(),
-		StateTransactions:  st.Pool(),
-		Handlers:           handlers,
-		PrepareRepository:  prepare,
-		RepositoryUnread:   unread,
-		AwaitRecovery:      await,
-		Record:             records,
-		Dispatch:           client,
-		Tokens:             tokens,
-		Served:             p.repositories.servesRepository,
-		RepositoryRenames:  cfg.RepositoryRenames,
-		Serving:            p.repositories.serving,
-		GitHubAPI:          githubAPI,
-		Grants:             grants,
-		Releaser:           s.supervisor.deps.Runtime,
-		Trees:              st,
-		Experiments:        cfg.ExperimentsDeclared(),
-		ClaimReady:         claimReadyHook(keeper, claimReady),
-		HandoffCompleted:   handoffCompleted,
-		PromptAgents:       promptAgents(p.roleReferences),
-		CapabilityReported: s.capabilityReported,
-		RoleHoldersChanged: roleHoldersChanged,
-		ReleaseRecords:     st,
-		ClaimActivity:      st,
-		// The operator's starts are refused 409 while the project release holds every start.
+		State:               stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		ConsumerLag:         consumerLag,
+		Intake:              giveUps,
+		CallerPod:           callerPodOf(s.runtime),
+		Ready:               ready.serving,
+		Supervisor:          s.supervisor,
+		AwaitStream:         s.awaitStream,
+		PodUpdateRounds:     s.podUpdateRoundsView,
+		RequestPodUpdate:    s.requestPodUpdate,
+		BootTokens:          s.tokens,
+		Project:             p.project,
+		DispatchProject:     cfg.Project,
+		OperatorToken:       p.operatorToken,
+		Controller:          st,
+		Steps:               cfg.Gates.Steps(),
+		WatchedWorkflows:    cfg.Projects[cfg.Project].WatchedWorkflows,
+		ControllerLaunched:  keeper != nil,
+		PluginRelaunchable:  p.pluginRelaunchable,
+		NoPluginInstall:     func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		Backend:             cfg.BackendFor,
+		Stopping:            s.stopping,
+		Drained:             s.draining,
+		Decisions:           s.decided,
+		Log:                 s.log,
+		Pool:                st.Pool(),
+		StateTransactions:   st.Pool(),
+		Handlers:            handlers,
+		PrepareRepository:   prepare,
+		RepositoryUnread:    unread,
+		AwaitRecovery:       await,
+		Record:              records,
+		Dispatch:            client,
+		Tokens:              tokens,
+		Served:              p.repositories.servesRepository,
+		RepositoryRenames:   cfg.RepositoryRenames,
+		Serving:             p.repositories.serving,
+		GitHubAPI:           githubAPI,
+		Grants:              grants,
+		Releaser:            s.supervisor.deps.Runtime,
+		Trees:               st,
+		Experiments:         cfg.ExperimentsDeclared(),
+		ClaimReady:          claimReadyHook(keeper, claimReady),
+		HandoffCompleted:    handoffCompleted,
+		PromptAgents:        promptAgents(p.roleReferences),
+		CapabilityReported:  s.capabilityReported,
+		RoleHoldersChanged:  roleHoldersChanged,
+		ReleaseRecords:      st,
+		ClaimActivity:       st,
 		ProjectReleaseHolds: p.release.held,
-		// The release itself: its routes, and the answers of the roles it asks.
-		ProjectRelease: newProjectReleaser(s, st, workflow),
+		ProjectRelease:      newProjectReleaser(s, st, workflow),
 		// Tests' seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead); nil in
 		// production.
 		GateRegistrationRead: p.gateRegistrationRead,
@@ -4563,9 +4555,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		state.Repositories = s.repositories.view(live, caches)
 	}
 	// The project's newest release, read in the same snapshot as every other durable fact here,
-	// so the body shows the release as its own GET answers it at that moment
-	// (dispatch://INFRA-3583 R7: a released daemon still serves its API, and the state shows the
-	// release and its result).
+	// so the body shows the release as its own GET answers it at that moment (a released daemon
+	// still serves its API, and the state shows the release and its result).
 	release, found, err := s.store.ReadProjectReleaseTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err

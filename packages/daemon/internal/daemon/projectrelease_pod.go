@@ -1,9 +1,5 @@
 package daemon
 
-// An issue pod's path through a project release (projectReleaser.takePod): its reads, the ask to
-// its running roles and the wait for their answers, then its stop and its delete, or its leaving
-// with its claims held for an operator (leave, hold).
-
 import (
 	"context"
 	"errors"
@@ -153,7 +149,6 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 	return runtime.UnpushedRead{Issue: issue, Merged: merged, Sessions: sessions}, nil
 }
 
-// noteRead writes what read found on pod's line, as the line reports it at the end.
 func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releaseRead) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -184,8 +179,6 @@ func writeRead(line *api.ReleasedSandbox, read releaseRead) {
 	line.Commits, line.WorkingCopyChanged = &commits, &changed
 }
 
-// launcherReason is the reason of the line of a pod read through its launcher (launcherRead):
-// that the launcher read it and counts the narrower set, or that its read was not made and why.
 func launcherReason(read releaseRead) string {
 	if !read.read {
 		return releaseLauncherUnread + read.refusal
@@ -195,8 +188,8 @@ func launcherReason(read releaseRead) string {
 
 // asks is whether read, with claims as they stand, is a pod the release asks: its workspace holds
 // unpushed work, its shim refused the read, a role of it is in a turn, or a role of it holds the
-// pod by its activity report (background), as an update round's replacement is held since
-// cybermonklabs/legion#4556. A read not made found no work and no refusal: where only the reviewer
+// pod by its activity report (background), as an update round's replacement is held. A read not
+// made found no work and no refusal: where only the reviewer
 // runs (read), the pod is asked on its roles' turns or reports alone, so a reviewer in a turn is
 // asked to end it, and where no role process runs, it is asked nothing. It answers that hold too,
 // read only of a pod that nothing else asks, so it names a role only where the hold is why the pod
@@ -213,7 +206,7 @@ func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []s
 }
 
 // background is the background hold over an issue pod whose claims are claims, read now by the
-// rule an update round's replacement reads its own pod's by since cybermonklabs/legion#4556
+// rule an update round's replacement reads its own pod's by
 // (backgroundHold.weigh): each claim that records a process and is not gone, whose activity
 // report names background work that runs, or that has sent no report since its last turn
 // started. The report is read from the store at the launch the claim's view holds
@@ -251,7 +244,7 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 // daemon (an Envoy message, a background job's result), and that turn can start background work.
 // Then its last read, its stop and its delete. A pod whose ask, the first or the one after the
 // last read, could not be written by the bound is left instead, its claims held for an operator:
-// nobody asked its roles to push, so the work on its disk is not given up (R6, R8). So is a pod
+// nobody asked its roles to push, so the work on its disk is not given up. So is a pod
 // whose ask was written only at or after the bound, since its roles then had no time to push, and
 // one whose ask reached no session of any of its roles by the bound (wait), since no session was
 // asked to push: a role that said ready holds its Envoy topic only from its session's first turn
@@ -457,7 +450,6 @@ func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releas
 	}
 }
 
-// answeredAll is whether every role asked on pod's line has answered.
 func (run *releaseRun) answeredAll(pod *releasePod) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -692,10 +684,6 @@ func writeDeleted(line *api.ReleasedSandbox, last releaseRead) {
 	line.Outcome = deletedOutcome(last)
 }
 
-// deletedOutcome is the outcome of a pod deleted after read, its one read or its last:
-// deleted_unread where no read was made, which is the launcher's read of a pod no read through a
-// role reached, not answered or refused (launcherRead); deleted_read_refused where a shim refused;
-// deleted_lost where the read counted a commit; and deleted_clean otherwise.
 func deletedOutcome(read releaseRead) api.ReleaseOutcome {
 	switch {
 	case !read.read:
@@ -709,7 +697,7 @@ func deletedOutcome(read releaseRead) api.ReleaseOutcome {
 }
 
 // leave is a pod left with its disk, for why: each claim of the stop set in it is held for an
-// operator, so no boot starts any of them (R6, R8), and every claim of the pod is taken out of its
+// operator, so no boot starts any of them, and every claim of the pod is taken out of its
 // update round (hold). The release waits for each hold to be stored before it finishes, and a
 // refusal of one is written on that claim's line. The line gives why as its first reason, and after
 // it each round the release could not end. Why can carry a far side's error text — a delete the
@@ -738,7 +726,7 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 // release's by rank and holds one still in flight, so no boot starts the claim, and adds it to the
 // claims finish waits for (run.held), with a refusal written to run.heldRefused. Then each claim of
 // held and of others that records an update round is taken out of it, as the round's end takes it
-// (supervise.PodUpdateEnded): the release leaves no round open on any claim (R6), and a round left
+// (supervise.PodUpdateEnded): the release leaves no round open on any claim, and a round left
 // on a claim of a pod the release left could replace that pod, and the disk the release left it
 // to keep, once an operator's resume lifts the last hold (podupdate.go's heldClaims). The
 // round goes after the suspension, so the task the round held back is handed to no role the

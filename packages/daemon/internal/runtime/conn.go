@@ -105,8 +105,7 @@ var ErrTokenRefused = errors.New("runtime: the shim did not read its projected t
 // UnpushedReadTimeout is how long the agent's side is given to read the issue's unpushed work
 // for a project release (Conn.ReadUnpushed): jj reads, one of which snapshots the working copy;
 // nothing is packed or pushed. It is the runtimes' budget for the request, not a setting. It is
-// five minutes, the budget the idle release gave its workspace save before main's #4869 took it
-// out, whose first read made the same snapshot: the release's read runs in no sweep but inside the
+// five minutes: the release's read runs in no sweep but inside the
 // release's own bound, and a read that runs out of time is a read the shim refused, for which
 // the release asks the pod's roles rather than taking the pod as one with nothing unpushed.
 const UnpushedReadTimeout = 5 * time.Minute

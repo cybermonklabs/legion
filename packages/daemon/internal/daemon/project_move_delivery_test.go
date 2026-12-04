@@ -1,11 +1,5 @@
 package daemon
 
-// What the move's first release holds in the outbox (dispatch://INFRA-3583 R8), in
-// TestAProjectMovesToAnotherClusterAndBack (project_move_test.go): the start owed to the claim
-// behind its entry, and the two deliveries that arrive during that release, a notice for a tree's
-// architect and a role message for a stopped worker, each written, held under the release and
-// held to its arrival after the boot.
-
 import (
 	"context"
 	"strings"
@@ -20,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// moveDeliveryText is the reason of the notice that arrives for a tree's architect during the
-// first release: the delivery dispatch://INFRA-3583 R9 names, a notice the outbox holds while the
-// release holds every start and routes to the claim once the boot has started it
-// (notice_routing.go's holdsRole).
 const moveDeliveryText = "the move test's delivery, which arrived during the release"
 
 // moveRoleMessageBody is the body of the role message that arrives for a stopped worker during the
@@ -99,8 +89,6 @@ func (m *projectMove) deliverRoleMessage(t *testing.T) {
 	}
 }
 
-// checkDelivery holds the delivery that arrived during the release to dispatch://INFRA-3583 R8: it
-// reached its claim after the boot's start, on the process that start ran, once.
 func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
@@ -125,8 +113,8 @@ func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	}
 }
 
-// checkRoleMessage holds the role message that arrived during the release to
-// dispatch://INFRA-3583 R8: its row left the outbox with none of the lines roleMessage logs as it
+// checkRoleMessage holds the role message that arrived during the release: its row left the
+// outbox with none of the lines roleMessage logs as it
 // ends a row undelivered, and the message reached its claim after the boot's start, on the
 // process that start ran, once. A role message publishes with no keep, so a publish while no
 // session holds the role ends the row undelivered and the message is lost. No session holds the

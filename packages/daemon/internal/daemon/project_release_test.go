@@ -57,7 +57,7 @@ func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string, 
 	return nil
 }
 
-// dispatch://INFRA-3583 R13, over the real store: the release, a dry run included, answers a
+// Over the real store: the release, a dry run included, answers a
 // *store.ProjectPausedError while the project is paused, and again after the resume while the pod
 // the pause stopped is still held, naming that pod and the claim of it the pause stopped. A queued
 // tester of the pod, a claim that may run, keeps the pod needed after the resume, so no release of
@@ -167,7 +167,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	}
 }
 
-// The term "Unpushed work" of dispatch://INFRA-3583's spec: the release's read of an issue pod's
+// The term "Unpushed work": the release's read of an issue pod's
 // workspace carries what the shim tells the issue's own commits by. It names the issue, whether
 // the record holds its pull request merged, and each name of kind `session` or `file-id` that a
 // claim of the issue holds, of every role and whether or not its claim runs, sorted and each once.
@@ -406,8 +406,8 @@ func answerAtOnce(sup *supervisor) func(*projectReleaser) {
 }
 
 // A pod where only the reviewer runs is read through no shim, so the release reads it through its
-// launcher once, before its delete, as a pod where no role process runs; an earlier version read
-// it through its launcher at every read. The launcher answers its first read with a commit and
+// launcher once, before its delete, as a pod where no role process runs. The launcher answers its
+// first read with a commit and
 // every later one with a refusal, so only the one read before the delete counts the commit: the
 // idle reviewer is asked nothing, the launcher is read once, and the line is deleted_lost with
 // that commit and the launcher's read as its reason.
@@ -444,9 +444,7 @@ func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t
 // turn, so its last read finds only the reviewer running and is made through no shim, and the
 // reviewer, in its turn, is asked. The line keeps the first read's count, as with an idle reviewer:
 // the launcher is never read, and the pod ends deleted_read_refused with releaseNoRoleAtLastRead as
-// its reason. An earlier version wrote that last read on the line once the reviewer was asked,
-// which cleared the count, so the pod was read through its launcher as one no role process had run
-// in. Both changes come at the release's read of the reviewer's activity report (activityRead): it
+// its reason. Both changes come at the release's read of the reviewer's activity report (activityRead): it
 // is the one call the release makes between its first read's decision and its last read. The dry
 // run reads the pod once, before both, and gives deleted_clean with the shim's count and nobody
 // asked.
@@ -619,15 +617,11 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	}
 }
 
-// releaseCache and releaseController are the two Sandboxes of a project whose release takes no
-// issue pod (controllerPods): a repository cache and the controller's pod.
 const (
 	releaseCache      = "legion-legion-cache-widgets"
 	releaseController = "legion-legion-controller"
 )
 
-// controllerPods is the runtime's part of a release of a project whose Sandboxes are a repository
-// cache and the controller's pod, and no issue pod.
 func controllerPods() *releasePods {
 	return &releasePods{sandboxes: []runtime.ProjectSandbox{
 		{Name: releaseCache, Kind: runtime.ProjectSandboxCache},
@@ -656,7 +650,7 @@ func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePod
 	return api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, configure...)}
 }
 
-// dispatch://INFRA-3583 R6: the release lists the project again from the API server once every
+// The release lists the project again from the API server once every
 // issue pod is gone, and one timeout or 5xx of the API server there does not stop it short, which
 // would leave the controller's claim and pod and the repository caches standing. The list is
 // tried again, and the release goes on to delete the cache and the controller's pod.
@@ -682,7 +676,7 @@ func TestProjectReleaseListsTheProjectAgainAfterAListThatFailed(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3583 R6: the release's first list of the project's Sandboxes is tried again
+// The release's first list of the project's Sandboxes is tried again
 // after a list that failed, as the list once every issue pod is gone is. A release that stopped
 // short there would take no pod of the project while its mark holds every start of the project
 // until the next boot, so one stale read of the runtime's store does not stop it: the release goes
@@ -709,7 +703,7 @@ func TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed(t *testing.
 	}
 }
 
-// dispatch://INFRA-3583 R6: each claim's line ends as the store holds the claim at the release's
+// Each claim's line ends as the store holds the claim at the release's
 // end, and one read of the claims that failed does not leave every line's end unwritten: the read
 // is made again, and the controller's line ends project_release, which the next boot starts.
 func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
@@ -725,7 +719,7 @@ func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3583 R6: the release arms the backstop each idle release it took over would
+// The release arms the backstop each idle release it took over would
 // have armed for the claims it had stopped, which is what wakes those claims after the next boot
 // when no delivery does, and one arm that failed does not leave them without it: the arm is made
 // again. An idle release that had stopped no claim is armed nothing.
@@ -756,7 +750,7 @@ func TestProjectReleaseArmsAgainTheBackstopOfATakenOverReleaseAfterAnArmThatFail
 	}
 }
 
-// dispatch://INFRA-3583 R6, R8: a controller's pod the release leaves — here because the runtime's
+// A controller's pod the release leaves — here because the runtime's
 // release of the controller's claim failed — has the controller's claim held for an operator, as
 // a left issue pod's claims are, so no boot starts the controller while its pod stands. The claim
 // is stored suspended by an operator, and its line ends `operator`, which the next boot does not
@@ -781,7 +775,7 @@ func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) 
 	}
 }
 
-// dispatch://INFRA-3583 R7: the release's finish is the one write of its record once its mark is
+// The release's finish is the one write of its record once its mark is
 // finished, and a record left unfinished reads as a release that goes on until the next boot,
 // which then says a boot ended it before it finished. A finish whose write failed is written
 // again, and the record is finished with each claim's line whole. A write that landed with its
@@ -839,7 +833,7 @@ var releaseFarSideLong = releaseFarSideError + "\n" +
 	strings.Repeat("the relayed command's stderr goes on, line after line.\n", 2*storetext.FarSideErrorRunes) +
 	`the last request went to "https://user:secret@api.example/apis?token=y" and these are the last words`
 
-// cybermonklabs/legion#4463: every far side's error text the daemon stores or serves is kept as
+// Every far side's error text the daemon stores or serves is kept as
 // storetext.FarSideError keeps it, valid text with no URL userinfo or query, cut to its start
 // where it is longer than storetext.FarSideErrorRunes, and the log gets the whole text through
 // storetext.LogWhole. The release's result is stored (project_releases.result) and served (its
@@ -1063,9 +1057,6 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}
 }
 
-// Two keyed agents of one role running in one pod are asked and waited on as two claims: the
-// release writes an ask carrying each claim's own token, records both tokens on the pod's line,
-// and an answer from one leaves the other waited on until it answers or the bound passes.
 func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

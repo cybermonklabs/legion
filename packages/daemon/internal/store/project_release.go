@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// ProjectReleaseEnder is who ended a project release (project_releases.ended_by).
 type ProjectReleaseEnder string
 
-// ProjectReleaseEndedByBoot is the one value of project_releases.ended_by: a boot of the daemon on
-// this database ended the release (EndProjectReleasesAtBoot). Nothing else ends one.
 const ProjectReleaseEndedByBoot ProjectReleaseEnder = "boot"
 
 // errProjectReleaseRunning is an idle release, or the release of a pod no claim owns, refused
@@ -39,8 +36,7 @@ var ErrNoUnfinishedProjectRelease = errors.New("no unfinished release has that i
 // errProjectReleaseRunning while one stands, the read's error where the read failed, and nil
 // otherwise. Neither an idle release nor a close of an issue's pod starts while such a project
 // release stands: the transaction refuses before it reads the view or decides anything, since
-// that release holds every pod of the project until the daemon's next boot
-// (dispatch://INFRA-3583 R7).
+// that release holds every pod of the project until the daemon's next boot.
 func refuseWhileProjectReleasing(ctx context.Context, tx pgx.Tx, project string) error {
 	// A project release no boot has ended holds every pod of the project, and its own start
 	// takes this same serializer (StartProjectRelease), so the two commit in a line: a tick
@@ -93,11 +89,6 @@ type TakenOverIdleRelease struct {
 	Suspended []claim.Role
 }
 
-// ProjectReleaseClaim is one claim of a project release's stop set: a claim of the project
-// stored in a state whose process is up or coming up (supervise.LiveStates, launching through
-// idle) when the release's record committed, with what the release stops it by and records it
-// as: its token, tree, issue, role, session and the state it was stored in. The project's own
-// controller is among them where the daemon runs it, on no issue and no tree.
 type ProjectReleaseClaim struct {
 	Token   claim.Token
 	Tree    string
@@ -190,8 +181,7 @@ func (s *Store) StartProjectRelease(ctx context.Context, project, dispatchProjec
 	return release, takenOver, stop, nil
 }
 
-// ProjectPausedError is a project release refused because a pause holds the project
-// (dispatch://INFRA-3583 R13, and departure 1 of the plan of dispatch://INFRA-3759): the project is
+// ProjectPausedError is a project release refused because a pause holds the project: the project is
 // paused, or a pod whose roles a pause stopped is still held after the resume
 // (project_pause_pod_holds), or both. A release counts a pod's unpushed work in full only through a
 // running role; a pod in which no role runs it reads only through the pod's launcher, which counts
@@ -199,13 +189,10 @@ func (s *Store) StartProjectRelease(ctx context.Context, project, dispatchProjec
 // the work its roles did not push on its disk, until a role of it runs again. So the release is
 // refused before it records, stops or deletes anything.
 type ProjectPausedError struct {
-	// Project is the release's project, in the claim token's spelling.
 	Project string
-	// Pause is the project's open pause, and Paused whether one stands.
-	Pause  Pause
-	Paused bool
-	// Held is each pod a pause still holds, in issue order.
-	Held []HeldPausePod
+	Pause   Pause
+	Paused  bool
+	Held    []HeldPausePod
 }
 
 // HeldPausePod is one pod a pause still holds, as a refused release names it: the pod's issue,
@@ -278,10 +265,6 @@ func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProjec
 	return &ProjectPausedError{Project: project, Pause: open, Paused: paused, Held: held}
 }
 
-// heldPausePods is each of holds as a refused release names it, in the order of holds: its issue,
-// its pause and since when, and the claims of project, the claim token's spelling, on its issue
-// stored suspended by `released` (supervise.SuspendedByReleased), read in tx in token order, nil
-// where the issue has none. It reads nothing where holds is empty, and answers nil.
 func heldPausePods(ctx context.Context, tx pgx.Tx, project string, holds []PausePodHold) ([]HeldPausePod, error) {
 	if len(holds) == 0 {
 		return nil, nil
@@ -344,11 +327,9 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 // claim, and that project's daemon, which may share this database, runs every row the issue's key
 // names, its own idle release's workspace check among them, whose delete here would leave that
 // release's teardown to delete the pod with its workspace unread. The delete of each mark's own
-// rows keeps issue_bundle among its kinds only for a mark written before #4115 that names another
-// project's issue, the operator's spawn of it: that mark's check is keyed by that issue, not by a
+// rows keeps issue_bundle among its kinds for a mark that names another project's issue, the
+// operator's spawn of it: that mark's check is keyed by that issue, not by a
 // key of the project, so the last statement leaves it and only the mark's delete finishes it.
-// Since #4115, insertOutboxRow refuses a row keyed by another project's issue, so no mark written
-// later has such a check.
 func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]TakenOverIdleRelease, error) {
 	rows, err := tx.Query(ctx, `with taken as (delete from issue_releases where project = $1
 		returning issue, first_row, last_row, suspended, kind)
@@ -378,7 +359,7 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 		// The kinds and the op are the release's own rows and nothing else (daemon's
 		// idleReleaseRows, unownedReleaseRows), so a row of the issue another transaction numbered
 		// inside the range — a delivery, a start — is left to run. issue_bundle stays among the
-		// kinds for a mark written before #4115 that names another project's issue, whose check
+		// kinds for a mark that names another project's issue, whose check
 		// only this delete finishes; the function's doc says why.
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
 			and (kind in ('issue_bundle', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'release'))`,
@@ -394,9 +375,6 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 	return takenOver, nil
 }
 
-// ProjectReleaseStopSet is the stop set a project release of project would read now
-// (projectReleaseStopSet), read in a read-only transaction of its own (ReadOnly): a dry run's,
-// which records nothing.
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims the project release of "+project+" stops",
 		func(ctx context.Context, tx pgx.Tx) ([]ProjectReleaseClaim, error) {
@@ -499,8 +477,6 @@ func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at
 	return ended, nil
 }
 
-// ReadProjectRelease is the newest release of project, and whether one was ever recorded, read in
-// a read-only transaction of its own.
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
 	var (
 		release ProjectRelease
@@ -520,11 +496,9 @@ func (s *Store) ReadProjectReleaseTx(ctx context.Context, tx pgx.Tx, project str
 	return readProjectRelease(tx.QueryRow(ctx, newestProjectRelease, project), project)
 }
 
-// newestProjectRelease reads the newest release of the project $1.
 const newestProjectRelease = `select ` + projectReleaseColumns + ` from project_releases
 		where project = $1 order by id desc limit 1`
 
-// readProjectRelease scans row, newestProjectRelease's one row, answering no row as no release.
 func readProjectRelease(row pgx.Row, project string) (ProjectRelease, bool, error) {
 	release, err := scanProjectRelease(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -536,10 +510,8 @@ func readProjectRelease(row pgx.Row, project string) (ProjectRelease, bool, erro
 	return release, true, nil
 }
 
-// projectReleaseColumns are the columns scanProjectRelease reads, in its order.
 const projectReleaseColumns = `id, project, started_at, bound_at, finished_at, ended_at, coalesce(ended_by, ''), result`
 
-// scanProjectRelease reads one row of projectReleaseColumns.
 func scanProjectRelease(row pgx.Row) (ProjectRelease, error) {
 	var (
 		release         ProjectRelease

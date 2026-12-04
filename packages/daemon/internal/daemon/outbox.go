@@ -584,9 +584,6 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 }
 
-// logWait says at level that row waits, with text as the wait, the error text the daemon stores
-// (storetext.FarSideError): a run that ended in one (settle), and a row the project release holds
-// back (holdForRelease), which each choose their own level.
 func (r *outbox) logWait(ctx context.Context, level slog.Level, row record.OutboxRow, text string) {
 	r.log.Log(ctx, level, "outbox row waits", "row", row.ID, "kind", row.Kind, "issue", row.Issue,
 		"attempts", row.Attempts, "error", text)
@@ -2454,7 +2451,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // start has brought it back and the session has taken its role, so the row waits as every other
 // delivery for such a claim waits: while the wake pacing holds the start, on the parked launch's
 // wait (launchParked), and otherwise with bootStartWait's sentence. It is published once the
-// session holds the role again (dispatch://INFRA-3583 R8). That wait is read first, before the
+// session holds the role again. That wait is read first, before the
 // pause's debt below, so a row a pause held for a role the project release stopped since waits
 // for the boot's start too rather than ending as a message to a role a takeover suspension holds.
 //
@@ -2623,7 +2620,7 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 // undelivered hook prompt: the role's next task from the daemon names its phase anyway. A role the
 // daemon's boot starts after a project release is published nothing until its session holds the
 // role again (deliveryWake's bootStart): the row waits for that start, which the wake pacing lets
-// out in its turn, and its hour does not end it meanwhile (wakeComing, dispatch://INFRA-3583 R8).
+// out in its turn, and its hour does not end it meanwhile (wakeComing).
 //
 // The row is not held for a holder as an architect's notice is held: publishKeptToRole says why a
 // kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
@@ -2750,7 +2747,7 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // woken session has claimed the role. A role the daemon's boot starts after a project release is
 // published nothing until its session holds the role again (deliveryWake's bootStart): the row
 // waits for that start, which the wake pacing lets out in its turn, and its hour does not end it
-// meanwhile (wakeComing, dispatch://INFRA-3583 R8). The release holds the row itself until that
+// meanwhile (wakeComing). The release holds the row itself until that
 // boot (record.HeldByProjectRelease), unrun and with no attempt counted.
 //
 // The hook wrote its words for this round, and nothing repeats them: the move back they were
@@ -2796,7 +2793,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
 // and phaseEnded and hookPrompt its body, deliveryWake, through publishKeptToRole. The round does
 // not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, the project
-// release, or an unknown source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's
+// release, or an unknown source), and does not wait for it (the sweep's
 // roundAsks). A claim a project's pause stopped is the one exception while the pause still keeps
 // it (the sweep's podHolds.owes, roundClock.passesOver): the pause suspends it as released, and
 // the round waits for it and the sweep asks it once its agent is ready.

@@ -376,7 +376,6 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 // recorded version stands above its own new migration.
 const todaysMainsNewestMigration = 20261120055717
 
-// thisBranchsClaimSessions is claim_sessions (#4220), which main had not recorded at f27003af63.
 const thisBranchsClaimSessions = 20261116144907
 
 // A database main migrated to the pinned baseline, 20261120055717, has recorded every migration

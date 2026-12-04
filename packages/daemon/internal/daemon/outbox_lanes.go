@@ -407,7 +407,7 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 }
 
 // holdForRelease puts a row the project release holds (releaseHolds) back in the outbox, unrun,
-// until the daemon's next boot has ended the release (dispatch://INFRA-3583 R7). The row is due
+// until the daemon's next boot has ended the release. The row is due
 // again after releaseHoldSpacing and keeps its attempts (record.Store.HoldOutbox): nothing of it
 // was tried, and a kind that bounds its work by its attempts, as the merge-queue read bounds its
 // reads of GitHub (mergeStateLadderReads), would otherwise spend that bound on the release. The

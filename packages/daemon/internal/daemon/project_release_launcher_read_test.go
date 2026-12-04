@@ -1,15 +1,5 @@
 package daemon
 
-// Review round 13's second finding on cybermonklabs/legion#4049, which the architect decided
-// (dispatch://INFRA-3583/comment/b93427cc-8c08-4bb9-a19d-d1b74142be69, option a): a pod in which no
-// role process runs has no shim to read through, so the release reads it through the pod's
-// launcher, by the `workspace-work` read the idle release makes (runtime.PodWorkspaceReader), and
-// records what that read found, as for a pod whose role answers: deleted_lost where it found
-// work, deleted_clean where it found none. The pod's line names that read as its reason, since it
-// counts the commits under a working copy or a local bookmark and not the release's own unpushed
-// work. Only a launcher that does not answer or refuses leaves the pod deleted_unread, with the
-// error. The dry run reads such a pod the same way.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,12 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launcherReadPod is the Sandbox of LEGION-208, the one pod of the release tests below.
 const launcherReadPod = "legion-legion-legion-208"
 
-// launcherReadRelease is a release, or its dry run, over LEGION-208's pod, whose one claim retired
-// so that no role process runs there, with the pod's launcher answering its read as pods says.
-// It answers the pod's line.
 func launcherReadRelease(t *testing.T, pods *releasePods, dryRun bool) api.ReleasedSandbox {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

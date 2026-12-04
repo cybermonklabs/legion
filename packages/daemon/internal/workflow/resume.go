@@ -136,7 +136,7 @@ type releaseStopped struct {
 }
 
 // startReleaseStopped is booted's fourth step: it starts again each claim of the project the
-// project release stopped (dispatch://INFRA-3583/spec R8), every role but the controller, whose
+// project release stopped, every role but the controller, whose
 // claim stands on no issue and which the controller keeper resumes, since it resumes every
 // suspension but one that holds (supervise.SuspendSource.Holds; the daemon's controllerKeeper).
 // It reads them by their source, with a read of its own (record.Store.SuspendedClaims): the claims

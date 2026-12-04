@@ -1,11 +1,5 @@
 package daemon
 
-// What the project move tests (dispatch://INFRA-3583 R9, project_move_test.go) read and drive on
-// the idle rig: the real `legion` command an operator runs, the outbox rows the daemon's boot
-// writes and the rows a release holds, the wakes its pacing holds, the claims as the operator's
-// listing answers them, the pod the rig holds back, the pod whose launchers stop and the pod that
-// runs on another service account.
-
 import (
 	"bytes"
 	"context"
@@ -53,8 +47,8 @@ var goHomes = func() []string {
 
 // legionBuild is this test binary's one build of `legion`, which every buildLegion of the process
 // answers. One build serves every test that runs the command: a build takes about a minute in an
-// issue pod, and each race leg runs its group of this package's tests under one deadline
-// (dispatch://INFRA-3583). The binary goes into the directory testbuild builds into
+// issue pod, and each race leg runs its group of this package's tests under one deadline. The
+// binary goes into the directory testbuild builds into
 // (testbuild.Dir), which testbuild.Main removes once the tests are done, since a test's own
 // temporary directory is gone before the next test runs; by is the test whose call built it, and
 // took is how long its `go build` ran.
@@ -66,10 +60,6 @@ var legionBuild struct {
 	err    error
 }
 
-// buildLegion answers this checkout's `legion`, the command every step of a move runs as an
-// operator runs it, built once per test binary (legionBuild): the first call builds it and logs
-// how long that took, every later call logs that it reuses that build, and a failed build fails
-// every caller with the build's output.
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	built := false
@@ -117,8 +107,6 @@ func compileLegion(binary string) (time.Duration, error) {
 	return time.Since(started), nil
 }
 
-// idleRigCommand is one run of the `legion` command: what it printed, its exit, and the error of a
-// command that could not be run at all.
 type idleRigCommand struct {
 	stdout, stderr string
 	code           int
@@ -155,14 +143,10 @@ func legionRun(binary string, args ...string) idleRigCommand {
 	return ran
 }
 
-// operatorFlags are the flags every operator command of the rig takes: the operator's bearer and
-// the daemon's port.
 func (r *idleWakeRig) operatorFlags() []string {
 	return []string{"--operator-token-file", r.cfg.OperatorTokenFile, "--port", strconv.Itoa(r.cfg.Port)}
 }
 
-// releaseArgs are the arguments of `legion project release` against the rig's daemon: the
-// operator's flags, then flags, then --json.
 func (r *idleWakeRig) releaseArgs(flags ...string) []string {
 	return slices.Concat([]string{"project", "release"}, r.operatorFlags(), flags, []string{"--json"})
 }
@@ -183,10 +167,6 @@ func (r *idleWakeRig) projectRelease(binary string, flags ...string) (idleRigCom
 	return ran, release
 }
 
-// awaitReleaseCommand waits for the run of `legion project release` that a goroutine sends on done,
-// until the test binary's deadline as every wait of the rig does (testwait.Receive), and answers
-// that run and the release it printed. A run that does not end by then, or that prints no
-// release, fails t.
 func awaitReleaseCommand(t *testing.T, done <-chan idleRigCommand) (idleRigCommand, api.ProjectReleaseResponse) {
 	t.Helper()
 	ran := testwait.Receive(t, "the end of the run of legion project release", done)
@@ -197,7 +177,6 @@ func awaitReleaseCommand(t *testing.T, done <-chan idleRigCommand) (idleRigComma
 	return ran, release
 }
 
-// claimsByToken is the operator's listing of every claim, by token.
 func (r *idleWakeRig) claimsByToken() map[claim.Token]api.OperatorClaim {
 	r.t.Helper()
 	listed := map[claim.Token]api.OperatorClaim{}
@@ -207,16 +186,12 @@ func (r *idleWakeRig) claimsByToken() map[claim.Token]api.OperatorClaim {
 	return listed
 }
 
-// idleRigStart is one `start` row of the outbox as the rig's database recorded it when the row was
-// written: its id, the issue it is filed under, and what it asks.
 type idleRigStart struct {
 	id      int64
 	issue   string
 	request record.SuperviseRequest
 }
 
-// idleRigStartsTable is the table of the test's own into which the rig's database copies every
-// supervise start row written into the outbox (watchStarts).
 const idleRigStartsTable = "idle_rig_outbox_starts"
 
 // startWatcher reads every `start` row written into the outbox since it began. The outbox deletes
@@ -265,8 +240,6 @@ func (r *idleWakeRig) watchStarts() *startWatcher {
 	return w
 }
 
-// seen is every start written since the watch began, by the issue and role each starts, in id
-// order.
 func (w *startWatcher) seen() (map[string][]idleRigStart, error) {
 	rows, err := w.pool.Query(context.Background(),
 		`select id, issue, payload::text from `+idleRigStartsTable+` where id > $1 order by id`, w.floor)
@@ -311,7 +284,7 @@ func (r *idleWakeRig) stopLaunchers(cluster *issueSandboxAPI, issue idleRigIssue
 // onAnotherAccount has the pod of the Sandbox name read as running on the Kubernetes service
 // account account, as a pod made before an operator changed the account issue pods run as: the
 // pod's spec names account, which the pod update sweep reads as drift that breaks the pod
-// (sandbox's accountDrift, runtime.DriftAccount), so a round opens over it (dispatch://INFRA-4754).
+// (sandbox's accountDrift, runtime.DriftAccount), so a round opens over it.
 // Its containers are left as they are, on the daemon's own image, so the runtime's image mark
 // reads no other image. It answers whether the API held the pod.
 func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
@@ -331,14 +304,11 @@ func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
 	return true
 }
 
-// idleRigOutboxRow is one row of the outbox as the move test reads it: the attempts it counts and
-// its last error.
 type idleRigOutboxRow struct {
 	attempts  int
 	lastError string
 }
 
-// outboxRowsOf is every row of kind the outbox holds for issue, in id order.
 func (r *idleWakeRig) outboxRowsOf(issue string, kind record.OutboxKind) []idleRigOutboxRow {
 	r.t.Helper()
 	listed, err := r.pool.Query(context.Background(),

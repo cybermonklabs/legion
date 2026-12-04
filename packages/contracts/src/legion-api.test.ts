@@ -282,9 +282,6 @@ const schemas: Record<string, z.ZodType> = {
   // the others name something beside the sentence: the setting that turns the pause off (none
   // from a daemon that runs no workflow), the pause that stands for a second pause and for a turn
   // refused while the project is paused, and the last pause for a resume of a project that runs.
-  // Entry 20261204043902 adds the two refusals between the pause and the project release: a pause
-  // while a release runs (`PROJECT_RELEASING`, naming nothing beside its sentence) and a release
-  // while a pause holds the project (`PROJECT_PAUSED`, naming the pause and each pod it holds).
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
   "project-pause-reason-required.json": LegionErrorResponse,
@@ -4484,11 +4481,7 @@ test("the state goldens carry the pause that stands and the last pause, and both
 // session the read set names at every path that reaches it. Each refusal names what its code
 // names beside its sentence, and nothing else: the setting that turns the pause off, the pause
 // that stands, or the last pause. The daemon client reads a refusal through the plain refusal
-// shape, which keeps the code and the sentence of every one of them. The two refusals from entry
-// 20261204043902 are among them: a pause while a release runs names nothing beside its sentence,
-// and a release while a pause holds the project names the pause that stands and each pod a pause
-// still holds, with the claims of it stored suspended by `released`; a held pod that names no issue
-// key, or no list of claims, is no such pod.
+// shape, which keeps the code and the sentence of every one of them.
 test("the pause goldens answer the pause begun and the pause ended, and each refusal names what its code names", () => {
   const pause = {
     id: 7,

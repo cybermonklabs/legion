@@ -72,16 +72,10 @@ func projectReleaseStartBound(bound time.Duration) time.Duration {
 	return max(bound/projectReleaseStartDivisor, projectReleaseStartFloor)
 }
 
-// releaseUnknownKind is why a Sandbox whose labels name none of the kinds a release takes is
-// left, by the release and by its dry run alike.
 const releaseUnknownKind = "its labels name no kind of Sandbox the release deletes"
 
-// releaseAskUnwritten is why a pod is left when the release could not write its ask to the pod's
-// running roles by the bound, followed by the last error (ask, takePod).
 const releaseAskUnwritten = "the ask to its running roles could not be written"
 
-// releaseAskAtBound is why a pod is left when the release's ask to the pod's running roles was
-// written only at or after the bound, so its roles had no time to answer (ask, takePod).
 const releaseAskAtBound = "the ask to its running roles was written only at the bound, which left them no time to answer"
 
 // releaseAskUnreached is why a pod is left when the release's ask was written to the pod's
@@ -90,34 +84,18 @@ const releaseAskAtBound = "the ask to its running roles was written only at the 
 // (supervise.SaidReady), so nobody was asked to push the pod's work (wait, takePod).
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
-// releaseNoRoleAtLastRead is the reason a pod's line gives when an earlier read reached a role
-// process of it that works in the issue workspace and the last read before its delete found none,
-// where no role process ran or only the reviewer's did (writeDeleted).
 const releaseNoRoleAtLastRead = "no role process that works in the issue workspace ran at the last read"
 
-// releaseLauncherRead is the reason a pod's line gives when no read through a role's shim reached
-// a role process of it that works in the issue workspace, which the reviewer's does not (read),
-// and the release read it through its launcher instead (launcherRead): the line's count is then
-// the launcher's, the commits under a working copy or a local bookmark (workspace.WorkRevset),
-// which is narrower than a shim's read of the issue's unpushed work.
 const releaseLauncherRead = "no role process that works in the issue workspace ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
 
-// releaseLauncherUnread opens the reason a deleted_unread pod's line gives: no role process that
-// works in the issue workspace ran in it, and its launcher did not answer the read or refused it,
-// whose error follows (launcherRead).
 const releaseLauncherUnread = "no role process that works in the issue workspace ran in it, and its launcher did not read its workspace (workspace-work): "
 
-// releaseNoMachine is the refusal written for a claim the release asks a suspension of that the
-// daemon supervises no machine for (suspend, hold).
 const releaseNoMachine = "the daemon supervises no machine for it"
 
 // reasonSeparator joins the reasons of a Sandbox's line, which is what the route promises of
 // them (api.ReleasedSandbox): leave and takeOthers join what they build.
 const reasonSeparator = "; "
 
-// projectReleaseErrorInFull is the message of the lines that carry, in parts, the whole of a far
-// side's error text the release cut (keepWhole), where the result and every other line about it
-// keep only its start.
 const projectReleaseErrorInFull = "project release: an error in full; the result and the lines about it keep its start"
 
 // projectReleaseStore is what the project release reads and writes of the daemon's store: whether
@@ -167,16 +145,16 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 	})
 }
 
-// projectReleaser is the daemon's project release (dispatch://INFRA-3583 R6): the operator's
+// projectReleaser is the daemon's project release: the operator's
 // `legion project release` starts it through the API (api.ProjectRelease), and it runs as one
-// goroutine of this process, since R7 ends a release at the next boot and never resumes one, so
+// goroutine of this process, since the next boot ends a release and never resumes one, so
 // nothing of its acts needs a durable retry. Its record is durable; its acts are not. One release
 // runs per process: a second start, a dry run's included, answers the first, whether or not a pause
 // holds the project. A pause that holds the project refuses every other start, a dry run's
-// included, before anything of the release acts (R13, store.ProjectPausedError).
+// included, before anything of the release acts (store.ProjectPausedError).
 //
 // The release does its acts in this order. It sets the daemon-wide mark, from when on the daemon
-// starts nothing of the project (R7), waits for a pass of the supervision's sweep that read the
+// starts nothing of the project, waits for a pass of the supervision's sweep that read the
 // mark clear to end the acts the mark holds (projectRelease.awaitSweep), so that no pod update
 // round writes the record of a replacement after the settle below has read the records, and records
 // itself (Start). Its goroutine arms the backstop of each idle release it took over that had
@@ -332,8 +310,6 @@ const (
 	releaseLeaves
 )
 
-// releasePod is one issue pod the release takes: its line of the result, its Sandbox, the claims
-// of the stop set in it, how it is taken, and the nudge an answer to its ask sends.
 type releasePod struct {
 	line    int
 	sandbox runtime.ProjectSandbox
@@ -358,8 +334,6 @@ type releaseRead struct {
 	refusal  string
 }
 
-// Start is api.ProjectRelease's start: the release's record, or the record this process's release
-// already holds, or a dry run's report.
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
 	if r.pods == nil {
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
@@ -374,7 +348,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return view, false, err
 	}
 	// A pause that holds the project refuses a new release and a dry run, before the mark, a list,
-	// a read or a record (dispatch://INFRA-3583 R13): the project paused, or a pod a pause stopped
+	// a read or a record: the project paused, or a pod a pause stopped
 	// still held, which no role process runs in, so the release would read it only through its
 	// launcher (launcherRead), whose count is narrower than the release's own, before it deleted
 	// it. The release this process ran, running or finished, is answered before it, since that
@@ -468,7 +442,6 @@ func (r *projectReleaser) armTakenOver(ctx context.Context, run *releaseRun, tak
 	}
 }
 
-// Read is api.ProjectRelease's read: the newest release of the project as its record holds it.
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
 	release, found, err := r.store.ReadProjectRelease(ctx, r.project)
 	if err != nil || !found {
@@ -548,8 +521,6 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 	return nil
 }
 
-// release is the goroutine of one release, from the backstops of the idle releases it took over
-// (armTakenOver) and its inventory to its finish.
 func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverIdleRelease) {
 	ctx := store.ForConcurrentWorker(r.ctx)
 	r.armTakenOver(ctx, run, takenOver)
@@ -607,8 +578,6 @@ func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverId
 	r.finish(ctx, run)
 }
 
-// takePods takes each of pods to its end (takePod) on a goroutine of its own, under a store mark
-// of its own, each counted in wg.
 func (r *projectReleaser) takePods(ctx context.Context, run *releaseRun, pods []*releasePod, wg *sync.WaitGroup) {
 	for _, pod := range pods {
 		wg.Add(1)
@@ -623,7 +592,7 @@ func (r *projectReleaser) takePods(ctx context.Context, run *releaseRun, pods []
 // store (list), once every issue pod of the first list ended and each claim with no pod was
 // stopped. A create whose check of the mark passed just before the mark was set can land after the
 // first list, or reach the runtime's store after it, and a release that missed that Sandbox would
-// answer that it left none while the Sandbox stands (R6). The list comes after the stops of the
+// answer that it left none while the Sandbox stands. The list comes after the stops of the
 // claims with no pod, since such a claim's stop waits for a launch under way on it to let the
 // claim go. Each Sandbox the first list did not hold gets a line after the first list's: an
 // issue's pod is classified from its claims as they stand now, which the stop of the claims with
@@ -863,7 +832,6 @@ func (r *projectReleaser) record(ctx context.Context, run *releaseRun) {
 	}
 }
 
-// snapshot is the result as it stands, as the record keeps it.
 func (run *releaseRun) snapshot() json.RawMessage {
 	run.mu.Lock()
 	defer run.mu.Unlock()

@@ -312,9 +312,8 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 // refusal as a failure, at Error and with a 500, which for a wait the operator who released the
 // project asked for would send whoever reads the log to look at nothing.
 //
-// The negative control is staleRegistration answering the relaunch's refusal with its error, as
-// it did before: the registration is then answered the release's wait, not the stale-plugin
-// refusal.
+// The negative control is staleRegistration answering the relaunch's refusal with its error:
+// the registration is then answered the release's wait, not the stale-plugin refusal.
 func TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.launch()

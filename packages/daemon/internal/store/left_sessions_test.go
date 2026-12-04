@@ -105,7 +105,7 @@ func releasedByPause(c supervise.Claim) supervise.Claim {
 }
 
 // stoppedByProjectRelease is c as the project release's stop leaves it: suspended by that release,
-// its session kept for the start the daemon's next boot gives it (dispatch://INFRA-3583).
+// its session kept for the start the daemon's next boot gives it.
 func stoppedByProjectRelease(c supervise.Claim) supervise.Claim {
 	c.SuspendedBy = supervise.SuspendedByProjectRelease
 	return c

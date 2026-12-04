@@ -14,9 +14,7 @@ import { integerSetting, type StallLimitsLog } from "./stall-limits";
  * than that: it claims its name at the bound, and the lane kept for it is handed over then.
  */
 
-/** 30 seconds: three times the longest launch measured on this deployment, where the slowest
- * launch read took 10 seconds from the daemon's launch to the task it refused (INFRA-1573's
- * spec, which reads 8 and 10 seconds for the two launches it measures). The daemon holds a copy
+/** The daemon holds a copy
  * (`packages/daemon/internal/config/claimbound.go`, `ClaimFirstTurnBound`), which its golden
  * writes to `packages/contracts/fixtures/daemon-api/claim-first-turn-bound.json` and
  * `src/legion-claim-core.test.ts` holds equal to this one. */

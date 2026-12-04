@@ -209,7 +209,7 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 var ErrSessionStore = errors.New("the session store could not be asked")
 
 // ErrProjectReleased is an act the runtime refused because the daemon's project release holds
-// every pod of the project until the daemon's next boot (dispatch://INFRA-3583 R7): the Sandbox
+// every pod of the project until the daemon's next boot: the Sandbox
 // runtime creates no Sandbox, patches none to Running, makes no repository cache or image probe
 // and replaces no pod while it holds. Nothing was started. It is no fault of the claim's: a launch
 // that raced the release's mark past the launch check meets it here, and the caller charges
@@ -620,8 +620,8 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
-// ProjectPods is what a project release needs of a runtime that runs the project's pods
-// (dispatch://INFRA-3583 R6): every Sandbox of the project as the runtime watches it and as the
+// ProjectPods is what a project release needs of a runtime that runs the project's pods: every
+// Sandbox of the project as the runtime watches it and as the
 // API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
 // the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
 // or only the reviewer's, whose shim reads its own clone of the issue, and the deletes of the

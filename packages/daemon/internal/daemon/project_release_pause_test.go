@@ -1,12 +1,5 @@
 package daemon
 
-// The two refusals between a project's pause and its release (dispatch://INFRA-3583 R13, checks
-// E17 and E18), and the answer of a release that finished before a pause, run on the idle rig
-// through the `legion` an operator runs: the whole daemon on a scratch Postgres, the Sandbox
-// runtime over the rig's stand-in cluster, a real NATS and Envoy listener, and a scripted role
-// process in each pod. Each test logs every answer the checks print, each line beginning with its
-// check's name.
-
 import (
 	"context"
 	"encoding/json"
@@ -37,8 +30,6 @@ func pauseReleaseConfiguration(cfg *config.Config) {
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 60, BackstopMinutes: 60}
 }
 
-// operatorCommand runs `legion <args>` with the operator's flags against the rig's daemon, and logs
-// what it printed and how it exited under check.
 func (r *idleWakeRig) operatorCommand(check, binary string, args ...string) idleRigCommand {
 	r.t.Helper()
 	ran := r.legion(binary, append(args, r.operatorFlags()...)...)
@@ -46,8 +37,6 @@ func (r *idleWakeRig) operatorCommand(check, binary string, args ...string) idle
 	return ran
 }
 
-// operatorPost posts body to the operator's route at target, logs the daemon's answer under check,
-// and answers its status and its refusal's body, decoded.
 func (r *idleWakeRig) operatorPost(check, target string, body any) (int, api.PauseFailure) {
 	r.t.Helper()
 	status, answer := r.api.request(http.MethodPost, target, body, true)
@@ -61,7 +50,6 @@ func (r *idleWakeRig) operatorPost(check, target string, body any) (int, api.Pau
 	return status, refused
 }
 
-// heldPods is the issue of each pod a pause still holds, in issue order (project_pause_pod_holds).
 func (r *idleWakeRig) heldPods() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select issue from project_pause_pod_holds where ended_at is null order by issue`)
@@ -83,7 +71,6 @@ func (r *idleWakeRig) heldPods() []string {
 	return held
 }
 
-// count is the one number sql counts in the rig's database.
 func (r *idleWakeRig) count(sql string) int {
 	r.t.Helper()
 	var n int
@@ -93,8 +80,6 @@ func (r *idleWakeRig) count(sql string) int {
 	return n
 }
 
-// roleStates is each claim as the operator's listing answers it, by token: its state, and the
-// source of its suspension where it is suspended.
 func (r *idleWakeRig) roleStates() map[claim.Token]string {
 	r.t.Helper()
 	states := map[claim.Token]string{}
@@ -107,7 +92,6 @@ func (r *idleWakeRig) roleStates() map[claim.Token]string {
 	return states
 }
 
-// heldIssues is the issue of each pod a refusal names, in its order.
 func heldIssues(refused api.PauseFailure) []string {
 	issues := []string{}
 	for _, pod := range refused.HeldPods {
@@ -116,13 +100,8 @@ func heldIssues(refused api.PauseFailure) []string {
 	return issues
 }
 
-// stoppedByAPause is the state the operator's listing gives a claim a pause stopped.
 var stoppedByAPause = string(supervise.StateSuspended) + ":" + string(supervise.SuspendedByReleased)
 
-// E17 (dispatch://INFRA-3583 R13): `legion project release` answers 409 PROJECT_PAUSED while the
-// project is paused, its dry run included, and deletes and stops no Sandbox; it answers so too
-// after the resume while a pod the pause stopped is still held, naming that pod alone once every
-// other pod's role was resumed; and once the last held pod's role is resumed the release runs.
 func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "E17"
@@ -257,7 +236,7 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	}
 }
 
-// E18 (dispatch://INFRA-3583 R13): while a project release runs — here held in the push wait of a
+// While a project release runs — here held in the push wait of a
 // pod whose role was asked to push and does not answer — `legion project pause` answers 409
 // PROJECT_RELEASING, and nothing is paused and no role is stopped; once the release has finished,
 // the pause is taken. "Finished" is the release's finish of its acts (its record's finishedAt,
@@ -347,7 +326,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3583 R13, after E18: once this process's release has finished and a pause is
+// Once this process's release has finished and a pause is
 // taken, `legion project release` run again, its dry run too, prints that release and exits 0, as
 // it does with no pause, and the route answers it 200. The daemon answers its own release before
 // it reads the pause, and that answer starts nothing: the release is not refused 409

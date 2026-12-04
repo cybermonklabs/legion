@@ -1738,10 +1738,6 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	})
 }
 
-// HoldOutbox puts back a row its lane claimed and did not run: the row is due again at the moment
-// the hold names, unleased, with the hold's error as its last, and its attempts are what they
-// were, where RetryOutbox counts one. A hold under a lease that is no longer the row's changes
-// nothing.
 func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

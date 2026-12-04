@@ -40,10 +40,10 @@ type roundShape struct {
 // (waitingClaims), so a claim is in both sets or in neither (dispatch://INFRA-4109 R2). A claim
 // in the wait set and not in the ask set holds the pod until the round's bound for an answer
 // nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
-// OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown,
-// project_release) is in neither set, because it runs no process and no turn in the pod (R1). A
-// suspension that holds (the operator's or the controller's) is in both, as dispatch://INFRA-2981
-// R5 made the operator's.
+// OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown)
+// is in neither set, because it runs no process and no turn in the pod (R1). A suspension that
+// holds (the operator's or the controller's) is in both, as dispatch://INFRA-2981 R5 made the
+// operator's.
 //
 // A claim a project's pause stopped is suspended released, and it is the pause's, not R1's,
 // while the pause still owes its role a launch: the pause kept the pod for the work on its disk
