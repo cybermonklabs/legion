@@ -457,6 +457,43 @@ for (const surface of ["document", "priority description"] as const) {
   });
 }
 
+// A new item made with Enter is empty, so a selection that starts or ends in it holds none of its
+// text. It is still a selected item, and Tab moves it with the other selected item.
+for (const [edge, expected] of [
+  [
+    "start",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Charlie", "Bravo"],
+    ],
+  ],
+  [
+    "end",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", "Bravo"],
+      ["", "Bravo"],
+    ],
+  ],
+] as const) {
+  test(`Tab moves a new empty item at the ${edge} of a selection`, async ({ page }) => {
+    const editor = await openListSpec(page, "- Alpha\n- Bravo\n- Charlie\n", "Charlie");
+    await placeCaret(page, "after", edge === "start" ? "Bravo" : "Charlie");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press(edge === "start" ? "Shift+ArrowDown" : "Shift+ArrowUp");
+    await page.keyboard.press(edge === "start" ? "Shift+End" : "Shift+Home");
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim() ?? "")).toBe(
+      "Charlie"
+    );
+    await page.keyboard.press("Tab");
+    expect(await listItems(editor)).toEqual(expected);
+    await expect(editor).toBeFocused();
+  });
+}
+
 const nestedTable =
   "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
 for (const [text, key, next] of [
