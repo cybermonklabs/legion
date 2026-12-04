@@ -27,8 +27,9 @@ type Querier interface {
 // text's lexemes, and own_items (kind, id, lexemes), the counted items of the check's own source,
 // which the statement defines before them, for the project $1 names, read by the reader whose
 // projects the statement binds at $6 (access.VisibilityArgument). TextTermStatsQuery holds the
-// same read over its own text, with nothing more subtracted and its reader at $3, so the
-// statistics are corrected for what a reader may not read in one form.
+// same read over its own text, with nothing more subtracted and its reader at $3, and api's
+// present search sums the same correction (SearchItemsSubtraction) over the projects of its
+// scope, so the statistics are corrected for what a reader may not read in one form.
 //
 // The statistics (search_items_terms and search_items_term_totals) count each item of the project
 // whose node was not reserved for its author when the search table's worker took it
@@ -56,35 +57,7 @@ type Querier interface {
 //   - term_stats, one row for each lexeme of the text: df, the lexeme's ndoc less the items
 //     subtracted_counts holds of it, never below 0, and null where the statistics hold no such
 //     lexeme or no totals row; and items, totals' item count, null where it has no row.
-const RelatedTermStatsCTEs = `hidden as (
-  select c.kind, c.id, c.lexemes
-    from public.graph_nodes g
-    left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
-    join public.search_items_counted c
-      on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
-     and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
-   where g.visibility = 'author' and c.project_key = $1 and /* project access: ProjectClause */ coalesce((coalesce(($6::jsonb->>'all')::boolean, false) or ($6::jsonb->'sees') ? (c.project_key)), false)
-),
-subtracted_counts as (
-  select u.lexeme, count(*) as n
-    from (select h.kind, h.id, h.lexemes from hidden h union select x.kind, x.id, x.lexemes from own_items x) x cross join lateral unnest(x.lexemes) u(lexeme)
-   where u.lexeme in (select lexeme from text_lexemes)
-   group by u.lexeme
-),
-totals as (
-  select greatest(t.items - (select count(*) from hidden), 0) as items
-    from public.search_items_term_totals t
-   where t.project_key = $1 and /* project access: ProjectClause */ coalesce((coalesce(($6::jsonb->>'all')::boolean, false) or ($6::jsonb->'sees') ? (t.project_key)), false)
-),
-term_stats as (
-  select l.lexeme,
-         case when t.items is not null and s.ndoc is not null then greatest(s.ndoc - coalesce(x.n, 0), 0) end as df,
-         t.items
-    from text_lexemes l
-    left join totals t on true
-    left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme and /* project access: ProjectClause */ coalesce((coalesce(($6::jsonb->>'all')::boolean, false) or ($6::jsonb->'sees') ? (s.project_key)), false)
-    left join subtracted_counts x on x.lexeme = l.lexeme
-)`
+var RelatedTermStatsCTEs = projectTermStatsCTEs("$6", "own_items")
 
 // TextTermStatsQuery is the term statement of the near-copy gate (api's pickRelatedTerms with
 // priceUnknownTerms) and of the related-item check's weights (api's weighRelatedTerms), in api's
@@ -108,30 +81,58 @@ term_stats as (
 // gate names no search words.
 //
 // Parameters: $1 project, $2 text, $3 the reader's projects (access.VisibilityArgument).
-const TextTermStatsQuery = `
+var TextTermStatsQuery = `
 with text_lexemes as (
   select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
     from unnest(search_vector('', search_document_text($2::text))) u
 ),
-hidden as (
+` + projectTermStatsCTEs("$3", "") + `
+select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
+  from text_lexemes l
+  join term_stats s on s.lexeme = l.lexeme`
+
+// SearchItemsSubtraction is the correction every read of the search table's term statistics
+// makes for what a reader may not read (RelatedTermStatsCTEs says why): two CTEs over
+// text_lexemes (lexeme), which the statement defines before them,
+//
+//   - hidden (kind, id, lexemes), the counted items (search_items_counted) whose node is reserved
+//     for its author now and whose project passes counted, a predicate over the counted item's
+//     project, c.project_key, that names the projects the read sums over and binds the reader's
+//     projects (access.ProjectClause);
+//   - subtracted_counts (lexeme, n), for each lexeme of text_lexemes, how many of those items and
+//     of the items of the CTE also names (kind, id, lexemes), "" for none, hold it, an item both
+//     name counted once.
+func SearchItemsSubtraction(counted, also string) string {
+	subtracted := `select h.kind, h.id, h.lexemes from hidden h`
+	if also != "" {
+		subtracted += ` union select x.kind, x.id, x.lexemes from ` + also + ` x`
+	}
+	return `hidden as (
   select c.kind, c.id, c.lexemes
     from public.graph_nodes g
     left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
     join public.search_items_counted c
       on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
      and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
-   where g.visibility = 'author' and c.project_key = $1 and /* project access: ProjectClause */ coalesce((coalesce(($3::jsonb->>'all')::boolean, false) or ($3::jsonb->'sees') ? (c.project_key)), false)
+   where g.visibility = 'author' and ` + counted + `
 ),
 subtracted_counts as (
   select u.lexeme, count(*) as n
-    from (select h.kind, h.id, h.lexemes from hidden h) x cross join lateral unnest(x.lexemes) u(lexeme)
+    from (` + subtracted + `) x cross join lateral unnest(x.lexemes) u(lexeme)
    where u.lexeme in (select lexeme from text_lexemes)
    group by u.lexeme
-),
+)`
+}
+
+// projectTermStatsCTEs is RelatedTermStatsCTEs' four CTEs for the project $1 names and the reader
+// whose projects the statement binds at sees, subtracting the items of the CTE also names besides
+// the hidden ones ("" for none).
+func projectTermStatsCTEs(sees, also string) string {
+	return SearchItemsSubtraction(`c.project_key = $1 and `+projectClause("c.project_key", sees), also) + `,
 totals as (
   select greatest(t.items - (select count(*) from hidden), 0) as items
     from public.search_items_term_totals t
-   where t.project_key = $1 and /* project access: ProjectClause */ coalesce((coalesce(($3::jsonb->>'all')::boolean, false) or ($3::jsonb->'sees') ? (t.project_key)), false)
+   where t.project_key = $1 and ` + projectClause("t.project_key", sees) + `
 ),
 term_stats as (
   select l.lexeme,
@@ -139,12 +140,18 @@ term_stats as (
          t.items
     from text_lexemes l
     left join totals t on true
-    left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme and /* project access: ProjectClause */ coalesce((coalesce(($3::jsonb->>'all')::boolean, false) or ($3::jsonb->'sees') ? (s.project_key)), false)
+    left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme and ` + projectClause("s.project_key", sees) + `
     left join subtracted_counts x on x.lexeme = l.lexeme
-)
-select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
-  from text_lexemes l
-  join term_stats s on s.lexeme = l.lexeme`
+)`
+}
+
+// projectClause is access.ProjectClause(project, sees) written out, as that builder writes it:
+// the access package imports this one, so the store cannot call it, and api's
+// TestTheStoreHoldsEachSearchStatementAsItsRulesBuildIt holds each statement that binds it to the
+// text the builder makes.
+func projectClause(project, sees string) string {
+	return `/* project access: ProjectClause */ coalesce((coalesce((` + sees + `::jsonb->>'all')::boolean, false) or (` + sees + `::jsonb->'sees') ? (` + project + `)), false)`
+}
 
 // QueryTextTermStats runs TextTermStatsQuery on q over text, for project as the reader whose
 // projects sees binds (access.VisibilityArgument) may read its statistics, and answers its rows.
