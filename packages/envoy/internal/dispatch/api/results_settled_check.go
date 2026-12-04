@@ -16,6 +16,63 @@ import (
 // results_settled_check.go reads the checks of Verification documents with what the block index
 // (document_blocks) holds of each: the one check a result names (resolveCheck), and every check of
 // one document with the version its words last changed in and their digest (checkBlocksOf).
+// On an index miss, resolveCheck also looks in the latest stored version of a Verification
+// document whose index is owed.
+
+// Check lookup reads the index row and its possible replacement in one snapshot: reconciliation
+// cannot fill an index miss before a second statement looks for debt and finds it gone.
+// The lateral read runs only for a document with no indexed check under this id.
+const resultCheckSourceColumns = `
+	coalesce(d.type, ''), coalesce(d.changed_version, 0), coalesce(d.text_sha256, ''),
+	coalesce(v.number, 0), coalesce(v.markdown, ''), coalesce(v.doc_update_version, 0), v.renderer_version`
+
+const resultCheckSourceJoins = `
+	left join document_blocks d on d.artifact_id = a.id and d.block_id = $2
+	left join lateral (
+		select latest.* from document_block_versions b
+		join lateral (
+			select number, markdown, doc_update_version, renderer_version
+			from artifact_versions where artifact_id = a.id and markdown is not null
+			order by number desc limit 1
+		) latest on b.version is null or b.version < latest.number
+		where b.artifact_id = a.id and d.type is distinct from 'check'
+	) v on true`
+
+type resultCheckSource struct {
+	blockType string
+	indexedCheck
+	owedVersion  int
+	markdown     string
+	updateCursor int64
+	renderer     *int
+}
+
+func (c *resultCheckSource) scan(row pgx.Row, first ...any) error {
+	return row.Scan(append(first, &c.blockType, &c.Version, &c.SHA256,
+		&c.owedVersion, &c.markdown, &c.updateCursor, &c.renderer)...)
+}
+
+// checkResolutionOf supplies the attributes as well as the pair for an owed check, since both
+// come from the same stored rendering. An indexed check's attributes are read separately,
+// outside the owner locks.
+func (s *server) checkResolutionOf(ctx context.Context, q queryer, check checkBlockRef, source resultCheckSource) (checkResolution, error) {
+	if source.blockType == "check" {
+		return checkResolution{indexedCheck: source.indexedCheck}, nil
+	}
+	if source.owedVersion == 0 {
+		return checkResolution{}, nil
+	}
+	sum, attributes, err := s.deps.Docs.OwedCheckBlock(ctx, q, check.ArtifactID, check.BlockID,
+		source.markdown, source.updateCursor, source.renderer, source.Version, source.SHA256)
+	if err != nil || sum == "" {
+		return checkResolution{}, err
+	}
+	return checkResolution{
+		indexedCheck:      indexedCheck{Version: source.owedVersion, SHA256: sum},
+		Attributes:        attributes,
+		fromStoredVersion: true,
+	}, nil
+}
 
 // resolveCheck finds the check a result names among the Verification documents of the recording
 // issue and of every issue above it. The value is a block id, or the canonical block reference
@@ -55,15 +112,15 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	}
 
 	rows, err := q.Query(ctx, `
-		select a.issue_key, a.slug, d.artifact_id::text, d.changed_version, d.text_sha256,
-		       i.project_key, p.visibility = 'private'
-		from document_blocks d
-		join artifacts a on a.id = d.artifact_id
+		select a.issue_key, a.slug, a.id::text, i.project_key, p.visibility = 'private',
+		       `+resultCheckSourceColumns+`
+		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
+		`+resultCheckSourceJoins+`
 		where `+aliasedVerificationRole+`
-		  and a.issue_key = any($1) and d.type = 'check' and d.block_id = $2
-		  and ($3 = '' or d.artifact_id = $3::uuid)
+		  and a.issue_key = any($1) and (d.type = 'check' or v.number is not null)
+		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
 	`, scope, blockID, artifactFilter)
 	if err != nil {
@@ -73,20 +130,31 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	// names, and its issue's project and whether that project is private.
 	type matchedCheck struct {
 		check         resolvedCheck
+		source        resultCheckSource
 		slug, project string
 		private       bool
 	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
-		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.project, &match.private)
+		err := match.source.scan(row, &match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.project, &match.private)
 		return match, err
 	})
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
 	if caller != "" {
-		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+		candidates = seenBy(caller, candidates, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	}
+	found := candidates[:0]
+	for _, match := range candidates {
+		resolution, err := s.checkResolutionOf(ctx, q, match.check.checkBlockRef, match.source)
+		if err != nil {
+			return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
+		}
+		if resolution.Version != 0 {
+			match.check.checkResolution = resolution
+			found = append(found, match)
+		}
 	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
@@ -107,8 +175,10 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
 	check := found[0].check
-	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
-		return resolvedCheck{}, err
+	if !check.fromStoredVersion {
+		if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+			return resolvedCheck{}, err
+		}
 	}
 	return check, nil
 }

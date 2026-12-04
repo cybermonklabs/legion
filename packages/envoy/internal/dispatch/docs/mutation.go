@@ -633,20 +633,21 @@ func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID
 		}
 		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets,
 			func(id, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
-				return s.owedPointerBlocks(ctx, tx, id, markdown, cursor, renderer)
+				rendered, err := s.readOwedVersion(ctx, tx, id, markdown, cursor, renderer)
+				return rendered.offsets, err
 			})
 	})
 }
 
-// owedPointerBlocks renders the updates the latest version recorded, through plain reads in
-// the caller's transaction. Markdown alone lacks the IDs of untyped blocks. If compaction
-// has removed that prefix, use the stored head only if it still renders as that version.
-// Never read the live room: it can be ahead of the version or be held by a concurrent writer.
-func (s *Service) owedPointerBlocks(ctx context.Context, tx pgx.Tx, artifactID, stored string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
+// readOwedVersion renders the updates the latest version recorded, through plain reads.
+// Markdown alone lacks the IDs of untyped blocks. If compaction removed that prefix, use the
+// stored head only if it still renders as that version. Never read the live room: it can be
+// ahead of the version or be held by a concurrent writer.
+func (s *Service) readOwedVersion(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int) (renderedTree, error) {
 	// Read the cutoff and its rows in one snapshot, so a compaction cannot delete the
 	// version's update prefix between selecting it and reading it.
 	updates := func(use func([]byte) error) error {
-		return eachStoredUpdate(ctx, tx, use, `
+		return eachStoredUpdate(ctx, q, use, `
 			select u.update from doc_updates u
 			where u.artifact_id = $1 and u.version <= (
 				select case when $2::bigint >= (select min(version) from doc_updates where artifact_id = $1)
@@ -658,30 +659,30 @@ func (s *Service) owedPointerBlocks(ctx context.Context, tx pgx.Tx, artifactID, 
 	}
 	doc, err := documentThrough(s.logger, artifactID, persistence.Version(cursor), updates, s.maxPendingItems)
 	if errors.Is(err, ErrDocumentUnloadable) || (err == nil && doc == nil) {
-		return nil, nil // As in indexOwedDocument, an unreadable state supplies no blocks.
+		return renderedTree{}, nil // As in indexOwedDocument, an unreadable state supplies no blocks.
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load the stored version of pointer target %s: %w", artifactID, err)
+		return renderedTree{}, fmt.Errorf("load the stored version of %s: %w", artifactID, err)
 	}
 	tree, err := treeOfUnshared(doc)
 	if errors.Is(err, ErrDocOutsideSchema) {
-		return nil, nil
+		return renderedTree{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return renderedTree{}, err
 	}
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	err = documentSchemaError(err)
 	if errors.Is(err, ErrDocOutsideSchema) {
-		return nil, nil
+		return renderedTree{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return renderedTree{}, err
 	}
 	if !holdsRendering(stored, renderer, markdown) {
-		return nil, nil
+		return renderedTree{}, nil
 	}
-	return offsets, nil
+	return renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, nil
 }
 
 func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {

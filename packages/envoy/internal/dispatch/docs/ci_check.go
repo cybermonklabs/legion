@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -50,6 +52,55 @@ func (check CheckAttributes) ruled() CheckAttributes {
 // CheckAttributesOf is the CheckAttributes the check block node holds.
 func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 	return CheckAttributesOfBlock(CheckBlockOf(node))
+}
+
+// OwedCheckBlock finds a check in the latest version of a document whose block index is owed.
+// It returns an empty digest if the check is absent or the stored tree does not render as the
+// version's markdown; in the latter case only reconciliation can say what it will index.
+// The caller supplies the prior row's version and sum if another block type held this id.
+func (s *Service) OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blockID, stored string, cursor int64, renderer *int, previousVersion int, previousSum string) (string, CheckAttributes, error) {
+	if blockID == "" || len(blockID) > text.MaxBlockIDBytes || !text.Storable(blockID) {
+		return "", CheckAttributes{}, nil
+	}
+	rendered, err := s.readOwedVersion(ctx, q, artifactID, stored, cursor, renderer)
+	if err != nil {
+		return "", CheckAttributes{}, err
+	}
+	for _, block := range rendered.offsets {
+		if block.ID != blockID {
+			continue
+		}
+		// The index takes the first holder of the id, even if it is not a check.
+		if block.Type != "check" {
+			break
+		}
+		body := rendered.markdown[block.From:block.To]
+		sum := refs.BlockTextSum(body)
+		if previousVersion != 0 {
+			// An unchanged or respelled row keeps its old type. Otherwise PlanBlocks
+			// writes a check row with this version's number and this digest.
+			if sum == previousSum {
+				break
+			}
+			respelled, err := refs.BlockIsRespelled(ctx, q, artifactID, rendered.offsets, block, body, previousVersion)
+			if err != nil {
+				return "", CheckAttributes{}, err
+			}
+			if respelled {
+				break
+			}
+		}
+		var attributes CheckAttributes
+		pmdoc.Walk(rendered.tree, func(node *pmdoc.Node) bool {
+			if node.Type != "check" || blockID != node.Attrs[pmdoc.BlockIDAttr] {
+				return true
+			}
+			attributes = CheckAttributesOf(node)
+			return false
+		})
+		return sum, attributes, nil
+	}
+	return "", CheckAttributes{}, nil
 }
 
 // CheckAttributesOfBlock is the CheckAttributes of check, read as the rules read them: its
