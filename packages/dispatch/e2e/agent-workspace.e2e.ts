@@ -332,6 +332,25 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await handle.dblclick();
   await expectWidth(column, 240);
 
+  await column.getByRole("button", { name: "Collapse open agents" }).click();
+  const expand = page.getByRole("button", { name: "Expand open agents" });
+  await page.setViewportSize({ width: 1396, height: 900 });
+  await expect(expand).toBeDisabled();
+  await expectPane(pane(page, "right"), first);
+  await page.setViewportSize({ width: 1397, height: 900 });
+  await expect(expand).toBeEnabled();
+  await expand.click();
+  await expect(handle).toHaveAttribute("aria-valuemax", "200");
+  await expectWidth(column, 200);
+  await handle.press("ArrowLeft");
+  const minimumStart = await centerOf(handle);
+  await dragPointer(page, handle, { x: minimumStart.x - 100, y: minimumStart.y });
+  await expectWidth(column, 200);
+  await expectPaneWidths(page, 390, 390);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await handle.dblclick();
+  await expectWidth(column, 240);
+
   await composer(pane(page, "right")).focus();
   await expect(composer(pane(page, "right"))).toBeFocused();
 
@@ -677,6 +696,7 @@ test("c6 workspace keys act outside the composer and shortcut help lists them", 
   await selected(third);
   await press("s");
   await expectPane(right, third);
+  await openRow(column, third).focus();
   await press("Enter");
   await expect(right).toBeFocused();
   await expect(page).toHaveURL(liveAddress(second, third));
@@ -690,11 +710,13 @@ test("c6 workspace keys act outside the composer and shortcut help lists them", 
   await press("Shift+L");
   await expectPane(left, second);
   await expectPane(right, third);
+  await openRow(column, third).focus();
   await press("k");
   await selected(second);
   await press("o");
   await expect(left).toBeFocused();
   await expect(page).toHaveURL(liveAddress(second, third));
+  await openRow(column, second).focus();
   await press("s");
   await expectPane(left, third);
   await expectPane(right, second);
@@ -705,6 +727,16 @@ test("c6 workspace keys act outside the composer and shortcut help lists them", 
   await expectOrder(column, [first, third, second]);
   await press("Shift+K");
   await expectOrder(column, [first, second, third]);
+
+  await expect(openRow(column, second)).toBeFocused();
+  await right.focus();
+  for (const key of ["Enter", "o", "s", "Shift+J", "Shift+K"]) {
+    await press(key);
+    await expectPane(left, second);
+    await expectPane(right, third);
+    await expect(right, `${key} must leave focus on the transcript`).toBeFocused();
+    await expectOrder(column, [first, second, third]);
+  }
 
   const text = composer(right);
   await text.click();

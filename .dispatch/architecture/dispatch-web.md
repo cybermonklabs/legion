@@ -21,6 +21,9 @@ The pane area's measured width determines whether two 390-pixel panes and their 
 With a split, the column separator reports and enforces the maximum width that leaves room for both panes.
 If the viewport gets too narrow, the right pane closes and its row stays open.
 If focus was inside the right pane, it moves to the left pane.
+Closing a pane that holds focus transfers focus to the remaining pane, the first remaining row's conversation, or the empty pane area if no rows remain.
+`OpenAgentsColumn` owns row commands and sortable drops. While the column or sheet is visible, opening or reordering by key requires focus on a row there.
+`MountedLiveViews` handles pane drops and sets the document title only while the workspace is shown.
 A plain live link replaces the pane that last held focus or focuses the target if it is already visible.
 From another page, the link opens the last split in a new history entry, so Back returns to that page.
 An explicit two-session address or a modified click follows its own address instead.

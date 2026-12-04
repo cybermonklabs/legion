@@ -15,8 +15,12 @@ import { useLiveViews } from "./live-views";
 import { fitsTwoPanes, PANE_GAP, paneWidths } from "./workspace-width";
 
 export type AgentPane = "left" | "right";
-export const SPLIT_UNAVAILABLE = "The window is too narrow for two views.";
+export const PANE_LABELS = { left: "Left pane", right: "Right pane" } as const;
 export const PANE_ATTRIBUTE = "data-pane";
+
+export function otherPane(pane: AgentPane): AgentPane {
+  return pane === "left" ? "right" : "left";
+}
 
 function paneElement(area: HTMLElement | null, pane: AgentPane): HTMLElement | null {
   return area?.querySelector<HTMLElement>(`[${PANE_ATTRIBUTE}="${pane}"]`) ?? null;
@@ -31,6 +35,7 @@ export interface AgentWorkspace {
   activeSession: string | null;
   area: RefObject<HTMLDivElement | null>;
   areaWidth: number | null;
+  besideUnavailable: (sessionId: string) => string | undefined;
   canSplit: boolean;
   close: (sessionId: string) => void;
   focusOnClose: () => void;
@@ -132,14 +137,18 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       sessionId === (left ?? invalid) ? "left" : sessionId === right ? "right" : undefined,
     [invalid, left, right]
   );
+  const sessionAt = useCallback(
+    (pane: AgentPane) => (pane === "left" ? left : right),
+    [left, right]
+  );
   const focusPane = useCallback(
     (pane: AgentPane) => {
-      const session = pane === "left" ? left : right;
+      const session = sessionAt(pane);
       if (session === null) return;
       setSelected(session);
       paneElement(area.current, pane)?.focus({ preventScroll: true });
     },
-    [left, right]
+    [sessionAt]
   );
   useLayoutEffect(() => {
     if (!focusAfterNarrowing.current || right !== null || left === null) return;
@@ -172,6 +181,15 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     focusPane(pane);
   };
 
+  const besideUnavailable = useCallback(
+    (sessionId: string): string | undefined => {
+      if (!canSplit) return "The window is too narrow for two views.";
+      if (left === null) return "Open an agent in the first pane.";
+      if (right === null && sessionId === left) return "Open a second pane first.";
+      return undefined;
+    },
+    [canSplit, left, right]
+  );
   const openAt = useCallback(
     (sessionId: string, pane: AgentPane, move = false) => {
       const source = paneOf(sessionId);
@@ -179,15 +197,11 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
         focusPane(source);
         return;
       }
-      if (pane === "right" && (!canSplit || left === null)) return;
+      if (pane === "right" && besideUnavailable(sessionId) !== undefined) return;
       setSelected(sessionId);
       if (source === pane) return;
-      const current = pane === "left" ? left : right;
-      const other = pane === "left" ? right : left;
       // An occupied source pane keeps the target's previous session on a move (a swap).
-      // With only one pane, the address always names it on the left.
-      if (source !== undefined && current === null) return;
-      const nextOther = source === undefined ? other : current;
+      const nextOther = sessionAt(source === undefined ? otherPane(pane) : pane);
       const path = buildAgentLivePath(
         pane === "left"
           ? { left: sessionId, right: nextOther }
@@ -195,7 +209,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       );
       void navigate(path, { replace: true });
     },
-    [canSplit, focusPane, left, navigate, paneOf, right]
+    [besideUnavailable, focusPane, navigate, paneOf, sessionAt]
   );
   const navigation = useMemo(
     () => ({
@@ -227,7 +241,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const close = (sessionId: string) => {
     const pane = paneOf(sessionId);
     if (pane !== undefined) {
-      const other = pane === "left" ? right : left;
+      const other = sessionAt(otherPane(pane));
       const remaining =
         other ?? (invalid === null ? opened.find((id) => id !== sessionId) : undefined) ?? null;
       const path = buildAgentLivePath({ left: remaining, right: null });
@@ -257,6 +271,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     activeSession,
     area,
     areaWidth,
+    besideUnavailable,
     canSplit,
     close,
     focusOnClose,

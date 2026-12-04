@@ -24,7 +24,7 @@ export interface MessageBoxHelpProps {
 }
 
 /**
- * The question mark under the message box (INFRA-812, R6). Its panel explains what the session
+ * The question mark under the message box. Its panel explains what the session
  * does with typed input and what Dispatch keeps of the conversation.
  *
  * The host owns `open`, as the context ring's is owned, so one panel of the row stands open at a

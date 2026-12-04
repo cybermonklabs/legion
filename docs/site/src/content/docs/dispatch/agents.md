@@ -282,6 +282,9 @@ Only visible panes mark replies read.
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
 If focus was inside the right pane, it moves to the left pane.
+If you close a pane while focus is inside it, focus moves to the pane that remains.
+If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
+If no rows remain, focus moves to the empty workspace.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.
 With one pane visible, the conversation you just left can stay live for 30 seconds.
@@ -299,6 +302,8 @@ After that, each tab keeps its own open list and still shows the same pins.
 The address names the left pane in its path and the right pane in `?beside=<session>`.
 Use that address to open the same two conversations in another tab that has room for them.
 Press `?` outside the message box to see the workspace shortcuts.
+Press `j` or `k` to reach a row. While the list is visible, its open and reorder shortcuts
+act only on a row that holds focus. They do not act on the row you left when you focus a conversation.
 
 ### Read and send
 

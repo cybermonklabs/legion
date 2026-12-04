@@ -16,6 +16,7 @@ const REASONS = {
   7: "7. The agent workspace measures room, chooses visible sessions and normalizes their address. It keeps a rejected right pane's row and never draws a second compact pane. These branches do not move a draft field in the shell's route or margin. In a live conversation the registry keeps the draft by session when the pane sleeps or moves, as the workspace state browser row checks.",
   8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
+  10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -86,6 +87,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("AppShell | - | form | (!issueFrame && !fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (isCompactViewport) ? …", { reason: REASONS[4] }),
+  ...answers("AppShell | - | form | (fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers(
     "useKeyboardFrame | - | form | if (!enabled || element === null || viewport == null) return …",
     { reason: REASONS[4] }
@@ -110,19 +112,21 @@ export const coverage: readonly CoverageEntry[] = [
     "if (!shown || invalid !== null || settling || left === null) return …",
     'if (restore || (right === null && new URLSearchParams(location.search).has("beside")))',
     "(sessionId === (left ?? invalid)) ? …",
-    'if (pane === "right" && (!canSplit || left === null)) return …',
-    "if (source !== undefined && current === null) return …",
-    "(selected === right) ? …",
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[7] })),
   ...[
     '(active === "right") ? …',
-    `if ((compact || !fitsTwoPanes(width)) && box.querySelector('[data-pane="right"]')?.contains(document.activeElement))`,
-    "if (session === null) return …",
-    "if (focusAfterClose.current === undefined || focusAfterClose.current !== left || right !== null) return …",
+    'if ((compact || !fitsTwoPanes(width)) && paneElement(box, "right")?.contains(document.activeElement))',
+    "(left === null) ? …",
+    "if (target === null) return …",
     "if (!focusAfterNarrowing.current || right !== null || left === null) return …",
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[8] })),
   ...[
     "if (areaWidth === null || !canSplit) return …",
     "(left === null || right !== null || opened.length < 2) ? …",
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[9] })),
+  ...[
+    "if (!canSplit) return …",
+    "if (left === null) return …",
+    "if (right === null && sessionId === left) return …",
+  ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[10] })),
 ];

@@ -138,6 +138,9 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
+  shellLeftRailInset,
+  shellMainInset,
+  shellRightRailInset,
   skeletonBg,
   statusConnecting,
   textMutedOnSurface,
@@ -679,13 +682,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
     sidebarHidden && rightRailShown
-      ? "xl:w-full xl:pl-20 xl:pr-20"
+      ? `xl:w-full ${shellLeftRailInset} ${shellRightRailInset}`
       : sidebarHidden && !hasMargin && !agentColumnShown
-        ? "xl:w-full xl:pl-20"
+        ? `xl:w-full ${shellLeftRailInset}`
         : sidebarHidden
-          ? "xl:pl-20"
+          ? shellLeftRailInset
           : rightRailShown
-            ? "xl:pr-20"
+            ? shellRightRailInset
             : "";
   // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
   // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
@@ -717,8 +720,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? "p-6"
-      : "p-6 pb-32 xl:pb-6";
+      ? shellMainInset
+      : `${shellMainInset} pb-32 xl:pb-6`;
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
