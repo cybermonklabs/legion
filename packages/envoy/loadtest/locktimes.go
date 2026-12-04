@@ -11,10 +11,10 @@ import (
 // Dispatch's advisory-lock registry times each lock its Go code takes, by the lock's registry row:
 // envoy_dispatch_advisory_lock_wait_seconds is the time of the lock statement, and
 // envoy_dispatch_advisory_lock_hold_seconds the time from the grant to the end of its transaction,
-// to the rollback of the savepoint it was taken under, or to the unlock of a session lock
-// (internal/dispatch/store/advisorystore). The sampler keeps both with each scrape of /metrics
-// (metricsPrefixes), and summarizeAdvisoryLocks reads the window's waits and holds of each lock
-// from the histograms' deltas.
+// to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the
+// close of its connection (internal/dispatch/store/advisorystore). The sampler keeps both from the first and the latest
+// in-window scrape of /metrics alone (lockScrapes), and summarizeAdvisoryLocks reads the window's
+// waits and holds of each lock from the histograms' deltas between the two.
 
 const (
 	advisoryLockWaitMetric = advisoryLockPrefix + "wait_seconds"
@@ -37,16 +37,39 @@ type lockTimer struct {
 	AboveMs *float64 `json:"above_ms,omitempty"`
 }
 
-// summarizeAdvisoryLocks is each lock whose waits or holds moved between the first and the last
-// in-window sample whose scrape worked, by its row's name; nil with fewer than two such samples,
-// or when no lock moved. A series the first sample lacks counts from 0 (a lock first taken in the
-// window).
-func summarizeAdvisoryLocks(ss []sample) map[string]advisoryLockTimes {
-	ok, _ := inWindowScrapes(ss)
-	if len(ok) < 2 {
+// lockScrapes is the advisory-lock series of the first and the latest in-window scrape of
+// /metrics that worked; last is nil until a second such scrape. The sampler keeps them apart from
+// sample.Metrics: each sample would otherwise hold about 42 series for each lock taken, in memory
+// and in samples.json, and only these two scrapes are read.
+type lockScrapes struct{ first, last map[string]float64 }
+
+func (l *lockScrapes) add(series map[string]float64) {
+	if l.first == nil {
+		l.first = series
+	} else {
+		l.last = series
+	}
+}
+
+func takeLockSeries(m map[string]float64) map[string]float64 {
+	locks := map[string]float64{}
+	for key, v := range m {
+		if strings.HasPrefix(key, advisoryLockPrefix) {
+			locks[key] = v
+			delete(m, key)
+		}
+	}
+	return locks
+}
+
+// summarizeAdvisoryLocks is each lock whose waits or holds moved between the first and the latest
+// in-window scrape of l, by its row's name; nil with fewer than two such scrapes, or when no lock
+// moved. A series the first scrape lacks counts from 0 (a lock first taken in the window).
+func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
+	if l.last == nil {
 		return nil
 	}
-	first, last := ok[0].Metrics, ok[len(ok)-1].Metrics
+	first, last := l.first, l.last
 	type histograms struct{ wait, hold []histBucket }
 	byLock := map[string]*histograms{}
 	for key, v := range last {
@@ -115,7 +138,7 @@ func summarizeLockTimer(buckets []histBucket) lockTimer {
 
 func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
-	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the last in-window sample, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of the transaction, to the rollback of its savepoint, or to the unlock of a session lock. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
+	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the latest in-window scrape that worked, which the sampler keeps apart from its samples, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {

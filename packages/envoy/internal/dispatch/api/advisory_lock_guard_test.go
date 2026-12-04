@@ -12,12 +12,15 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
@@ -33,7 +36,13 @@ func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	}
 }
 
-var advisoryLockSpelling = regexp.MustCompile(`(?i)pg_(?:try_)?advisory|(?:public\.owner_lock|owner_lock_fleet|delivery_change_log|delivery_changes_drain)\s*\(`)
+// advisoryLockSpelling matches an advisory lock function of Postgres, or a call of each SQL function
+// that the registry lists as taking an advisory lock (advisorystore.SQLFunctions), so a function a
+// migration adds is refused outside the registry as soon as its row names it.
+var advisoryLockSpelling = func() *regexp.Regexp {
+	names := slices.Sorted(maps.Keys(advisorystore.SQLFunctions))
+	return regexp.MustCompile(`(?i)pg_(?:try_)?advisory|\b(?:` + strings.Join(names, "|") + `)\s*\(`)
+}()
 
 // Scan literals, not whole expressions: a literal in a concatenation or a fmt.Sprintf
 // argument is visible, but a name split in the middle of a word is a review matter.

@@ -298,7 +298,7 @@ func liveLockProblems(migrations []migration) []string {
 
 func goStatementsCall(statements []Statement, name string) bool {
 	for _, statement := range statements {
-		tokens := sqlTokens(statement.SQL)
+		tokens := sqlTokens(statement.sql)
 		for i, tok := range tokens {
 			if tok.is('w', name) && punctuationAt(tokens, i+1, "(") {
 				return true

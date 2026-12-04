@@ -11,7 +11,7 @@
 #   stated    the Design's rates, held to R7's bounds;
 #   recorded  one and a half times those rates, recorded and not held;
 #   sleep     k27's negative control, at the Design's rates: the server built from this commit with
-#             pg_sleep(0.15) in the drain's statement (the registry's DeliveryChangesDrainSQL), run once
+#             pg_sleep(0.15) in the drain's statement (the registry's deliveryChangesDrainSQL), run once
 #             delivery_changes_drain has taken the lock and moved rows, and before the statement's
 #             transaction commits (the script edits the line in a worktree of its own and checks
 #             the edit took). Each batch the drain moves then holds the lock 150 ms longer, and the
@@ -84,8 +84,8 @@ case " ${R7_ARMS:-stated recorded sleep} " in
     # transaction. The sleep is a lateral call on the drain's answer, so it runs after the drain
     # took the lock, and it sleeps only where the drain moved rows: a drain that finds none pending
     # takes no lock, and its callers' passes are not slowed for nothing.
-    before=$(grep -cE 'DeliveryChangesDrainSQL\s*=\s*`select delivery_changes_drain\(\$1\)`$' "$changes" || true)
-    sed -i -E 's/^(\s*DeliveryChangesDrainSQL\s*=\s*)`select delivery_changes_drain\(\$1\)`$/\1`select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end)`/' "$changes"
+    before=$(grep -cE 'deliveryChangesDrainSQL\s*=\s*`select delivery_changes_drain\(\$1\)`$' "$changes" || true)
+    sed -i -E 's/^(\s*deliveryChangesDrainSQL\s*=\s*)`select delivery_changes_drain\(\$1\)`$/\1`select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end)`/' "$changes"
     slept='`select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end)`'
     after=$(grep -cF "$slept" "$changes" || true)
     if [ "$before" != 1 ] || [ "$after" != 1 ]; then

@@ -116,7 +116,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // and the attribution pass write it in statements of their own, outside any owner's lock - so a
 // read before the update could only be read again by the update itself. The update is the
 // transaction's last statement, after the append, because its change trigger takes the change
-// log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
+// log's lock (advisorystore.DeliveryChangeLog): after every row lock the transaction takes, the issue's
 // included, and held for that statement and the commit alone. Intake takes a pull request's row
 // before the change log in one statement. The repository rename pass locks the pull requests its
 // line finds naming an old name, and inserts their copies under the new name, before any trigger

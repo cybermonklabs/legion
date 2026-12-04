@@ -18,7 +18,7 @@ type ownerLockTrace struct {
 }
 
 func (tr *ownerLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if q.SQL == OwnerLockStatement {
+	if q.SQL == ownerLockStatement {
 		tr.trips = append(tr.trips, [][]string{q.Args[1].([]string)})
 	}
 	return ctx
@@ -29,7 +29,7 @@ func (*ownerLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 func (tr *ownerLockTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	var statements [][]string
 	for _, q := range data.Batch.QueuedQueries {
-		if q.SQL == OwnerLockStatement {
+		if q.SQL == ownerLockStatement {
 			statements = append(statements, q.Arguments[1].([]string))
 		}
 	}

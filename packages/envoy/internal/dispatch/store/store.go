@@ -148,7 +148,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
-	config.ConnConfig.Tracer = advisorystore.Tracer()
+	advisorystore.TracePool(config)
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }

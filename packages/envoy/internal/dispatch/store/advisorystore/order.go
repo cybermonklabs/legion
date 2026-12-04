@@ -12,8 +12,7 @@ import (
 	"strings"
 )
 
-// The lock order (dispatch://INFRA-7303/spec#b-r-order), by the method of the Linux kernel's lock
-// validator, lockdep: the order between lock classes is learned from what runs, and a cycle is
+// The lock order, by the method of the Linux kernel's lock validator, lockdep: the order between lock classes is learned from what runs, and a cycle is
 // refused. The recorder (recorder.go) writes what each statement took while its connection held
 // what; Graph turns those records into the graph of "taken after" between classes; the server's
 // concurrent write tests, run with the recorder on (CI's dispatch-lock-order job), must leave a
@@ -98,8 +97,7 @@ func (c Cycle) String() string {
 // connected set of two or more classes of g with the edges of skip taken out, and then each
 // elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
 // holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
-// cycle that runs through it and is not its listed cycle is a cycle of its own
-// (dispatch://INFRA-7303/spec#b-r-order).
+// cycle that runs through it and is not its listed cycle is a cycle of its own.
 func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	next := map[string][]string{}
 	for e := range g {
@@ -299,10 +297,8 @@ func (g Graph) cycle(classes []string) Cycle {
 	return c
 }
 
-// KnownCycle is a cycle of the order that the graph finds at INFRA-7303's base and that the child
-// of dispatch://INFRA-7166 it names removes. Of that child's pull request and this registry's, the
-// one that merges second deletes the entry, and INFRA-7166's own check at its head requires the
-// list to be empty, so the list weakens no check once the tree ends.
+// KnownCycle is a cycle of the order that the graph finds and that a later change, which it
+// names, removes.
 type KnownCycle struct {
 	// Classes are the cycle's rows, in the order it runs.
 	Classes []string
@@ -312,11 +308,11 @@ type KnownCycle struct {
 	KeysMeet string
 	// Exempt are the edges that close it: Order and the checks take them out.
 	Exempt []Edge
-	// RemovedBy is the child of dispatch://INFRA-7166 whose pull request removes it.
+	// RemovedBy names the issue whose change removes it.
 	RemovedBy string
 }
 
-// KnownCycles is every cycle of the order that its own child removes (dispatch://INFRA-7303/comment/55c860f1-651d-499f-a01f-326bf8e0e518, D1).
+// KnownCycles is every cycle of the order that a later change removes.
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{

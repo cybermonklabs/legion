@@ -1,10 +1,9 @@
-# The dispatch_lock_order filter's gate: what job dispatch-lock-order reads. Its steps are the second
-# job of ci-job-dispatch-memory.yaml (.github/ci-notes/ci.md#two-jobs-that-call-one-file); its step
-# runs LOCK_ORDER_SCRIPT, whose LOCK_ORDER_TESTS are the Dispatch server's concurrent write tests,
-# run with the advisory-lock registry's recorder on, then every test of the registry's package: the
-# lock-order tests over the records (dispatch://INFRA-7303/spec#b-r-order) and the registry's key,
-# row, migration and timer tests (#b-r-registry). Each go test of the script is a Run pinned to its
-# line.
+# The dispatch_lock_order filter's gate: what job dispatch-lock-order reads. Its steps are the
+# second job of ci-job-dispatch-memory.yaml (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+# its step runs LOCK_ORDER_SCRIPT, whose LOCK_ORDER_TESTS are the Dispatch server's concurrent write
+# tests, run with the advisory-lock registry's recorder on, then every test of the registry's
+# package: the lock-order tests over the records and the registry's key, row, migration and timer
+# tests. Each go test of the script is a Run pinned to its line.
 LOCK_ORDER_JOB = "dispatch-lock-order"
 LOCK_ORDER_STEP = "The concurrent write tests, and the lock order they recorded"
 LOCK_ORDER_SCRIPT = ".github/scripts/dispatch-lock-order.sh"

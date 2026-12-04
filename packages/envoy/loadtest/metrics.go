@@ -14,10 +14,11 @@ import (
 )
 
 // Dispatch's own /metrics, which the server serves on its API port (GET /metrics). The 5 s
-// sampler scrapes it and keeps every series whose name starts with one of metricsPrefixes in its
-// sample (sample.Metrics). A scrape it does not answer is a failed read. summarizeMetrics reduces
-// the in-window samples to the Pools and admission table, and summarizeAdvisoryLocks the lock
-// timers to the Advisory locks table.
+// sampler scrapes it and keeps every series whose name starts with one of metricsPrefixes: the
+// dispatch_* series in its sample (sample.Metrics), and the advisory-lock timers of the first and
+// the latest in-window scrape alone (lockScrapes). A scrape it does not answer is a failed read.
+// summarizeMetrics reduces the in-window samples to the Pools and admission table, and
+// summarizeAdvisoryLocks the lock timers to the Advisory locks table.
 
 // advisoryLockPrefix names the two histograms Dispatch's advisory-lock registry times each lock
 // by (envoy_dispatch_advisory_lock_wait_seconds and _hold_seconds, labelled by the lock's row).

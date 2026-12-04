@@ -47,13 +47,13 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 // Embed times a statement that uses the take's SQL as a fragment. Bind the full statement's args
 // in their original order. The fragment's keys, mode and scope must be unchanged.
 func (t Take) Embed(sql string, args ...any) Take {
-	t.statement.SQL, t.args = sql, args
+	t.statement.sql, t.args = sql, args
 	return t
 }
 
 // SQL returns the bound statement and its args, for embedding or for a batch that tracks the
 // corresponding queued query through Batch.Track.
-func (t Take) SQL() (string, []any) { return t.statement.SQL, t.args }
+func (t Take) SQL() (string, []any) { return t.statement.sql, t.args }
 
 func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Take {
 	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys, legacySeconds, markSeconds)
@@ -62,7 +62,7 @@ func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Ta
 }
 
 func OwnerWrite(key string) Take {
-	return Take{row: ownerOf(key), key: key, statement: Statement{Exclusive, Transaction, OwnerWriteLock}, args: []any{OwnerLockNamespace, key}}
+	return Take{row: ownerOf(key), key: key, statement: Statement{Exclusive, Transaction, ownerWriteLock}, args: []any{OwnerLockNamespace, key}}
 }
 
 func ownerOf(key string) *Row {
@@ -88,7 +88,7 @@ func LockSessionOwners(logins []string) Take {
 	return t
 }
 
-// TieSession binds the keys of SessionOwnerSharedFragment. Embed the fragment in the existing
+// TieSession binds the keys of sessionOwnerSharedFragment. Embed the fragment in the existing
 // session write with args (session, login, SessionOwnerName) before scanning that write's result.
 func TieSession(session, login string) Take {
 	return take(&SessionOwner, Shared, Transaction, login, session, login, SessionOwnerName)
@@ -155,6 +155,14 @@ func LockDeliverySessionGroups() Take {
 }
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
+
+// DrainDeliveryChanges calls delivery_changes_drain(limit), which takes the change log's lock in
+// SQL, untimed, and answers how many pending delivery changes it moved into the log.
+func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64, error) {
+	var moved int64
+	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
+	return moved, err
+}
 
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
@@ -231,7 +239,7 @@ func LockMergeWindowPostBudget(installation string) Take {
 
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 	a := newAttempt(t)
-	tag, err := q.Exec(a.context(ctx), t.statement.SQL, t.args...)
+	tag, err := q.Exec(a.context(ctx), t.statement.sql, t.args...)
 	a.untraced()
 	return tag, err
 }
@@ -240,7 +248,7 @@ func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 // a take. For a conditional take returning a boolean, call Try instead.
 func (t Take) Scan(ctx context.Context, q RowQuerier, dest ...any) error {
 	a := newAttempt(t)
-	err := q.QueryRow(a.context(ctx), t.statement.SQL, t.args...).Scan(dest...)
+	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(dest...)
 	a.untraced()
 	return err
 }
@@ -258,7 +266,7 @@ func (t Take) PollTry(ctx context.Context, q RowQuerier, started time.Time) (boo
 func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, error) {
 	a := newAttempt(t)
 	a.pollStarted = started
-	err := q.QueryRow(a.context(ctx), t.statement.SQL, t.args...).Scan(&a.granted)
+	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(&a.granted)
 	a.untraced()
 	return a.granted, err
 }
@@ -267,7 +275,7 @@ func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, e
 // the returned locked_key column tells the tracker which keys were granted.
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 	a := newAttempt(t)
-	rows, err := q.Query(a.context(ctx), t.statement.SQL, t.args...)
+	rows, err := q.Query(a.context(ctx), t.statement.sql, t.args...)
 	if err != nil {
 		a.untraced()
 		return rows, err
@@ -284,13 +292,13 @@ type Unlock struct {
 }
 
 func (t Take) Unlock() Unlock {
-	if t.statement.Scope != Session || t.row.UnlockSQL == "" {
+	if t.statement.Scope != Session || t.row.unlockSQL == "" {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
 	return Unlock{row: t.row, key: t.key, args: t.args}
 }
 
-func (u Unlock) SQL() (string, []any) { return u.row.UnlockSQL, u.args }
+func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
 
 // Try executes the existing unlock statement, returns its boolean and stops the hold timer only
 // on a true answer. The connection remains owned by the caller.

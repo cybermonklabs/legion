@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# The dispatch-lock-order job's step (dispatch://INFRA-7303/spec#b-r-order): the Dispatch server's
-# concurrent write tests with the advisory-lock registry's recorder on, then every test of the
-# registry's package (internal/dispatch/store/advisorystore): the tests of the lock order over what
-# the write tests recorded (order_test.go), and the registry's key, row, migration and timer tests
-# (dispatch://INFRA-7303/spec#b-r-registry), which this job runs on each pull request that changes
-# the server.
+# The dispatch-lock-order job's step: the Dispatch server's concurrent write tests with the
+# advisory-lock registry's recorder on, then every test of the registry's package
+# (internal/dispatch/store/advisorystore): the tests of the lock order over what the write tests
+# recorded (order_test.go), and the registry's key, row, migration and timer tests, which this job
+# runs on each pull request that changes the server.
 #
 # Run from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the job's Postgres and
 # DISPATCH_LOCK_ORDER_RECORD an empty directory, which the registry writes one record file into

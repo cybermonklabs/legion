@@ -168,7 +168,7 @@ var currentIssueStatement = regexp.MustCompile(`issues|owner_lock`)
 
 // ownerLockStatement matches a statement of a build at this tree's protocol that takes an owner
 // lock: a read phase's call of public.owner_lock, or a write phase's pg_advisory_xact_lock
-// (advisorystore.OwnerLockStatement and advisorystore.OwnerWriteLock).
+// (the statements of advisorystore.OwnerLocks and advisorystore.OwnerWrite).
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
 // rowModeLine is what a process of this tree logs once its owner locks take the owner's row too,

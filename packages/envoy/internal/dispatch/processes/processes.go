@@ -76,7 +76,6 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// See advisorystore for the key.
 const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per

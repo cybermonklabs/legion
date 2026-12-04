@@ -15,8 +15,7 @@ import (
 )
 
 // A write that reads an access fact before its locks reads it again under them, and the second
-// read decides (dispatch://INFRA-7303/spec#b-r-order; .dispatch/architecture/dispatch-store.md
-// names each one). Each test holds the lock the write takes before its second read, starts the
+// read decides (.dispatch/architecture/dispatch-store.md names each one). Each test holds the lock the write takes before its second read, starts the
 // write, sees it wait, makes the fact refuse the write in the holder's transaction, commits, and
 // sees the write refused: a write that stood on its first read would have gone through.
 

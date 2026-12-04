@@ -444,7 +444,7 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 		groups, count := ownerLockKeyGroups(ownerLockExclusive, owners)
 		batch := &pgx.Batch{}
 		for _, keys := range groups[:count] {
-			batch.Queue(OwnerLockStatement, ownerLockArgs(keys)...)
+			batch.Queue(ownerLockStatement, ownerLockArgs(keys)...)
 		}
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
@@ -476,7 +476,7 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 	for _, owner := range touch {
 		table, column := ownerRowTable(owner)
 		if shape != rowFirstWriter {
-			if _, err := tx.Exec(ctx, advisorystore.OwnerWriteLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+			if _, err := tx.Exec(ctx, ownerWriteLock, OwnerLockNamespace, owner.LockKey()); err != nil {
 				return legacy, err
 			}
 			if _, err := tx.Exec(ctx, `select 1 from `+table+` where `+column+`::text = $1 for no key update`, owner.Key); err != nil {
@@ -838,8 +838,15 @@ func TestTryLockOwnersSkipsAnOwnerWhoseRowAWriterOfAnEarlierBuildHolds(t *testin
 	}
 }
 
-// ownerLockArgs is the arguments of the read phase's owner lock statement
-// (advisorystore.OwnerLockStatement) for the lock keys keys.
+// ownerLockStatement and ownerWriteLock are the statements of the read phase's owner lock and of a
+// write phase's owner lock, which a test sends itself to hold an owner's lock as a writer does.
+var (
+	ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil, 0, 0).SQL()
+	ownerWriteLock, _     = advisorystore.OwnerWrite(IssueOwner("").LockKey()).SQL()
+)
+
+// ownerLockArgs is the arguments of the read phase's owner lock statement (ownerLockStatement)
+// for the lock keys keys.
 func ownerLockArgs(keys []string) []any {
 	return []any{OwnerLockNamespace, keys, OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()}
 }

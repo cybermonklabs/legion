@@ -153,7 +153,7 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeSessionGroup sends, in one round trip, the change log's lock (lockChangesStatement), then
+// writeSessionGroup sends, in one round trip, the change log's lock (advisorystore.DeliveryChangeLog), then
 // the statements queue adds, then the read of group id as those statements leave it, and answers that
 // group. The write's group and member statements each log a change, so the first of them would
 // take the change log's lock after its row, in the middle of the transaction: the lock is taken

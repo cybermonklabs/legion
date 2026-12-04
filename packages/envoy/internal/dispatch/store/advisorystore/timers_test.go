@@ -312,6 +312,24 @@ func TestTheHoldTable(t *testing.T) {
 			ReportClosed(conn)
 			r.counts(&DocumentRoom, 1, 1)
 		}},
+		{"a transaction whose connection the pool destroys ends its hold", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 0)
+			// A rollback on an ended context fails before it is sent, so the connection still reads
+			// as in a transaction and no tracer callback ends the hold; pgx then closes the
+			// connection, and the pool destroys it at its release.
+			ended, cancel := context.WithCancel(r.ctx)
+			cancel()
+			if err := tx.Rollback(ended); err == nil {
+				r.t.Fatal("a rollback on an ended context succeeded")
+			}
+			testwait.Until(r.t, "the hold of a destroyed connection", func() (int, bool) {
+				count, _ := r.samples(&IssueRank, holdMetric)
+				return count, count == 1
+			})
+			r.counts(&IssueRank, 1, 1)
+		}},
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer conn.Close(context.Background())

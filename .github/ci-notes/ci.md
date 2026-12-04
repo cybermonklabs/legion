@@ -3926,8 +3926,7 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The lock-order job records what the concurrent write tests take
 
-dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh`
-(dispatch://INFRA-7303/spec#b-r-order): the Dispatch server's concurrent write tests, every
+dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh`: the Dispatch server's concurrent write tests, every
 top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test for each package,
 with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
 (packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then every test of that
@@ -3936,7 +3935,7 @@ record. The order tests fail on a cycle of the graph that the registry's `KnownC
 hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
 and on an edge that runs against the published `Order`; a failed run uploads the records as
 `lock-order-records`. The package's other tests are the registry's key, row, migration and timer
-tests (dispatch://INFRA-7303/spec#b-r-registry): the package is in an envoy-go leg too, but
+tests: the package is in an envoy-go leg too, but
 envoy-go is held back on a pull request, so this job is where a pull request that changes the
 server runs them. The script is
 the one list of the tests: a file it names that is gone or holds no test fails the step, so no

@@ -8,7 +8,7 @@ import (
 
 // The recorder writes each take with what its connection holds at that moment, as the tracer
 // keeps it: a rollback to a savepoint ends the holds taken after it, and the call site is the
-// write's own (dispatch://INFRA-7303/spec#b-r-order).
+// write's own.
 func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	pool := testPool(t, false)
 	dir := t.TempDir()

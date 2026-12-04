@@ -762,7 +762,7 @@ func ownerLockStep(owner store.Owner) storeStep {
 				t.Fatalf("hold %s's owner lock: %v", owner.LockKey(), err)
 			}
 		},
-		at: store.OwnerLockStatement,
+		at: storetest.OwnerLockStatement,
 	}
 }
 

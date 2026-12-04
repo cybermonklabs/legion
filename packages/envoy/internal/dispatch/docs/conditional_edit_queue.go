@@ -20,9 +20,6 @@ import (
 // on each process and those waiting behind it.
 const maxQueuedConditionalEdits = 32
 
-// See advisorystore for the conditional edit queue's two-key namespace.
-const conditionalEditQueueLockNamespace = advisorystore.ConditionalEditQueueNamespace
-
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
 // edits leaves the queue. It runs on a context of its own, as the request's may be cancelled by
 // then, and a count that does not land only overstates this process's queue until its next write.
