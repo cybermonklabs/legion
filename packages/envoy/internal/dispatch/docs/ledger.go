@@ -112,11 +112,8 @@ type Ledger struct {
 	batch       *store.WriteBatch
 	afterWrites []WriteStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
-	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
-	// indexing its own new issue's spec cites before either exists (refs.Pending).
+	// written yet (RegisterPendingArtifact), for block pointer checks and reference resolution.
 	artifacts map[string]refs.DocumentAddress
-	issues    map[string]struct{}
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[string]*pendingRoom
@@ -668,33 +665,12 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 	l.artifacts[artifactID] = address
 }
 
-// RegisterPendingIssue records key as an issues row this transaction creates and has not written
-// yet: its insert is queued with the transaction's other writes, while the text the same
-// transaction indexes - the spec it seeds for that issue - can name the issue being created, and
-// no read of this transaction answers for the row (PendingIssue).
-func (l *Ledger) RegisterPendingIssue(key string) {
-	if l.issues == nil {
-		l.issues = make(map[string]struct{}, 1)
-	}
-	l.issues[key] = struct{}{}
-}
-
 // The ledger is the refs.Pending of the transaction whose writes it queues: every context
 // carrying it carries that too (withLedger), and the reads of a write run under the context
 // that write queues on (ReadContext), so a reference read made anywhere in the transaction
 // answers for the rows it has queued as it does for the stored ones. Each answer below is the
 // overlay the write that queued the row recorded it in, so a row is registered once and read
 // here.
-
-// PendingIssue reports whether this transaction writes the issues row of key
-// (RegisterPendingIssue).
-func (l *Ledger) PendingIssue(key string) bool {
-	if l == nil {
-		return false
-	}
-	_, pending := l.issues[key]
-	return pending
-}
 
 // PendingArtifact is the uuid and the dispatch:// address of the artifacts row of reference key
 // refKey this transaction writes (RegisterPendingArtifact, refs.DocumentAddress.Ref).

@@ -736,24 +736,6 @@ func PrepareSeed(markdown string) (PreparedSeed, error) {
 	return prepareSeed(markdown, maxUpdateItems)
 }
 
-// PrepareIssueSeed also prepares the reference index inputs used by an issue's first version.
-// It uses the same origins and inline block bound as IndexDocumentReferences.
-func (s *Service) PrepareIssueSeed(markdown string) (PreparedSeed, error) {
-	seed, err := PrepareSeed(markdown)
-	if err != nil {
-		return PreparedSeed{}, err
-	}
-	rendered := seed.rendered
-	index := &preparedSeedIndex{mentions: text.PrepareMentions(rendered.markdown, s.origins)}
-	if len(rendered.offsets) <= s.blockIndexBound {
-		index.blocks = offsetBlocks(rendered.offsets)
-		index.blockIndex = refs.PrepareBlockIndex(rendered.markdown, index.blocks,
-			referencePointers(rendered.seed.pointers), index.mentions.Offsets(), s.origins)
-	}
-	rendered.seed.index = index
-	return seed, nil
-}
-
 func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	rendered, read, checks, err := seedRendering(markdown)
 	if err != nil {
@@ -2828,7 +2810,6 @@ type seedRenderingMetadata struct {
 	stamp    RenderStamp
 	stampErr error
 	pointers []pmdoc.BlockPointer
-	index    *preparedSeedIndex
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:

@@ -47,33 +47,14 @@ import (
 // reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
 const deferBlockIndexBlocks = 2000
 
-// preparedSeedIndex holds the text-only inputs for the first version of an issue's spec.
-// A seed over the inline block bound still prepares the document-level mentions.
-type preparedSeedIndex struct {
-	mentions   text.PreparedMentions
-	blocks     []model.ArtifactBlock
-	blockIndex *refs.PreparedBlockIndex
-	references *refs.IssueSeedReferences
-}
-
-// ReadIssueReferences reads the cited rows that exist independently of the new issue's address.
-// IndexDocumentReferences finishes resolving pending citations after the key has been assigned.
-func (seed *PreparedSeed) ReadIssueReferences(ctx context.Context, tx pgx.Tx, project string, actor model.Actor) error {
-	index := seed.rendered.seed.index
-	references, err := refs.ReadIssueSeedReferences(ctx, tx, project, actor, index.mentions, index.blockIndex)
-	index.references = references
-	return err
-}
-
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and
-// its blocks, all from the rendering of the tree that transaction wrote: an upload's replacement,
-// or a seeded spec. A seed renders its tree once. An upload that changes the document renders it
-// twice - ReplaceText's render of the replacement, which is the version's markdown, and
-// applyLive's render of the fork, which the ledger records - so the excerpts and blocks are cut
-// from applyLive's render only when the two agree. A document of more blocks than a write indexes
-// in its own request leaves them to the block-index reconciliation (deferBlockIndexBlocks). It
-// refuses a context that was not joined.
+// its blocks, all from the rendering of the tree that transaction wrote. An upload that changes
+// the document renders it twice - ReplaceText's render of the replacement, which is the version's
+// markdown, and applyLive's render of the fork, which the ledger records - so the excerpts and
+// blocks are cut from applyLive's render only when the two agree. A write above the inline block
+// bound leaves its blocks to the block-index reconciliation (deferBlockIndexBlocks).
+// It refuses a context that was not joined.
 //
 // The version's time, which dates its new references and blocks, is the transaction's now()
 // (Ledger.Now): every writer of a version in a joined transaction dates it so, by the column's
@@ -108,7 +89,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > s.blockIndexBound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 			"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)
-		rendered = renderedTree{seed: rendered.seed}
+		rendered = renderedTree{}
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 }
@@ -133,16 +114,10 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
-		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.seed)
+		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
 		return changes, graphstore.Uncaused{}, err
 	}
-	var blocks []model.ArtifactBlock
-	if rendered.seed != nil && rendered.seed.index != nil {
-		blocks = rendered.seed.index.blocks
-	} else {
-		blocks = offsetBlocks(rendered.offsets)
-	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, rendered)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -188,27 +163,16 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	seed := seedReferences(rendered.seed)
-	var located []text.Located
-	if seed == nil {
-		reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-		located = versionMentions(reader, markdown, rendered.seed)
-	}
-	var prepared *refs.PreparedBlockIndex
-	var pointers []refs.Pointer
-	if rendered.seed != nil && rendered.seed.index != nil {
-		prepared = rendered.seed.index.blockIndex
-	} else {
-		pointers = blockPointers(s.logger, artifactID, markdown, blocks, rendered)
-	}
+	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
+	located := reader.Mentions(markdown)
+	pointers := blockPointers(s.logger, artifactID, markdown, blocks, rendered)
 	// The blocks are indexed before the document's own references are reconciled: a first
 	// indexing dates a block's mention from the document's refs row for its target, which a
 	// surviving target already holds and a new one gets with this same time.
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
-		Origins: s.origins, Prepared: prepared,
-		IssueSeed: seed,
+		Origins: s.origins,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -216,16 +180,8 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	if seed != nil {
-		located = seed.Located()
-	}
-	var excerpts map[refs.Target]model.GraphExcerpt
-	if prepared != nil {
-		excerpts = prepared.MentionExcerpts(located)
-	} else {
-		excerpts = refs.MentionExcerpts(markdown, blocks, located, s.origins)
-	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won, seed)
+	excerpts := refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
 	return changes, stated, err
 }
 
@@ -270,34 +226,13 @@ func referencePointers(found []pmdoc.BlockPointer) []refs.Pointer {
 // for the version's writer (versionWriterOf). It indexes no blocks, so it leaves the document owed
 // to the forms queue (blocksIndexed false), and marks the document's mentions owed an excerpt
 // (refs.ClearExcerpts) for the excerpt reconciliation, which reads the document itself.
-func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, seed *seedRenderingMetadata) (model.ReferenceChanges, error) {
-	if references := seedReferences(seed); references != nil {
-		located, err := references.Finish(ctx)
-		if err != nil {
-			return model.ReferenceChanges{}, err
-		}
-		return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, nil, nil, false, references)
-	}
+func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
 	writer, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, seed), nil, nil, false, nil)
-}
-
-func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMetadata) []text.Located {
-	if seed != nil && seed.index != nil {
-		return reader.ResolveMentions(seed.index.mentions)
-	}
-	return reader.Mentions(markdown)
-}
-
-func seedReferences(seed *seedRenderingMetadata) *refs.IssueSeedReferences {
-	if seed != nil && seed.index != nil {
-		return seed.index.references
-	}
-	return nil
+	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -311,8 +246,8 @@ func seedReferences(seed *seedRenderingMetadata) *refs.IssueSeedReferences {
 // the document's row of the forms queue in the statement that settles the whole grammar's
 // (refs.Replacement.SettlingForms); whether excerpts is nil decides only whether the excerpts are
 // stored or marked owed.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool, seed *refs.IssueSeedReferences) (model.ReferenceChanges, error) {
-	replacement, err := planReplacementOver(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt, nil, seed != nil)
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -322,22 +257,14 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 	counted := slices.Concat(replacement.Changed(), moved)
 	writeExcerpts := func(b *store.WriteBatch) { refs.ClearExcerpts(b, artifactID) }
 	if excerpts != nil {
-		// On the first version, every recorded excerpt is of a new edge already in Changed.
-		if seed == nil {
-			recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
-			if err != nil {
-				return model.ReferenceChanges{}, err
-			}
-			counted = append(counted, recorded...)
+		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+		if err != nil {
+			return model.ReferenceChanges{}, err
 		}
+		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	}
-	var changes model.ReferenceChanges
-	if seed != nil {
-		changes, err = seed.CountedChanges(ctx, tx, counted)
-	} else {
-		changes, err = refs.CountedChanges(ctx, tx, counted)
-	}
+	changes, err := refs.CountedChanges(ctx, tx, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -366,9 +293,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if ledger != nil {
 		index, held = ledger.blockIndexes[version.ArtifactID]
 	}
-	// A new issue's spec has not been inserted, so none of its UUID-keyed block-index
-	// rows can exist. The block parents are different: the graph stores them by address.
-	if !held && version.IssueSeed == nil {
+	if !held {
 		var err error
 		if index, err = refs.ReadBlockIndex(ctx, tx, version.ArtifactID); err != nil {
 			return nil, nil, graphstore.Uncaused{}, false, err
@@ -385,12 +310,9 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	var cited []refs.Target
-	if version.IssueSeed == nil {
-		cited, err = indexing.Cited(ctx, tx)
-		if err != nil {
-			return nil, nil, graphstore.Uncaused{}, false, err
-		}
+	cited, err := indexing.Cited(ctx, tx)
+	if err != nil {
+		return nil, nil, graphstore.Uncaused{}, false, err
 	}
 	if ledger != nil {
 		if ledger.blockIndexes == nil {

@@ -1,9 +1,15 @@
 kind: Changed
 body: |-
-  A new issue commits its spec text and first version without waiting for the block or
-  reference index. The index is written together with its excerpts and block graph after
-  the commit. An edit that commits before the index is written keeps its own index and
-  stamps; the superseded first version has no block index.
+  A new issue commits its spec text and first version without waiting for the spec's block
+  index, references, excerpts and block graph. Those are written after the commit, and the
+  commit wakes the writer at once. Until then a reference into the new spec's blocks answers
+  404, and the spec's links are missing from the reference and backlink reads. `issue.created`
+  no longer names the spec's references in `references_changed`. A new event,
+  `artifact.references_indexed` on the issue, names them once they are written. An edit
+  that commits before they are written keeps its own index and stamps; the superseded first
+  version has no block index. `/metrics` carries
+  `envoy_dispatch_created_spec_index_lag_seconds`, the time from a create's commit to its
+  spec's index.
 time: 2026-12-03T23:09:57Z
 custom:
     Issue: issue-create-settles-index

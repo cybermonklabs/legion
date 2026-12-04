@@ -388,10 +388,6 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
 func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.ReferenceChanges, error) {
-	return countedChanges(ctx, q, changed, nil)
-}
-
-func countedChanges(ctx context.Context, q Queryer, changed []Target, seed *IssueSeedReferences) (model.ReferenceChanges, error) {
 	if len(changed) == 0 {
 		return model.ReferenceChanges{}, nil
 	}
@@ -411,7 +407,7 @@ func countedChanges(ctx context.Context, q Queryer, changed []Target, seed *Issu
 		lookups[lookup.Kind] = append(lookups[lookup.Kind], lookup.ID)
 		ordered = append(ordered, counted{target: target, lookup: lookup})
 	}
-	resolved, err := resolveCountedTargets(ctx, q, lookups, seed)
+	resolved, err := resolveCountedTargets(ctx, q, lookups)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -462,25 +458,18 @@ func countedLookup(target Target) (Target, Target) {
 	return target, target
 }
 
-func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]string, seed *IssueSeedReferences) (map[string]map[string]resolvedTarget, error) {
+func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]string) (map[string]map[string]resolvedTarget, error) {
 	resolved := make(map[string]map[string]resolvedTarget, len(lookups))
 	for _, kind := range [...]string{"issue", "ask", "artifact", "comment", "message"} {
 		keys := lookups[kind]
 		if len(keys) == 0 {
 			continue
 		}
-		read := func(keys []string) (map[string]resolvedTarget, error) {
-			return readCountedTargets(ctx, q, kind, keys)
-		}
-		var err error
-		if seed != nil {
-			resolved[kind], err = seed.countedTargets(ctx, kind, keys, read)
-		} else {
-			resolved[kind], err = read(keys)
-		}
+		targets, err := readCountedTargets(ctx, q, kind, keys)
 		if err != nil {
 			return nil, err
 		}
+		resolved[kind] = targets
 	}
 	return resolved, nil
 }
@@ -597,12 +586,12 @@ const issueTargetsStatement = `select key from issues where key = any($1)`
 // QueueCountedIssueChanges resolves changed issue targets in a batch. keys is their known
 // set; orderedKeys gives the same set in the order to publish, which an earlier queued
 // statement can read. Like CountedChanges, it does not name a target that does not resolve.
-func QueueCountedIssueChanges(ctx context.Context, b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
+func QueueCountedIssueChanges(b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
 	if len(keys) == 0 {
 		return
 	}
 	b.Queue("resolve changed issue references", issueTargetsStatement, keys).Query(func(rows pgx.Rows) error {
-		found, err := scanIssueTargets(ctx, rows, keys)
+		found, err := scanIssueTargets(rows, len(keys))
 		if err != nil {
 			return err
 		}
@@ -618,9 +607,7 @@ func QueueCountedIssueChanges(ctx context.Context, b *store.WriteBatch, keys []s
 	})
 }
 
-// resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
-// row the reading transaction has queued and not written yet (Pending), which a new issue's
-// spec writing its own key bare names.
+// resolveIssueTargets is which of keys names an issue.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
 	if len(keys) == 0 {
 		return map[string]struct{}{}, nil
@@ -630,11 +617,11 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
-	return scanIssueTargets(ctx, rows, keys)
+	return scanIssueTargets(rows, len(keys))
 }
 
-func scanIssueTargets(ctx context.Context, rows pgx.Rows, keys []string) (map[string]struct{}, error) {
-	found := make(map[string]struct{}, len(keys))
+func scanIssueTargets(rows pgx.Rows, size int) (map[string]struct{}, error) {
+	found := make(map[string]struct{}, size)
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
@@ -642,13 +629,7 @@ func scanIssueTargets(ctx context.Context, rows pgx.Rows, keys []string) (map[st
 		}
 		found[key] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
-		return struct{}{}, pending.PendingIssue(key)
-	})
-	return found, nil
+	return found, rows.Err()
 }
 
 // resolveAskTargets skips a citation that is not a uuid rather than casting the column to text:

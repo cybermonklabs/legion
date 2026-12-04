@@ -82,19 +82,6 @@ func PrepareMentions(body string, origins Origins) PreparedMentions {
 	return PreparedMentions{located, candidates, keys, hasID, prefixes, prefixAt}
 }
 
-// Offsets returns the byte offsets of all possible mentions, in body order.
-func (m PreparedMentions) Offsets() []int {
-	offsets := make([]int, 0, len(m.located)+len(m.candidates))
-	for _, item := range m.located {
-		offsets = append(offsets, item.Offset)
-	}
-	for _, item := range m.candidates {
-		offsets = append(offsets, item.offset)
-	}
-	slices.Sort(offsets)
-	return offsets
-}
-
 // Resolve looks up the prepared candidates, without scanning the body again.
 // With no resolver it returns only the grammar's explicit references.
 func (m PreparedMentions) Resolve(r Resolver) ([]Located, error) {

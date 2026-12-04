@@ -10,10 +10,10 @@ Most of refs works inside a caller's transaction, and a write path's reads and w
 Refs imports the store for its advisory owner locks and its write batch, and takes no row lock on an owner table.
 
 An issue's first spec has no stored address while the create checks its block pointers.
-Under the project's owner lock, `createIssueFrom` registers the pending issue key and the spec's `DocumentAddress` on the ledger, by artifact UUID.
+Under the project's owner lock, `createIssueFrom` registers the spec's `DocumentAddress` on the ledger, by artifact UUID.
 The address holds the `<issue>/spec` reference key, the issue, project, pending parent and canonical `dispatch://` reference.
 `ResolveBlockTargets` validates pointer targets against that address without writing the index.
 
 After commit, `indexOwedDocument` reads the spec's blocks and resolves its references under the document owner's lock, so a self-reference sees the issue and spec rows.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.
-Those rows carry `issue.created` as their cause, and `artifact.references_indexed` tells backlink readers what that pass wrote.
+The reference stamps and the block tuples' cause name `issue.created`; the separate `artifact.references_indexed` event tells backlink readers which references changed.

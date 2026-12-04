@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -297,22 +295,13 @@ func (b *BlockIndexing) planBlockParents(
 	nodes []model.ArtifactBlock,
 	fits []bool,
 	writer model.Actor,
-	seed *IssueSeedReferences,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
 	if len(nodes) == 0 {
-		if seed != nil {
-			_, err := seed.Finish(ctx)
-			return nil, placement, err
-		}
 		return nil, placement, nil
 	}
 	placed, parents := placeBlocks(nodes, fits)
 	if len(placed) == 0 {
-		if seed != nil {
-			_, err := seed.Finish(ctx)
-			return nil, placement, err
-		}
 		return nil, placement, nil
 	}
 	if placement == nil {
@@ -346,31 +335,15 @@ func (b *BlockIndexing) planBlockParents(
 			differences[position] = &blockParentDifference{block: position, retract: []blockFarEnd{far}}
 		}
 	}
-	var read []blockParentDifference
-	var err error
-	if seed != nil {
-		var batch store.WriteBatch
-		if len(readIDs) > 0 {
-			batch.Queue("read block parents", blockParentDifferencesStatement, readIDs, readParents, BlockNodeKind,
-				graphstore.TuplePartOf, graphstore.KindValue, "artifact", refKey).Query(func(rows pgx.Rows) error {
-				var err error
-				read, err = scanBlockParentDifferences(rows)
-				return err
-			})
-		}
-		_, err = seed.finish(ctx, &batch)
-		if err != nil {
-			return nil, nil, err
-		}
-	} else if len(readIDs) > 0 {
-		read, err = heldBlockParentDifferences(ctx, q, refKey, readIDs, readParents)
+	if len(readIDs) > 0 {
+		read, err := heldBlockParentDifferences(ctx, q, refKey, readIDs, readParents)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the parents the blocks of %s hold: %w", b.artifactID, err)
 		}
-	}
-	for _, difference := range read {
-		difference.block = readAt[difference.block]
-		differences[difference.block] = &difference
+		for _, difference := range read {
+			difference.block = readAt[difference.block]
+			differences[difference.block] = &difference
+		}
 	}
 	var tuples []graphstore.UncausedTuple
 	for position, difference := range differences {
@@ -433,7 +406,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 // statement names only rows that name no node, so a surviving pair whose row names its node still
 // earns no tuple. Any other pass leaves such a row its nulls, which the old block_refs arm
 // answers, until the backfill names it and marks the document.
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor, newArtifact bool) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
@@ -467,7 +440,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 	// target, when one exists, as the insert dates its row: the read is of the rows that insert
 	// joins, which no statement of this write changes before it.
 	var cited map[Target]citedRef
-	if b.firstIndexing && !newArtifact && len(b.pairs) > 0 {
+	if b.firstIndexing && len(b.pairs) > 0 {
 		var err error
 		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
 			return nil, nil, err
@@ -736,10 +709,6 @@ func heldBlockParentDifferences(ctx context.Context, q Queryer, refKey string, b
 		return nil, err
 	}
 	defer rows.Close()
-	return scanBlockParentDifferences(rows)
-}
-
-func scanBlockParentDifferences(rows pgx.Rows) ([]blockParentDifference, error) {
 	var differences []blockParentDifference
 	for rows.Next() {
 		var ordinality int64

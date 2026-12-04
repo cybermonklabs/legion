@@ -5,9 +5,9 @@ body: |-
   inserts. The spec's parsing, rendering, first update encoding, task counting and mention
   scan no longer hold that lock. A create under a parent checks the parent's priority chain,
   its architect, the depth cap and the spec writer before it takes that lock, and reads the
-  project's controller row under it only to make an issue P0. The targets its spec cites and
-  its advice are read before the lock too, and the work that stays under it goes to Postgres
-  in fewer round trips. A create into a project that does not exist now answers a refusal
+  project's controller row under it only to make an issue P0. Its advice is read before the
+  lock too, and the work that stays under it goes to Postgres in fewer round trips. A create
+  into a project that does not exist now answers a refusal
   of its spec's text (a parse, an ask block, a document limit, a CI check's text or the item
   cap) before the 404, and, under a parent of another project, the parent's inherited-P0,
   depth-cap or spec-writer refusal before the 404 too.

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -38,8 +37,7 @@ func createSpecForIndex(t *testing.T, handler http.Handler, title, spec string, 
 }
 
 func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.T) {
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour,
-		inlineCreatedSpecIndex: os.Getenv("DISPATCH_TEST_INLINE_CREATED_SPEC_INDEX") == "1"})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
 	for _, row := range []struct{ name, markdown string }{
@@ -74,6 +72,7 @@ func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.
 func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, cause string, provenance bool) string {
 	t.Helper()
 	var state string
+	var stamped bool
 	err := database.Pool.QueryRow(t.Context(), `
 		with d as (select id, ref_key from artifacts where id = $1::uuid), e as (
 			select max(id) as id from events where issue_key = $2 and type = $3
@@ -82,6 +81,9 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 			from document_blocks where artifact_id = $1::uuid
 		)
 		select jsonb_build_object(
+		 'version', (select jsonb_build_array(version, store_version) from document_block_versions where artifact_id = $1::uuid),
+		 'indexed_versions', (select jsonb_agg(version order by version) from document_indexed_versions
+		                      where artifact_id = $1::uuid and ($4 or version = 2)),
 		 'blocks', (select jsonb_agg(jsonb_build_array(b.type, b.excerpt,
 		              case when $4 then b.changed_version end, p.excerpt) order by b.excerpt, b.type)
 		            from b left join b p on p.block_id = b.parent_block_id),
@@ -104,10 +106,21 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 		                case when g.to_id = d.ref_key then '$spec' else coalesce(dst.excerpt, g.to_id) end)
 		           from b join graph_tuples g on g.from_kind = 'block' and g.from_id = b.node_id
 		           left join b dst on dst.node_id = g.to_id cross join e cross join d where $4)
-		)::text
-	`, issue.PrimaryArtifactID, issue.Key, cause, provenance).Scan(&state)
+		)::text,
+		not $4 or (
+			(select coalesce(bool_and(r.source_seq is not distinct from e.id and e.id is not null), true)
+			 from refs r cross join e where r.from_kind = 'artifact' and r.from_id = $1::text)
+			and (select coalesce(bool_and(r.source_seq is not distinct from e.id and e.id is not null), true)
+			     from block_refs r cross join e where r.artifact_id = $1::uuid)
+			and (select coalesce(bool_and(g.source_event is not distinct from e.id and e.id is not null), true)
+			     from b join graph_tuples g on g.from_kind = 'block' and g.from_id = b.node_id cross join e)
+		)
+	`, issue.PrimaryArtifactID, issue.Key, cause, provenance).Scan(&state, &stamped)
 	if err != nil {
 		t.Fatalf("read the spec index of %s: %v", issue.Key, err)
+	}
+	if !stamped {
+		t.Fatalf("index missing or wrongly stamped for %s: %s", issue.Key, state)
 	}
 	return state
 }
@@ -141,14 +154,20 @@ func withSettledSpecIndexes(t *testing.T, handler http.Handler, database *store.
 }
 
 func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, inlineCreatedSpecIndex: true})
-	createReferenceAPIProject(t, handler, "DEBT")
-	target := createReferenceAPIIssue(t, handler, "DEBT")
-	markdown := ":::callout{#review kind=\"note\" title=\"\"}\nRead dispatch://" + target.Key + ".\n:::\n"
-	base := createSpecForIndex(t, handler, "Inline fixture", markdown)
-	want := specIndexSnapshot(t, database, base, "issue.created", true)
+	normal, normalDB, normalDeps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, normal, "DEBT")
+	normalTarget := createReferenceAPIIssue(t, normal, "DEBT")
+	startCreatedSpecIndexWorker(t, normalDB, normalDeps.Docs.(*docs.Service))
+	markdown := ":::callout{#review kind=\"note\" title=\"\"}\nRead dispatch://" + normalTarget.Key + ".\n:::\n"
+	base := createSpecForIndex(t, normal, "Normally settled create", markdown)
+	createdSpecEventTargets(t, normalDB, base)
+	want := specIndexSnapshot(t, normalDB, base, "issue.created", true)
 
-	deferred, _, _ := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
+	deferred, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, deferred, "DEBT")
+	if target := createReferenceAPIIssue(t, deferred, "DEBT"); target.Key != normalTarget.Key {
+		t.Fatalf("the stopped server's citation target is %s, want %s", target.Key, normalTarget.Key)
+	}
 	server := httptest.NewServer(deferred)
 	defer server.Close()
 	baseURL, err := url.Parse(server.URL)
@@ -176,15 +195,10 @@ func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.Close()
-	if os.Getenv("DISPATCH_TEST_NO_CREATED_SPEC_DEBT") == "1" {
-		if _, err := database.Pool.Exec(t.Context(), `delete from document_block_versions where artifact_id = $1`, created.PrimaryArtifactID); err != nil {
-			t.Fatal(err)
-		}
-	}
 	_, restarted, deps := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, database), settle: time.Hour})
 	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	if got := specIndexSnapshot(t, restarted, created, "issue.created", true); got != want {
-		t.Fatalf("restarted index or stamps differ from the inline create:\ngot  %s\nwant %s", got, want)
+		t.Fatalf("restarted index or stamps differ from the normally settled create:\ngot  %s\nwant %s", got, want)
 	}
 }
 
@@ -229,17 +243,15 @@ func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing
 }
 
 func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
-	inline, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, inlineCreatedSpecIndex: true})
-	createReferenceAPIProject(t, inline, "DEBT")
-	target := createReferenceAPIIssue(t, inline, "DEBT")
-	deferred, _, deps := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
-	base := createSpecForIndex(t, inline, "Inline comparison", "Before the edit.\n")
-	pending := createSpecForIndex(t, deferred, "Before the first pass", "Before the edit.\n")
-	for _, row := range []struct {
-		handler http.Handler
-		issue   model.Issue
-	}{{inline, base}, {deferred, pending}} {
-		editSpec(t, row.handler, row.issue.Key, []map[string]any{{"op": "replace", "find": "Before the edit.", "with": "Now see dispatch://" + target.Key + "."}})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "DEBT")
+	target := createReferenceAPIIssue(t, handler, "DEBT")
+	base := createSpecForIndex(t, handler, "Normally settled comparison", "Before the edit.\n")
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+	requireIndexedAt(t, database, base.PrimaryArtifactID, 1)
+	pending := createSpecForIndex(t, handler, "Before the first pass", "Before the edit.\n")
+	for _, issue := range []model.Issue{base, pending} {
+		editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Before the edit.", "with": "Now see dispatch://" + target.Key + "."}})
 	}
 	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	requireIndexedAt(t, database, pending.PrimaryArtifactID, 2)
@@ -259,11 +271,11 @@ func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
 	`, pending.Key); n != 0 {
 		t.Fatalf("superseded version 1 stated %d block tuples", n)
 	}
-	block := blockIDsByText(t, deferred, pending.PrimaryArtifactID)["Now see dispatch://"+target.Key+"."]
+	block := blockIDsByText(t, handler, pending.PrimaryArtifactID)["Now see dispatch://"+target.Key+"."]
 	if block == "" {
 		t.Fatal("the edited spec did not retain its version 2 block")
 	}
-	requireReferenceNotFound(t, deferred, url.Values{"to": {"dispatch://" + pending.Key + "/spec#b-" + block + "@v1"}},
+	requireReferenceNotFound(t, handler, url.Values{"to": {"dispatch://" + pending.Key + "/spec#b-" + block + "@v1"}},
 		"version 1 of dispatch://"+pending.Key+"/spec has no record of its blocks; the earliest is version 2")
 	if got, want := specIndexSnapshot(t, database, pending, "artifact.version", false), specIndexSnapshot(t, database, base, "artifact.version", false); got != want {
 		t.Fatalf("version 2 after a superseded index = %s; want %s", got, want)
@@ -273,13 +285,8 @@ func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
 	}
 }
 
-func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
-	registry := metrics.New()
-	var lines logtest.Buffer
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry,
-		documentLogger: slog.New(slog.NewTextHandler(&lines, nil))})
-	createReferenceAPIProject(t, handler, "DEBT")
-	target := createReferenceAPIIssue(t, handler, "DEBT")
+func startCreatedSpecIndexWorker(t *testing.T, database *store.Store, service *docs.Service) {
+	t.Helper()
 	hub := &pglisten.Hub{Owner: "created spec index test", Dial: database.Pool.Listener}
 	wake := hub.Wake(docs.BlockIndexOwedChannel)
 	connected := make(chan struct{})
@@ -290,12 +297,23 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-hubDone })
 	testwait.Receive(t, "LISTEN connection", connected)
 	testwait.Receive(t, "initial LISTEN wake", wake)
+	// The first pass runs at startup, whether or not the first create sends a wake.
 	leases := storetest.Leases(t, database.Pool)
 	go func() {
 		defer close(loopDone)
-		deps.Docs.(*docs.Service).RunBlockIndexReconciliation(ctx, leases, wake)
+		service.RunBlockIndexReconciliation(ctx, leases, wake)
 	}()
 	t.Cleanup(func() { cancel(); <-loopDone })
+}
+
+func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
+	registry := metrics.New()
+	var lines logtest.Buffer
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry,
+		documentLogger: slog.New(slog.NewTextHandler(&lines, nil))})
+	createReferenceAPIProject(t, handler, "DEBT")
+	target := createReferenceAPIIssue(t, handler, "DEBT")
+	startCreatedSpecIndexWorker(t, database, deps.Docs.(*docs.Service))
 	testwait.Eventually(t, "the initial block-index pass", func() bool {
 		return strings.Contains(lines.String(), "dispatch duty: leased pass ran") && strings.Contains(lines.String(), "lease=block-index")
 	})
@@ -306,8 +324,8 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 		return countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.CreatedSpecIndexEvent) == 1
 	}
 	if !testwait.Holds(2*time.Second, 20*time.Millisecond, settled) {
-		if os.Getenv("DISPATCH_TEST_OBSERVE_BLOCK_INDEX_BACKSTOP") == "1" {
-			testwait.Eventually(t, "the 30-second backstop to settle the same create", settled)
+		// Distinguish a lost wake from a pass that never settles the debt.
+		if testwait.Holds(docs.BlockIndexReconcileInterval, 20*time.Millisecond, settled) {
 			t.Fatalf("missed the 2-second wake bound; the backstop settled the spec after %s", time.Since(started))
 		}
 		t.Fatal("the committed create's settlement event did not arrive within 2 seconds")

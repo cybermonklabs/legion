@@ -149,75 +149,6 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
-	// Prepared holds text-only work a create finished before taking its locks.
-	Prepared *PreparedBlockIndex
-	// IssueSeed has no source rows in the reference index yet. Its remaining target reads
-	// use the same batch as the block-parent read.
-	IssueSeed *IssueSeedReferences
-}
-
-// PreparedBlockIndex holds a first version's block facts before its address and targets are
-// known. These facts depend only on the rendered text and the server's origins.
-type PreparedBlockIndex struct {
-	nodes         []model.ArtifactBlock
-	long, longest int
-	texts         []preparedBlockText
-	holders       map[int]string
-	mentionHeads  map[int]model.GraphExcerpt
-	pairs         []blockPair
-	pointed       map[heldTarget]int
-}
-
-type preparedBlockText struct {
-	sum, excerpt string
-}
-
-// PrepareBlockIndex reads the render, including the blocks that could hold each mention. The
-// index still resolves targets and compares these facts to stored rows inside the transaction.
-func PrepareBlockIndex(markdown string, blocks []model.ArtifactBlock, pointers []Pointer, starts []int, origins text.Origins) *PreparedBlockIndex {
-	nodes, long, longest := uniqueBlocks(blocks)
-	prepared := &PreparedBlockIndex{
-		nodes: nodes, long: long, longest: longest,
-		texts: make([]preparedBlockText, len(nodes)),
-	}
-	type span struct{ from, to int }
-	var heads map[span]string
-	if len(starts) != 0 {
-		heads = make(map[span]string, len(nodes))
-	}
-	head := func(block model.ArtifactBlock) string {
-		key := span{block.From, block.To}
-		excerpt, found := heads[key]
-		if !found {
-			excerpt = BlockExcerpt(markdown[block.From:block.To], origins)
-			if heads != nil {
-				heads[key] = excerpt
-			}
-		}
-		return excerpt
-	}
-	var sum blockSumHex
-	for i, node := range nodes {
-		blockTextSum(&sum, markdown[node.From:node.To])
-		prepared.texts[i] = preparedBlockText{sum: string(sum[:]), excerpt: head(node)}
-	}
-	if len(starts) != 0 {
-		prepared.holders = make(map[int]string, len(starts))
-		for i, holder := range innermostBlocks(nodes, starts) {
-			if holder >= 0 {
-				prepared.holders[starts[i]] = nodes[holder].ID
-			}
-		}
-		prepared.mentionHeads = make(map[int]model.GraphExcerpt, len(starts))
-		for i, holder := range innermostBlocks(blocks, starts) {
-			if holder >= 0 {
-				block := blocks[holder]
-				prepared.mentionHeads[starts[i]] = model.GraphExcerpt{BlockID: block.ID, Text: head(block)}
-			}
-		}
-	}
-	prepared.pairs, prepared.pointed = pointerPairs(nodes, pointers)
-	return prepared
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -377,30 +308,20 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	stale := index.stand.stale()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes, fits := indexing.indexedNodes(version.Blocks, version.Prepared)
+	nodes, fits := indexing.indexedNodes(version.Blocks)
 	texts := indexing.planBlockTexts(index, version, nodes, fits, now)
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
 	statement, err := indexing.planBlockNodes(ctx, q, stale, nodes, texts, version, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, writer, version.IssueSeed)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, writer)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
-	if version.IssueSeed != nil {
-		version.Located = version.IssueSeed.Located()
-	}
-	if prepared := version.Prepared; prepared != nil {
-		pairs := prepared.pairs[:len(prepared.pairs):len(prepared.pairs)]
-		indexing.pairs = appendMentionPairs(pairs, prepared.pointed, version.Located, func(_ int, offset int) string {
-			return prepared.holders[offset]
-		})
-	} else {
-		indexing.pairs = blockPairs(nodes, version.Located, version.Pointers)
-	}
-	heldLinks, err := indexing.planLinks(ctx, q, index, statement, texts.changed, writer, version.IssueSeed != nil)
+	indexing.pairs = blockPairs(nodes, version.Located, version.Pointers)
+	heldLinks, err := indexing.planLinks(ctx, q, index, statement, texts.changed, writer)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -412,15 +333,9 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 // version's unique blocks (uniqueBlocks) and, beside each, whether its address fits the store's
 // key (blockFits), which every later step reads rather than asking again, and it logs a warning
 // naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock, prepared *PreparedBlockIndex) ([]model.ArtifactBlock, []bool) {
+func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, []bool) {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	var nodes []model.ArtifactBlock
-	var long, longest int
-	if prepared != nil {
-		nodes, long, longest = prepared.nodes, prepared.long, prepared.longest
-	} else {
-		nodes, long, longest = uniqueBlocks(blocks)
-	}
+	nodes, long, longest := uniqueBlocks(blocks)
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
 			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
@@ -471,24 +386,14 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 		if kept && !previous.named {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, joined: previous.joined, fits: fits[position]})
 		}
-		var hexSum, excerpt string
-		var same bool
-		if version.Prepared != nil {
-			prepared := version.Prepared.texts[position]
-			hexSum, excerpt = prepared.sum, prepared.excerpt
-			same = kept && previous.sum == hexSum
-		} else {
-			blockTextSum(&sum, body)
-			same = kept && previous.sum == string(sum[:])
-			if !same {
-				hexSum = string(sum[:])
-				excerpt = BlockExcerpt(body, version.Origins)
-			}
-		}
+		blockTextSum(&sum, body)
+		same := kept && previous.sum == string(sum[:])
 		if same {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits[position]}
 			continue
 		}
+		hexSum := string(sum[:])
+		excerpt := BlockExcerpt(body, version.Origins)
 		joined := now
 		if kept {
 			joined = previous.joined
@@ -551,13 +456,12 @@ func (b *BlockIndexing) planLinks(
 	statement map[string][]heldLink,
 	changed map[string]struct{},
 	writer model.Actor,
-	newArtifact bool,
 ) ([]indexedLink, error) {
 	// The links the version drops, in the order the index listed them, then those it adds and
 	// those whose block types it changes, in the order the insert writes them: the targets the
 	// two statements stand for. Then the target of every link the version writes in a block whose
 	// text it changed, whose excerpt moved.
-	links, heldLinks, err := b.planBlockRefs(ctx, q, index, writer, newArtifact)
+	links, heldLinks, err := b.planBlockRefs(ctx, q, index, writer)
 	if err != nil {
 		return nil, err
 	}
@@ -1247,28 +1151,19 @@ func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []
 		starts[i] = mention.Offset
 	}
 	holders := innermostBlocks(nodes, starts)
-	return appendMentionPairs(pairs, pointed, located, func(index, _ int) string {
-		if holder := holders[index]; holder >= 0 {
-			return nodes[holder].ID
-		}
-		return ""
-	})
-}
-
-func appendMentionPairs(pairs []blockPair, pointed map[heldTarget]int, located []text.Located, holderOf func(index, offset int) string) []blockPair {
 	pairs = slices.Grow(pairs, len(located))
 	mentions := make([]heldTarget, 0, len(located))
 	counts := make(map[heldTarget]int, len(located))
 	for i, mention := range located {
-		blockID := holderOf(i, mention.Offset)
-		if blockID == "" {
+		holder := holders[i]
+		if holder < 0 {
 			continue
 		}
 		target, ok := TargetOf(mention.Ref)
 		if !ok {
 			continue
 		}
-		held := heldTarget{blockID: blockID, target: target}
+		held := heldTarget{blockID: nodes[holder].ID, target: target}
 		if counts[held] == 0 {
 			mentions = append(mentions, held)
 		}

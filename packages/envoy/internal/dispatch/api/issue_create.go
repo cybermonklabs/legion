@@ -338,12 +338,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if hasSpec {
 		markdown = *input.Spec
 	}
-	var prepared docs.PreparedSeed
-	if s.deps.inlineCreatedSpecIndex {
-		prepared, err = s.deps.Docs.PrepareIssueSeed(markdown)
-	} else {
-		prepared, err = docs.PrepareSeed(markdown)
-	}
+	prepared, err := docs.PrepareSeed(markdown)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -433,12 +428,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		inheritedP0From = parentKey
 	}
 	needsController := makesP0WithoutScope(caller.credential, priority, nil) || inheritedP0From != ""
-	if s.deps.inlineCreatedSpecIndex {
-		if err := prepared.ReadIssueReferences(r.Context(), tx, input.Project, actor); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	advice := s.newIssueAdvice(r.Context(), tx, routeName(r.Context()), actor,
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels})
 	var number int
@@ -489,16 +478,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	// The issue's row and its spec's artifacts row are both written below, after the document
-	// work, so what they will hold is recorded for the reads of this transaction that need it.
-	// The address is the key the spec's insert names - the issue's key and the 'spec' slug -
-	// the issue itself, whose own row this transaction writes in the same phase, which is why
-	// the parent goes with it, and the spec's own dispatch:// address
-	// (refs.DocumentAddress). A block pointer of the seeded spec is held to that address
-	// (docs.addressOfDocument), and a spec citing the issue it opens, by key or at that
-	// address, resolves to the two rows (refs.Pending). parentKey is "" for a root issue, the
-	// null parent_key the insert below writes.
-	ledger.RegisterPendingIssue(key)
+	// The spec's row is inserted below. Its pending address lets SeedText validate the
+	// block pointers it introduces, including a spec that points into itself or an ancestor.
 	ledger.RegisterPendingArtifact(artifactID, refs.DocumentAddress{
 		RefKey:        key + "/spec",
 		IssueKey:      key,
@@ -511,14 +492,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.deps.inlineCreatedSpecIndex {
-		if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
-	if err != nil {
+	if _, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -529,15 +507,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := docs.RecordPreparedTaskProgress(documentCtx, tx, artifactID, prepared.TaskProgress()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	var specChanges model.ReferenceChanges
-	var specBlocks graphstore.Uncaused
-	if s.deps.inlineCreatedSpecIndex {
-		specChanges, specBlocks, err = s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 	}
 
 	// The write phase: the statements from here on run back to back.
@@ -687,7 +656,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The blocker keys are those just inserted. Publish them in the order the issue read
 	// returns, not request order. The ancestor read needs only the key and a non-null parent.
 	var blockerChanges model.ReferenceChanges
-	refs.QueueCountedIssueChanges(r.Context(), &batch, blockers, &issue.BlockedBy, &blockerChanges)
+	refs.QueueCountedIssueChanges(&batch, blockers, &issue.BlockedBy, &blockerChanges)
 	ancestors := []string{}
 	if parentRef != nil {
 		refs.QueueIssueAncestors(&batch, key, &ancestors)
@@ -697,23 +666,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	changes := blockerChanges
-	if s.deps.inlineCreatedSpecIndex {
-		changes = refs.MergeChanges(specChanges, changes)
-	}
-	payload := issueEventPayload(issue, changes, issueChangedFields(unsetIssue, issue), ancestors)
+	payload := issueEventPayload(issue, blockerChanges, issueChangedFields(unsetIssue, issue), ancestors)
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
 	created := issueOwner(key).event("issue.created", actor, payload)
 	var event model.Event
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		if err := s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		if s.deps.inlineCreatedSpecIndex {
-			refs.QueueStamp(b, "artifact", artifactID)
-		}
-		return nil
+		return s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, func(written model.Event) { event = written })
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -721,9 +680,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The issue's and spec's own nodes carry the cause of issue.created.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
-		if s.deps.inlineCreatedSpecIndex {
-			graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
-		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
