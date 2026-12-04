@@ -283,6 +283,8 @@ export interface DraftUpload<Draft = void> {
   /** Uploads the files a drop holds to `owner`, in place of the drop, and adds their text to
    *  `draft`. */
   drop(event: DragEvent<HTMLElement>, owner: ArtifactOwner, draft: Draft): void;
+  /** Uploads files whose event the host already handled. */
+  take(files: readonly File[], owner: ArtifactOwner, draft: Draft): void;
   /** Uploads still out. */
   pending: number;
   error: unknown;
@@ -370,6 +372,10 @@ export function useDraftUpload<Draft = void>(
       upload.mutate({ base: await captureUploadBase(owner, file), draft, file, owner });
     }
   };
+  const take = (files: readonly File[], owner: ArtifactOwner, draft: Draft) => {
+    upload.forgetUnanswered();
+    void send(files, owner, draft);
+  };
   const receive = (
     files: FileList,
     owner: ArtifactOwner,
@@ -380,9 +386,8 @@ export function useDraftUpload<Draft = void>(
       return;
     }
     event.preventDefault();
-    upload.forgetUnanswered();
     // The files are taken here: a clipboard event's own list is good for this task alone.
-    void send([...files], owner, draft);
+    take([...files], owner, draft);
   };
   return {
     drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, event),
@@ -418,6 +423,7 @@ export function useDraftUpload<Draft = void>(
         upload.again(stopped);
       });
     },
+    take,
   };
 }
 
@@ -427,9 +433,13 @@ export function useDraftUpload<Draft = void>(
  *  draft the refused press went into lives at another owner than the one it shows, where a Retry
  *  would add the file's reference to the wrong message. */
 export function DraftUploadStatus<Draft>({
+  into = "your message",
+  offerRetry = true,
   showRefusal = true,
   upload,
 }: {
+  into?: string;
+  offerRetry?: boolean;
   showRefusal?: boolean;
   upload: DraftUpload<Draft>;
 }): ReactNode {
@@ -446,13 +456,13 @@ export function DraftUploadStatus<Draft>({
             stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
             uploadErrorMessage(upload.error)
           }
-          onRetry={upload.retry}
+          onRetry={offerRetry ? upload.retry : undefined}
           retrying={upload.isPending}
         />
       ) : null}
       {upload.madeUnanswered === null ? null : (
         <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
-          Its reference was not added to your message.
+          Its reference was not added to {into}.
         </LandedWithoutAnswer>
       )}
     </>

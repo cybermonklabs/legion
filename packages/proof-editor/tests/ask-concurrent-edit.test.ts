@@ -7,13 +7,16 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { pendingPictureAddress } from "@legion/contracts";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
+import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
-import { withMarksEditor } from "./marks-editor";
+import { typeText, withMarksEditor } from "./marks-editor";
+import { withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
 /** Every word of `ASK_DOC` and of the list a collaborator adds to its ask. */
@@ -217,6 +220,47 @@ test("Enter at the end of an option in an ask holding two option lists keeps eve
   );
 });
 
+test("A19: menu keys take precedence in a two-list ask, then Enter splits a list item once", async () => {
+  await withMarksEditor(
+    ASK_DOC,
+    ({ handle, press, view, ydoc }) => {
+      peerAppendsList(ydoc, true);
+      const optionEnd = textblockStart(view.state.doc, "Option A") + "Option A".length;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, optionEnd)));
+      press("Enter");
+      expect(view.state.selection.$head.parent.content.size).toBe(0);
+      view.focus();
+      handle.setInsertHost({ receiveFiles() {} });
+      typeText(view, "/");
+      const box = view.dom.parentElement;
+      const menu = box?.querySelector('[role="menu"]:not([hidden])');
+      expect(menu?.textContent).toBe("Image");
+      const picker = box?.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!picker) throw new Error("missing Image picker");
+      let picks = 0;
+      picker.click = () => {
+        picks += 1;
+      };
+      const at = view.state.selection.from;
+      const down = new window.KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        cancelable: true,
+      });
+      expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
+      expect(view.state.selection.from).toBe(at);
+      press("Enter");
+      expect(picks).toBe(1);
+      expect(box?.querySelector('[role="menu"]:not([hidden])')).toBeNull();
+      expect(requireAsk(view.state.doc).child(1).childCount).toBe(3);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, optionEnd)));
+      press("Enter");
+      expect(requireAsk(view.state.doc).child(1).childCount).toBe(4);
+      expectEveryWord(view, ydoc);
+    },
+    { blockSchema }
+  );
+});
+
 test("an ask a collaborator empties of every block is still deleted", async () => {
   await withMarksEditor(
     ASK_DOC,
@@ -352,20 +396,6 @@ function cutSelection(view: EditorView): ClipboardEvent {
     view.dispatch(view.state.tr.deleteSelection());
   }
   return cut;
-}
-
-/**
- * Types `text` over the selection as ProseMirror's keypress listener does: every
- * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
- * happy-dom does not deliver a synthetic keypress to that listener, so the harness makes the calls
- * itself.
- */
-function typeText(view: EditorView, text: string): void {
-  const { from, to } = view.state.selection;
-  const deflt = () => view.state.tr.insertText(text);
-  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, deflt))) {
-    view.dispatch(deflt());
-  }
 }
 
 test("typing over a selection from the question into an option of a two-list ask keeps every word", async () => {
@@ -659,6 +689,54 @@ test("deleting an image-only paragraph of a broken ask the selection does not to
   );
 });
 
+test("P4b: a settlement cannot delete a stored image, another pending image or text from a broken ask", async () => {
+  const pending = pendingPictureAddress("11111111-1111-1111-1111-111111111111");
+  const other = pendingPictureAddress("22222222-2222-2222-2222-222222222222");
+  const stored = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
+  await withTwoEditors(
+    "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n",
+    ({ alice: view, aliceDoc: ydoc, server, sync }) => {
+      const ask = requireYAsk(server);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute(BLOCK_ID_ATTR, "33333333-3333-3333-3333-333333333333");
+      const pictures = [pending, other, stored].map((src) => {
+        const node = new Y.XmlElement("image");
+        node.setAttribute("src", src);
+        node.setAttribute("alt", "shot.png");
+        return node;
+      });
+      paragraph.insert(0, [...pictures, new Y.XmlText("kept")]);
+      ask.insert(ask.length, [paragraph]);
+      sync();
+
+      const before = view.state.doc;
+      const sharedBefore = ydoc.getXmlFragment("prosemirror").toString();
+      const positions: number[] = [];
+      before.descendants((node, pos) => {
+        if (node.type.name === "image" || node.text === "kept") positions.push(pos);
+      });
+      expect(positions).toHaveLength(4);
+      const [first, ...unrelated] = positions;
+      for (const at of unrelated) {
+        view.dispatch(
+          view.state.tr
+            .delete(at, at + 1)
+            .delete(first, first + 1)
+            .setMeta(PENDING_PICTURE_SETTLE_META, pending)
+        );
+        expect(view.state.doc).toBe(before);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).toBe(sharedBefore);
+      }
+      view.dispatch(
+        view.state.tr.delete(first, first + 1).setMeta(PENDING_PICTURE_SETTLE_META, pending)
+      );
+      expect(view.state.doc === before).toBe(false);
+      expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain(pending);
+    },
+    { blockSchema, undo: "shared", awareness: true }
+  );
+});
+
 for (const [kind, refused] of [
   ["hr", true],
   ["paragraph", false],
@@ -703,30 +781,33 @@ for (const [kind, refused] of [
   });
 }
 
-test("undo and redo of a letter typed in the second option list apply with the selection in the question", async () => {
-  await withMarksEditor(
-    ASK_DOC,
-    ({ press, view, ydoc }) => {
-      peerAppendsList(ydoc, true);
-      const option = textblockStart(view.state.doc, "Option B") + "Option ".length;
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, option)));
-      view.dispatch(view.state.tr.insertText("x"));
-      expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
+for (const undo of ["local", "shared"] as const) {
+  test(`undo and redo of a letter typed in the second option list apply with the selection in the question (${undo})`, async () => {
+    await withMarksEditor(
+      ASK_DOC,
+      ({ depths, press, view, ydoc }) => {
+        peerAppendsList(ydoc, true);
+        const option = textblockStart(view.state.doc, "Option B") + "Option ".length;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, option)));
+        view.dispatch(view.state.tr.insertText("x"));
+        expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
 
-      const question = textblockStart(view.state.doc, "Which one?") + 2;
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
-      press("Mod-z");
-      expectTwoListAsk(view, ydoc);
-      expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain("Option xB");
+        const question = textblockStart(view.state.doc, "Which one?") + 2;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
+        press("Mod-z");
+        expectTwoListAsk(view, ydoc);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain("Option xB");
+        if (undo === "shared") expect(depths()).toEqual({ history: 1, yjs: 0 });
 
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
-      press("Mod-Shift-z");
-      expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
-      expect(ydoc.getXmlFragment("prosemirror").toString()).toContain("Option xB");
-    },
-    { blockSchema }
-  );
-});
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
+        press("Mod-Shift-z");
+        expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).toContain("Option xB");
+      },
+      { blockSchema, undo }
+    );
+  });
+}
 
 /** A reading reading `text`, as y-prosemirror stores one: its element holding one paragraph. */
 function yReading(text: string): Y.XmlElement {
