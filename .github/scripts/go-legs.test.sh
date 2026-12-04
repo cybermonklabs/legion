@@ -82,6 +82,34 @@ echo "case: each known package declares its own stable placement"
 entry_based='mod:
   entries: .github/go-legs/mod/entries
   unlisted: job'
+
+entry_tree() {
+  local root
+  root=$(tree "$1" "$entry_based")
+  mkdir -p "$root/.github/go-legs/mod/entries"
+  printf '%s\n' "$2" > "$root/.github/go-legs/mod/entries/a.yaml"
+  echo "$root"
+}
+
+echo "case: each package-entry refusal names its file"
+root=$(entry_tree invalid-leg $'package: a\nplacements:\n- job: job\n  leg: 0\n  order: 100')
+check "a zero leg is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid leg file" "$(contains "$(err)" 'entries/a.yaml.*invalid placement')"
+root=$(entry_tree invalid-order $'package: a\nplacements:\n- job: job\n  leg: 1\n  order: true')
+check "a boolean order is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid order file" "$(contains "$(err)" 'entries/a.yaml.*invalid placement')"
+root=$(entry_tree invalid-group $'package: a\nplacements:\n- job: job\n  leg: 1\n  order: 100\n  group: 0')
+check "a zero group is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid group file" "$(contains "$(err)" 'entries/a.yaml.*invalid placement')"
+root=$(entry_tree elsewhere-beside-placement $'package: a\nplacements:\n- job: job\n  leg: 1\n  order: 100\nelsewhere: another-job')
+check "elsewhere beside a placement is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid elsewhere file" "$(contains "$(err)" 'entries/a.yaml.*invalid elsewhere')"
+root=$(entry_tree no-placement $'package: a\nplacements: []')
+check "no placement or elsewhere is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the empty entry file" "$(contains "$(err)" 'entries/a.yaml.*neither a leg placement nor elsewhere')"
+root=$(entry_tree non-string-twice $'package: a\nplacements:\n- job: job\n  leg: 1\n  order: 100\ntwice: 1')
+check "a non-string twice reason is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid twice file" "$(contains "$(err)" 'entries/a.yaml.*non-string twice')"
 root=$(tree package-entries "$entry_based")
 mkdir -p "$root/.github/go-legs/mod/entries"
 mkdir -p "$root/.github/go-legs/mod/entries/b"

@@ -109,7 +109,7 @@ def entry_module(module: str, entry: dict) -> dict:
     if not directory.is_dir():
         raise LookupError(f"{home}, which {LEGS} names for {module}, is not a directory of package entries")
     result = {UNLISTED: entry.get(UNLISTED)}
-    ordered, seen = {}, set()
+    ordered = {}
     for path in sorted(directory.rglob("*.yaml")):
         try:
             record = yaml.safe_load(path.read_text())
@@ -121,9 +121,8 @@ def entry_module(module: str, entry: dict) -> dict:
         package, placements = record.get("package"), record.get("placements")
         if package != named:
             raise LookupError(f"{path.relative_to(ROOT)} names package {package!r}, but its path names {named!r}")
-        if package in seen or not isinstance(placements, list):
-            raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must name one new package and its placements list")
-        seen.add(package)
+        if not isinstance(placements, list):
+            raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must carry a placements list")
         elsewhere, twice = record.get(ELSEWHERE), record.get(TWICE)
         if elsewhere is not None:
             if not isinstance(elsewhere, str) or placements:
