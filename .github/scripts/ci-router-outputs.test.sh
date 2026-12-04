@@ -618,27 +618,25 @@ step_runs() {
 # A plan step that planned the query, so each Bazel step's `if:` reads the scope step's terms
 # alone (D13).
 printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
-bazel_steps=("Ask bazel-diff which tests the change reaches")
+query_step="Ask bazel-diff which tests the change reaches"
 echo "case: no Bazel step runs on a run that selects every job or the two-build job alone, whatever the plan says"
-for step in "${bazel_steps[@]}"; do
-  check "$step: runs on a merge group the plan queries" \
-    "$(is "$(step_runs "$ci" "$step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
-  check "$step: skipped on a scheduled run" \
-    "$(is "$(step_runs "$ci" "$step" --event schedule --step-outputs plan="$work/plan-query.out")" skipped)"
-  check "$step: skipped on a dispatch of main" \
-    "$(is "$(step_runs "$ci" "$step" --event workflow_dispatch --ref refs/heads/main --step-outputs plan="$work/plan-query.out")" skipped)"
-  check "$step: skipped on a two-build dispatch" \
-    "$(is "$(step_runs "$ci" "$step" --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous="$old" --step-outputs plan="$work/plan-query.out")" skipped)"
-done
+check "$query_step: runs on a merge group the plan queries" \
+  "$(is "$(step_runs "$ci" "$query_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
+check "$query_step: skipped on a scheduled run" \
+  "$(is "$(step_runs "$ci" "$query_step" --event schedule --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$query_step: skipped on a dispatch of main" \
+  "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/main --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$query_step: skipped on a two-build dispatch" \
+  "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous="$old" --step-outputs plan="$work/plan-query.out")" skipped)"
 check "and the query is skipped where the plan does not query" \
-  "$(is "$(step_runs "$ci" "${bazel_steps[0]}" --event merge_group)" skipped)"
+  "$(is "$(step_runs "$ci" "$query_step" --event merge_group)" skipped)"
 broken=$(copy_with "$work/bazel-step-no-scope" ci.yaml \
   "id: affected
         if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}" \
   "id: affected
         if: \${{ steps.plan.outputs.query == 'true' }}")
 check "a query step without the scope terms runs on a scheduled run the plan said to query" \
-  "$(is "$(step_runs "$broken" "${bazel_steps[0]}" --event schedule --step-outputs plan="$work/plan-query.out")" runs)"
+  "$(is "$(step_runs "$broken" "$query_step" --event schedule --step-outputs plan="$work/plan-query.out")" runs)"
 
 echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \

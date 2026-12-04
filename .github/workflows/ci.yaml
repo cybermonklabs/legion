@@ -231,6 +231,9 @@ jobs:
         with:
           job: changes
           bazel-diff: true
+          # changes runs only bazel query and bazel mod (bazel-diff, bazel/affected.sh), which
+          # execute no actions and never read the disk cache.
+          restore-disk-cache: 'false'
       - name: Ask bazel-diff which tests the change reaches
         id: affected
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}

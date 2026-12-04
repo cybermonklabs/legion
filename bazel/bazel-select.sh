@@ -222,6 +222,7 @@ def read_units(runs=None):
     for path in sorted(set().union(*workflows.values())):
         for sub_id, sub in (load(path).get("jobs") or {}).items():
             env = (sub or {}).get("env") or {}
+            declared = set()
             for key, value in env.items():
                 own = UNIT_KEY.fullmatch(str(key))
                 if not own:
@@ -232,6 +233,7 @@ def read_units(runs=None):
                     problems.append(f"{where} is {value!r}, which is no <ci.yaml job>/<unit>[<legs>]")
                     continue
                 job, unit, legs = match.group(1), match.group(2), int(match.group(3) or 1)
+                declared.add(unit)
                 patterns = str(env.get("BAZEL_TARGETS" + (own.group(1) or ""), "")).split()
                 if job not in workflows or path not in workflows[job]:
                     problems.append(f"{where} names {job}, which is no job of {CI} that runs {path}")
@@ -250,8 +252,6 @@ def read_units(runs=None):
             if runs is not None:
                 # A bazel-test step whose unit no BAZEL_UNIT of its sub-job names never runs: the
                 # step's if: reads that unit in bazel_units, which only a BAZEL_UNIT puts there.
-                declared = {match.group(2) for key, value in env.items()
-                            if UNIT_KEY.fullmatch(str(key)) and (match := UNIT.fullmatch(str(value).strip()))}
                 for step in (sub or {}).get("steps") or []:
                     if not isinstance(step, dict) or not str(step.get("uses", "")).endswith("/actions/bazel-test"):
                         continue
@@ -424,56 +424,56 @@ def answer():
             if steps.get(step) != "success":
                 failure = f"the {step} step ended {steps.get(step) or 'without running'}"
                 break
-    if failure is None and mode == "query":
-        try:
-            reached = labels_in(AFFECTED_DIR / "reached.txt")
-            raw = labels_in(AFFECTED_DIR / "bazel-diff.txt")
-            todo = []
-            for job, job_units in units.items():
-                steps_target = f"//.github/ci/jobs:{job}_steps"
-                if job in record["whole_jobs"]:
-                    whole[job] = record["whole_jobs"][job]
-                elif steps_target in reached:
-                    whole[job] = f"{steps_target}, this job's own step files, is reached"
-                if job in whole or not (reached or raw):
-                    continue
-                todo.append((job, job_units))
-            if todo:
-                # One whole-graph query for every test unit; a second (//...) only if some unit
-                # holds no tests (a build unit); per-unit query only as a fallback for patterns
-                # Graph.names cannot read or that match nothing in the whole-graph sets.
-                every_test = Graph(query('tests("//...")'))
-                every_rule = None
-                for job, job_units in todo:
-                    for unit, entry in job_units.items():
-                        is_test_unit = True
-                        tests = every_test.evaluate(entry["patterns"], every_positive_names=True)
-                        if tests:
-                            hit = sorted(tests & reached)
-                        else:
-                            if every_rule is None:
-                                every_rule = Graph(query('"//..."'))
-                            rules = every_rule.evaluate(entry["patterns"], every_positive_names=True)
-                            if rules is not None and not (rules & every_test.labels):
-                                is_test_unit = False
-                                hit = sorted(rules & raw)
+        if failure is None:
+            try:
+                reached = labels_in(AFFECTED_DIR / "reached.txt")
+                raw = labels_in(AFFECTED_DIR / "bazel-diff.txt")
+                todo = []
+                for job, job_units in units.items():
+                    steps_target = f"{STEPS_PREFIX}{job}{STEPS_SUFFIX}"
+                    if job in record["whole_jobs"]:
+                        whole[job] = record["whole_jobs"][job]
+                    elif steps_target in reached:
+                        whole[job] = f"{steps_target}, this job's own step files, is reached"
+                    if job in whole or not (reached or raw):
+                        continue
+                    todo.append((job, job_units))
+                if todo:
+                    # One whole-graph query for every test unit; a second (//...) only if some unit
+                    # holds no tests (a build unit); per-unit query only as a fallback for patterns
+                    # Graph.names cannot read or that match nothing in the whole-graph sets.
+                    every_test = Graph(query('tests("//...")'))
+                    every_rule = None
+                    for job, job_units in todo:
+                        for unit, entry in job_units.items():
+                            is_test_unit = True
+                            tests = every_test.evaluate(entry["patterns"], every_positive_names=True)
+                            if tests:
+                                hit = sorted(tests & reached)
                             else:
-                                fallback = query(f"tests({expression(entry['patterns'])})")
-                                if fallback:
-                                    hit = sorted(set(fallback) & reached)
-                                else:
+                                if every_rule is None:
+                                    every_rule = Graph(query('"//..."'))
+                                rules = every_rule.evaluate(entry["patterns"], every_positive_names=True)
+                                if rules is not None and not (rules & every_test.labels):
                                     is_test_unit = False
-                                    hit = sorted(set(query(expression(entry["patterns"]))) & raw)
-                        reached_steps = [label for label in hit if is_steps_target(label)] if is_test_unit else []
-                        if reached_steps:
-                            be = "is" if len(reached_steps) == 1 else "are"
-                            whole_units.setdefault(job, {})[unit] = (
-                                f"{', '.join(reached_steps)}, this unit's own step files, {be} reached"
-                            )
-                        elif hit:
-                            ran.setdefault(job, {})[unit] = hit
-        except Failed as error:
-            failure = str(error)
+                                    hit = sorted(rules & raw)
+                                else:
+                                    fallback = query(f"tests({expression(entry['patterns'])})")
+                                    if fallback:
+                                        hit = sorted(set(fallback) & reached)
+                                    else:
+                                        is_test_unit = False
+                                        hit = sorted(set(query(expression(entry["patterns"]))) & raw)
+                            reached_steps = [label for label in hit if is_steps_target(label)] if is_test_unit else []
+                            if reached_steps:
+                                be = "is" if len(reached_steps) == 1 else "are"
+                                whole_units.setdefault(job, {})[unit] = (
+                                    f"{', '.join(reached_steps)}, this unit's own step files, {be} reached"
+                                )
+                            elif hit:
+                                ran.setdefault(job, {})[unit] = hit
+            except Failed as error:
+                failure = str(error)
     elif failure is None and mode == "two-builds":
         for job in {job for job in jobs_by_output.get("dispatch_two_builds", [])}:
             whole[job] = record["why"]

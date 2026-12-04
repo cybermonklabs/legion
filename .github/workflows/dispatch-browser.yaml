@@ -259,11 +259,12 @@ jobs:
         timeout-minutes: 3
         run: .github/scripts/dispatch-browser-wait-for-store.sh
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
+        if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
-        # 17 minutes: what the job's 40 leave, above 793 s x 1.15 = 912 s -> 16 min.
+        # 17 minutes on the full lane: what the job's 40 leave, above 793 s x 1.15 = 912 s -> 16 min.
+        # 14 minutes on the pull-request lane: the full lane's 17 less the 3 of the reference rows' step below.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
-        timeout-minutes: 17
+        timeout-minutes: ${{ inputs.lane == 'pull-request' && 14 || 17 }}
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
@@ -277,25 +278,6 @@ jobs:
           # The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports
           # under RUNNER_TEMP and runs the image's browsers (PLAYWRIGHT_BROWSERS_PATH); the section
           # the `why` above names says why LC_ALL and LANG are passed.
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
-        # 14 minutes: the full lane's 17 less the 3 of the reference rows' step below.
-        timeout-minutes: 14
-        uses: ./.github/actions/bazel-test
-        # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
-        env:
-          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
-        with:
-          job: ${{ inputs.job }}
-          unit: shard
-          leg: ${{ matrix.shard }}
-          # Flags as above.
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
@@ -687,7 +669,7 @@ jobs:
   # dispatch://INFRA-4858's spec holds; run 47006401693's job took 4.00 min.
   embedder:
     needs: dashboard
-    if: (inputs.lane == 'pull-request' || inputs.lane == 'full') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     # The one target, a unit of each of the two jobs whose lanes run it, and each job's own step
@@ -1049,7 +1031,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      - name: Download every leg's blob report of the reference rows
+      - name: Download every leg's blob report
         id: download-blobs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1058,10 +1040,10 @@ jobs:
       - name: Report a refused blob download as a refused read
         if: failure() && steps.download-blobs.conclusion == 'failure'
         run: .github/scripts/dispatch-browser-run-reads.sh blobs-refused
-      - name: Take the newest attempt of each leg's blob report of the reference rows
+      - name: Take the newest attempt of each leg's blob report
         id: select-blobs
         run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "${{ inputs.job }}-references"
-      - name: Merge the reference rows' blob reports into one report
+      - name: Merge the legs' blob reports into one report
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
         working-directory: packages/dispatch
@@ -1093,5 +1075,6 @@ jobs:
       - name: Fail when the merged report of the reference rows holds a failed row
         if: always()
         run: >-
-          .github/scripts/dispatch-browser-verdict.sh "${{ needs.binaries.result }}"
-          "${{ needs.dashboard.result }}" success skipped skipped skipped
+          .github/scripts/dispatch-browser-verdict.sh --no-reading-three
+          "${{ needs.binaries.result }}" "${{ needs.dashboard.result }}"
+          success skipped skipped skipped

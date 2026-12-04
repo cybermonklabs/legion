@@ -313,10 +313,13 @@ nats-server, and they compile the hooked copy and what imports it as before.
 
 ## The envoy-smoke family
 
-go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`),
-built in the root `go.work` workspace. Before it the job restored no build cache and compiled all three from
+go-envoy-smoke holds what ci.yaml's envoy-smoke compiles with the host go, and no more: the static
+systemroots probe (`CGO_ENABLED=0 go build -buildvcs=false ./internal/smoke/systemroots`, as
+`rdsbundle_test.go` builds it through `cmdtest`) and envoy-infra's provider plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`, built by `pulumitest.Plugin` and the schema check
+step), built in the root `go.work` workspace. `smoke_test` and `host_test` themselves are Bazel
+`go_test` targets, which Bazel's disk cache holds. The measurements below are from when the job's
+host `go test` compiled both test binaries too. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
 logs the live step spent 182 s from its last `go: downloading` line to its first `=== RUN`, and

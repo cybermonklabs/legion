@@ -928,7 +928,6 @@ for path in targets:
             problem(path, f"{path} could not be read: {one_line(error)}." + limits(path))
         continue
     if node is None:
-        documents[path] = {}
         continue
 
     if check_folded_keys(path, node):
@@ -970,11 +969,10 @@ if census.jobs:
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents when every workflow file parsed cleanly with no repeated keys.
 preloaded = (
-    {path.as_posix(): documents[path] for path in targets}
+    {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml
     and WORKFLOWS.is_dir()
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
-    and all(path in documents for path in targets)
     else None
 )
 router_problems, router_report = ci_workflow_rules.check(documents=preloaded)

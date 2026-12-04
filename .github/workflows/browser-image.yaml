@@ -270,11 +270,12 @@ jobs:
       # The image target: the same build (the context, the Dockerfile, the platform) with no
       # output, whose data are the context. These two steps run wherever ci.yaml's call lists this
       # job's unit, whatever the decision above says: a target the tool reached runs, so no
-      # stored label skips a test. bazel-test runs the unit's reached targets alone, so a change
-      # that reaches //.github/ci/jobs:browser-image_steps alone builds no image, and a change
-      # that reaches //:browser_image builds it here even where this run pushes nothing. They
-      # run on the builder setup-buildx-action left under the runner's HOME (--test_env=HOME), so
-      # a build that follows reads its layers from that builder's cache.
+      # stored label skips a test. bazel-test runs the unit's reached targets alone, except that
+      # //.github/ci/jobs:browser-image_steps is this job's own steps target, so a change reaching
+      # it runs the unit whole (//:browser_image included), and a change reaching //:browser_image
+      # builds it here even where this run pushes nothing. They run on the builder
+      # setup-buildx-action left under the runner's HOME (--test_env=HOME), so a build that
+      # follows reads its layers from that builder's cache.
       - name: Set up Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
         uses: ./.github/actions/setup-bazel

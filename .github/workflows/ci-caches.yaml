@@ -382,14 +382,14 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
-      # envoy-smoke's three go commands, each in its own directory and workspace: the two test
-      # binaries started as that job's go test starts them, running no test, and the plugin's
-      # packages, built without the job's `-ldflags`.
+      # What envoy-smoke's host go builds, in the root go.work workspace: the static systemroots
+      # probe, as rdsbundle_test.go builds it (cmdtest: CGO_ENABLED=0, -buildvcs=false), and the
+      # envoy-infra provider plugin (pulumitest.Plugin and the schema check step). smoke_test and
+      # host_test themselves are rules_go targets, which Bazel's disk cache holds.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
-      - name: Build and start the smoke and live test binaries, running no test, and build the plugin
+      - name: Build the systemroots probe and the envoy-infra plugin
         run: |
-          (cd packages/envoy && go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
-          (cd packages/envoy/infra && go test -count=1 -run '^$' -tags pulumilive ./host/)
+          (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/systemroots" ./internal/smoke/systemroots)
           (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -1035,6 +1035,7 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           job: ${{ matrix.job }}
+          restore-disk-cache: ${{ matrix.job != 'changes' && 'true' || 'false' }}
       - name: Build what the job runs with Bazel, with no test, and keep what the build used
         env:
           JOB: ${{ matrix.job }}
@@ -1046,11 +1047,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/bazel-repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # changes runs only bazel query/mod (its fill runs --nobuild //... and executes no actions),
+      # so its disk cache is empty and changes never restores one.
+      - if: matrix.job != 'changes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bazel-disk-cache
           key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
-
   # The Bazel entries of this ref that the fills above superseded, each deleted once its job's new
   # entry is saved, in a job of its own so the token that may delete caches is in no job that
   # builds code. A pair whose fill saved nothing keeps its old entries (cache-superseded.sh).
@@ -1079,5 +1082,5 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          jq -r '.[] | "\(.os)-\(.arch)-[\(.job)]" | "bazel-repository-\(.)", "bazel-disk-\(.)"' <<<"$MATRIX" \
+          jq -r '.[] | .job as $job | "\(.os)-\(.arch)-[\($job)]" | "bazel-repository-\(.)", (if $job != "changes" then "bazel-disk-\(.)" else empty end)' <<<"$MATRIX" \
             | .github/scripts/cache-superseded.sh commit-batch bazel-

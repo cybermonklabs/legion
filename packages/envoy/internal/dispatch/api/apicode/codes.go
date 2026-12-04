@@ -797,7 +797,7 @@ var (
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
+	// run's commit is not the one shape rule 19 (p) of check-workflow-files.sh holds: one job, of
 	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact

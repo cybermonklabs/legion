@@ -155,14 +155,14 @@ def called_job_owners(callers: list, name: str) -> list:
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
-def workflow_documents(problems: list, workflows: dict | None = None) -> dict:
+def workflow_documents(problems: list) -> dict:
     """ci.yaml and every workflow its jobs call, keyed by repository-relative path, ci.yaml
     first and the called ones in the order the jobs name them. A `uses:` naming a file this
     repository does not have is a problem of its own: the steps of that job are then nowhere,
     and every rule below would pass over them in silence. Reuses already-parsed entries from
-    `workflows` (directory_workflows()) instead of re-reading them from disk."""
-    cached = directory_workflows() if workflows is None else workflows
-    documents = {WORKFLOW: cached[WORKFLOW] if WORKFLOW in cached else load_workflow(REPO / WORKFLOW)}
+    directory_workflows() instead of re-reading them from disk."""
+    cached = directory_workflows()
+    documents = {WORKFLOW: cached[WORKFLOW]}
     for path, job_id in called_workflows(documents[WORKFLOW]).items():
         if path in cached:
             documents[path] = cached[path]
@@ -1013,9 +1013,9 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     The table is an argument, so a test can hold the rule to an entry of its own; check() passes
     BINARIES_FILLS."""
     workflows = directory_workflows()
-    if CACHE_WORKFLOW not in workflows and not (REPO / CACHE_WORKFLOW).is_file():
+    if CACHE_WORKFLOW not in workflows:
         return
-    caches = workflows[CACHE_WORKFLOW] if CACHE_WORKFLOW in workflows else load_workflow(REPO / CACHE_WORKFLOW)
+    caches = workflows[CACHE_WORKFLOW]
     for fill_job, reader_path, reader_job, workdir, pairs in fills:
         if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
             continue
@@ -2134,7 +2134,7 @@ def check(documents: dict | None = None) -> tuple:
         workflows = directory_workflows()
         router = workflows.get(WORKFLOW)
         if isinstance(router, dict) and ROUTER_JOB in (router.get("jobs") or {}):
-            router_docs = workflow_documents(problems, workflows=workflows)
+            router_docs = workflow_documents(problems)
             for rule in ROUTER_RULES:
                 rule(router_docs, problems)
         check_one_merge_group_workflow(problems)

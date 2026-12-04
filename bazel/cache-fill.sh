@@ -47,7 +47,7 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh matrix" >&2; exit 2; }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
     "$script_dir/bazel-select.sh" units | jq -c --arg first "$first" '
-      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache != false) | {job: $job, runner: .runs_on}]
+      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache) | {job: $job, runner: .runs_on}]
       + [{job: "changes", runner: $first}]
       | unique
       | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
@@ -87,13 +87,10 @@ case "${1:-}" in
       # unit's exact target set (no unit's `-pattern` subtracts another unit's targets). For lint,
       # skip redundant --nobuild passes with no extra config because `build graph --nobuild //...`
       # below is a strict superset.
-      PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" BAZEL="$bazel" \
-        python3 - "$work/units.json" "$job" "$runner" "$work/builds.jsonl" <<'PY'
+      python3 - "$work/units.json" "$job" "$runner" "$work/builds.jsonl" <<'PY'
 import json
 import sys
 from collections import defaultdict
-
-import bazel_patterns
 
 units_path, job, runner, out_path = sys.argv[1:5]
 units_by_job = json.load(open(units_path))
@@ -102,7 +99,7 @@ seen = set()
 for unit, entry in sorted((units_by_job.get(job) or {}).items()):
     patterns = list(entry["patterns"])
     for run in entry["runs"]:
-        if run["runs_on"] != runner or not run["setup_bazel"] or not run.get("restore_cache", True):
+        if run["runs_on"] != runner or not run["setup_bazel"] or not run["restore_cache"]:
             continue
         if not run["steps"]:
             key = (unit, (), True, tuple(patterns))
@@ -131,62 +128,27 @@ for unit, configs, nobuild, patterns in raw_entries:
 
 batches = []
 for (configs, nobuild), items in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+    def add_batch(names, patterns):
+        batches.append({
+            "name": ",".join(names),
+            "configs": list(configs),
+            "nobuild": nobuild,
+            "patterns": patterns,
+        })
+
     neg = [(u, p) for u, p in items if any(x.startswith("-") for x in p)]
     pos = [(u, p) for u, p in items if not any(x.startswith("-") for x in p)]
     pos_pats = list(dict.fromkeys(x for _, p in pos for x in p))
-    if len(neg) == 0:
-        batches.append({
-            "name": ",".join(u for u, _ in pos),
-            "configs": list(configs),
-            "nobuild": nobuild,
-            "patterns": pos_pats,
-        })
-    elif len(neg) == 1:
-        # Bazel evaluates target patterns left-to-right: placing the single unit with `-pattern`s
-        # first and positive-only units after it yields the exact union without any subtraction
-        # crossing unit boundaries.
-        neg_u, neg_p = neg[0]
-        batches.append({
-            "name": ",".join([neg_u] + [u for u, _ in pos]),
-            "configs": list(configs),
-            "nobuild": nobuild,
-            "patterns": neg_p + pos_pats,
-        })
-    else:
-        # Multiple units with `-pattern`s: resolve each via `bazel query` so one unit's
-        # subtraction cannot remove another unit's target; fall back to separate builds on failure.
-        resolved = []
-        fallback = []
-        for u, p in neg:
-            try:
-                resolved.append((u, bazel_patterns.query(bazel_patterns.expression(p))))
-            except bazel_patterns.QueryFailed:
-                fallback.append((u, p))
-        if not fallback:
-            combined = list(dict.fromkeys([t for _, ts in resolved for t in ts] + pos_pats))
-            batches.append({
-                "name": ",".join([u for u, _ in resolved] + [u for u, _ in pos]),
-                "configs": list(configs),
-                "nobuild": nobuild,
-                "patterns": combined,
-            })
-        else:
-            first_u, first_p = fallback[0]
-            lead = list(first_p) + list(dict.fromkeys([t for _, ts in resolved for t in ts] + pos_pats))
-            batches.append({
-                "name": ",".join([first_u] + [u for u, _ in resolved] + [u for u, _ in pos]),
-                "configs": list(configs),
-                "nobuild": nobuild,
-                "patterns": lead,
-            })
-            for u, p in fallback[1:]:
-                batches.append({
-                    "name": u,
-                    "configs": list(configs),
-                    "nobuild": nobuild,
-                    "patterns": p,
-                })
-
+    # Bazel evaluates target patterns left-to-right: placing at most one `-pattern` unit first and
+    # positive-only units after it yields the exact union without any subtraction crossing unit
+    # boundaries; any further `-pattern` unit builds in its own batch.
+    lead, rest = neg[:1], neg[1:]
+    lead_names = [u for u, _ in lead] + [u for u, _ in pos]
+    lead_pats = [x for _, p in lead for x in p] + pos_pats
+    if lead_names:
+        add_batch(lead_names, lead_pats)
+    for u, p in rest:
+        add_batch([u], p)
 with open(out_path, "w") as out:
     for batch in batches:
         out.write(json.dumps(batch) + "\n")

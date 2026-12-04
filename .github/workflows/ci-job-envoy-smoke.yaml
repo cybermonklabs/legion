@@ -64,10 +64,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-smoke holds what this job's three go commands compile: the smoke test and
-      # envoy-infra's host live tests and plugin in the root go.work workspace, whose
-      # dependencies (the Pulumi SDKs among them) took 182 s of the live step to compile from
-      # nothing. .github/workflows/ci-caches.yaml fills it again on every push to main.
+      # go-envoy-smoke holds what this job's host go builds in the root go.work workspace: the
+      # static systemroots probe (rdsbundle_test.go) and envoy-infra's provider plugin
+      # (pulumitest.Plugin and the schema check step). smoke_test and host_test themselves are
+      # rules_go targets, which Bazel's disk cache holds.
+      # .github/workflows/ci-caches.yaml fills it again on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

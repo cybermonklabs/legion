@@ -134,7 +134,7 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
 //     refs/heads/main, at a commit, where the jobs are read; a scheduled run's jobs are read at its
 //     own commit (calledMains): CALL_NOT_MAINS;
-//  4. a push run's CIResultsPushPath at the run's commit has rule 27 (p)'s one shape
+//  4. a push run's CIResultsPushPath at the run's commit has rule 19 (p)'s one shape
 //     (callerShape): CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
@@ -268,7 +268,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		}
 		if why != "" && !c.ignoreCallerShape {
 			return nil, refusedAs(apicode.CallerShapeRefused,
-				"%s of %s at %s, the caller push run %d ran, %s: rule 27 (p) of check-ci-filters.sh holds it to one job, whose keys are exactly permissions, {contents: read}, and uses, %s",
+				"%s of %s at %s, the caller push run %d ran, %s: rule 19 (p) of check-workflow-files.sh holds it to one job, whose keys are exactly permissions, {contents: read}, and uses, %s",
 				CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
 		}
 		callerJob = job
@@ -348,7 +348,7 @@ func callsCIResults(path, repository string) bool {
 		strings.HasPrefix(path[len(repository):], "/"+CIResultsPath+"@")
 }
 
-// mainsCall is the uses: of the one job rule 27 (p) holds CIResultsPushPath to, for repository:
+// mainsCall is the uses: of the one job rule 19 (p) holds CIResultsPushPath to, for repository:
 // its CIResultsPath at main.
 func mainsCall(repository string) string {
 	return repository + "/" + CIResultsPath + "@" + ciResultsBranch
@@ -361,7 +361,7 @@ func isCommit(text string) bool {
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow
 // file, and answers the id of its job that calls main's copy of CIResultsPath and why it does not
-// have rule 27 (p)'s shape, "" where it has (callerShape). A file over notes.MaxFileSize, or one
+// have rule 19 (p)'s shape, "" where it has (callerShape). A file over notes.MaxFileSize, or one
 // whose answer is over the response limit Dispatch reads a file within, is a fact of the file:
 // why says so. Any other failed read, the App's 403 or 404 among them, is an error.
 func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
@@ -385,7 +385,7 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 
 // callerShape reads content, CIResultsPushPath of repository, and answers the id of the first of
 // its jobs, in the file's order, whose uses: is main's copy of CIResultsPath (mainsCall), "" for
-// none, and why the file does not have the shape rule 27 (p) of check-ci-filters.sh holds it to,
+// none, and why the file does not have the shape rule 19 (p) of check-workflow-files.sh holds it to,
 // "" where it has: its jobs are exactly one job, whose keys are exactly permissions and uses, its
 // permissions exactly the one key contents with the string read, and its uses the string
 // mainsCall(repository), its owner and name in any case, as GitHub reads them. Each value is

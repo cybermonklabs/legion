@@ -25,25 +25,64 @@ class QueryFailed(Exception):
         self.reason = reason
 
 
-def query(text, output="label"):
-    """The lines `bazel query --output=<output>` prints for the query text, each stripped, blank
-    ones left out, in Bazel's order. The text is passed in a --query_file, so no command line
-    limits how long it is (a query of every unit's patterns at once)."""
+class UnitsFailed(Exception):
+    """`bazel/bazel-select.sh units` exited non-zero."""
+
+    def __init__(self, returncode, stderr):
+        lines = [line for line in stderr.splitlines() if line.strip()]
+        self.returncode = returncode
+        self.stderr = stderr
+        self.reason = lines[-1] if lines else f"exit {returncode}"
+        super().__init__(f"bazel/bazel-select.sh units failed: {self.reason}")
+
+
+def read_units(cwd=None):
+    """The unit map `bazel/bazel-select.sh units` prints, parsed from JSON."""
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bazel-select.sh")
+    done = subprocess.run([script, "units"], cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise UnitsFailed(done.returncode, done.stderr)
+    return json.loads(done.stdout)
+
+
+def query_lines(text, output="label"):
+    """Yield each non-empty stripped line `bazel query --output=<output>` prints for the query text,
+    in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
+    whole. The text is passed in a --query_file, so no command line limits how long it is (a query
+    of every unit's patterns at once)."""
     bazel = os.environ.get("BAZEL", "bazel")
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(text + "\n")
     try:
-        done = subprocess.run([bazel, "query", f"--output={output}", f"--query_file={handle.name}"],
-                              capture_output=True, text=True)
-    except OSError as error:
-        raise QueryFailed(text, f"{bazel} does not run: {error}") from error
+        with tempfile.TemporaryFile("w+") as errors:
+            try:
+                process = subprocess.Popen(
+                    [bazel, "query", f"--output={output}", f"--query_file={handle.name}"],
+                    stdout=subprocess.PIPE, stderr=errors, text=True,
+                )
+            except OSError as error:
+                raise QueryFailed(text, f"{bazel} does not run: {error}") from error
+            try:
+                for line in process.stdout:
+                    stripped = line.strip()
+                    if stripped:
+                        yield stripped
+            finally:
+                process.stdout.close()
+                rc = process.wait()
+            if rc != 0:
+                errors.seek(0)
+                lines = [line for line in errors.read().splitlines() if line.strip()]
+                error_lines = [line for line in lines if line.startswith("ERROR:")]
+                raise QueryFailed(text, (error_lines or lines or [f"exit {rc}"])[-1])
     finally:
         os.unlink(handle.name)
-    if done.returncode != 0:
-        lines = [line for line in done.stderr.splitlines() if line.strip()]
-        errors = [line for line in lines if line.startswith("ERROR:")]
-        raise QueryFailed(text, (errors or lines or [f"exit {done.returncode}"])[-1])
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def query(text, output="label"):
+    """The lines `bazel query --output=<output>` prints for the query text, each stripped, blank
+    ones left out, in Bazel's order."""
+    return list(query_lines(text, output=output))
 
 
 def expression(patterns):

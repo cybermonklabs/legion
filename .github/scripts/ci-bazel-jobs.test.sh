@@ -207,12 +207,10 @@ def ci_context():
 @cache
 def _ci_units_raw():
     """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
-    run = subprocess.run(["bazel/bazel-select.sh", "units"], capture_output=True, text=True)
-    if run.returncode != 0:
-        lines = [line for line in run.stderr.splitlines() if line.strip()]
-        return {}, f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}"
-    return json.loads(run.stdout), None
-
+    try:
+        return bazel_patterns.read_units(), None
+    except bazel_patterns.UnitsFailed as error:
+        return {}, f"bazel/bazel-select.sh units fails: {error.reason}"
 
 def ci_units():
     units, error = _ci_units_raw()
@@ -264,15 +262,7 @@ def named_paths(text, directory=None, working_dir=None):
     found = set()
     for match in TOKEN.finditer(text):
         word = match.group(0).rstrip(".")
-        if "/" not in word:
-            if word.startswith("."):
-                if working_dir:
-                    candidate = os.path.normpath(os.path.join(working_dir, word)).removeprefix("./")
-                    if candidate in tracked_files:
-                        found.add(candidate)
-                        continue
-                if word in tracked_files:
-                    found.add(word)
+        if "/" not in word and not word.startswith("."):
             continue
         candidates = []
         if working_dir:
@@ -384,16 +374,14 @@ def job_steps(job):
             yield step
 
 
-STEP_FILES: dict[str, dict[str, str]] = {}
 # A test file is the input of the test target that runs it (I2 holds each to one), not a step
 # file: a step that runs a harness or a bun test today runs that target after the cut-over.
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$")
 
 
+@cache
 def step_files(name):
     """{file: why} for the files the steps of ci.yaml's job name read, each with its reason."""
-    if name in STEP_FILES:
-        return STEP_FILES[name]
     why: dict[str, str] = {}
     queue: list[str] = []
 
@@ -434,7 +422,6 @@ def step_files(name):
                 uses = step.get("uses") if isinstance(step, dict) else None
                 if isinstance(uses, str) and uses.startswith("./"):
                     add_action(uses[2:].rstrip("/"), f"{path} uses {uses}")
-    STEP_FILES[name] = why
     return why
 
 
@@ -515,12 +502,28 @@ def closures(roots):
     return held
 
 
+@cache
+def jobs_package():
+    package, error = query("//.github/ci/jobs:all")
+    return set(package or []), error
+
+
+@cache
+def step_closures():
+    _, _, modelled = ci_context()
+    declared, _ = jobs_package()
+    roots = set()
+    if "every-step-file-declared" in modes:
+        roots.update(f"//.github/ci/jobs:{name}_steps" for name in modelled if f"//.github/ci/jobs:{name}_steps" in declared)
+    if "step-transitive-reads" in modes:
+        roots.update(target for target, _, _ in STEP_TRANSITIVE_READS)
+    return closures(sorted(roots))
+
+
 def every_step_file_declared():
     _, _, modelled = ci_context()
-    package, error = query("//.github/ci/jobs:all")
-    declared = set(package or [])
-    targets = [f"//.github/ci/jobs:{name}_steps" for name in modelled]
-    reached = closures([target for target in targets if target in declared])
+    declared, error = jobs_package()
+    reached = step_closures()
     for name in modelled:
         target = f"//.github/ci/jobs:{name}_steps"
         if target not in declared:
@@ -845,8 +848,7 @@ def step_transitive_reads():
     """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
     is a source file of the target that runs it. A path that ends in / is a directory the step
     reads whole: every file git tracks under it must be a source file of the target."""
-    roots = sorted({target for target, _, _ in STEP_TRANSITIVE_READS})
-    reached = closures(roots)
+    reached = step_closures()
     for target, path, why in STEP_TRANSITIVE_READS:
         if reached is not None:
             sources = reached[target]
@@ -932,10 +934,8 @@ py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
+    step-transitive-reads | ignored-directories-untracked) ;&
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
-      py_cases+=("$name")
-      ;;
-    step-transitive-reads | ignored-directories-untracked)
       py_cases+=("$name")
       ;;
     *)
@@ -947,16 +947,12 @@ done
 
 py_dir=""
 py_err=""
-py_rc=0
 if [ "${#py_cases[@]}" -gt 0 ]; then
   py_dir=$(mktemp -d)
   trap 'rm -rf "$py_dir"' EXIT
   # All requested Python cases run in one process, sharing tracked files, units, step files and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  set +e
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1)
-  py_rc=$?
-  set -e
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
 fi
 
 for name in "${cases[@]}"; do
@@ -964,6 +960,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
+    step-transitive-reads | ignored-directories-untracked) ;&
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
@@ -971,23 +968,7 @@ for name in "${cases[@]}"; do
         status=$(cat "$py_dir/$name.status")
       else
         out=$py_err
-        status=${py_rc:-1}
-        [ "$status" -ne 0 ] || status=1
-      fi
-      if [ -n "$out" ]; then
-        sed 's/^/    /' <<< "$out"
-      fi
-      check "$name" "$(is "$status" 0)"
-      ;;
-    step-transitive-reads | ignored-directories-untracked)
-      echo "case: $name"
-      if [ -f "$py_dir/$name.status" ]; then
-        out=$(cat "$py_dir/$name.out")
-        status=$(cat "$py_dir/$name.status")
-      else
-        out=$py_err
-        status=${py_rc:-1}
-        [ "$status" -ne 0 ] || status=1
+        status=1
       fi
       if [ -n "$out" ]; then
         sed 's/^/    /' <<< "$out"

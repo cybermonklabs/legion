@@ -43,7 +43,6 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -246,12 +245,11 @@ def named(pattern: str, have: set) -> list:
 def units():
     """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
     reads (CUTOVER.md), or None when that reader fails."""
-    run = subprocess.run([str(REPO_ROOT / "bazel/bazel-select.sh"), "units"], capture_output=True, text=True)
-    if run.returncode != 0:
-        lines = [line for line in run.stderr.splitlines() if line.strip()]
-        problems.append(f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}")
+    try:
+        data = bazel_patterns.read_units()
+    except bazel_patterns.UnitsFailed as error:
+        problems.append(f"bazel/bazel-select.sh units fails: {error.reason}")
         return None
-    data = json.loads(run.stdout)
     return [
         (entry["patterns"], step["flags"])
         for job_units in data.values()

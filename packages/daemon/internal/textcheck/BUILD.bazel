@@ -1,4 +1,15 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_GO_LIST_TESTS = [
+    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
+    "TestEveryReaderOfTheRunningStepsNamesItsTest",
+    "TestNoTransactionOrStatementBypassesTheBoundary",
+    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
+]
+
+_REPOSITORY_WALK = [
+    "TestNoTextGivesACredentialAsACommandArgument",
+]
 
 go_library(
     name = "textcheck",
@@ -58,7 +69,7 @@ go_test(
     # repository, is textcheck_repository_walk_test's (both below).
     args = [
         "-test.skip",
-        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage|TestNoTextGivesACredentialAsACommandArgument)$$",
+        anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -114,7 +125,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+        anchored(_GO_LIST_TESTS),
     ],
     data = [
         "//:go.work",
@@ -139,7 +150,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^TestNoTextGivesACredentialAsACommandArgument$$",
+        anchored(_REPOSITORY_WALK),
     ],
     data = ["//:tree"],
 )

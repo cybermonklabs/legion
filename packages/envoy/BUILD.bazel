@@ -807,6 +807,21 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
+# The Dispatch server and the listener (packages/daemon/internal/intake and
+# packages/envoy/infra/core, which build both with the host go).
+# keep
+go_srcs(
+    name = "dispatch_listener_go_srcs",
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/infra/core:__pkg__",
+    ],
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+    ],
+)
+
 # The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
 # the image, so Bazel compiles nothing of it on the host).
 # keep

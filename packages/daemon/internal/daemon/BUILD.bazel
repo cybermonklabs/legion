@@ -921,6 +921,20 @@ go_test_part(
     ],
 )
 
+_PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
+    "//:bun.lock",
+    "//:package.json",
+    "//packages/contracts:files_all",
+    "//packages/envoy-client:tree",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-legion:tree",
+    "//packages/pi-shared:tree",
+    "//patches:tree",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//skills:tree",
+]
+
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
 # packed plugins (`packedPlugin` in promptreferences_omp_test.go and `shippedPromptPlugin` in
 # agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
@@ -933,19 +947,7 @@ go_test_part(
         "-test.run",
         anchored(PLUGIN_PACK),
     ],
-    data = glob(["testdata/**"]) + [
-        "//:bun.lock",
-        "//:package.json",
-        "//packages/contracts:files_all",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//patches:tree",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
-    ],
+    data = _PLUGIN_PACK_DATA,
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
@@ -959,24 +961,13 @@ go_test_part(
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + [
+    data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
-        "//:bun.lock",
-        "//:package.json",
         "//packages/claude-envoy:tree",
-        "//packages/contracts:files_all",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//patches:tree",
         "//scripts:e2e/step-models-check.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
-        "//skills:tree",
     ],
 )
 

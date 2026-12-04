@@ -437,12 +437,13 @@ check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 echo "case: pull_request with ci.yaml changed: every job, whole, no query"
 root=$(repo pr-ci)
 change "$root" .github/workflows/ci.yaml
-run_select "$root" pull_request "$PULL_REQUEST" go-leaf
+run_select "$root" pull_request "$PULL_REQUEST" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
 check "exits 0" "$(is "$status" 0)"
 check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
 check "every output is true (the slow suites' labels stay in ci.yaml's expressions)" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "no query ran" "$(is "$queries" 0)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: pull_request with a called workflow changed: the jobs that call it whole, the query for the rest"
 root=$(repo pr-called)
@@ -660,16 +661,6 @@ change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=failure affected=skipped"
 check "says which step" "$(contains "$out" '::error::bazel-select: the setup step ended failure')"
 check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
-
-echo "case: a run the workflow rule starts sets no Bazel up: its setup and query skipped, every job whole, no selector_failed"
-root=$(repo workflow-no-bazel)
-change "$root" .github/workflows/ci.yaml
-run_select "$root" pull_request "$PULL_REQUEST" - OUTCOMES="plan=success setup=skipped affected=skipped"
-check "exits 0" "$(is "$status" 0)"
-check "every output is true" "$(every_output_true)"
-check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
-check "calls no Bazel" "$(is "$queries" 0)"
-check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: D11, bazel query failed: selector_failed"
 root=$(repo failed-query)

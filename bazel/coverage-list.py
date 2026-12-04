@@ -148,9 +148,7 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ElementTree
 from fnmatch import fnmatch
 from pathlib import Path
@@ -653,14 +651,14 @@ def is_operator(word):
     return bool(word) and set(word) <= SHELL_PUNCTUATION
 
 
-def step_harnesses(line):
-    """The shell harnesses a line of a step's script runs by their path: a command that is a
-    *.test.sh file, or the *.test.sh file bash or sh runs (`bash scripts/e2e-local.test.sh`,
-    `parts=$(bash x.test.sh --parts)`); never one the line only names, as harness-pool.sh's
-    arguments name the files the pool runs."""
+def step_harnesses(words):
+    """The shell harnesses a line of a step's script runs by their path, given its lexed words: a
+    command that is a *.test.sh file, or the *.test.sh file bash or sh runs
+    (`bash scripts/e2e-local.test.sh`, `parts=$(bash x.test.sh --parts)`); never one the line only
+    names, as harness-pool.sh's arguments name the files the pool runs."""
     found = []
     start, shell = True, False
-    for word in command_words(line):
+    for word in words:
         if is_operator(word):
             start, shell = True, False
         elif start and (word in COMMAND_PREFIXES or SHELL_ASSIGNMENT.fullmatch(word)):
@@ -770,7 +768,7 @@ class LogStep:
                         plain.append((tags, race, line.strip()))
                 elif program == "bun_test_run.py":
                     self.bun.append(words[at + 1])
-            for harness in step_harnesses(line):
+            for harness in step_harnesses(words):
                 self.listing.add_missing("harness", harness, self.job, f"{self.name}: its step's `{line.strip()}`")
         if len({(tags, race) for tags, race, _ in plain}) > 1 or (plain and events):
             self.listing.problems.append(
@@ -836,7 +834,7 @@ def from_logs(directory, checkout, reports, listing):
                 fields = line.rstrip("\r\n").split("\t", 2)
                 if len(fields) != 3:
                     continue
-                text = LOG_TIME.sub("", fields[2], count=1).rstrip("\r")
+                text = LOG_TIME.sub("", fields[2], count=1)
                 if text.startswith("##[group]Run "):
                     if step:
                         step.close()
@@ -874,46 +872,33 @@ def query_rules(text):
     """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
     --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes)."""
-    bazel = os.environ.get("BAZEL", "bazel")
-    with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
-        handle.write(text + "\n")
     rules = {}
     try:
-        with tempfile.TemporaryFile("w+") as errors:
-            try:
-                process = subprocess.Popen(
-                    [bazel, "query", "--output=streamed_jsonproto", f"--query_file={handle.name}"],
-                    stdout=subprocess.PIPE, stderr=errors, text=True,
-                )
-            except OSError as error:
-                raise Failed(f"{bazel} does not run: {error}") from error
-            for line in process.stdout:
-                if not line.strip():
-                    continue
-                target = json.loads(line)
-                rule = target.get("rule")
-                if target.get("type") != "RULE" or not rule:
-                    continue
-                attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                              if a["name"] in ("srcs", "data", "args")}
-                rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
-            if process.wait() != 0:
-                errors.seek(0)
-                lines = [line for line in errors.read().splitlines() if line.strip()]
-                reason = ([line for line in lines if line.startswith("ERROR:")] or lines or [f"exit {process.returncode}"])[-1]
-                raise Failed(f"bazel query {text[:200]} failed: {reason}")
-    finally:
-        os.unlink(handle.name)
+        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
+            target = json.loads(line)
+            rule = target.get("rule")
+            if target.get("type") != "RULE" or not rule:
+                continue
+            attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
+                          if a["name"] in ("srcs", "data", "args")}
+            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+    except bazel_patterns.QueryFailed as error:
+        raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules
 
 
 def load_units(checkout, units_file):
     if units_file:
         return json.loads(Path(units_file).read_text())
-    done = subprocess.run([str(HERE / "bazel-select.sh"), "units"], cwd=checkout.root, capture_output=True, text=True)
-    if done.returncode != 0:
-        raise Failed(f"bazel/bazel-select.sh units failed: {done.stderr.strip()[-500:]}")
-    return json.loads(done.stdout)
+    try:
+        return bazel_patterns.read_units(cwd=checkout.root)
+    except bazel_patterns.UnitsFailed as error:
+        raise Failed(f"bazel/bazel-select.sh units failed: {error.stderr.strip()[-500:]}") from error
+
+
+def file_kind(path):
+    """Whether a test file a target holds is a Bun file or a shell harness, by its name."""
+    return "bun" if BUN_FILE.search(path) else "harness"
 
 
 def unit_modes(checkout, entry):
@@ -953,7 +938,7 @@ def holds(label, rule, modes, checkout):
         while rest[:1] in (["--parts"], ["--deadline"]):
             rest = rest[2:]
         if rest:
-            held.add(("bun" if BUN_FILE.search(rest[0]) else "harness", os.path.normpath(rest[0])))
+            held.add((file_kind(rest[0]), os.path.normpath(rest[0])))
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
         directory = args[1] if len(args) > 1 else "."
@@ -967,9 +952,9 @@ def holds(label, rule, modes, checkout):
                 for part in re.split(r"[\s;&|()<>]+", token):
                     path = os.path.normpath(os.path.join(directory, part))
                     if part and STEP_WORD_FILE.search(part) and checkout.exists(path):
-                        held.add(("bun" if BUN_FILE.search(path) else "harness", path))
+                        held.add((file_kind(path), path))
     elif srcs == [JOB_STEPS]:
-        held |= {("bun" if BUN_FILE.search(path) else "harness", path) for path in files if TEST_FILE.search(path)}
+        held |= {(file_kind(path), path) for path in files if TEST_FILE.search(path)}
     elif kind == "sh_test":
         held |= {("harness", path_of(item)) for item in srcs if path_of(item) and item not in RUNNERS}
     for path in files:
@@ -1088,7 +1073,7 @@ def head_jobs(checkout, units, listing):
                     continue
                 for path in (os.path.normpath(os.path.join(base, word)), os.path.normpath(word)):
                     if checkout.exists(path):
-                        kind = "bun" if BUN_FILE.search(path) else "harness"
+                        kind = file_kind(path)
                         listing.add(kind, path, job, f"its step \"{step.get('name') or run.splitlines()[0]}\" of {source}")
                         break
 
@@ -1145,7 +1130,7 @@ def from_graph(checkout, units_file):
     covered = held_by_units(units, rules, checkout, listing)
     # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
     # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
-    plain = {go_mode(checkout.expand([]))}
+    plain = unit_modes(checkout, {})
     for label in sorted(set(rules) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
         for kind, test in holds(label, rules[label], plain, checkout):

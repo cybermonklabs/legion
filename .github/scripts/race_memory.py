@@ -320,10 +320,12 @@ def pump(stream: Iterable[str], tests: RunningTests, log: Log, events: Events) -
     framing = False
     for line in stream:
         event = None
-        try:
-            parsed = json.loads(line)
-        except ValueError:
-            parsed = None
+        parsed = None
+        if line.lstrip(" \t\n\r").startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except ValueError:
+                parsed = None
         if isinstance(parsed, dict) and "Action" in parsed:
             event = parsed
         if event is None:

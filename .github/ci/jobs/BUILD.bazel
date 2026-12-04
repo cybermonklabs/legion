@@ -1162,13 +1162,6 @@ go_srcs(
     ],
 )
 
-go_srcs(
-    name = "lint_release_paths_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
-)
-
 job_steps_test(
     name = "lint_go_notices_steps",
     data = [
@@ -1193,13 +1186,13 @@ job_steps_test(
 job_steps_test(
     name = "lint_release_paths_steps",
     data = [
-        ":lint_release_paths_go_srcs",
         ":release_push",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/release.yaml",
         "//.github/scripts:check-legion-release-paths.sh",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
+        "//packages/daemon:legion_go_srcs",
     ],
 )
 

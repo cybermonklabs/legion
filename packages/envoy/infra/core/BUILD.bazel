@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "core",
@@ -56,8 +55,8 @@ go_test(
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
         ":core",  # keep
+        "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],
     embed = [":core"],
@@ -90,17 +89,5 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
-    ],
-)
-
-# The commands the live tests build with the host go (cmd/dispatch and cmd/listener, through
-# cmdtest.BuildCommand), as their sources (bazel/go:srcs.bzl): no test runs a binary Bazel built,
-# so a run of core_test compiles none of them.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
     ],
 )

@@ -67,9 +67,16 @@ delete() {
   done
 }
 
-# kept <entries> <what>: whether KEEP is among REF's entries, warning when it is not.
+# kept <entries> <what> [<keep>]: whether <keep> (default: $KEEP) is among REF's entries,
+# warning when it is not. Exits on a jq error rather than treating bad JSON as a missing entry.
 kept() {
-  jq -e --arg keep "$KEEP" --arg ref "$REF" 'any(.[]; .key == $keep and .ref == $ref)' <<<"$1" >/dev/null && return
+  local rc=0 keep=${3:-$KEEP}
+  jq -e --arg keep "$keep" --arg ref "$REF" 'any(.[]; .key == $keep and .ref == $ref)' <<<"$1" >/dev/null || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    return 0
+  elif [ "$rc" -gt 1 ]; then
+    exit "$rc"
+  fi
   echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted"
   return 1
 }
@@ -78,6 +85,17 @@ kept() {
 # place in the list and $kept the place of KEEP's entry, so `$at > $kept` holds for the entries
 # created before KEEP's.
 INDEXED='(map(.key == $keep and .ref == $ref) | index(true)) as $kept | to_entries[] | .key as $at | .value'
+
+# supersede <entries> <label> <base> <keep>: warns and returns 0 when <keep> is not among REF's
+# entries; otherwise deletes every entry of REF created before <keep> whose key is <base> or
+# starts with <base>-. Uses a real pipe into delete so pipefail catches a jq failure.
+supersede() {
+  local entries=$1 label=$2 base=$3 keep=$4
+  kept "$entries" "$label" "$keep" || return 0
+  jq -r --arg keep "$keep" --arg base "$base" --arg ref "$REF" \
+    "$INDEXED"' | select(.ref == $ref and $at > $kept and (.key == $base or (.key | startswith($base + "-")))) | .id' \
+    <<<"$entries" | delete "$label" "which the new entry supersedes"
+}
 
 case "$mode" in
   commit)
@@ -90,10 +108,7 @@ case "$mode" in
     # Newest first, by GitHub's own creation order, so the new entry is among the entries read
     # however many older ones a failed run left behind.
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$base" --sort created_at --order desc --limit 100 --json id,key,ref)
-    kept "$entries" "$family" || exit 0
-    jq -r --arg keep "$KEEP" --arg base "$base" --arg ref "$REF" \
-      "$INDEXED"' | select(.ref == $ref and $at > $kept and (.key == $base or (.key | startswith($base + "-")))) | .id' \
-      <<<"$entries" | delete "$family" "which the new entry supersedes"
+    supersede "$entries" "$family" "$base" "$KEEP"
     ;;
   commit-batch)
     : "${SHA:?SHA must name the commit the fill saved under}"
@@ -102,36 +117,10 @@ case "$mode" in
     # One paginated list for every entry under the prefix, newest first by GitHub's creation
     # order, rather than one gh cache list per pair.
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    bases_json=$(printf '%s\n' "${bases[@]}" | jq -R 'select(length > 0)' | jq -s .)
-    while IFS=$'\t' read -r action base id; do
-      case "$action" in
-        missing)
-          echo "::warning::the new $base entry is not among this ref's entries, so none is deleted"
-          ;;
-        delete)
-          delete "$base" "which the new entry supersedes" <<<"$id"
-          ;;
-        *)
-          echo "::error::the cache list gave an id that is not a number, so nothing more is deleted"
-          exit 1
-          ;;
-      esac
-    done < <(jq -r --arg ref "$REF" --arg sha "$SHA" --argjson bases "$bases_json" '
-      . as $entries
-      | $bases[] as $base
-      | ($base + "-" + $sha) as $keep
-      | ($entries | map(.key == $keep and .ref == $ref) | index(true)) as $kept
-      | if $kept == null then
-          "missing\t\($base)\t"
-        else
-          $entries | to_entries[] | select(.key > $kept) | .value
-          | select(.ref == $ref and (.key == $base or (.key | startswith($base + "-"))))
-          | if (.id | tostring | test("^[0-9]+$")) then
-              "delete\t\($base)\t\(.id)"
-            else
-              "bad\t\($base)\tbad"
-            end
-        end' <<<"$entries")
+    for base in "${bases[@]}"; do
+      [ -n "$base" ] || continue
+      supersede "$entries" "$base" "$base" "$base-$SHA"
+    done
     ;;
   hash)
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family-" --limit 100 --json id,key,ref)
