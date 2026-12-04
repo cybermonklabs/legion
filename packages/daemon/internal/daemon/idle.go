@@ -951,13 +951,17 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	if err := rows.add(check, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
-	// decision.Roles names one claim of each role, the role's own token: the release of a second
-	// claim of a role (record.WorkerClaim) is reached once B5 carries the idle decision's per-claim
-	// set, which this loop walks in its place, each row naming its claim. Against the code B7 holds
-	// the decision names the roles, and the release each row stands for is the role's own claim;
-	// the mark's suspended set (issue_releases.suspended, now claim tokens) takes those.
+	// decision.Roles and decision.Claims name each live claim of the pod, in one order: a role that
+	// holds two claims — a keyed agent on a step beside the role's own claim (record.WorkerClaim) —
+	// has an entry for each, so each release row names its own claim (record.SuperviseClaimNamed),
+	// which the executor reads to release that claim (record.SuperviseRequest.ClaimOf) and the
+	// release's mark records (store.ReleaseSuspendedClaim).
 	for i, role := range decision.Roles {
-		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: role,
+		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, role, decision.Claims[i])
+		if err != nil {
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release suspends for its %s: %w", view.Issue, role, err)
+		}
+		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: role, Claim: named,
 			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
@@ -1098,13 +1102,16 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
 	reason := fmt.Sprintf("%s left the workflow, and its pod has been idle for the release period", view.Issue)
-	// decision.Roles names one claim of each role, the role's own token: the close's stop of a
-	// second claim of a role (record.WorkerClaim) is reached once B5 carries the idle decision's
-	// per-claim set, which this loop walks in its place, each row naming its claim. Against the code
-	// B7 holds the decision names the roles, and the suspend each row stands for is the role's own
-	// claim; the mark's suspended set (issue_releases.suspended, now claim tokens) takes those.
-	for _, role := range decision.Roles {
-		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: role,
+	// decision.Roles and decision.Claims name each live claim of the pod, in one order: a role that
+	// holds two claims — a keyed agent on a step beside the role's own claim (record.WorkerClaim) —
+	// has an entry for each, so each suspend row names its own claim (record.SuperviseClaimNamed),
+	// which the executor reads to suspend that claim (record.SuperviseRequest.ClaimOf).
+	for i, role := range decision.Roles {
+		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, role, decision.Claims[i])
+		if err != nil {
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's close suspends for its %s: %w", view.Issue, role, err)
+		}
+		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: role, Claim: named,
 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}

@@ -1120,6 +1120,9 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 	putTesterRow := func(stepTask string, place int) {
 		t.Helper()
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `delete from phases where issue = $1 and role = $2`, key, string(claim.RoleTester)); err != nil {
+				return err
+			}
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed,
 				StepTask: stepTask, StepPlace: place, Entry: 2, EntryTask: "Test the change."})
 		}); err != nil {

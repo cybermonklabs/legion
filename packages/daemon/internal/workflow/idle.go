@@ -243,12 +243,18 @@ func (h IdleHold) String() string {
 type IdleDecision struct {
 	Release bool
 	// Close is LeftPodClose's decision to finish the close of an issue the workflow has taken
-	// out: each live claim of its pod, named in Roles, is suspended for the daemon, as the
+	// out: each live claim of its pod, named in Roles and Claims, is suspended for the daemon, as the
 	// issue's departure suspended it, and the issue's Sandbox goes with its pod and its disk
 	// (record.IssueSuspend). It is never set with Release.
 	Close bool
 	Hold  IdleHold
 	Roles []claim.Role
+	// Claims is the live claim each role in Roles holds, in the same order and of the same length:
+	// the claim token a release or a close stops, so a role that holds two claims — the agent of a
+	// key on a step of another role, beside that role's own claim (record.WorkerClaim) — has an
+	// entry for each, and each stop and release row names its own claim (record.SuperviseClaimNamed)
+	// rather than the role's own token alone. A pod no claim owns has none, as it has no role.
+	Claims []claim.Token
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the
 	// daemon has the pod's launcher read the workspace first (runtime.PodWorkspaceReader,
@@ -387,11 +393,13 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		return IdleDecision{Hold: IdleHoldAwaitingPerson}
 	}
 	var roles []claim.Role
+	var claims []claim.Token
 	for _, c := range view.Claims {
 		if !c.Live() {
 			continue
 		}
 		roles = append(roles, c.Role)
+		claims = append(claims, c.Token)
 	}
 	if len(roles) == 0 {
 		return IdleDecision{Hold: IdleHoldNoLiveClaim}
@@ -453,7 +461,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		}
 		return IdleDecision{Hold: IdleHoldUnpushedWork}
 	}
-	return IdleDecision{Release: true, Roles: roles}
+	return IdleDecision{Release: true, Roles: roles, Claims: claims}
 }
 
 // LeftPodClose decides the pod of an issue the workflow has taken out: one whose issue or tree
@@ -618,9 +626,11 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	var roles []claim.Role
+	var claims []claim.Token
 	for _, c := range view.Claims {
 		if c.Live() {
 			roles = append(roles, c.Role)
+			claims = append(claims, c.Token)
 		}
 	}
 	if len(roles) == 0 && view.IssueSuspendQueued {
@@ -661,7 +671,7 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 			return IdleDecision{Hold: IdleHoldBackgroundWork, HoldKinds: c.ActivityKinds}
 		}
 	}
-	return IdleDecision{Close: true, Roles: roles}
+	return IdleDecision{Close: true, Roles: roles, Claims: claims}
 }
 
 // leftUnderRunningTree is whether the pod's issue is a child that left the workflow while its tree
