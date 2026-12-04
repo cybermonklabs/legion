@@ -170,7 +170,15 @@
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import {
+  type ConsoleMessage,
+  expect,
+  type Locator,
+  type Page,
+  type WebSocket as PageSocket,
+  type Route,
+  test,
+} from "@playwright/test";
 import { issueAddress, presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import {
@@ -3508,11 +3516,53 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
         `Conversation draws no row of the long statement at ${where}`
       ).toHaveCount(1);
       await statement.focus();
+      // What the document's room said, and what the page logged, from the key on: in two of four
+      // runs of part 3 (at 29d2a97e and fc64ca7d) Enter drew no editor within 15 s while the
+      // room's socket stood open, and nothing on the server told a lost key from a room that
+      // never answered. A failure names what the page saw.
+      const room = { received: 0, sent: 0 };
+      const logged: string[] = [];
+      const onSocket = (socket: PageSocket) => {
+        if (!socket.url().includes("/ws/doc/")) return;
+        socket.on("framesent", () => {
+          room.sent += 1;
+        });
+        socket.on("framereceived", () => {
+          room.received += 1;
+        });
+      };
+      const onConsole = (message: ConsoleMessage) => {
+        if (message.type() === "error" || message.type() === "warning") {
+          logged.push(`${message.type()}: ${message.text().slice(0, 160)}`);
+        }
+      };
+      page.on("websocket", onSocket);
+      page.on("console", onConsole);
       await statement.press("Enter");
-      await expect(
-        statement.locator('[contenteditable="true"]').first(),
-        `Enter opened no editor in the long statement's row at ${where}`
-      ).toBeFocused();
+      try {
+        await expect(statement.locator('[contenteditable="true"]').first()).toBeFocused();
+      } catch (error) {
+        // This read fills the words of the error that follows and no later step branches on it,
+        // so the instant it is read at is safe: it is the page as the bound found it.
+        const held = await statement.evaluate((row) => {
+          const active = document.activeElement;
+          const own = active?.closest<HTMLElement>("[data-node-row]");
+          return {
+            active: `${active?.tagName.toLowerCase() ?? "none"}${active?.getAttribute("role") ? `[role=${active.getAttribute("role")}]` : ""} in ${own?.dataset.nodeId ?? "no row"}`,
+            box: row.querySelectorAll("[data-editor-box]").length,
+            editable: row.querySelectorAll('[contenteditable="true"]').length,
+            proseMirror: row.querySelectorAll(".ProseMirror").length,
+            readOnly: row.querySelectorAll('.ProseMirror[contenteditable="false"]').length,
+          };
+        });
+        throw new Error(
+          `Enter opened no editor in the long statement's row at ${where}: the focus is on ${held.active}; the row holds ${held.box} editor box, ${held.proseMirror} editor, ${held.readOnly} of them read-only, ${held.editable} editable element; the document's room socket sent ${room.sent} frames and received ${room.received}; the page logged ${logged.length === 0 ? "no error" : logged.slice(0, 6).join(" | ")}`,
+          { cause: error }
+        );
+      } finally {
+        page.off("websocket", onSocket);
+        page.off("console", onConsole);
+      }
       const editing = await actsReading(statement);
       expect
         .soft(
