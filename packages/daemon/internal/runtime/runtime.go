@@ -116,14 +116,16 @@ type Runtime interface {
 	// pod's launcher allows past its boot timeout. The supervisor also adds it to the registration
 	// deadline's base Boot×RegistrationIntervals bound while a claim is still StateLaunching.
 	ProvisionBound() time.Duration
-	// LaunchBound is the longest one launch try — one Spawn or Resume call — may run on the
-	// runtime's own account before the runtime ends it with an error, so a try that never answers
-	// ends at the bound, is charged to the claim's launch budget, and the next try runs. It is no
-	// shorter than a provisioning pod's rightful wait (BootTimeout, ProvisionBound and the Sandbox
-	// runtime's own calls), and zero for a runtime that states no bound: a tmux pane start is a
-	// local command with no cluster wait, as ProvisionBound zero means no init phase. A try the
-	// caller's own context ends is not the bound's: the supervisor reads its context's error to
-	// tell the daemon's stop from a refusal, and charges that try nothing.
+	// LaunchBound is the bound of one launch try — one Spawn or Resume call — of a pod the runtime
+	// builds from the configuration's roles alone, on the runtime's own account, before the runtime
+	// ends it with an error; a runtime may bound a try of a pod with more slots longer, counting
+	// each. A try that never answers ends at its bound, is charged
+	// to the claim's launch budget, and the next try runs. It is no shorter than a provisioning
+	// pod's rightful wait (BootTimeout, ProvisionBound and the Sandbox runtime's own calls), and
+	// zero for a runtime that states no bound: a tmux pane start is a local command with no cluster
+	// wait, as ProvisionBound zero means no init phase. A try the caller's own context ends is not
+	// the bound's: the supervisor reads its
+	// context's error to tell the daemon's stop from a refusal, and charges that try nothing.
 	LaunchBound() time.Duration
 	// PodDrift is why the place k's process runs in no longer matches the configuration the
 	// runtime would build it from now, one reason per facet, each with its kind (DriftKind) and a
@@ -210,13 +212,10 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
-// sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
-// carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
-// but this pod was built before that identity and dispatch_token_transition_file, the shared token
-// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
-// defined the launch's role (AwaitsPodUpdate, ErrAwaitsPodUpdate). It is not the claim's own
-// failure: the caller charges nothing and starts again every minute until the pod it finds can run
-// the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
+// sandbox runtime's relaunch). For example, the pod may lack the required exchange identity,
+// a newly defined role (AwaitsPodUpdate), or the configured session store. The caller charges
+// nothing and tries again every minute until the pod it finds can run the role
+// (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
 // started. The Sandbox runtime refuses with an AwaitingPodRound, which names the pod the launch
 // waits on.
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
