@@ -15,21 +15,33 @@
  * lacks, and the base's `index.html` to `index-b.html` (`baseDocumentFile`) beside A's own. Vite
  * hashes every file under `assets/`, so the two builds' chunks merge without a clash. A sample of
  * a build is a new browser context pinned to process A (`processPinCookie`,
- * `e2e/harness-processes.ts`) and, for the base, carrying the document cookie
- * (`pageDocumentCookie`) that makes the round-robin proxy ask A for `index-b.html` in place of
- * the page a navigation names: both builds' documents
- * come from A's `servePage`, both builds' chunks from its `serveAsset`, and the cookies are set
- * before the context's first navigation (`sampleOf`, through `servingCookies`: the one place that
- * decides how a build is served). Process B still runs, serving the base's own dist
- * (`web/dist-b`) and no sample: while it does, the base's build stays live in Dispatch's
- * `server_processes`, so the server neither closes the base's live sockets once only one build has
- * been live for an hour nor lists one live build in its update banner, which a run of hours would
- * meet. Before the first round the row checks that A's dist holds the merge whole (`unmergedBase`)
- * and fails naming what is missing: a Job that did not merge serves the base from no root. Each
- * sample ends by reading the entry chunk the page loaded and holding it to the one that its build's
- * own `index.html` names (`entryChunkOf`), as `cross-build.multiprocess.e2e.ts` does, so a
- * navigation that was not served the build's document is a failure and not a comparison of one
- * build with itself.
+ * `e2e/harness-processes.ts`): both builds' documents come from A's `servePage`, both builds'
+ * chunks from its `serveAsset`, and the cookies are set before the context's first navigation
+ * (`sampleOf`, through `servingCookies`: the one place that decides how a build is served).
+ * Process B still runs, serving the base's own dist (`web/dist-b`) and no sample: while it does,
+ * the base's build stays live in Dispatch's `server_processes`, so the server neither closes the
+ * base's live sockets once only one build has been live for an hour nor lists one live build in
+ * its update banner, which a run of hours would meet. Before the first round the row checks that
+ * A's dist holds the merge whole (`unmergedBase`) and fails naming what is missing: a Job that did
+ * not merge serves the base from no root.
+ *
+ * **Each way in alternates every round** (Verification version 22). Whatever tells the two
+ * builds' ways in apart, the document's path and its cookie, alternates between the builds every
+ * round, as the order of their samples does (`servingOf`, `e2e/acts-interval.ts`). Before the
+ * first round the row reads both builds' pages (`readPages`): the head's from A's `index.html` as
+ * the Job left it, and the base's from B's (`web/dist-b`). At the start of each round it arranges
+ * A's dist for that round (`arrangeDist`): in an even round `index.html` holds the head's page and
+ * `index-b.html` the base's, and in an odd round the other way round, each file written
+ * atomically and only where its bytes must change. A's `servePage` reads a page from disk on each
+ * request, so the next navigation reads the file as the round left it. A sample of the build that
+ * the round serves from `index-b.html` carries the document cookie (`pageDocumentCookie`), which
+ * makes the round-robin proxy ask A for `index-b.html` in place of the page a navigation names;
+ * the other build's carries none, and A serves it `index.html` for the route. After the last
+ * round, and when the row fails, it puts the head's page back in `index.html` and the base's in
+ * `index-b.html`. Each sample ends by reading the entry chunk the page loaded and holding it to
+ * the one its build's page names (`entryChunkOf`, read before the first round), as
+ * `cross-build.multiprocess.e2e.ts` does, whichever file served it, so a navigation that was not
+ * served the build's document is a failure and not a comparison of one build with itself.
  *
  * **The kind of run.** The Job names the commit of each build: `VIEWS_ACTS_BASE_COMMIT`, the
  * base's, and `VIEWS_ACTS_HEAD_COMMIT`, the one built into the head's dist (`web/dist`): the
@@ -44,7 +56,11 @@
  * (`longestTaskAfterRow`), Enter into the 12,000-word statement's editor in Spec and in
  * Conversation, and the press of each view control (`PRESSED_VIEWS`), each from the view before
  * it, in a chain that starts from a fresh load of Dashboard. That is 36 acts in all. A run of one
- * part of them (below) takes the acts of that part alone, and only the steps those acts need.
+ * part of them (below) takes the acts of that part alone, and only the steps those acts need. The
+ * longest task reads 0 where the page ran no long task after the view row, and the browser reports
+ * a long task only from 50 ms (the Long Tasks API), so the row keeps each longest-task sample, of
+ * either build, as at least 50 ms (`longestTaskSample`, `LONG_TASK_FLOOR_MS`, Verification version
+ * 23), where it keeps a round (`sampleSet`); it floors no other act's sample.
  *
  * **How many rounds.** A round takes a sample of each build at each size that holds one of the
  * run's acts, the two builds in an order that alternates from round to round (`buildOrder`: base
@@ -82,16 +98,19 @@
  * and goes to the architect in the failure.
  *
  * At the end the row prints one line, `VIEWS-ACTS-V20 <json>`: `baseCommit` and `headCommit`, the
- * commits of the two builds, `kind`, `A/B` or `A/A`, `part`, the part the run took (its name, or
- * `all`), and `acts`: for each act of the run at each size, its first set's rounds, pairs, change,
- * low, high and half-width and every round's two readings, whether the first set flagged it and on
- * which side, a flagged act's second set the same way, and any timeouts its samples hit. It passes
- * where no act fails, every act has a pass, and no sample timed out; its failure names each failed
- * act, each act without a pass, and each act with a timeout, with its timeouts and its interval
- * and half-width. After each round it prints `VIEWS-ACTS-V20-ROUND <json>`: the part, the set, the
- * round, and for each act this round's own reading of each build (its time in ms or `{ timedOut
- * }`) and the change, low, high and half-width so far, so a Job stopped at its deadline before a
- * set ends leaves every sample it took.
+ * commits of the two builds, `kind`, `A/B` or `A/A`, `longestTaskFloorMs`, the least a
+ * longest-task sample reads (50), `part`, the part the run took (its name, or `all`), and `acts`:
+ * for each act of the run at each size, its first set's rounds, pairs, change, low, high and
+ * half-width and every round's two readings as the row compared them (a longest task's at least
+ * 50 ms), whether the first set flagged it and on which side, a flagged act's second set the same
+ * way, and any timeouts its samples hit. It passes where no act fails, every act has a pass, and no
+ * sample timed out; its failure names each failed act, each act without a pass, and each act with
+ * a timeout, with its timeouts and its interval and half-width. After each round it prints
+ * `VIEWS-ACTS-V20-ROUND <json>`: the part, the set, the round, `indexHtml`, the build whose page
+ * `index.html` served that round (the other's was `index-b.html`'s), `longestTaskFloorMs`, and for
+ * each act this round's own reading of each build as the row compares it (its time in ms or
+ * `{ timedOut }`) and the change, low, high and half-width so far, so a Job stopped at its deadline
+ * before a set ends leaves every sample it took.
  *
  * **Where it runs.** Four Jobs (4 CPUs each) of the orchestrator's, one for each part, each make
  * the two builds; the row is no part of a run on one build. It skips, and a skip is no pass of
@@ -103,7 +122,14 @@
  * no seed. Where only one variable is set, or one is no commit, the row fails instead of skipping.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 
@@ -113,11 +139,14 @@ import {
   type Build,
   buildOrder,
   COMMIT_VARIABLES,
+  carriesDocumentCookie,
   compare,
   FIRST_SET,
   flaggedSide,
   hasTimeout,
   isTimeout,
+  LONG_TASK_FLOOR_MS,
+  longestTaskSample,
   MAX_ROUNDS,
   mayStop,
   narrow,
@@ -127,7 +156,9 @@ import {
   reportJson,
   runOf,
   SECOND_SET,
+  type Serving,
   type SetName,
+  servingOf,
 } from "./acts-interval";
 import { actsOfRun } from "./acts-parts";
 import { baseUrl } from "./api";
@@ -141,11 +172,14 @@ import {
   webDistOf,
 } from "./harness-processes";
 import {
+  ACT_NAMES,
   ACTS_SIZES,
+  actKey,
   actKeys,
   recordActs,
   sizeName,
   takeActs,
+  VIEWS,
   type ViewSize,
   withSlowedProcessor,
   withViews,
@@ -160,22 +194,83 @@ test.use({ trace: "off" });
 /** The process that serves every sample, of either build. */
 const SERVED_BY: DispatchProcess = "a";
 
-/** The process whose web dist holds each build's own `index.html`: A's the head's, B's the base's.
- *  B serves no sample, but its dist is where the base's build comes from, and its running keeps
- *  the base's build live. */
+/** The keys of the longest-task acts at every size: the acts whose samples the row keeps as at
+ *  least `LONG_TASK_FLOOR_MS` (`longestTaskSample`), and the only ones it floors. */
+const LONGEST_TASK_ACTS: ReadonlySet<string> = new Set(
+  ACTS_SIZES.flatMap((size) => VIEWS.map((view) => actKey(ACT_NAMES.longestTask(view), size)))
+);
+
+/** The process whose web dist holds each build's own `index.html` as the Job left it: A's the
+ *  head's, B's the base's. B serves no sample, but its dist is where the base's build comes from,
+ *  and its running keeps the base's build live. A's `index.html` holds the head's page only in the
+ *  rounds that serve the head from it (`arrangeDist`), so each build's page is read before the
+ *  first round (`readPages`). */
 const DIST_PROCESS: Record<Build, DispatchProcess> = { base: "b", head: "a" };
 
-/** The cookies a sample of `build` carries from before its first navigation: every request of the
- *  context goes to `SERVED_BY`, and the base's navigations are asked of it as `baseDocumentFile`,
- *  the base's `index.html`, while the head's are asked of it as they are. The one place that decides
- *  how a build is served. */
-function servingCookies(build: Build) {
+/** The file of A's dist that holds the page of the build that plays each part in a round's
+ *  serving (`Serving`): `index.html`, which A serves a navigation that carries no document cookie,
+ *  and `baseDocumentFile` (`index-b.html`), which the proxy asks A for where it carries one. */
+const SERVING_FILES: Record<keyof Serving, string> = {
+  document: baseDocumentFile,
+  index: "index.html",
+};
+
+/** The file of A's dist that round `round` serves `build`'s page from. */
+function servedFrom(build: Build, round: number): string {
+  return SERVING_FILES[carriesDocumentCookie(build, round) ? "document" : "index"];
+}
+
+/** The cookies a sample of `build` carries in round `round` from before its first navigation:
+ *  every request of the context goes to `SERVED_BY`, and the navigations of the build that the
+ *  round serves from `baseDocumentFile` are asked of it as that file (`carriesDocumentCookie`),
+ *  while the other build's are asked of it as they are, which it serves from `index.html`. The one
+ *  place that decides how a build is served. */
+function servingCookies(build: Build, round: number) {
   return [
     { name: processPinCookie, url: baseUrl, value: SERVED_BY },
-    ...(build === "base"
+    ...(carriesDocumentCookie(build, round)
       ? [{ name: pageDocumentCookie, url: baseUrl, value: baseDocumentFile }]
       : []),
   ];
+}
+
+/** Each build's page, read before the first round, and the entry chunk it names. */
+interface BuildPages {
+  readonly bytes: Readonly<Record<Build, Buffer>>;
+  readonly entry: Readonly<Record<Build, string>>;
+}
+
+/** Each build's page as the Job left it: the head's from A's `index.html`, and the base's from
+ *  B's, which `unmergedBase` holds A's `baseDocumentFile` to. Read before the first round, since
+ *  from then on A's two files hold each build's page by turns. */
+function readPages(): BuildPages {
+  const dist = { base: webDistOf(DIST_PROCESS.base), head: webDistOf(DIST_PROCESS.head) };
+  return {
+    bytes: {
+      base: readFileSync(join(dist.base, "index.html")),
+      head: readFileSync(join(dist.head, "index.html")),
+    },
+    entry: { base: entryChunkOf(dist.base), head: entryChunkOf(dist.head) },
+  };
+}
+
+/** Arranges A's dist as round `round` serves the builds (`servingOf`): each of its two files holds
+ *  the page of the build it serves in that round. A file is written only where its bytes must
+ *  change, through a temporary file in the same directory renamed over it, so a request that
+ *  reads it meanwhile reads the whole of one page or of the other. Round 0's arrangement is the one
+ *  the Job left, so arranging for round 0 puts A's dist back as it was. */
+function arrangeDist(pages: BuildPages, round: number): void {
+  const dist = webDistOf(SERVED_BY);
+  const serving = servingOf(round);
+  for (const part of ["index", "document"] as const) {
+    const name = SERVING_FILES[part];
+    const page = pages.bytes[serving[part]];
+    const file = join(dist, name);
+    if (readFileSync(file).equals(page)) continue;
+    const temporary = join(dist, `.${name}.${process.pid}.tmp`);
+    writeFileSync(temporary, page);
+    renameSync(temporary, file);
+  }
 }
 
 /** What the row's builds lack, or undefined where both are there. A run that names one commit and
@@ -244,33 +339,36 @@ test.beforeAll(async () => {
 
 /**
  * One sample of the acts `wanted` (keys from `actKeys`) at `size`, in a new context served as
- * `servingCookies` says for `build`, with the processor slowed four times. The cookies are set
- * before the context's first navigation, so the page, its API, its event stream and its websockets
- * all come from process A, and the page from the build's own `index.html`.
+ * `servingCookies` says for `build` in round `round`, with the processor slowed four times. The
+ * cookies are set before the context's first navigation, so the page, its API, its event stream
+ * and its websockets all come from process A, and the page from the file of A's dist that holds
+ * the build's page in that round (`arrangeDist`), whose entry chunk `pages` holds.
  */
 async function sampleOf(
   browser: Browser,
   seed: ViewsSeed,
   size: ViewSize,
   build: Build,
+  round: number,
+  pages: BuildPages,
   wanted: readonly string[]
 ): Promise<Map<string, ActReading>> {
-  const dist = webDistOf(DIST_PROCESS[build]);
   let readings = new Map<string, ActReading>();
   await withViews(browser, seed, size, async (page, context) => {
-    await context.addCookies(servingCookies(build));
+    await context.addCookies(servingCookies(build, round));
     await recordActs(page);
     await withSlowedProcessor(page, async () => {
       readings = await takeActs(page, seed, size, wanted);
     });
-    // The entry chunk the page loaded is the one that the build's own `index.html` names. Nothing
-    // else in a sample can tell the base's page from the head's.
+    // The entry chunk the page loaded is the one that the build's own page names, whichever file
+    // served it this round. Nothing else in a sample can tell the base's page from the head's.
     const loaded = await page
       .locator('head > script[type="module"][src^="/assets/"]')
       .getAttribute("src");
-    expect(loaded, `the ${build}'s sample was served the ${build}'s page: ${dist}`).toBe(
-      entryChunkOf(dist)
-    );
+    expect(
+      loaded,
+      `the ${build}'s sample, served from ${servedFrom(build, round)}, was served the ${build}'s page`
+    ).toBe(pages.entry[build]);
   });
   const unread = wanted.filter((key) => !readings.has(key));
   if (unread.length > 0) {
@@ -281,16 +379,18 @@ async function sampleOf(
 
 /**
  * A set of rounds of the acts `wanted`, round-robin between the builds, until `mayStop` says it
- * may: one round takes a sample of each build at each size that holds a wanted act, in the order
- * `buildOrder` gives it, and a sample takes only the steps its size's wanted acts need. `label`
- * names the set in a failure and in the round's progress line, and `part` names the part of the
- * acts the run takes (`acts-parts.ts`), which both carry too. Each act keeps every round as the
- * two builds' readings, so a sample's timeout stays on its round, and `VIEWS-ACTS-V20-ROUND`
- * carries each act's own readings for that round.
+ * may: one round arranges A's dist for itself (`arrangeDist`), then takes a sample of each build at
+ * each size that holds a wanted act, in the order `buildOrder` gives it, and a sample takes only
+ * the steps its size's wanted acts need. `label` names the set in a failure and in the round's
+ * progress line, and `part` names the part of the acts the run takes (`acts-parts.ts`), which both
+ * carry too. Each act keeps every round as the two builds' readings, so a sample's timeout stays on
+ * its round, and `VIEWS-ACTS-V20-ROUND` carries each act's own readings for that round, and the
+ * build `index.html` served in it.
  */
 async function sampleSet(
   browser: Browser,
   seed: ViewsSeed,
+  pages: BuildPages,
   wanted: readonly string[],
   label: SetName,
   part: string
@@ -299,16 +399,17 @@ async function sampleSet(
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const started = Date.now();
     let roundTimeouts = 0;
+    arrangeDist(pages, round);
     for (const size of ACTS_SIZES) {
       const wantedHere = actKeys(size).filter((key) => wanted.includes(key));
       if (wantedHere.length === 0) continue;
       const readings: Partial<Record<Build, Map<string, ActReading>>> = {};
       for (const build of buildOrder(round)) {
         try {
-          readings[build] = await sampleOf(browser, seed, size, build, wantedHere);
+          readings[build] = await sampleOf(browser, seed, size, build, round, pages, wantedHere);
         } catch (error) {
           throw new Error(
-            `A30, part ${part}, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}: ${error instanceof Error ? error.message : String(error)}`,
+            `A30, part ${part}, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}, served from ${servedFrom(build, round)}: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error }
           );
         }
@@ -323,7 +424,15 @@ async function sampleSet(
         }
         if (isTimeout(base)) roundTimeouts += 1;
         if (isTimeout(head)) roundTimeouts += 1;
-        samples.get(key)?.push({ base, head });
+        // The one place a sample is floored: a longest task reads at least 50 ms on both builds,
+        // and every other act as it was read.
+        samples
+          .get(key)
+          ?.push(
+            LONGEST_TASK_ACTS.has(key)
+              ? { base: longestTaskSample(base), head: longestTaskSample(head) }
+              : { base, head }
+          );
       }
     }
     const wider =
@@ -359,6 +468,8 @@ async function sampleSet(
             ];
           })
         ),
+        indexHtml: servingOf(round).index,
+        longestTaskFloorMs: LONG_TASK_FLOOR_MS,
         part,
         round: round + 1,
         set: label,
@@ -387,17 +498,26 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
   const seed = expectSeedRead(written);
   const commits = runOf(process.env);
 
-  const first = await sampleSet(browser, seed, run.acts, FIRST_SET, run.part);
-  const flaggedActs = [...first]
-    .filter(
-      ([, rounds]) =>
-        !rounds.some(hasTimeout) && flaggedSide(compare(rounds), commits.kind) !== undefined
-    )
-    .map(([act]) => act);
-  const second =
-    flaggedActs.length === 0
-      ? new Map<string, Round[]>()
-      : await sampleSet(browser, seed, flaggedActs, SECOND_SET, run.part);
+  // Each build's page as the Job left it, before the first round arranges A's dist for itself; the
+  // dist is put back as the Job left it after the last round, and when the row fails.
+  const pages = readPages();
+  let first: Map<string, Round[]>;
+  let second: Map<string, Round[]>;
+  try {
+    first = await sampleSet(browser, seed, pages, run.acts, FIRST_SET, run.part);
+    const flaggedActs = [...first]
+      .filter(
+        ([, rounds]) =>
+          !rounds.some(hasTimeout) && flaggedSide(compare(rounds), commits.kind) !== undefined
+      )
+      .map(([act]) => act);
+    second =
+      flaggedActs.length === 0
+        ? new Map<string, Round[]>()
+        : await sampleSet(browser, seed, pages, flaggedActs, SECOND_SET, run.part);
+  } finally {
+    arrangeDist(pages, 0);
+  }
 
   const results = new Map<string, ActResult>(
     [...first].map(([act, rounds]) => {
@@ -413,6 +533,7 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
       baseCommit: commits.base,
       headCommit: commits.head,
       kind: commits.kind,
+      longestTaskFloorMs: LONG_TASK_FLOOR_MS,
       part: run.part,
     })}`
   );

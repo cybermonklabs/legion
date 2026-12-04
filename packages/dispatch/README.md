@@ -388,9 +388,13 @@ context, its page from one build and its API, sockets and `/auth` from the other
 build with the base's from one Dispatch process: A serves every request of every sample, and its
 `web/dist` holds both builds, since the Job copies the base's `assets/` and its `index.html`
 (as `index-b.html`) into it. A sample's browser context is pinned to A with the
-`dispatch-e2e-process` cookie, and the base's carries the `dispatch-e2e-document` cookie too, which
-makes the round-robin proxy ask A for `index-b.html` in place of the page a navigation names (a
-value that is no bare `index*.html` file name is refused with 400). B runs, serving the base's own
+`dispatch-e2e-process` cookie. Each way in alternates between the builds every round: in an even
+round `index.html` holds the head's page and `index-b.html` the base's, in an odd round the other
+way round (the row swaps the two files at the start of each round, and puts them back as the Job
+left them when it ends), and the build served from `index-b.html` that round carries the
+`dispatch-e2e-document` cookie, which makes the round-robin proxy ask A for `index-b.html` in
+place of the page a navigation names (a value that is no bare `index*.html` file name is refused
+with 400); the other build's carries none. B runs, serving the base's own
 `DISPATCH_E2E_WEB_DIST_B`, and no sample: it keeps the base's build live, so Dispatch does not
 retire it. The row fails, before it writes the seed, where A's dist lacks the merge. It runs only
 where `VIEWS_ACTS_BASE_COMMIT` and `VIEWS_ACTS_HEAD_COMMIT` name the commits that the two builds

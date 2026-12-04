@@ -3,11 +3,15 @@ import { expect, test } from "bun:test";
 import {
   type ActReading,
   type ActResult,
+  type Build,
   buildOrder,
   COMMIT_VARIABLES,
+  carriesDocumentCookie,
   compare,
   failed,
   flaggedSide,
+  LONG_TASK_FLOOR_MS,
+  longestTaskSample,
   MAX_ROUNDS,
   MIN_ROUNDS,
   mayStop,
@@ -20,6 +24,7 @@ import {
   report,
   reportJson,
   runOf,
+  servingOf,
   sideOf,
   timeoutsOf,
   tQuantile,
@@ -246,23 +251,79 @@ test("an interval that holds 0 % flags no act, in either kind of run", () => {
   expect(flaggedSide(comparison, "A/A")).toBeUndefined();
 });
 
+// `pairedInterval` itself, on readings of 0 ms that A30 no longer compares: it keeps a longest-task
+// sample as at least 50 ms (`longestTaskSample`, below).
 test("two builds that read 0 ms every round read no change; one that reads 0 ms against a time has no finite interval", () => {
   const nothing = Array.from({ length: 10 }, () => ({ base: 0, head: 0 }));
   const quiet = compared(nothing).interval;
   expect(quiet.change).toBe(0);
   expect(quiet.halfWidth).toBe(0);
   expect(narrow(compare(nothing))).toBe(true);
-  // A head that ran no long task where the base ran one: the log is -Infinity every round, so the
+  // A head that read 0 ms where the base read a time: the log is -Infinity every round, so the
   // change is -100 % and the interval is no number, never within 5 % and never flagged.
   const noTask = Array.from({ length: 10 }, () => ({ base: 100, head: 0 }));
   expect(compared(noTask).interval.change).toBe(-1);
   expect(narrow(compare(noTask))).toBe(false);
   expect(flaggedSide(compare(noTask), "A/A")).toBeUndefined();
-  // A base that ran none where the head ran one: the change is infinite, and so is its report.
+  // A base that read 0 ms where the head read a time: the change is infinite, and so is its report.
   const slowerThanNone = Array.from({ length: 10 }, () => ({ base: 0, head: 100 }));
   expect(compared(slowerThanNone).interval.change).toBe(Number.POSITIVE_INFINITY);
   expect(narrow(compare(slowerThanNone))).toBe(false);
   expect(reportJson(report({ first: slowerThanNone }, "A/B"))).toContain('"change":"Infinity"');
+});
+
+// Verification version 23: the browser reports a `longtask` entry only for a task of 50 ms or
+// more, so a longest-task sample with no such entry, which reads 0, reads 50 ms, on both builds.
+test("a longest-task reading of 0 or 30 ms reads 50 ms, one of 50 or 51 ms reads itself, and a timeout is kept", () => {
+  expect(LONG_TASK_FLOOR_MS).toBe(50);
+  expect([0, 30, 50, 51].map(longestTaskSample)).toEqual([50, 50, 50, 51]);
+  const timeout = { timedOut: "Timeout 300000ms exceeded" };
+  expect(longestTaskSample(timeout)).toBe(timeout);
+});
+
+test("both builds at 50 ms in each of 10 rounds read change 0 with an interval of 0 on either side: no flag, and narrow", () => {
+  const floored = Array.from({ length: 10 }, () => ({
+    base: longestTaskSample(0),
+    head: longestTaskSample(0),
+  }));
+  const comparison = compared(floored);
+  expect(comparison.interval).toMatchObject({ change: 0, halfWidth: 0, high: 0, low: 0 });
+  expect(flaggedSide(comparison, "A/B")).toBeUndefined();
+  expect(flaggedSide(comparison, "A/A")).toBeUndefined();
+  expect(narrow(comparison)).toBe(true);
+});
+
+test("a head with no long task, read as 50 ms, against a base of 200 ms every round has a finite interval wholly below 0 %, flagged in an A/A run alone", () => {
+  const rounds = Array.from({ length: 10 }, () => ({
+    base: longestTaskSample(200),
+    head: longestTaskSample(0),
+  }));
+  const { interval } = compared(rounds);
+  for (const end of [interval.change, interval.low, interval.high, interval.halfWidth]) {
+    expect(Number.isFinite(end)).toBe(true);
+  }
+  expect(interval.change).toBeCloseTo(-0.75, 12);
+  expect(interval.high).toBeLessThan(0);
+  expect(sideOf(interval)).toBe("below");
+  expect(flaggedSide(compare(rounds), "A/B")).toBeUndefined();
+  expect(flaggedSide(compare(rounds), "A/A")).toBe("below");
+});
+
+test("rounds whose head is twice the base in every one read low = high = change = +100 %, at every count from 2 to 100", () => {
+  for (let count = 2; count <= MAX_ROUNDS; count += 1) {
+    // A different base each round, whose head is twice it: one log, ln 2, in every round. At 25
+    // rounds, say, a mean taken through a sum of those logs is not ln 2 again.
+    const rounds = Array.from({ length: count }, (_, at) => ({
+      base: 100 + 37 * at,
+      head: 2 * (100 + 37 * at),
+    }));
+    const { interval } = compared(rounds);
+    expect(
+      [interval.low, interval.change, interval.high, interval.halfWidth, interval.standardError],
+      `${count} rounds`
+    ).toEqual([1, 1, 1, 0, 0]);
+    expect(narrow(compare(rounds))).toBe(true);
+  }
 });
 
 test("a set may not stop at 9 rounds, however narrow its intervals", () => {
@@ -312,6 +373,38 @@ test("the builds are sampled base first and head first by turns", () => {
     "base then head",
     "head then base",
   ]);
+});
+
+// Verification version 22: whatever tells the two builds' ways in apart, the file a build's page is
+// served from and the cookie that asks for it, alternates between the builds every round, so no
+// way of serving stays with one build.
+const BOTH: readonly Build[] = ["base", "head"];
+
+test("round 0 serves the head from index.html and the base from the document file, and round 1 the other way round", () => {
+  expect(servingOf(0)).toEqual({ document: "base", index: "head" });
+  expect(servingOf(1)).toEqual({ document: "head", index: "base" });
+});
+
+test("every round gives the document cookie to the build it serves from the document file, and to it alone", () => {
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    expect(
+      BOTH.filter((build) => carriesDocumentCookie(build, round)),
+      `round ${round}`
+    ).toEqual([servingOf(round).document]);
+  }
+});
+
+test("over any two rounds in a row each build is served from each file once", () => {
+  for (let round = 0; round + 1 < MAX_ROUNDS; round += 1) {
+    const pair = [servingOf(round), servingOf(round + 1)];
+    for (const build of BOTH) {
+      expect(
+        pair.map((serving) => (serving.index === build ? "index" : "document")).sort(),
+        `${build} in rounds ${round} and ${round + 1}`
+      ).toEqual(["document", "index"]);
+    }
+    expect(pair.map((serving) => serving.index === serving.document)).toEqual([false, false]);
+  }
 });
 
 test("an act fails in an A/B run only where its interval lies wholly above 0 % in the second set as well as the first", () => {

@@ -1,7 +1,8 @@
 /**
  * The arithmetic of row A30's comparison with the base (`e2e/issue-page-acts.multiprocess.e2e.ts`,
- * check `c-acts`, Verification version 20), kept apart from the browser so a unit test reads each
- * rule alone (`e2e/__tests__/acts-interval.test.ts`).
+ * check `c-acts`, Verification version 20), and the rule by which each round serves the two
+ * builds, kept apart from the browser so a unit test reads each rule alone
+ * (`e2e/__tests__/acts-interval.test.ts`).
  *
  * A round takes one sample of each build, the head's and the base's, in an order that alternates
  * from round to round (`buildOrder`). The head's change against the base is read as a paired
@@ -12,6 +13,11 @@
  * around the change `exp(m) - 1`, so every run computes it alike. Its upper side, `high - change`,
  * is the larger of its two sides, so it is the interval's half-width (`Interval.halfWidth`): the
  * interval is within `NARROW` of the change on either side where that is.
+ *
+ * Whatever else tells the two builds' ways in apart alternates between them every round too
+ * (Verification version 22, `servingOf`): the file of the serving process's dist that a build's
+ * page is served from, `index.html` or the document file (`index-b.html`), and the document
+ * cookie that asks for the document file (`carriesDocumentCookie`).
  *
  * A set of rounds may stop once it has `MIN_ROUNDS` rounds and either every act's half-width is at
  * most `NARROW` or the set holds `MAX_ROUNDS`; the stopping rule is fixed before the run.
@@ -26,9 +32,13 @@
  * where its interval lies wholly above 0 % or wholly below it, and fails where its second set lies
  * wholly on the same side as its first. An A/B run is read one-sided: a faster head is no failure.
  *
- * Times are never negative. A sample of 0 ms (a longest task after the row where the page ran no
- * long task) has no logarithm against one above 0: such a pair reads an infinite log, so its
- * interval is never within `NARROW`. Two samples of 0 ms read no change.
+ * Times are never negative. An act's longest task after the view row reads 0 where the page ran
+ * no long task after the row, and the browser reports a long task only from 50 ms (the Long Tasks
+ * API), so A30 keeps such a sample, of either build, as at least `LONG_TASK_FLOOR_MS`
+ * (`longestTaskSample`, Verification version 23), and no act it compares reads 0 ms against a
+ * time: a sample of 0 ms against one above 0 would read an infinite log, and its interval would
+ * never be within `NARROW`. A set whose rounds all read one log, both builds 50 ms in every round
+ * say, has no spread: its interval is its change alone, of width 0 (`pairedInterval`).
  */
 
 /** The fewest rounds a set takes before it may stop. */
@@ -55,6 +65,32 @@ export function buildOrder(round: number): readonly [Build, Build] {
   return round % 2 === 0 ? ["base", "head"] : ["head", "base"];
 }
 
+/** The part each build plays in a round's serving, from the one process that serves every sample:
+ *  `index` is the build whose page that process's `index.html` holds, which a navigation is served
+ *  where its context carries no document cookie, and `document` the build whose page the document
+ *  file (`index-b.html`) holds, which the round-robin proxy asks for in place of a navigation of a
+ *  context that carries the document cookie. */
+export interface Serving {
+  readonly document: Build;
+  readonly index: Build;
+}
+
+/** How round `round` serves the builds (Verification version 22): in an even round the head's page
+ *  is `index.html` and the base's the document file, and in an odd round the other way round, so
+ *  over any two rounds in a row each build is served from each file once, and neither the file nor
+ *  the cookie stays with one build. Round 0's is the dist as the Job of check `c-acts` leaves it. */
+export function servingOf(round: number): Serving {
+  return round % 2 === 0
+    ? { document: "base", index: "head" }
+    : { document: "head", index: "base" };
+}
+
+/** Whether a sample of `build` in round `round` carries the document cookie: the build that round
+ *  serves from the document file does, and the other carries none. */
+export function carriesDocumentCookie(build: Build, round: number): boolean {
+  return servingOf(round).document === build;
+}
+
 /** A sample of an act that reached a wait's bound instead of returning a time. */
 export interface ActTimeout {
   readonly timedOut: string;
@@ -66,6 +102,20 @@ export type ActReading = number | ActTimeout;
 /** Whether a sample's reading is a timeout rather than a time in ms. */
 export function isTimeout(reading: ActReading): reading is ActTimeout {
   return typeof reading !== "number";
+}
+
+/** The least a longest-task sample reads, in ms (Verification version 23): the browser reports a
+ *  `longtask` entry only for a task of 50 ms or more (the W3C Long Tasks API), so a sample with no
+ *  such entry after the view row, which reads 0, had no task that long, and no long task is the
+ *  shortest longest task a sample can show. */
+export const LONG_TASK_FLOOR_MS = 50;
+
+/** The sample A30 keeps of a longest-task reading, of either build: the reading, or
+ *  `LONG_TASK_FLOOR_MS` where it is under that (0 where the page ran no long task after the view
+ *  row). A timeout is kept as it is. A30 applies it to the longest-task acts alone: a cold load,
+ *  Enter and a press are never floored. */
+export function longestTaskSample(reading: ActReading): ActReading {
+  return isTimeout(reading) ? reading : Math.max(reading, LONG_TASK_FLOOR_MS);
 }
 
 /** The names of the two sets of a run: the first, and the second that a flagged act is sampled in
@@ -271,9 +321,9 @@ function sampleVariance(samples: readonly number[]): number {
 }
 
 /** The natural logarithm of the head's sample over the base's. Two equal samples read 0, two of
- *  0 ms included. A sample of 0 ms (a longest task after the row, where the page ran no long task)
- *  against one above 0 has no finite logarithm: -Infinity where the head's is the 0, Infinity where
- *  the base's is. */
+ *  0 ms included. A sample of 0 ms against one above 0 has no finite logarithm: -Infinity where the
+ *  head's is the 0, Infinity where the base's is. A30 compares no such pair: a longest task, the
+ *  one act that read 0 ms, reads at least `LONG_TASK_FLOOR_MS` (`longestTaskSample`). */
 function logRatio(pair: Pair): number {
   if (pair.head === pair.base) return 0;
   return Math.log(pair.head / pair.base);
@@ -302,14 +352,20 @@ export interface Interval {
 
 /** The paired interval of the head's change against the base's: the mean `m` of `ln(head / base)`
  *  over the pairs, and its 95 % t-interval `m ± r` with `r = t(0.975, n - 1) · sd / sqrt(n)`, each
- *  end turned into a share by `exp(x) - 1`. Needs at least two pairs. */
+ *  end turned into a share by `exp(x) - 1`. Pairs whose logs are all one finite value have no
+ *  spread: `m` is that value and the standard error 0, so `low`, `high` and the change are one
+ *  number and the half-width is 0. Needs at least two pairs. */
 export function pairedInterval(pairs: readonly Pair[]): Interval {
   if (pairs.length < 2) {
     throw new RangeError(`the paired interval needs two pairs, not ${pairs.length}`);
   }
   const logs = pairs.map(logRatio);
-  const centre = mean(logs);
-  const standardError = Math.sqrt(sampleVariance(logs) / logs.length);
+  // A set with no spread is read as such, not through a sum that rounds: 25 logs of ln 2 summed
+  // and divided by 25 are not ln 2 again, and would leave a standard error of about 1e-17.
+  const [first = 0] = logs;
+  const flat = Number.isFinite(first) && logs.every((log) => log === first);
+  const centre = flat ? first : mean(logs);
+  const standardError = flat ? 0 : Math.sqrt(sampleVariance(logs) / logs.length);
   const degrees = logs.length - 1;
   const reach = tQuantile(1 - (1 - CONFIDENCE) / 2, degrees) * standardError;
   const change = Math.exp(centre) - 1;
