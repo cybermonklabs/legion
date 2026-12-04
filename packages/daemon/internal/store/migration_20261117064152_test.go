@@ -147,12 +147,13 @@ func (s rollBackStore) recordID(place string) string {
 // unique index of the newer key answers it. The five migrations above it,
 // 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
 // 20261204000100_task_held and 20261203110224_claim_session_agent, are recorded here too, and
-// wayBack leaves their ways back out: they touch only plan_tasks, pending_task_deliveries, claims
-// and the queued supervise starts, none of rollBackStore's tests seeds a supervise row or a
-// pending delivery, and neither the two ways back here, the roll forward nor any test of them
-// reads those, which read issues, phases, step_starts, step_starts_rollback and the outbox's step
-// records; and the roll forward then applies only the two migrations these ways back re-arm
-// (rollForward).
+// wayBack leaves their ways back out: they touch only plan_tasks, pending_task_deliveries, claims,
+// the queued supervise starts and the function claim_agent_from_steps, which
+// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
+// drops it. None of rollBackStore's tests seeds a supervise row or a pending delivery, or calls the
+// function, and the two ways back here, the roll forward and each test of them read only issues,
+// phases, step_starts, step_starts_rollback and the outbox's step records; and the roll forward
+// then applies only the two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

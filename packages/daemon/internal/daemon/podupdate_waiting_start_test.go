@@ -432,7 +432,7 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 
 // A persisted slot wait outdates a standing decline though the pod holds the start's step role: a
 // start of a second agent `…-implementer-2` waits on the slot the pod lacks, and waitBegan dates
-// its wait by that slot (startPodLack over the start's slot, not its role), so a decline read
+// its wait by that slot (waitReasons over the start's slot, not its role), so a decline read
 // before the wait began does not hold the round back and the round opens. The round's reason
 // (waitingStartDrift) and its date (waitBegan) read the slot alike. The control is waitBegan
 // reading the step's role in place of the start's slot: the pod holds implementer, so waitBegan

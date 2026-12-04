@@ -4480,21 +4480,24 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // waitReasons is each reason start, a start of issue that waits (startsWaitingForPod), waits on
 // pod, issue's pod, each of runtime.DriftRoles: one where the runtime still says the issue's live
 // pod is pod and was built without the slot the start's claim runs in or the role of its step
-// (startPodLack), whose text names what the pod lacks (runtime.PodLack.Names), so two starts of
-// one role on different slots are two reasons rather than one the text dedupe folds; and one where
-// the start names a task's branch and the runtime still says the issue's live pod is pod and lacks
-// task-branch adoption (runtime.IssuePodTaskBranches). A runtime with no pods, no pod, and a pod
-// that holds the start's slot, its role and its branch answer none. It is the one statement of why
-// a start waits on its pod: the round opens over its reasons (waitingStartDrift), and the wait a
-// decline is read against is dated from each start it gives a reason (waitBegan), so no round
-// opens over a start whose wait goes undated.
+// (runtime.IssuePodRoles.PodLacks), whose text names what the pod lacks (runtime.PodLack.Names),
+// so two starts of one role on different slots are two reasons rather than one the text dedupe
+// folds; and one where the start names a task's branch and the runtime still says the issue's
+// live pod is pod and lacks task-branch adoption (runtime.IssuePodTaskBranches). A runtime with no
+// pods, no pod, and a pod that holds the start's slot, its role and its branch answer none. It is
+// the one statement of why a start waits on its pod: the round opens over its reasons
+// (waitingStartDrift), and the wait a decline is read against is dated from each start it gives a
+// reason (waitBegan), so no round opens over a start whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart) runtime.DriftReasons {
 	if pod == "" {
 		return nil
 	}
 	var reasons runtime.DriftReasons
-	if lack := startPodLack(rt, issue, pod, start.Slot, start.Role); lack.Any() {
-		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack, pod)})
+	if podRoles, ok := rt.(runtime.IssuePodRoles); ok {
+		live, lack := podRoles.PodLacks(issue, start.Slot, start.Role)
+		if lack.Any() && live == pod {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack, pod)})
+		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)
 	if !ok || start.Branch == "" {
@@ -4505,23 +4508,6 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
 	}
 	return reasons
-}
-
-// startPodLack is what the issue's live pod, still pod, was built without of a start whose claim
-// runs in slot on a step of role (runtime.IssuePodRoles.PodLacks): a zero runtime.PodLack where no
-// runtime reads a pod's roles, where no pod, where the live pod is another than pod, or where the
-// pod lacks neither name. waitReasons reads it, so the round's reason (waitingStartDrift) and its
-// date (waitBegan) agree on whether a start waits on pod.
-func startPodLack(rt runtime.Runtime, issue, pod string, slot claim.Agent, role claim.Role) runtime.PodLack {
-	podRoles, ok := rt.(runtime.IssuePodRoles)
-	if !ok || pod == "" {
-		return runtime.PodLack{}
-	}
-	live, lack := podRoles.PodLacks(issue, slot, role)
-	if live != pod {
-		return runtime.PodLack{}
-	}
-	return lack
 }
 
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,

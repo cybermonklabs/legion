@@ -12,7 +12,7 @@ import (
 // Two persisted starts of one role, each naming a second agent of that role whose slot the pod was
 // built without (`…-implementer-2` and `…-implementer-3`), open the pod's update round through the
 // sweep, with a reason for each that names the slot it waits on: the sweep reads the waits by the
-// slot of each start's claim (startsWaitingForPod, waitingStartDrift over startPodLack), not by
+// slot of each start's claim (startsWaitingForPod, waitingStartDrift over waitReasons), not by
 // the role, so the two are two reasons rather than one the text dedupe folds. The round is dated
 // from the waits, so it opens whatever its rows' age.
 func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *testing.T) {
