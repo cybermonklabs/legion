@@ -796,9 +796,8 @@ var (
 	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
-	// CallerShapeRefused refuses a push run if its .github/workflows/ci-results-push.yaml at the
-	// run's commit does not have exactly one job with the required keys: permissions:
-	// {contents: read}, uses set to main's ci-results.yaml, and optionally with: {depth: ci | deep}.
+	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
+	// run's commit does not have the shape delivery's callerShape documents.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact
 	// spec-report--<job id>--<attempt>.

@@ -134,9 +134,8 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
 //     refs/heads/main, at a commit, where the jobs are read; a scheduled run's jobs are read at its
 //     own commit (calledMains): CALL_NOT_MAINS;
-//  4. a push run's CIResultsPushPath at the run's commit has one job with permissions
-//     {contents: read}, uses set to main's CIResultsPath, and optionally with: {depth: ci | deep}
-//     (callerShape): CALLER_SHAPE_REFUSED;
+//  4. a push run's CIResultsPushPath at the run's commit has the shape callerShape documents:
+//     CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
 //  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
@@ -421,40 +420,24 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
-	var permissions, uses, with *yaml.Node
-	for i := 0; i+1 < len(called.Content); i += 2 {
-		key, value := called.Content[i], called.Content[i+1]
-		if !isString(key) {
-			continue
-		}
-		switch key.Value {
-		case "permissions":
-			permissions = value
-		case "uses":
-			uses = value
-		case "with":
-			with = value
-		}
-	}
-	// Each required key must appear. Count the pairs to rule out repeated or extra keys.
+	permissions, whyPermissions := onlyValue(called, "permissions", "job")
+	uses, whyUses := onlyValue(called, "uses", "job")
+	with, _ := onlyValue(called, "with", "job") // nil where absent or named twice
 	wantPairs := 2
 	if with != nil {
 		wantPairs++
 	}
-	if permissions == nil || uses == nil || len(called.Content) != 2*wantPairs {
+	if whyPermissions != "" || whyUses != "" || len(called.Content) != 2*wantPairs {
 		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
-	permissions = specresults.YAMLValue(permissions)
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
 		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
-	uses = specresults.YAMLValue(uses)
 	if !isCallOf(uses, repository) {
 		return job, fmt.Sprintf("holds the job %s, whose uses is %q", ids[0], githubapp.ShownBody(uses.Value))
 	}
 	if with != nil {
-		with = specresults.YAMLValue(with)
 		switch {
 		case with.Kind != yaml.MappingNode:
 			return job, fmt.Sprintf("holds the job %s, whose with is %s", ids[0], callerValue(with))
