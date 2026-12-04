@@ -34,10 +34,7 @@ name: CI job text-checks
 # cores, and the step "Wait for the script harnesses and judge them" before the uploads and the
 # ci-ok report is their verdict, with each call's log, exit status and wall and CPU seconds in its
 # log and the job summary (.github/ci-notes/ci.md#the-harness-pool). The calls are independent:
-# each compiles its own test binary and reads its own files, and none writes what another reads,
-# so as one step after another each waited on its own compile and reads while the runner's other
-# cores idled. The critical-path report modelled about 2 runner-minutes saved per run of this job
-# from running them beside each other (dispatch://INFRA-6469/artifact/ci-review-critical-path-md).
+# each compiles its own test binary and reads its own files, and none writes what another reads.
 # The step that points origin/main at the commit this run's tree lands onto stays a plain step,
 # after the other five calls are queued and before the tools module's tests are: TestRegistryMoves
 # reads that ref, and the step's fetch is the job's one fetch with a depth, so no other fetch

@@ -17,8 +17,6 @@ name: CI job envoy-go-build
 # at once than the runner has cores, and the step "Wait for the script harnesses and judge them"
 # before the uploads and the ci-ok report is their verdict, with each command's log, exit status
 # and wall and CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool).
-# The critical-path report modelled about 3.3 runner-minutes saved per run of this job from running
-# them beside each other (dispatch://INFRA-6469/artifact/ci-review-critical-path-md).
 # What stays synchronous: the checkout, the architecture-check and spec-check composite actions and
 # their count steps (both run before setup-go and fail the job early on a refused tree, and their
 # count steps read their outputs), setup-bun, bun install, setup-go, Install gotestsum and the
@@ -159,13 +157,13 @@ jobs:
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others, and "Wait for the script
       # harnesses and judge them" is their verdict and prints each one's log. Each is queued as soon
-      # as what it needs has run: these twelve right after the go-envoy restore, longest first by
-      # the critical-path report's medians; the darwin vet right after its own cache restore, which
-      # comes after them so that none of them waits for it; and the edited-migrations check and the
-      # pmdoc differential right after the step that writes their base. A multi-line script is
-      # the body of a shell function, pooled_<entry>, which the step exports and queues under
-      # `bash -e`, as GitHub runs a step's own script: nothing of it expands before the pool runs
-      # it, and actionlint's ShellCheck reads it as code (ci_job_reads.py's pooled_script says why).
+      # as what it needs has run: these twelve right after the go-envoy restore, longest first; the
+      # darwin vet right after its own cache restore, which comes after them so that none of them
+      # waits for it; and the edited-migrations check and the pmdoc differential right after the
+      # step that writes their base. A multi-line script is the body of a shell function,
+      # pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs a step's
+      # own script: nothing of it expands before the pool runs it, and actionlint's ShellCheck reads
+      # it as code (ci_job_reads.py's pooled_script says why).
       # These six packages need no database, so they run here on every push. This is their one
       # run: envoy-go's unit legs leave them out, .github/go-legs.yaml naming them under
       # `elsewhere`, which ci_job_reads.py holds to this step's package list, built from

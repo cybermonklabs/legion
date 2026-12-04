@@ -12,9 +12,7 @@ name: CI job lint
 # steps queues its command and returns, the commands run beside each other, no more at once than
 # the runner has cores, and the step "Wait for the script harnesses and judge them" before the
 # uploads and the ci-ok report is their verdict, with each command's log, exit status and wall and
-# CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool). The
-# critical-path report modelled about 3.0 runner-minutes saved per run of this job from running
-# them beside each other (dispatch://INFRA-6469/artifact/ci-review-critical-path-md).
+# CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool).
 # Two groups of steps stay synchronous. Before the first command is queued: the checkout, the
 # fetch of the changes job's filters, Setup Bun and the install (which give the checks those
 # filters and node_modules), the bun.lock check (its bun install --lockfile-only rewrites
@@ -113,14 +111,14 @@ jobs:
       # parents or more: with fewer those two refuse by themselves, and this step fetches nothing
       # for them. It fetches each commit once, one commit deep and without blobs, in one fetch,
       # before the pool's first command starts. It exists because a fetch with a depth writes
-      # .git/shallow under .git/shallow.lock, so two such fetches into one .git at once fail.
-      # ShellCheck fetched its base every time, and the contract check
-      # (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the report
-      # (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch theirs only when the checkout
-      # lacks it, so after this step none of the three fetches a commit, and no pooled command of
-      # this job fetches with a depth. It writes no output: each of the three still reads its own
-      # base, and none takes it from here. Its condition is the union of the three steps'
-      # conditions. The checkout keeps no credentials, so the fetch is anonymous.
+      # .git/shallow under .git/shallow.lock, so two such fetches into one .git at once fail. The
+      # contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the report
+      # (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch their base only when the checkout
+      # lacks it, and ShellCheck's own script fetches nothing, so after this step none of the three
+      # fetches a commit, and no pooled command of this job fetches with a depth. It writes no
+      # output: each of the three still reads its own base, and none takes it from here. Its
+      # condition is the union of the three steps' conditions. The checkout keeps no credentials,
+      # so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         env:
@@ -145,12 +143,12 @@ jobs:
           git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
 
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
-      # the step's own directory and environment, beside the others (longest first by the
-      # critical-path report's medians), and "Wait for the script harnesses and judge them" is
-      # their verdict and prints each one's log. A multi-line script is the body of a shell
-      # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
-      # a step's own script: nothing of it expands before the pool runs it, and actionlint's
-      # ShellCheck reads it as code (ci_job_reads.py's pooled_script says why).
+      # the step's own directory and environment, beside the others (longest first), and "Wait for
+      # the script harnesses and judge them" is their verdict and prints each one's log. A
+      # multi-line script is the body of a shell function, pooled_<entry>, which the step exports
+      # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
+      # the pool runs it, and actionlint's ShellCheck reads it as code (ci_job_reads.py's
+      # pooled_script says why).
       - name: Check image triggers cover every image input
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml

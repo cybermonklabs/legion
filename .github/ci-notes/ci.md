@@ -3189,10 +3189,10 @@ and base steps stay plain steps: each pooled command takes the PATH and caches l
 base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy
 binaries` and the gotestsum steps write those files in the pool. lint queues its twenty-seven
-independent check commands in its main pool (longest first by the critical-path report's medians;
-each multi-line script an exported shell function, as in envoy-go-build), in two groups:
-twenty-two after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check
-(which rewrites bun.lock) and the one base-commit fetch for the daemon API contract check,
+independent check commands in its main pool (longest first; each multi-line script an exported
+shell function, as in envoy-go-build), in two groups: twenty-two after checkout, the `ci-filters`
+download, Setup Bun, `bun install`, the bun.lock check (which rewrites bun.lock) and the one
+base-commit fetch for the daemon API contract check,
 ShellCheck and the quality report (the job's one fetch with a depth, so no pooled command fetches
 with a depth); and five after setup-go and the `go-notices` restore (every command that runs `go`
 takes the PATH and cache they leave). The daemon API contract check and ShellCheck share one
