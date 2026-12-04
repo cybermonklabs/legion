@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PEOPLE_LIST_FAILED } from "./inbox-words";
 import { EVERYONE_FILTER_VALUE, isOwnList, UNASSIGNED_FILTER_VALUE } from "./sections";
 
 function triggerText(selected: readonly string[], viewer: string): string {
@@ -67,8 +68,9 @@ export function AssigneeFilter({
       // Main's keys on the trigger, until a piece of INFRA-3135 converts this page.
       triggerKeys="page"
       emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-      error={people.isError ? "Could not load the people list." : null}
+      error={people.isError ? PEOPLE_LIST_FAILED : null}
       label="Assignee"
+      sr="sr-inbox-assignee-filter-error"
       onChange={onChange}
       onOpenChange={(next) => {
         if (next) setWanted(true);

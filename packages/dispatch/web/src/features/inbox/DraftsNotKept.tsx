@@ -6,6 +6,11 @@ import {
   calloutWarningText,
 } from "../../theme/shell-classes";
 import {
+  DRAFT_NOT_KEPT_REFUSED,
+  draftNotKeptTooLong,
+  draftsNotKeptStoreFull,
+} from "../shell/shell-words";
+import {
   DRAFT_KEPT_UNITS,
   type NotKeptReason,
   STORE_KEPT_UNITS,
@@ -14,10 +19,9 @@ import {
 
 /** What the shell says for each reason the tab keeps a draft for no reload (`draft-store.ts`). */
 const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
-  refused:
-    "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
-  "store full": `This tab keeps at most ${STORE_KEPT_UNITS.toLocaleString("en-US")} characters of drafts of one kind for a reload and holds that many already, so a newer draft you have not sent is lost if the page reloads. It stays while the page is open; send or discard an older draft and it is kept.`,
-  "too long": `A draft you have not sent is longer than ${DRAFT_KEPT_UNITS.toLocaleString("en-US")} characters, the most this tab keeps of one draft for a reload, so it is lost if the page reloads. It stays while the page is open.`,
+  refused: DRAFT_NOT_KEPT_REFUSED,
+  "store full": draftsNotKeptStoreFull(STORE_KEPT_UNITS),
+  "too long": draftNotKeptTooLong(DRAFT_KEPT_UNITS),
 };
 
 /** The shell's word on drafts the tab does not keep for a reload, in its status corner: every
@@ -29,6 +33,7 @@ export function DraftsNotKept(): ReactNode {
   return (
     <div
       className={`space-y-1 rounded-lg border px-3 py-2 text-xs font-medium shadow-lg ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      data-sr="sr-shell-drafts-not-kept"
       data-testid="drafts-not-kept"
       role="status"
     >

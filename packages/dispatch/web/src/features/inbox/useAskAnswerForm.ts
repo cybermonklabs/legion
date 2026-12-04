@@ -33,7 +33,11 @@ import type {
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import {
+  ASK_ANSWER_FAILURE_WORDS,
+  ASK_FORM_WORDS,
+  askAnswerFormRefusal,
+} from "../ask-body/ask-body-words";
 import {
   type FormRefusalPress,
   pressOn,
@@ -90,10 +94,6 @@ interface AskAnswerFailure {
   /** False for a refusal the same answer never gets past. */
   retryable: boolean;
 }
-
-/** The next step of a form refusal on the card, once it has picked Request changes and filled the
- *  reason with what Dispatch wrote for the author. */
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
 /**
  * The answer field after a refusal of the form (plan decision 14): Dispatch's reason for the
@@ -222,7 +222,7 @@ export interface AskAnswerForm {
  * document's live state past what the server can decode, or an approval of a document whose text
  * breaks the form of The Spec. For that one the card shows Dispatch's own words, which name each
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
- * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
+ * card has already picked, so the card names the press that is left (`askAnswerFormRefusal`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
  * again (`retryLast`). Any other failure may pass on a retry.
  */
@@ -239,45 +239,42 @@ function answerFailure(answer: {
     switch (error.code) {
       case "ASK_ANSWER_CHANGED":
         return {
-          message: "The answer changed since you opened it; here is the current one.",
+          message: ASK_ANSWER_FAILURE_WORDS.changed,
           retryable: false,
         };
       case "NOT_ANSWERER":
         return {
-          message: "Only the person who answered can change this answer.",
+          message: ASK_ANSWER_FAILURE_WORDS.notAnswerer,
           retryable: false,
         };
       case "ASK_APPROVAL_REVIEW":
         return {
-          message: "An approval is a review; record a new review on the document.",
+          message: ASK_ANSWER_FAILURE_WORDS.approvalReview,
           retryable: false,
         };
       case "ASK_CLOSED":
         return {
-          message: "This ask was already answered, so your answer was not saved.",
+          message: ASK_ANSWER_FAILURE_WORDS.closed,
           retryable: false,
         };
       case "ASK_RESOLVED":
-        return { message: "This ask was closed, so your answer was not saved.", retryable: false };
+        return { message: ASK_ANSWER_FAILURE_WORDS.resolved, retryable: false };
       case "ASK_EDITED":
         return {
-          message: "Your answer was not saved, because the question changed.",
+          message: ASK_ANSWER_FAILURE_WORDS.edited,
           retryable: false,
         };
       case "CAP_EXCEEDED":
         return {
-          message: apiErrorMessage(
-            error,
-            "Your answer was not saved, because its document would be too large to load."
-          ),
+          message: apiErrorMessage(error, ASK_ANSWER_FAILURE_WORDS.documentTooLarge),
           retryable: false,
         };
       case "SPEC_FORM":
         // Dispatch sends `refusal` in every SPEC_FORM body (the OpenAPI document requires it).
-        return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
+        return { message: askAnswerFormRefusal(error.refusal), retryable: false };
     }
   }
-  return { message: "Could not save your answer.", retryable: true };
+  return { message: ASK_ANSWER_FAILURE_WORDS.failed, retryable: true };
 }
 
 export function useAskAnswerForm({

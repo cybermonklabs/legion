@@ -78,6 +78,7 @@ import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } fro
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
+import { INBOX_HELD_LEFT, INBOX_LOADING_LABEL } from "./inbox-words";
 import {
   type InboxListRow,
   rowId,
@@ -460,7 +461,9 @@ function ThreadShortRow({
     <ShortRowFrame
       actions={
         <>
-          {reference === undefined ? null : <CopyRefButton route={reference} />}
+          {reference === undefined ? null : (
+            <CopyRefButton route={reference} sr="sr-inbox-row-copy-reference" />
+          )}
           <DismissControl shown={selected} thread={thread} />
         </>
       }
@@ -1805,7 +1808,7 @@ export function Inbox({
   ]);
 
   if (inbox.isPending || whoAmI.isPending) {
-    return <LoadingSkeleton label="Loading your inbox" />;
+    return <LoadingSkeleton label={INBOX_LOADING_LABEL} sr="sr-inbox-loading" />;
   }
   if (inbox.isError || viewer === undefined || place === undefined) {
     return <p className={dangerText}>Could not load your inbox.</p>;
@@ -2044,7 +2047,12 @@ export function Inbox({
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
+        <p
+          className={`text-sm ${dangerText}`}
+          data-inbox-dismiss-refused=""
+          data-sr="sr-inbox-dismiss-refused"
+          role="alert"
+        >
           {dismissWrite.refusal}
         </p>
       )}
@@ -2054,9 +2062,10 @@ export function Inbox({
       <p
         className={`text-sm empty:sr-only ${textMutedOnCanvas}`}
         data-inbox-row-left=""
+        data-sr="sr-inbox-held"
         role="status"
       >
-        {rowLeft ? "This item left your Inbox." : null}
+        {rowLeft ? INBOX_HELD_LEFT : null}
       </p>
     </>
   );

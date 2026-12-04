@@ -36,13 +36,15 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import {
   DECISION_ACT_WORDS,
+  DECISION_CHANGE_STOPPED,
   DECISION_KIND_WORDS,
   DECISION_LINE_WORDS,
   DECISION_LINK_WORDS,
   DECISION_STATE_WORDS,
+  decisionKeepStopped,
 } from "./decision-card-words";
 
 /**
@@ -521,7 +523,6 @@ function DecisionActs({
   palette: CardPalette;
 }): ReactNode {
   const [changing, setChanging] = useState(false);
-  const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
   return (
     <div className="space-y-2">
@@ -550,16 +551,15 @@ function DecisionActs({
         )}
       </div>
       {keep === undefined || keep.error === null ? null : (
-        <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
+        <p
+          className={`text-sm ${tones.failed}`}
+          data-sr="sr-spec-decision-keep-refused"
+          role="alert"
+          {...marks?.pageChrome}
+        >
           {/* A Keep the reader stopped may have been made, and Keep is a press of its own,
               under a key of its own. */}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {keep.error instanceof SendStoppedError ? decisionKeepStopped(name) : keep.error.message}
         </p>
       )}
       {changing && change !== undefined ? (
@@ -596,7 +596,6 @@ function ChangeForm({
   palette: CardPalette;
 }): ReactNode {
   const [body, setBody] = useState("");
-  const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -627,14 +626,19 @@ function ChangeForm({
         onChange={(next) => setBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
+        sr="sr-spec-decision-change-reference-search"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (
-        <p className={`text-sm ${tones.failed}`} role="alert">
+        <p
+          className={`text-sm ${tones.failed}`}
+          data-sr="sr-spec-decision-change-refused"
+          role="alert"
+        >
           {/* A change the reader stopped may have been posted, and Send change is a press of
               its own, under a key of its own. */}
           {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew })
+            ? DECISION_CHANGE_STOPPED
             : change.error.message}
         </p>
       )}

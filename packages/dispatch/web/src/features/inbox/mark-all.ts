@@ -32,20 +32,11 @@ import type {
 } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./InboxBar";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
-
-/** What the page says when the server refused the press and nothing was marked. */
-export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
-
-/** What the page says of a press the reader stopped, which may have marked the rows: the list is
- *  read again from Dispatch, and the button is back while a thread there is still unread. */
-export const MARK_ALL_STOPPED_TEXT = stoppedWriteNote("the read mark", "saved", {
-  anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-});
 
 /**
  * The body one press sends: the read mark the list was read at, and the list's own narrowing

@@ -6,6 +6,7 @@ import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
+import { snoozeFailed } from "./inbox-words";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -49,9 +50,10 @@ export function SnoozeControl({
   const failure = write.failed ? (
     <div className="basis-full">
       <QueryError
-        message={write.error ?? `Could not snooze ${label}.`}
+        message={write.error ?? snoozeFailed(label)}
         onRetry={write.retry}
         retrying={write.pending}
+        sr="sr-inbox-snooze-refused"
       />
     </div>
   ) : null;

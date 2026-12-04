@@ -1,0 +1,96 @@
+import type { AskUrgency } from "../../api/types";
+import { notConfirmedText } from "../writes/write-words";
+
+export const INBOX_HELD_LEFT = "This item left your Inbox.";
+export const INBOX_LOADING_LABEL = "Loading your inbox";
+export const THREAD_LOADING_LABEL = "Opening the thread";
+export const CONVERSATION_LOADING_LABEL = "Opening the conversation";
+export const PEOPLE_LIST_FAILED = "Could not load the people list.";
+export const SUBSCRIBERS_FAILED = "Subscribers unavailable — Envoy listener unreachable.";
+export const UNFOLLOW_FAILED = "Could not unfollow.";
+export const UNSUBSCRIBE_FAILED = "Could not unsubscribe.";
+export const REPLY_FAILED = "Could not post your reply.";
+export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
+export const MARK_ALL_STOPPED_TEXT = `${notConfirmedText("the read mark", "saved")} The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.`;
+export const APPROVE_STOPPED_TEXT = `${notConfirmedText("your approval", "recorded")} Pressing Approve again sends a new approval.`;
+
+export function openingText(label: string): string {
+  return `Opening ${label}`;
+}
+
+export function assignToMeFailed(key: string): string {
+  return `Could not assign ${key} to you.`;
+}
+
+export function snoozeFailed(label: string): string {
+  return `Could not snooze ${label}.`;
+}
+
+function threadsOf(n: number): string {
+  return `${n} ${n === 1 ? "thread" : "threads"}`;
+}
+
+export function dismissRefused(n: number, reason: string): string {
+  return `Could not dismiss ${threadsOf(n)}: ${reason}.`;
+}
+
+export function restoreRefused(n: number, reason: string): string {
+  return `Could not move ${threadsOf(n)} back to the Inbox: ${reason}.`;
+}
+
+export function dismissStopped(n: number): string {
+  return `${notConfirmedText(`the dismissal of ${threadsOf(n)}`, "made")} Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`;
+}
+
+export function restoreStopped(n: number): string {
+  return `${notConfirmedText(`the move of ${threadsOf(n)} back to the Inbox`, "made")} Moving ${n === 1 ? "it" : "them"} back again sends a new write.`;
+}
+
+export function bulkSnoozeRefused(n: number, count: number, reason: string): string {
+  return `Could not snooze ${n} of ${count}: ${reason}.`;
+}
+
+export function bulkSnoozeMultipleRefusals(
+  n: number,
+  count: number,
+  reason: string,
+  others: number
+): string {
+  return `Could not snooze ${n} of ${count}: ${reason}, and ${others} other reason${others === 1 ? "" : "s"}.`;
+}
+
+export function bulkSnoozeStopped(n: number, count: number): string {
+  const next =
+    n === 1
+      ? "It stays marked, and the next pick snoozes it as a new write."
+      : "They stay marked, and the next pick snoozes them as a new write.";
+  return `${notConfirmedText(`the snooze of ${n} of ${count}`, "saved")} ${next}`;
+}
+/** The words of the request's documents and of its Approve. */
+export const APPROVAL_REQUEST_WORDS = Object.freeze({
+  approve: "Approve",
+  approved: "Approved",
+  approving: "Approving…",
+  awaiting: "Awaiting approval",
+  /** After a count in the phone item: "2 await you". */
+  await_you: "await you",
+  /** After one document's name and version in the phone item, read out and in its title:
+   *  "Verification v2 awaits you". */
+  awaits_you: "awaits you",
+  documents: "Documents of this request",
+  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
+  edited:
+    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  failed: "Could not send your approval.",
+} as const);
+
+/** Why Ask back and Reply refuse an empty box: each sends what the box holds. */
+export const EMPTY_DRAFT_REFUSAL = "Write something first.";
+
+/** The human label of each ask urgency. */
+export const URGENCY_LABELS: Record<AskUrgency, string> = {
+  blocking: "Blocking",
+  high: "High",
+  low: "Low",
+  med: "Medium",
+};

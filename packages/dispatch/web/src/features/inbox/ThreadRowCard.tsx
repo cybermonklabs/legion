@@ -102,6 +102,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
             message={
               stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
             }
+            sr="sr-inbox-thread-read-refused"
             onRetry={markRead.retry}
           />
         </div>

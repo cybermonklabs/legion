@@ -50,6 +50,9 @@ const primitives: Readonly<Record<string, string>> = {
   ArtifactUploadRow: "features/artifacts/ArtifactUpload.tsx",
 };
 
+// These hosts are in the areas, but the calls they forward to are outside the inventory.
+const primitiveHosts = { CopyRefButton: true, MentionField: true } as const;
+
 const required = [
   "focus-inbox",
   "focus-ask-card",
@@ -79,6 +82,7 @@ const sampleValues = {
   made: "saved",
   count: 2,
   label: "INFRA-1 set to done",
+  others: 2,
 } as const;
 
 const contractLines = document.split(/\r?\n/).flatMap((text, index) => {
@@ -198,6 +202,7 @@ function regionsIn(file: string) {
             .join(" ")
         );
       if (Object.hasOwn(primitives, name)) add("sr", `<${name}>`);
+      if (Object.hasOwn(primitiveHosts, name)) add("sr", `<${name}>`);
     }
     ts.forEachChild(node, visit);
   };

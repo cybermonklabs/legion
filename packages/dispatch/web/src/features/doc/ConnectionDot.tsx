@@ -54,6 +54,7 @@ export function ConnectionDot({
           ? "inline-flex shrink-0 items-center"
           : "inline-flex items-center gap-1"
       }
+      data-sr="sr-spec-connection-dot"
       role="status"
       title={tooltips ? label : undefined}
     >

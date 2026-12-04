@@ -22,8 +22,9 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { InboxBar, type InboxFilters } from "./InboxBar";
+import { MARK_ALL_REFUSED_TEXT } from "./inbox-words";
 import type { InboxListRow } from "./list-row";
-import { MARK_ALL_REFUSED_TEXT, markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
+import { markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
 import { useUnreadThreadCount } from "./useInboxCount";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

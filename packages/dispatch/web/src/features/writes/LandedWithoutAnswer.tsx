@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { landedWithoutAnswerText } from "./write-words";
 
 /**
  * The one line a create form shows when Dispatch made what it asked for and has no answer to give
@@ -18,10 +19,11 @@ export function LandedWithoutAnswer({
   return (
     <p
       className={`text-sm ${textSecondaryOnSurface}`}
+      data-sr="sr-spec-landed-without-answer"
       data-testid="landed-without-answer"
       role="status"
     >
-      {what} was made, but Dispatch lost its answer, so it may take a moment to appear.
+      {landedWithoutAnswerText(what)}
       {children === undefined ? null : <> {children}</>}
     </p>
   );

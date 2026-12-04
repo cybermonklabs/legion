@@ -5,6 +5,7 @@ import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
+import { COPIED_TEXT, COPY_FAILED_PREFIX, COPY_FAILED_SELECT_TEXT } from "./component-words";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 
@@ -35,6 +36,7 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
+  sr,
   value,
   what,
 }: {
@@ -43,6 +45,7 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  sr?: string;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
@@ -106,14 +109,15 @@ export function CopyButton({
           marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
+        data-sr={sr}
       >
         {status === "copied" ? (
-          "Copied"
+          COPIED_TEXT
         ) : children === status.failed ? (
-          "Copy failed - select the text"
+          COPY_FAILED_SELECT_TEXT
         ) : (
           <>
-            Copy failed -{" "}
+            {COPY_FAILED_PREFIX}
             <code
               className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
             >

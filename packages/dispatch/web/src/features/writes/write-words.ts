@@ -69,3 +69,22 @@ export const STOPPING_REASON = "The attempt already sent is still out.";
 /** The control's words: before the reader stops the write, and once they have. */
 export const STOP_TRYING_LABEL = "Stop trying";
 export const STOPPING_LABEL = "Stopping…";
+
+export const NO_KEY_RETRY_TEXT =
+  "A Retry sends the same change again, which is the same however often it is made.";
+
+function changeCount(n: number): string {
+  return `${n} ${n === 1 ? "change" : "changes"}`;
+}
+
+export function pendingSavingText(n: number): string {
+  return `Saving ${changeCount(n)}…`;
+}
+
+export function pendingLateText(n: number): string {
+  return `Dispatch has not confirmed ${changeCount(n)} — still trying`;
+}
+
+export function landedWithoutAnswerText(what: string): string {
+  return `${what} was made, but Dispatch lost its answer, so it may take a moment to appear.`;
+}

@@ -10,8 +10,8 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./InboxBar";
+import { bulkSnoozeMultipleRefusals, bulkSnoozeRefused, bulkSnoozeStopped } from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
 import { type AskSnoozeFailure, useAskSnoozeMany } from "./useAskSnooze";
 import {
@@ -37,10 +37,11 @@ function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): str
   if (first === undefined) return unconfirmed;
   const reasons = new Set(refused.map(({ reason }) => reason));
   // The reason is the server's own words for why it refused the snooze.
-  const head = `Could not snooze ${refused.length} of ${of}: ${first.reason}`;
   const others = reasons.size - 1;
   const said =
-    others === 0 ? `${head}.` : `${head}, and ${others} other reason${others === 1 ? "" : "s"}.`;
+    others === 0
+      ? bulkSnoozeRefused(refused.length, of, first.reason)
+      : bulkSnoozeMultipleRefusals(refused.length, of, first.reason, others);
   return unconfirmed === undefined ? said : `${said} ${unconfirmed}`;
 }
 
@@ -48,13 +49,7 @@ function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): str
  *  or undefined for none, in the words of a stopped write (`stoppedWriteNote`): each may have
  *  been saved and stays marked, so the next pick is a press of its own over it. */
 function snoozeStoppedText(stopped: number, of: number): string | undefined {
-  if (stopped === 0) return undefined;
-  return stoppedWriteNote(`the snooze of ${stopped} of ${of}`, "saved", {
-    anew:
-      stopped === 1
-        ? "It stays marked, and the next pick snoozes it as a new write."
-        : "They stay marked, and the next pick snoozes them as a new write.",
-  });
+  return stopped === 0 ? undefined : bulkSnoozeStopped(stopped, of);
 }
 
 /** The selection of one Inbox list, and the two presses it feeds. */

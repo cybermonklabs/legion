@@ -146,7 +146,11 @@ export function BulkBar({
         Clear selection
       </button>
       {refusal === undefined ? null : (
-        <p className={`basis-full text-sm ${dangerText}`} role="alert">
+        <p
+          className={`basis-full text-sm ${dangerText}`}
+          data-sr="sr-inbox-bulk-snooze-refused"
+          role="alert"
+        >
           {refusal}
         </p>
       )}

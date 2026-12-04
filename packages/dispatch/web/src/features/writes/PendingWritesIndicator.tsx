@@ -25,6 +25,7 @@ import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { pendingLateText, pendingSavingText } from "./write-words";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
  *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
@@ -260,7 +261,6 @@ export function PendingWritesIndicator(): ReactNode {
       waitingToSend(row) ||
       uploadedPercent(row) !== undefined
   );
-  const count = out.length === 1 ? "1 change" : `${out.length} changes`;
   const actionable = rows.some((row) => row.status === "late" || row.status === "refused");
   return (
     <section
@@ -273,8 +273,13 @@ export function PendingWritesIndicator(): ReactNode {
       ref={panel}
     >
       {out.length === 0 ? null : (
-        <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
-          {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
+        <p
+          aria-live="polite"
+          className={`font-medium ${textSecondaryOnSurface}`}
+          data-sr="sr-shell-pending-writes"
+          role="status"
+        >
+          {late ? pendingLateText(out.length) : pendingSavingText(out.length)}
         </p>
       )}
       {named.length === 0 ? null : (

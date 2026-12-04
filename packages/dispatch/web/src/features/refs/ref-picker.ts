@@ -1,7 +1,7 @@
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
-
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
+import { REF_SEARCH_UNREACHABLE } from "../doc/doc-words";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
 import type { TextSource } from "./text-references";
@@ -428,7 +428,7 @@ export type RefPickerState = "rows" | "loading" | "empty" | "unreachable";
 export const REF_PICKER_WORDS: Record<Exclude<RefPickerState, "rows">, string> = {
   empty: "No reference matches.",
   loading: "Loading references…",
-  unreachable: "Could not load references — Dispatch unreachable.",
+  unreachable: REF_SEARCH_UNREACHABLE,
 };
 
 /** What the live registry read behind the agent and role rows is, while it is not a list the

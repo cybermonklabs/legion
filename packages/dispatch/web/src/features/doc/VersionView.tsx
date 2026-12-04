@@ -14,8 +14,8 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
-import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
+import { CHANGED_TEXT_SENTENCE, versionRenderFailed } from "./doc-words";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -255,9 +255,15 @@ export function VersionView({
           </span>
         )}
       </h2>
-      {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
+      {highlightMissing ? (
+        <p data-sr="sr-spec-version-range-changed" role="status">
+          {CHANGED_TEXT_SENTENCE}
+        </p>
+      ) : null}
       {renderError === undefined ? null : (
-        <p role="alert">This version could not be rendered: {renderError}</p>
+        <p data-sr="sr-spec-version-render-error" role="alert">
+          {versionRenderFailed(renderError)}
+        </p>
       )}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}

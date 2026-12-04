@@ -1,12 +1,12 @@
 import type { BlockMark } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, ArtifactBlock, GraphReferences, IssueDecisions } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
+import { documentChangedText } from "./doc-words";
 
 /** What a stale block says when the reader rests on it. */
 export const STALE_BLOCK_TITLE = "A decision that shaped this block changed after it.";
@@ -95,7 +95,7 @@ export function changedSinceRead(
 
 /** The one line above the document. */
 export function readLineText(changed: ChangedSinceRead): string {
-  return `Changed since you last read version ${changed.version}: ${changed.headings.join(", ")}`;
+  return documentChangedText(changed.version, changed.headings.join(", "));
 }
 
 /** The editor's block marks: each stale block with its title, then each changed block. */

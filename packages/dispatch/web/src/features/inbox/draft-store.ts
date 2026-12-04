@@ -9,8 +9,7 @@ import {
   shape,
 } from "../writes/tab-storage";
 
-/** Why Ask back and Reply refuse an empty box: each sends what the box holds. */
-export const EMPTY_DRAFT_REFUSAL = "Write something first.";
+import { EMPTY_DRAFT_REFUSAL } from "./inbox-words";
 
 /** Why a send that posts what the box holds refuses `text`, or `null` where it does not: the
  *  one rule, because the open card's Ask back and the answered ask's Reply are the same send. */

@@ -18,6 +18,7 @@ import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { SUBSCRIBERS_FAILED, UNFOLLOW_FAILED, UNSUBSCRIBE_FAILED } from "./inbox-words";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -444,8 +445,9 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
-            message="Subscribers unavailable — Envoy listener unreachable."
+            message={SUBSCRIBERS_FAILED}
             onRetry={() => subscribersQuery.refetch()}
+            sr="sr-inbox-subscribers-error"
             retrying={subscribersQuery.isFetching}
           />
         </div>
@@ -453,18 +455,18 @@ export function AskRecipients({
       {unfollow.isError ? (
         <div className="mt-2">
           <QueryError
-            message={stoppedNote(unfollow, "the unfollow", "made") ?? "Could not unfollow."}
+            message={stoppedNote(unfollow, "the unfollow", "made") ?? UNFOLLOW_FAILED}
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}
+            sr="sr-inbox-unfollow-refused"
           />
         </div>
       ) : null}
       {unsubscribe.isError ? (
         <div className="mt-2">
           <QueryError
-            message={
-              stoppedNote(unsubscribe, "the unsubscribe", "made") ?? "Could not unsubscribe."
-            }
+            message={stoppedNote(unsubscribe, "the unsubscribe", "made") ?? UNSUBSCRIBE_FAILED}
+            sr="sr-inbox-unsubscribe-refused"
             onRetry={unsubscribe.retry}
             retrying={unsubscribe.isPending}
           />

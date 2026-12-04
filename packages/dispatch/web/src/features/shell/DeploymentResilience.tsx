@@ -19,6 +19,13 @@ import {
 } from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
+import {
+  DISMISS_UPDATE_LABEL,
+  DISMISS_UPDATE_TEXT,
+  NEW_VERSION_LABEL,
+  NEW_VERSION_TEXT,
+  RELOAD_TEXT,
+} from "./shell-words";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -391,24 +398,23 @@ export function DeploymentResilience(): ReactNode {
 
   return (
     <section
-      aria-label="A new version is available"
+      aria-label={NEW_VERSION_LABEL}
       className={`fixed right-4 bottom-[calc(var(--foot-page-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${card} ${borderStrong}`}
+      data-sr="sr-shell-update"
       ref={bannerRef}
       role="status"
     >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
-        A new version is available - Reload to receive all updates
-      </p>
+      <p className={`text-sm ${textSecondaryOnSurface}`}>{NEW_VERSION_TEXT}</p>
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
           onClick={() => window.location.reload()}
           type="button"
         >
-          Reload
+          {RELOAD_TEXT}
         </button>
         <button
-          aria-label="Dismiss update notice"
+          aria-label={DISMISS_UPDATE_LABEL}
           className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => {
             dismissed.current = true;
@@ -416,7 +422,7 @@ export function DeploymentResilience(): ReactNode {
           }}
           type="button"
         >
-          Dismiss
+          {DISMISS_UPDATE_TEXT}
         </button>
       </div>
     </section>

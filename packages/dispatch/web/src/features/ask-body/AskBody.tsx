@@ -450,6 +450,7 @@ export function AskBody({
       draft={answerText}
       field={(props) => (
         <MentionField
+          sr="sr-ask-answer-reference-search"
           {...props}
           askAnswer={true}
           className={`font-normal ${growingField}`}
@@ -537,6 +538,7 @@ export function AskBody({
                   )
                 : answerFailure.message
             }
+            sr="sr-ask-answer-refused"
           />
         )}
       </>
@@ -715,6 +717,7 @@ export function AskBody({
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
             retrying={mutation.isPending}
+            sr="sr-ask-answer-refused"
           />
         )}
         {clarification.isError ? (
@@ -730,6 +733,7 @@ export function AskBody({
             }
             onRetry={() => submitGuard.retryLast(clarification)}
             retrying={clarification.isPending}
+            sr="sr-ask-clarification-refused"
           />
         ) : null}
       </form>

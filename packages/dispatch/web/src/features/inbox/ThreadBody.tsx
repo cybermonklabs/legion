@@ -74,6 +74,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { CONVERSATION_LOADING_LABEL, THREAD_LOADING_LABEL } from "./inbox-words";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
@@ -350,7 +351,8 @@ function CommentThreadBody({
         ? api.listComments(owner.issueKey)
         : api.listArtifactComments(owner.artifactId),
   });
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  if (comments.isPending)
+    return <LoadingSkeleton label={THREAD_LOADING_LABEL} sr="sr-inbox-thread-loading" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -465,7 +467,8 @@ function MessageThreadBody({
     queryKey: messagesKey,
     queryFn: () => api.listIssueMessages(issueKey),
   });
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  if (messages.isPending)
+    return <LoadingSkeleton label={THREAD_LOADING_LABEL} sr="sr-inbox-thread-loading" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -551,7 +554,8 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const read = useQuery(askThreadQuery(thread.thread_id));
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  if (read.isPending)
+    return <LoadingSkeleton label={THREAD_LOADING_LABEL} sr="sr-inbox-thread-loading" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -616,7 +620,8 @@ function AgentThreadBody({
     (candidate) => candidate.message.id === thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
+  if (messages.isPending)
+    return <LoadingSkeleton label={CONVERSATION_LOADING_LABEL} sr="sr-inbox-thread-loading" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
@@ -744,7 +749,9 @@ export function ThreadBody({
       );
     }
     if (document === undefined || artifactId === undefined) {
-      return artifact.isPending ? <LoadingSkeleton label="Opening the thread" /> : null;
+      return artifact.isPending ? (
+        <LoadingSkeleton label={THREAD_LOADING_LABEL} sr="sr-inbox-thread-loading" />
+      ) : null;
     }
     return (
       <CommentThreadBody

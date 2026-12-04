@@ -18,7 +18,7 @@ import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
+import { CHANGED_TEXT_SENTENCE } from "../doc/doc-words";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";

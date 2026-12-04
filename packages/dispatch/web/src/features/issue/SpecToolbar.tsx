@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-
+import { COPIED_TEXT, COPY_FAILED_SELECT_TEXT } from "../../components/component-words";
 import { successText } from "../../theme/classes";
 import {
   dangerText,
@@ -70,7 +70,7 @@ export function SpecToolbar({
         Name
       </button>
       <ConnectionDot connection={toolbar.connection} pending={toolbar.pending} />
-      <CopyRefButton route={reference} />
+      <CopyRefButton route={reference} sr="sr-spec-toolbar-copy-reference" />
       {version === undefined ? (
         <>
           <button
@@ -89,9 +89,10 @@ export function SpecToolbar({
           {copyFeedback === undefined ? null : (
             <span
               className={`text-xs font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
+              data-sr="sr-spec-toolbar-copy-link"
               role="status"
             >
-              {copyFeedback === "copied" ? "Copied" : "Copy failed - select the text"}
+              {copyFeedback === "copied" ? COPIED_TEXT : COPY_FAILED_SELECT_TEXT}
             </span>
           )}
         </>

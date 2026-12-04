@@ -19,6 +19,7 @@
  * `DECLARED_WORDS` holds every word of the three lists (R13).
  */
 import {
+  ASK_ANSWER_FAILURE_WORDS,
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_DECLINE_WORDS,
@@ -142,7 +143,7 @@ const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 /**
  * The ask body's words that it draws wherever it draws the part that holds them, which is on
  * load: every word of `ask-body/ask-body-words.ts` but `ASK_BODY_ANSWERS`. The list's urgency
- * words are read as a copy, since the table is `inbox/ask-urgency.ts`'s own. Its words for how a
+ * words are read as a copy, since the table is `inbox/inbox-words.ts`'s own. Its words for how a
  * question was closed (`ASK_SHARED_WORDS.resolution`) are not taken in again: they are
  * `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which `NODE_STATE_WORDS.ask` holds already, and one
  * of them, "Retracted", is a check state's word too, which only that table may say.
@@ -168,6 +169,7 @@ export const ASK_BODY_ANSWERS = freeze({
     answering,
     changed,
     clarification_failed,
+    failure: ASK_ANSWER_FAILURE_WORDS,
     refused,
     saving,
     sending,

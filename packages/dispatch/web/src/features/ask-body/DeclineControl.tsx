@@ -162,6 +162,7 @@ function DeclineDialog({
             {ASK_DECLINE_WORDS.explained}
           </p>
           <MentionField
+            sr="sr-ask-decline-reference-search"
             body={note}
             className="text-sm"
             describedBy={[countId]}
@@ -191,7 +192,7 @@ function DeclineDialog({
             {` ${ASK_DECLINE_WORDS.left}`}
           </p>
           {error === null ? null : (
-            <p className={`text-sm ${tones.failed}`} role="alert">
+            <p className={`text-sm ${tones.failed}`} data-sr="sr-ask-decline-refused" role="alert">
               {/* The server's own words where it gave any - the note is too long, the ask is an
                   approval request, it is already closed - since each says what to do next. A
                   decline the reader stopped may have been made, and the button below is a press

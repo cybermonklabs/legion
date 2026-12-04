@@ -23,30 +23,13 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
+import { APPROVAL_REQUEST_WORDS, APPROVE_STOPPED_TEXT } from "./inbox-words";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
-
-/** The words of the request's documents and of its Approve. */
-const APPROVAL_REQUEST_WORDS = Object.freeze({
-  approve: "Approve",
-  approved: "Approved",
-  approving: "Approving…",
-  awaiting: "Awaiting approval",
-  /** After a count in the phone item: "2 await you". */
-  await_you: "await you",
-  /** After one document's name and version in the phone item, read out and in its title:
-   *  "Verification v2 awaits you". */
-  awaits_you: "awaits you",
-  documents: "Documents of this request",
-  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
-  edited:
-    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
-  failed: "Could not send your approval.",
-} as const);
 
 /** One requested document and its approval state at the named version. */
 interface RequestDocument {
@@ -145,9 +128,7 @@ interface ApprovePress extends AskPress {
 
 function approvalFailureMessage(error: Error): string {
   if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("your approval", "recorded", {
-      anew: "Pressing Approve again sends a new approval.",
-    });
+    return APPROVE_STOPPED_TEXT;
   }
   if (error instanceof ApiError) {
     return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
@@ -288,7 +269,11 @@ export function ApprovalRequestReview({
         </button>
       ) : null}
       {refusal === undefined ? null : (
-        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
+        <p
+          className={`basis-full text-sm whitespace-pre-line ${dangerText}`}
+          data-sr="sr-inbox-approval-refused"
+          role="alert"
+        >
           {approvalFailureMessage(refusal)}
         </p>
       )}

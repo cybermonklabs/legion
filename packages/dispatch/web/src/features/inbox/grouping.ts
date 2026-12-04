@@ -17,7 +17,8 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
 import { NO_FILTER_VALUE } from "../refs/routes";
-import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
+import { ASK_URGENCIES_ASCENDING } from "./ask-urgency";
+import { URGENCY_LABELS } from "./inbox-words";
 import {
   INBOX_ROW_TYPES,
   type InboxListRow,

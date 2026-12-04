@@ -57,7 +57,7 @@ import {
   DECISION_LINE_WORDS,
   DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
-import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
+import { URGENCY_LABELS } from "../web/src/features/inbox/inbox-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   AUTHOR_TEXT_ATTRIBUTE,

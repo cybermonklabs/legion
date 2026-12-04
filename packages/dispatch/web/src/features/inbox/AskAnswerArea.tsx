@@ -172,7 +172,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         // whole: one line is the touch floor's 44 px.
         rows: 2,
       })}
-      <DraftUploadStatus upload={upload} />
+      <DraftUploadStatus sr="sr-inbox-answer-file-uploading" upload={upload} />
       {names.map((name) => {
         const reason = refusals[name];
         return reason === null || !shown.has(name) ? null : (

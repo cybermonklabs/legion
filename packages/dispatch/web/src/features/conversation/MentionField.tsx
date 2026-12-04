@@ -117,6 +117,7 @@ export function MentionField({
   placeholder,
   project,
   readOnly = false,
+  sr,
   rows = 1,
   targets,
   writing,
@@ -192,6 +193,7 @@ export function MentionField({
    *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
    *  none, the picker's own. */
   readonly pickerWords?: RefPickerWords;
+  readonly sr?: string;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
   readonly placeholder?: string;
@@ -451,14 +453,26 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+        <RefPickerList
+          id={listboxId}
+          onTake={takePick}
+          picker={picker}
+          sr={sr}
+          words={pickerWords}
+        />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList
+            id={listboxId}
+            onTake={takePick}
+            picker={picker}
+            sr={sr}
+            words={pickerWords}
+          />
         </div>
       ) : null}
       {description === undefined ? null : (

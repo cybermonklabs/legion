@@ -15,7 +15,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
+import { EMPTY_DRAFT_REFUSAL } from "./inbox-words";
 
 /** The ask's shared answer area stores a picked session as a reference in the text
  * that Ask back, Reply and Answer send. */

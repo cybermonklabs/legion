@@ -6,6 +6,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ERROR_BOUNDARY_HELP, ERROR_BOUNDARY_RELOAD, errorBoundaryText } from "./shell-words";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -49,23 +50,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return (
       <section
         className={`rounded-xl border p-4 ${calloutDangerBorder}`}
+        data-sr="sr-shell-render-error"
         data-testid="error-boundary"
         role="alert"
       >
         <h2 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
-          Something went wrong in {this.props.region}.
+          {errorBoundaryText(this.props.region)}
         </h2>
-        <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-          The rest of Dispatch still works. Reloading usually clears it; if it comes back, the
-          message below names the failure.
-        </p>
+        <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>{ERROR_BOUNDARY_HELP}</p>
         <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
         <button
           className={`mt-3 text-sm font-medium underline ${dangerText}`}
           onClick={() => window.location.reload()}
           type="button"
         >
-          Reload Dispatch
+          {ERROR_BOUNDARY_RELOAD}
         </button>
       </section>
     );

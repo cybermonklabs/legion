@@ -20,6 +20,7 @@ import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
   expiredRetryNote,
+  NO_KEY_RETRY_TEXT,
   notConfirmedText,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
@@ -197,7 +198,7 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {
-    return "A Retry sends the same change again, which is the same however often it is made.";
+    return NO_KEY_RETRY_TEXT;
   }
   return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : expiredRetryNote(made);
 }

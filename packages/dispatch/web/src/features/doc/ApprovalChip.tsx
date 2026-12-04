@@ -51,8 +51,9 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { REQUEST_CHANGES_FAILED, REQUEST_CHANGES_STOPPED } from "./doc-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
@@ -295,6 +296,7 @@ function RequestChangesDialog({
               text up to half the window (`growingField`), so the reason that Dispatch wrote after a
               form refusal shows whole, not in two lines. */}
           <MentionField
+            sr="sr-spec-review-reference-search"
             className={`text-sm ${growingField}`}
             body={reason}
             disabled={page === null && saving}
@@ -319,17 +321,19 @@ function RequestChangesDialog({
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
           {error === null ? null : (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
+            <p
+              className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}
+              data-sr="sr-spec-review-refused"
+              role="alert"
+            >
               {/* A reason Dispatch refused for its length says so in its own words, which name
                   the block and the bound; a review the reader stopped may have been made, and
                   Request changes is a press of its own; any other failure is worth another try. */}
               {isCapExceeded(error)
                 ? error.message
                 : error instanceof SendStoppedError
-                  ? stoppedWriteNote("your review", "made", {
-                      anew: "Request changes sends a new review.",
-                    })
-                  : "Could not request changes. Try again."}
+                  ? REQUEST_CHANGES_STOPPED
+                  : REQUEST_CHANGES_FAILED}
             </p>
           )}
           {refusal === null ? null : (
@@ -662,6 +666,7 @@ export function ApprovalChip({
       {variant === "header" && showActions && formRefusal !== undefined ? (
         <p
           className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+          data-sr="sr-spec-review-form-refused"
           role="alert"
         >
           {formRefusal.message}

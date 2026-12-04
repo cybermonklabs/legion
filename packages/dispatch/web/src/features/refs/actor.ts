@@ -1,4 +1,5 @@
 import type { Actor, AskResolution } from "../../api/types";
+import { ASK_RESOLUTION_WORDS } from "../../components/component-words";
 
 /** Whether an actor is the signed-in viewer: a human whose login is theirs, in any casing, as
  *  the server matches it. */
@@ -19,30 +20,19 @@ export function askResolutionReason(resolution: AskResolution): string | undefin
   return resolution.reason;
 }
 
-/**
- * The word for each way an ask is closed, as `askResolutionBadge` below spells it: the badge the
- * card draws and the verb of its resolution line. The list of the new issue page's words reads
- * this table (`NODE_STATE_WORDS.ask` in `features/issue-page/page-words.ts`), so an ask's row
- * there says of a closed ask what its card says.
- */
-export const ASK_RESOLUTION_WORDS = {
-  declined: "Declined",
-  resolved: "Resolved",
-  retracted: "Retracted",
-  withdrawn: "Withdrawn",
-} as const;
+export { ASK_RESOLUTION_WORDS } from "../../components/component-words";
 
 /** The badge naming how an ask was resolved, which is also the verb of its resolution line. */
 export function askResolutionBadge(resolution: AskResolution): string {
   switch (resolution.kind) {
     case "withdrawn":
-      return "Withdrawn";
+      return ASK_RESOLUTION_WORDS.withdrawn;
     case "retracted":
-      return "Retracted";
+      return ASK_RESOLUTION_WORDS.retracted;
     case "declined":
-      return "Declined";
+      return ASK_RESOLUTION_WORDS.declined;
     case "resolved":
-      return "Resolved";
+      return ASK_RESOLUTION_WORDS.resolved;
     // The route table carries the kind as a plain string; a word this build does not know is
     // shown as the server wrote it rather than as an empty badge.
     default:

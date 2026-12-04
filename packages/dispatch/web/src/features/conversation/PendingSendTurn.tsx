@@ -14,6 +14,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { PENDING_SEND_WORDS } from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { SessionSends } from "./useSessionSends";
 
@@ -80,8 +81,12 @@ export function PendingSendTurn({
           </>
         ) : held.signingOutElsewhere ? (
           <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Waiting for a sign-out in another tab
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-sr="sr-inbox-pending-send"
+              role="status"
+            >
+              {PENDING_SEND_WORDS.signOut}
             </p>
             {held.status === "waiting" ? (
               <RefusableButton
@@ -95,8 +100,12 @@ export function PendingSendTurn({
           </>
         ) : held.status === "waiting" ? (
           <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Waiting to send
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-sr="sr-inbox-pending-send"
+              role="status"
+            >
+              {PENDING_SEND_WORDS.waiting}
             </p>
             <RefusableButton
               look="secondary-compact"
@@ -108,8 +117,12 @@ export function PendingSendTurn({
           </>
         ) : (
           <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              {held.status === "late" ? KEYED_SEND_LATE_TEXT : "Sending…"}
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-sr="sr-inbox-pending-send"
+              role="status"
+            >
+              {held.status === "late" ? KEYED_SEND_LATE_TEXT : PENDING_SEND_WORDS.sending}
             </p>
             {held.status === "late" ? (
               <StopTrying onStop={() => sends.stop(held)} stopping={held.stopping} />

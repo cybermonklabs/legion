@@ -79,7 +79,8 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
-import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
+import { ASK_URGENCIES_ASCENDING } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../inbox/inbox-words";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
 import { partyOfAddress } from "../refs/party-mention";
@@ -129,7 +130,16 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import {
+  CLOSED_SEND_TEXT,
+  COMPOSER_WORDS,
+  type ComposerWords,
+  composerRefusedText,
+  DELETED_REPLY_WAY,
+  DISCARD_DRAFT_LABEL,
+  DISCARD_DRAFT_WORDS,
+  OFFERED_DRAFT_SEND_TEXT,
+} from "./composer-words";
 import {
   deliveryModesOf,
   MODE_LABELS,
@@ -165,11 +175,6 @@ import { useAgents } from "./useAgents";
 import { useComposerSend } from "./useComposerSend";
 import { useDraftHomes } from "./useDraftHomes";
 import { mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
-
-/** Where a composer says a reply to a deleted post goes instead, after
- *  `COMPOSER_WORDS.deletedReply`; the issue page's box says both in one sentence of its host's
- *  (`OutlineAnswers.deletedReply`). */
-const DELETED_REPLY_WAY = "Press Cancel reply to send it as a message that answers none.";
 
 /** Which of a notice's words fit `named`, the sessions it names: those of one, or of many. */
 function oneOrMany(named: readonly unknown[]): "many" | "one" {
@@ -244,7 +249,7 @@ function refusalMessage(
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
     ? refusal.message
-    : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
+    : composerRefusedText(apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered));
 }
 
 /** The refusals of a send that the issue page's box says in a sentence of its own, by Dispatch's
@@ -684,6 +689,7 @@ function OutlineRefusal({
 }): ReactNode {
   return (
     <div
+      data-sr="sr-spec-composer-outline-refused"
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
       onMouseDown={keepFocusOnPress}
       role="alert"
@@ -1449,11 +1455,11 @@ export function MentionComposer({
       ? elsewhere
       : outlineElsewhere(outgoing.held.request, listingOf, answers.elsewhere);
   const submitReason = refusedKind
-    ? "This issue is closed. Reopen it to send."
+    ? CLOSED_SEND_TEXT
     : (deletedReply ??
       elsewhereReason ??
       (changed === undefined ? undefined : refusalWords.editChanged) ??
-      (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
+      (offered === undefined ? undefined : OFFERED_DRAFT_SEND_TEXT) ??
       draftRefusal(kind, body, replacement, outbound, refusalWords));
   const footId = useId();
   const canSubmit = canSubmitComposer(submitReason, sending, upload.pending);
@@ -1623,11 +1629,12 @@ export function MentionComposer({
   const discardPrompt = confirmingDiscard ? (
     <div
       className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      data-sr="sr-spec-composer-discard"
       role="alert"
     >
-      <span>Discard draft?</span>
+      <span>{DISCARD_DRAFT_WORDS.prompt}</span>
       <button className="font-semibold underline" onClick={discard} type="button">
-        Discard
+        {DISCARD_DRAFT_WORDS.discard}
       </button>
       <button
         className="underline"
@@ -1637,7 +1644,7 @@ export function MentionComposer({
         }}
         type="button"
       >
-        Keep
+        {DISCARD_DRAFT_WORDS.keep}
       </button>
     </div>
   ) : null;
@@ -1774,7 +1781,11 @@ export function MentionComposer({
       {uploadOwner === undefined ? null : outlined ? (
         <>
           {upload.pending > 0 ? (
-            <p className={`text-sm ${pageMutedText}`} role="status">
+            <p
+              className={`text-sm ${pageMutedText}`}
+              data-sr="sr-spec-composer-outline-uploading"
+              role="status"
+            >
               {outline.uploading}
             </p>
           ) : null}
@@ -1797,6 +1808,7 @@ export function MentionComposer({
           {upload.madeUnanswered === null ? null : (
             <p
               className={`text-sm ${pageMutedText}`}
+              data-sr="sr-spec-composer-outline-upload-landed"
               data-testid="landed-without-answer"
               role="status"
             >
@@ -1805,7 +1817,11 @@ export function MentionComposer({
           )}
         </>
       ) : (
-        <DraftUploadStatus showRefusal={homes.pastedElsewhere === undefined} upload={upload} />
+        <DraftUploadStatus
+          showRefusal={homes.pastedElsewhere === undefined}
+          sr="sr-spec-composer-file-uploading"
+          upload={upload}
+        />
       )}
       {homes.pastedElsewhere === undefined ? null : outlined ? (
         <OutlineRefusal
@@ -1814,10 +1830,18 @@ export function MentionComposer({
           retrying={false}
         />
       ) : (
-        <QueryError message={homes.pastedElsewhere} />
+        <QueryError
+          message={homes.pastedElsewhere}
+          sr="sr-spec-composer-upload-elsewhere-refused"
+        />
       )}
       {homes.landedElsewhere.map(({ key, text }) => (
-        <p className={`text-sm ${quietTone}`} key={key} role="status">
+        <p
+          className={`text-sm ${quietTone}`}
+          data-sr="sr-spec-composer-upload-landed-elsewhere"
+          key={key}
+          role="status"
+        >
           {text}
         </p>
       ))}
@@ -1834,7 +1858,12 @@ export function MentionComposer({
           statement (`OutlineLook.kept`). Each line is keyed by its draft's whole address
           (`awayKey`). */}
       {keptWithLine.map((away) => (
-        <p className={`text-sm ${quietTone}`} key={awayKey(away)} role="status">
+        <p
+          className={`text-sm ${quietTone}`}
+          data-sr="sr-spec-composer-kept-draft"
+          key={awayKey(away)}
+          role="status"
+        >
           {!outlined || away.replyTo !== null || outline.kept === undefined
             ? keptAwayLine(away, answers?.keptReply)
             : away.statement === undefined
@@ -1846,7 +1875,12 @@ export function MentionComposer({
           deleted since, or where a refusal the line has moved away from was written for and the
           way back there, is said here, and Send's refusal names this line (`footId`). */}
       {outlineReason === undefined ? null : (
-        <p className={`text-sm ${quietTone}`} id={footId} role="status">
+        <p
+          className={`text-sm ${quietTone}`}
+          data-sr="sr-spec-composer-outline-send-unavailable"
+          id={footId}
+          role="status"
+        >
           {outlineReason}
         </p>
       )}
@@ -1869,6 +1903,7 @@ export function MentionComposer({
               message={refusalMessage(refusal, anchor, anchorRefusal)}
               onRetry={retry}
               retrying={sending}
+              sr="sr-spec-composer-send-refused"
             />
           )}
           {/* A kind the closed issue refuses takes no Retry, and neither does a draft written for
@@ -1956,6 +1991,7 @@ export function MentionComposer({
           phone the kinds and Send under the field while it holds the caret. */}
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
+          sr="sr-spec-composer-outline-reference-search"
           body={body}
           description={outline.names?.description}
           fieldRef={field}
@@ -2025,6 +2061,7 @@ export function MentionComposer({
           as its description: empty, and off screen, until that press. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
+        data-sr="sr-spec-composer-outline-press-refused"
         id={pressedReasonId}
         role="status"
       >
@@ -2125,7 +2162,11 @@ export function MentionComposer({
           {/* Why the kind did not change, where the reader pressed; a switch that takes clears it,
               and a newer anchor leaves it behind. */}
           {kindRefusal === undefined || kindRefusal.markId !== anchor?.mark_id ? null : (
-            <p className={`text-sm ${dangerText}`} role="status">
+            <p
+              className={`text-sm ${dangerText}`}
+              data-sr="sr-spec-composer-kind-refused"
+              role="status"
+            >
               {/* not stored prose: the host's own words for why the kind did not change */}
               {kindRefusal.text}
             </p>
@@ -2135,6 +2176,7 @@ export function MentionComposer({
       {discardPrompt}
       {kind === "suggestion" ? (
         <MentionField
+          sr="sr-spec-composer-replacement-reference-search"
           body={replacement}
           fieldRef={replacementField}
           held={sending}
@@ -2151,6 +2193,7 @@ export function MentionComposer({
         />
       ) : null}
       <MentionField
+        sr="sr-spec-composer-body-reference-search"
         body={body}
         fieldClassName={tones.field}
         fieldRef={field}
@@ -2223,6 +2266,7 @@ export function MentionComposer({
               <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
                 <div className="space-y-2">
                   <MentionField
+                    sr="sr-spec-composer-option-label-reference-search"
                     body={option.label}
                     fieldRef={(handle) => {
                       optionLabelFields.current[index] = handle;
@@ -2249,6 +2293,7 @@ export function MentionComposer({
                     writing={dispatchWritingBox("ask-option-label", "ask")}
                   />
                   <MentionField
+                    sr="sr-spec-composer-option-description-reference-search"
                     body={option.description}
                     held={sending}
                     inline
@@ -2315,7 +2360,7 @@ export function MentionComposer({
   const lateStatus =
     heldLate === undefined ? null : (
       <div className="flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${quietTone}`} role="status">
+        <p className={`text-sm ${quietTone}`} data-sr="sr-spec-composer-send-late" role="status">
           {answers?.late[sendKind(heldLate.request)] ?? COMPOSER_WORDS.late}
         </p>
         <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />

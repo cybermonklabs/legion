@@ -65,6 +65,19 @@ import { ChangeView } from "./ChangeView";
 import type { ConnectionState, DocumentConnection } from "./connection";
 import { colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
+import {
+  DOC_NEWER_CONTENT,
+  DOC_NOTHING_TO_QUOTE,
+  DOC_REBUILD,
+  DOC_REBUILD_AGAIN,
+  DOC_REBUILD_FAILED,
+  DOC_REBUILD_HINT,
+  DOC_REBUILDING,
+  DOC_REPAIR_HINT,
+  documentLoadFailed,
+  rebuildStoppedSubject,
+  versionNameSubject,
+} from "./doc-words";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
@@ -1068,9 +1081,7 @@ export function ProofDocument({
                       const anchor =
                         doc === undefined ? undefined : quoteAnchor(doc, action.from, action.to);
                       if (anchor === undefined) {
-                        setQuoteRefusal(
-                          "This selection holds no text to quote. Select text to comment on it."
-                        );
+                        setQuoteRefusal(DOC_NOTHING_TO_QUOTE);
                         return;
                       }
                       setQuoteRefusal(undefined);
@@ -1231,32 +1242,32 @@ export function ProofDocument({
         saving={nameVersion.isPending}
       />
       {nameVersion.unanswered === undefined ? null : (
-        <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
+        <LandedWithoutAnswer what={versionNameSubject(nameVersion.unanswered.variables)} />
       )}
       {isClosed ? <p>This issue is closed. Its document is read-only.</p> : null}
       {newerContent ? (
-        <p role="status">
-          This document holds content this version of Dispatch cannot show yet. It reloads in a
-          minute.
+        <p data-sr="sr-spec-newer-content" role="status">
+          {DOC_NEWER_CONTENT}
         </p>
       ) : null}
-      {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {quoteRefusal === undefined ? null : (
+        <p data-sr="sr-spec-quote-refused" role="status">
+          {quoteRefusal}
+        </p>
+      )}
       {repairError === undefined ? null : (
-        <div className="space-y-3" role="alert">
+        <div className="space-y-3" data-sr="sr-spec-repair-error" role="alert">
           <p className={failedText}>{repairError.message}</p>
-          <p>Upload markdown to replace and repair this document.</p>
+          <p>{DOC_REPAIR_HINT}</p>
           <ArtifactDropZone upload={repairUpload}>
-            <ArtifactUploadRow upload={repairUpload} />
+            <ArtifactUploadRow sr="sr-spec-repair-uploading" upload={repairUpload} />
           </ArtifactDropZone>
         </div>
       )}
       {rebuildError === undefined ? null : (
-        <div className="space-y-3" role="alert">
+        <div className="space-y-3" data-sr="sr-spec-rebuild-error" role="alert">
           <p className={failedText}>{rebuildError.message}</p>
-          <p>
-            Rebuilding discards the unreadable document history and restores its latest saved
-            version.
-          </p>
+          <p>{DOC_REBUILD_HINT}</p>
           <button
             // Inside `NoTooltips` the button keeps its focus while it rebuilds: it is
             // `aria-disabled` then, in place of `disabled`, and a press does nothing. Outside it
@@ -1276,19 +1287,19 @@ export function ProofDocument({
             }}
             type="button"
           >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
+            {rebuild.isPending ? DOC_REBUILDING : DOC_REBUILD}
           </button>
           {rebuild.isError ? (
             <p className={failedText}>
               {/* A rebuild the reader stopped may have been made, and the button above is a
                   press of its own, under a key of its own. */}
               {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
+                ? stoppedWriteNote(rebuildStoppedSubject(artifact.name), "made", {
+                    anew: DOC_REBUILD_AGAIN,
                   })
                 : rebuild.error instanceof Error
                   ? rebuild.error.message
-                  : "Could not rebuild this document."}
+                  : DOC_REBUILD_FAILED}
             </p>
           ) : null}
         </div>
@@ -1369,13 +1380,17 @@ export function ProofDocument({
         </nav>
       ) : null}
       {specMarks.changed === undefined ? null : (
-        <p className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageMutedText}`} role="status">
+        <p
+          className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageMutedText}`}
+          data-sr="sr-spec-changed-since-read"
+          role="status"
+        >
           {readLineText(specMarks.changed)}
         </p>
       )}
       {shownLoadError === undefined || admissionHidesEditor ? null : (
-        <p className={failedText} role="alert">
-          This document could not load: {shownLoadError}
+        <p className={failedText} data-sr="sr-spec-document-load-error" role="alert">
+          {documentLoadFailed(shownLoadError)}
         </p>
       )}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the

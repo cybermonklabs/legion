@@ -9,6 +9,7 @@ import {
 } from "../../theme/shell-classes";
 import { useIssueAssignee } from "../issue/useIssueAssignee";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
+import { assignToMeFailed } from "./inbox-words";
 
 /** Takes an issue nobody holds for the viewer: one PATCH through the shared assignee write, so
  *  the row is theirs at once and rolls back if the server refuses. Under the Unassigned filter
@@ -60,9 +61,10 @@ export function AssignToMe({
       {write.failed ? (
         <div className="basis-full">
           <QueryError
-            message={write.error ?? `Could not assign ${issueKey} to you.`}
+            message={write.error ?? assignToMeFailed(issueKey)}
             onRetry={write.retry}
             retrying={write.pending}
+            sr="sr-inbox-assign-to-me-refused"
           />
         </div>
       ) : null}

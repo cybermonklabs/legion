@@ -16,6 +16,12 @@ import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts
 import { AskCard } from "../inbox/AskCard";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
+import {
+  MARGIN_ASKS_FAILED,
+  MARGIN_COMMENTS_FAILED,
+  marginKeptDraftLead,
+  SELECT_AFTER_SENDING,
+} from "./margin-words";
 import { ThreadList } from "./ThreadList";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import type {
@@ -139,8 +145,12 @@ export function MarginComposerSlot({
     // of pixels above wherever the margin is parked.
     <div data-margin-composer="" hidden={hidden}>
       {composer.turnedAway && sending ? (
-        <p className={`pt-3 text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          Still sending this one. Select the text again once it's sent.
+        <p
+          className={`pt-3 text-sm ${textMutedOnSurfaceMuted}`}
+          data-sr="sr-spec-margin-send-pending"
+          role="status"
+        >
+          {SELECT_AFTER_SENDING}
         </p>
       ) : null}
       <MentionComposer
@@ -193,7 +203,10 @@ export function MarginKeptDrafts({
           // The words each draft was written for, as the document has them: `anchor-quote`.
           key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
           // Those words again, named in the line over the draft: `anchor-quote`.
-          lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+          lead={marginKeptDraftLead(
+            away.anchor.quote,
+            away.kind === undefined || away.kind === "comment" ? undefined : KIND_WORDS[away.kind]
+          )}
           replacement={away.draft.replacement}
         />
       ))}
@@ -316,15 +329,17 @@ export function CommentsTab({
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
           <QueryError
-            message="Could not load this document's asks."
+            message={MARGIN_ASKS_FAILED}
             onRetry={onRetryAnsweredAsk}
             retrying={answeredAsksPending}
+            sr="sr-spec-margin-asks-error"
           />
         )}
         {commentsError ? (
           <QueryError
-            message="Could not load this document's comments."
+            message={MARGIN_COMMENTS_FAILED}
             onRetry={onRetryComments}
+            sr="sr-spec-margin-comments-error"
           />
         ) : (
           <>

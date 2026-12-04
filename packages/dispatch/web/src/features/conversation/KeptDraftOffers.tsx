@@ -13,7 +13,13 @@ import { SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { CHANGED_EDIT_LEAD, OFFER_LABELS } from "./composer-words";
+import {
+  CHANGED_EDIT_LEAD,
+  KEPT_REPLY_STOPPED,
+  keptDraftLead,
+  OFFER_LABELS,
+  REPLACEMENT_LEAD,
+} from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
 import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
@@ -58,7 +64,11 @@ export function DraftOffer({
 }): ReactNode {
   return (
     <div className="space-y-2">
-      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+      <div
+        className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`}
+        data-sr="sr-spec-draft-offer"
+        role="status"
+      >
         <p>{lead}</p>
         <blockquote
           className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
@@ -68,7 +78,7 @@ export function DraftOffer({
         </blockquote>
         {replacement === "" ? null : (
           <>
-            <p>Replace with:</p>
+            <p>{REPLACEMENT_LEAD}</p>
             <blockquote
               className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
             >
@@ -146,11 +156,7 @@ export function KeptReplyToDeleted({
             },
           }}
           lead={<GoneReply actor={actor} agentNames="cache" deleted parentKind={parentKind} />}
-          note={
-            refused?.refusal instanceof SendStoppedError
-              ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-              : undefined
-          }
+          note={refused?.refusal instanceof SendStoppedError ? KEPT_REPLY_STOPPED : undefined}
           replacement={draft.replacement}
         />
       </div>
@@ -168,11 +174,7 @@ export function KeptReplyToDeleted({
           },
         }}
         lead={<GoneReply actor={actor} deleted parentKind={parentKind} />}
-        note={
-          refused?.refusal instanceof SendStoppedError
-            ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-            : undefined
-        }
+        note={refused?.refusal instanceof SendStoppedError ? KEPT_REPLY_STOPPED : undefined}
         replacement={draft.replacement}
       />
     </div>
@@ -249,7 +251,12 @@ export function KeptDraftOffers({
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
           // The words the draft was written for, as the document has them: `anchor-quote`.
-          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          lead={keptDraftLead(
+            offered.anchor.quote,
+            offered.kind === undefined || offered.kind === kind
+              ? undefined
+              : KIND_WORDS[offered.kind]
+          )}
           note={offered.note}
           replacement={offered.draft.replacement}
           take={

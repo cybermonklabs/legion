@@ -3,6 +3,7 @@ import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from
 import type { ArtifactOwner } from "../../api/client";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import type { ComposerOwner } from "./composer-model";
+import { uploadLandedElsewhereText, uploadPastedElsewhereText } from "./composer-words";
 import { artifactOwnerOf, ownerWords } from "./send-request";
 
 /** What the composer's field does with files: where a paste or a drop uploads to and the draft
@@ -39,18 +40,14 @@ function ownerKey(owner: ArtifactOwner | undefined): string | undefined {
  *  its file was pasted into lives at: a Retry from here would add its reference to a message for
  *  somewhere else, so the Retry waits for the composer to be back there. */
 function pastedElsewhere(owner: ArtifactOwner): string {
-  return `This file was pasted ${ownerWords(owner, "for")}. Go back to it to try the upload again.`;
+  return uploadPastedElsewhereText(ownerWords(owner, "for"));
 }
 
 /** What the composer says of files that landed into a draft living at another owner than the one
  *  it addresses now: their references wait for that draft, and join it once the composer is back
  *  there. */
 function landedFor(owner: ArtifactOwner, files: number): string {
-  return files === 1
-    ? `The file pasted ${ownerWords(owner, "for")} is uploaded. ` +
-        "Its reference joins the message when you go back to it."
-    : `The ${files} files pasted ${ownerWords(owner, "for")} are uploaded. ` +
-        "Their references join the message when you go back to it.";
+  return uploadLandedElsewhereText(files, ownerWords(owner, "for"));
 }
 
 /**

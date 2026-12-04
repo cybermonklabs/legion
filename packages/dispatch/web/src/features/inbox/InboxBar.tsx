@@ -23,8 +23,9 @@ import {
   filterCounts,
   inFieldFilter,
 } from "./grouping";
+import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT } from "./inbox-words";
 import type { InboxListRow } from "./list-row";
-import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, type MarkAllRead } from "./mark-all";
+import type { MarkAllRead } from "./mark-all";
 import { EVERYONE_FILTER_VALUE, inAssigneeFilter, UNASSIGNED_FILTER_VALUE } from "./sections";
 import { ViewMenu, type ViewMenuProps } from "./ViewMenu";
 
@@ -268,13 +269,23 @@ export function InboxBar({
           </button>
         ) : null}
         {markAll.failure === "refused" ? (
-          <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
+          <p
+            className={`text-sm ${dangerText}`}
+            data-inbox-mark-all-refused=""
+            data-sr="sr-inbox-mark-all-refused"
+            role="alert"
+          >
             {MARK_ALL_REFUSED_TEXT}
           </p>
         ) : markAll.failure === "stopped" ? (
           // A press the reader stopped may have marked the rows: no refusal, and the list is read
           // again rather than brought back.
-          <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
+          <p
+            className={`text-sm ${dangerText}`}
+            data-inbox-mark-all-stopped=""
+            data-sr="sr-inbox-mark-all-stopped"
+            role="alert"
+          >
             {MARK_ALL_STOPPED_TEXT}
           </p>
         ) : null}
@@ -311,6 +322,7 @@ export function InboxBar({
                 options={fieldOptions(field, rows, viewer, chosen)}
                 searchLabel={`Search ${DIMENSION_LABELS[field].toLowerCase()}`}
                 selected={chosen}
+                sr="sr-inbox-field-filter-error"
                 triggerAriaLabel={`Filter by ${DIMENSION_LABELS[field].toLowerCase()}`}
               />
             );

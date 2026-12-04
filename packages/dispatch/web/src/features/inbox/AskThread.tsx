@@ -44,6 +44,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
+import { REPLY_FAILED } from "./inbox-words";
 import type { AskPress } from "./outstanding-answers";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
@@ -103,7 +104,9 @@ function AskReply({
         </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
-        {reference === undefined ? null : <CopyRefButton route={reference} />}
+        {reference === undefined ? null : (
+          <CopyRefButton route={reference} sr="sr-inbox-ask-reply-copy-reference" />
+        )}
       </p>
     </li>
   );
@@ -346,6 +349,7 @@ export function AskReplyComposer({
         draft={draft.text}
         field={(props) => (
           <MentionField
+            sr="sr-inbox-ask-reply-reference-search"
             {...props}
             disabled={sending}
             issueKey={ask.issue_key ?? undefined}
@@ -365,9 +369,10 @@ export function AskReplyComposer({
       />
       {submit.isError ? (
         <QueryError
-          message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
+          message={stoppedNote(submit, "your reply", "posted") ?? REPLY_FAILED}
           onRetry={submit.retry}
           retrying={submit.isPending}
+          sr="sr-inbox-ask-reply-refused"
         />
       ) : null}
     </form>

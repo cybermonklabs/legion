@@ -284,17 +284,29 @@ export function AskCard({
       className={`mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.line}`}
     >
       {sessionAuthor === undefined ? null : (
-        <CopyButton value={sessionAuthor.id} what={ASK_CARD_WORDS.copy_id_what}>
+        <CopyButton
+          sr="sr-inbox-ask-copy-session-id"
+          value={sessionAuthor.id}
+          what={ASK_CARD_WORDS.copy_id_what}
+        >
           {ASK_CARD_WORDS.copy_id}
         </CopyButton>
       )}
       {sessionTitle === undefined || sessionTitle === "" ? null : (
-        <CopyButton value={sessionTitle} what={ASK_CARD_WORDS.copy_title_what}>
+        <CopyButton
+          sr="sr-inbox-ask-copy-session-title"
+          value={sessionTitle}
+          what={ASK_CARD_WORDS.copy_title_what}
+        >
           {ASK_CARD_WORDS.copy_title}
         </CopyButton>
       )}
       {tmuxTarget === undefined ? null : (
-        <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
+        <CopyButton
+          sr="sr-inbox-ask-copy-tmux-target"
+          value={tmuxTarget}
+          what={ASK_CARD_WORDS.copy_tmux_what}
+        >
           {tmuxTarget}
         </CopyButton>
       )}

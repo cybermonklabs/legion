@@ -8,18 +8,14 @@
  * the part draws between them (`before`, `after`). A part adds the spaces and the marks between
  * its words and its values (` · `, `.`) where it draws them.
  *
- * Two tables are other files', and this list reads them where they are (`ASK_SHARED_WORDS`): how
- * a closed question was closed, `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which the issue page's
- * list reads too, and each urgency's word, `inbox/ask-urgency.ts`'s `URGENCY_LABELS`. So does one
- * word: an empty box's refusal, which every box that sends a draft shares
- * (`inbox/draft-store.ts`).
+ * `ASK_SHARED_WORDS` uses the shared resolution labels and the Inbox's urgency labels. The
+ * answer form uses the same empty-draft refusal as the Inbox's reply box.
  *
  * This file, as every file under `features/ask-body/`, imports no file under
  * `features/issue-page/` (R22).
  */
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
-import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { ASK_RESOLUTION_WORDS } from "../../components/component-words";
+import { EMPTY_DRAFT_REFUSAL, URGENCY_LABELS } from "../inbox/inbox-words";
 
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
  *  answer the reader could not send, and the session's copy handles. */
@@ -116,9 +112,8 @@ export const ASK_FORM_WORDS = Object.freeze({
   /** Why a send refuses the draft as it stands, as the button's description from the start and,
    *  after the reader presses it or its Ctrl/Cmd+Enter, on a line under the box:
    *  Answer's where no option is picked and no words are written, and
-   *  Ask back's where the box is empty, which every box that sends a draft refuses with
-   *  (`inbox/draft-store.ts`'s `EMPTY_DRAFT_REFUSAL`). Being answers to a press, they are
-   *  `ASK_BODY_ANSWERS`' (`issue-page/page-words-dashboard.ts`). */
+   *  Ask back uses the Inbox's empty-draft refusal. Both are answers to a press and appear in
+   *  `ASK_BODY_ANSWERS` (`issue-page/page-words-dashboard.ts`). */
   refused: Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
@@ -197,3 +192,19 @@ export const ASK_SHARED_WORDS = Object.freeze({
   resolution: ASK_RESOLUTION_WORDS,
   urgency: URGENCY_LABELS,
 } as const);
+
+export const ASK_ANSWER_FAILURE_WORDS = {
+  changed: "The answer changed since you opened it; here is the current one.",
+  notAnswerer: "Only the person who answered can change this answer.",
+  approvalReview: "An approval is a review; record a new review on the document.",
+  closed: "This ask was already answered, so your answer was not saved.",
+  resolved: "This ask was closed, so your answer was not saved.",
+  edited: "Your answer was not saved, because the question changed.",
+  documentTooLarge: "Your answer was not saved, because its document would be too large to load.",
+  failed: "Could not save your answer.",
+} as const;
+
+/** The card has already picked Request changes. Its next press is Answer. */
+export function askAnswerFormRefusal(reason: string | undefined): string {
+  return `${reason}\nTo send these findings to the author, choose Answer.`;
+}

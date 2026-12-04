@@ -209,7 +209,9 @@ export function ReadingPaneHead({
         onLive={onSnoozeLive}
         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
       />
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
+      {reference === undefined ? null : (
+        <CopyRefButton route={reference} sr="sr-inbox-reading-ask-copy-reference" />
+      )}
       {onSkipToAnswer === undefined ? null : (
         <button
           className={secondaryButtonCompact}
@@ -308,7 +310,9 @@ export function ThreadPaneHead({
       <Link className={`text-sm ${linkText} ${linkHoverText}`} data-inbox-owner="" to={page}>
         Open page
       </Link>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
+      {reference === undefined ? null : (
+        <CopyRefButton route={reference} sr="sr-inbox-reading-thread-copy-reference" />
+      )}
       <DismissControl shown thread={thread} />
     </PaneHead>
   );

@@ -192,6 +192,7 @@ export function AskHandOn({
             message={write.error ?? ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
+            sr="sr-ask-hand-on-refused"
           />
         </span>
       ) : null}
