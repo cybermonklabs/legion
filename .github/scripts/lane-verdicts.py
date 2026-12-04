@@ -2,17 +2,17 @@
 """Say, in the changes job's log, what decided each slow suite on this run.
 
 The paths filter's own log prints `Filter <name> = true` for every filter whose paths matched,
-which for a slow suite on a pull request without its label says the opposite of what the run does:
+which for a slow suite on a pull-request push says the opposite of what the run does:
 the suite's output is false and the suite does not run on this head. This step prints one line for
-each output of `.github/workflows/ci.yaml#changes` that a pull request holds back without a label
-(ci_router_outputs.held_back). Whether the line says the
-suite runs is the output's own expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
-beside it is a fact the step is handed too: that the run selects every job, that the filter dorny
-read was widened to every path, that the suite's paths matched, or the label the pull request
-carries. A line that would contradict the output (paths matched and the label carried, and the
-output false) is written as an `::error::` naming both, as is an output the evaluator cannot read.
-Apart from those it writes no annotation: ci-ok's notice names the suites a run held back
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+each output of `.github/workflows/ci.yaml#changes` that a pull request holds back
+(ci_router_outputs.held_back). Whether the line says the suite runs is the output's own expression,
+evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason beside it is a
+fact the step is handed too: that the run selects every job, that the scope step selected the
+suite, that the filter dorny read was widened to every path, or that the suite's paths matched. A
+line that would contradict the output (paths matched on a merge group and the output false, or the
+output true on a pull-request push) is written as an `::error::` naming both, as is an output the
+evaluator cannot read. Apart from those it writes no annotation: ci-ok's notice names the suites a
+run held back (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Whether a filter was widened is read from the first line of the file the paths-filter step read,
 which must be, as a whole line, one of the four ci-filters-generate.sh writes (FAIL_OPEN,
@@ -34,10 +34,10 @@ ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to, 
 FILTERS_FILE is the file the paths-filter step reads, feeds it files ci-filters-generate.sh itself
 wrote, and holds each line to the output it is about.
 
-Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
-every_job; FILTERS_FILE, the filters file the paths-filter step read; LABELS,
-`toJSON(github.event.pull_request.labels.*.name)`; FILTER, `toJSON(steps.filter.outputs)`. The job
-each output selects is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
+Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; SCOPE,
+`toJSON(steps.scope.outputs)`; FILTERS_FILE, the filters file the paths-filter step read; FILTER,
+`toJSON(steps.filter.outputs)`. The job each output selects is read off ci.yaml's own jobs
+(ci_ok_classes.py, the reading ci-ok makes).
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
 import json
@@ -113,37 +113,40 @@ MATCHED = {
 }
 
 
-def line(job, name, runs, event, every_job, wide, paths, carried):
+def line(job, name, runs, event, every_job, scoped, wide, paths):
     """The line for one suite, and whether it is an error: what the output decided, with the fact
     that decided it."""
     matched = MATCHED[wide]
     if runs:
-        if every_job:
+        if every_job and scoped:
             return f"{job}: runs, since this run selects every job", False
+        if scoped:
+            return f"{job}: runs, since the scope step selected {name}", False
         if not paths:
             return f"::error::{job}: output {name} is true and its filter did not match", True
         if event != "pull_request":
             return f"{job}: runs on this {event} run: {matched}", False
-        if not carried:
-            return f"::error::{job}: output {name} is true on this pull request, which carries no label that runs it", True
-        return f"{job}: runs on this head: {matched} and the pull request carries {' and '.join(carried)}", False
+        return f"::error::{job}: output {name} is true on this pull request, where changes holds slow suites back", True
     if every_job:
         return f"::error::{job}: this run selects every job and output {name} is false", True
+    if scoped:
+        return f"::error::{job}: the scope step selected {name} and output {name} is false", True
     if not paths:
         return f"{job}: not selected: its paths did not match", False
-    if event != "pull_request" or carried:
-        held = f" and the pull request carries {' and '.join(carried)}" if carried else ""
-        return f"::error::{job}: {matched}{held}, and output {name} is false on this {event} run", True
-    return (f"{job}: does not run on this head: {matched} and the pull request does not carry lane:{name}, so "
-            f"changes holds it back; the merge queue runs the suites its own generator selects against its own "
-            f"base, which may be fewer than this head's selection"), False
+    if event != "pull_request":
+        return f"::error::{job}: {matched}, and output {name} is false on this {event} run", True
+    return (f"{job}: does not run on this head: {matched}, so changes holds it back on pull-request pushes "
+            f"(request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={job} "
+            f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`); the merge queue runs the "
+            f"suites its own generator selects against its own base, which may be fewer than this head's "
+            f"selection"), False
 
 
 def main():
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    labels = [str(label) for label in read_json("LABELS", [])]
+    scope_outputs = read_json("SCOPE", {})
     filter_outputs = read_json("FILTER", {})
-    every_job = os.environ.get("EVERY_JOB", "") == "true"
+    every_job = scope_outputs.get("every_job") == "true"
     widened_names, unknown = widened(os.environ.get("FILTERS_FILE", ""))
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
@@ -161,9 +164,8 @@ def main():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
     context = {
-        "github": {"event_name": event,
-                   "event": {"pull_request": {"labels": [{"name": label} for label in labels]}}},
-        "steps": {"scope": {"outputs": {"every_job": "true" if every_job else ""}},
+        "github": {"event_name": event},
+        "steps": {"scope": {"outputs": scope_outputs},
                   "filter": {"outputs": filter_outputs}},
     }
     decided = {}
@@ -173,15 +175,14 @@ def main():
         except Refused as refusal:
             print(f"::error::lane-verdicts.py cannot read the output {name}: {refusal}")
             return 1
-    lowered = {label.lower() for label in labels}
     print("What decided each slow suite on this run (the paths filter's log above says only whether its paths "
           "matched):")
     errors = 1 if unknown else 0
     for name, runs in decided.items():
-        carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
         text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
+                           bool(scope_outputs.get(name)),
                            None if widened_names is None else ("*" in widened_names or name in widened_names),
-                           filter_outputs.get(name) == "true", carried)
+                           filter_outputs.get(name) == "true")
         print(text)
         errors += error
     return 1 if errors else 0

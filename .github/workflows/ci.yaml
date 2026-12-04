@@ -282,8 +282,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
-          EVERY_JOB: ${{ steps.scope.outputs.every_job }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SCOPE: ${{ toJSON(steps.scope.outputs) }}
           FILTER: ${{ toJSON(steps.filter.outputs) }}
           FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
         run: .github/scripts/lane-verdicts.py
