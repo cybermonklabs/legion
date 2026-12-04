@@ -16,14 +16,26 @@ func (m *Machine) inTurn() bool {
 }
 
 // busy reports whether the claim is stored working, for a turn or for compaction.
-// For a claim restored working over a handoff, inTurn and workingForNoTurn are both true:
-// the stored state cannot tell a turn from the handoff. heldRunsNow and runParkedTakeLaunch
-// check whether work can proceed, refuseReportHold uses it for the refusal reason, and
-// answerView, turnAnswered, anchorRestored and startedUnseen use it when reading turn evidence.
+// For a claim restored working over a handoff, and for a take claim still working over a
+// compaction a gone verdict dropped, inTurn and workingForNoTurn are both true: the stored
+// state cannot tell a turn from the handoff or the dropped compaction. heldRunsNow and
+// runParkedTakeLaunch check whether work can proceed, refuseReportHold uses it for the refusal
+// reason, and answerView, turnAnswered, anchorRestored and startedUnseen use it when reading turn
+// evidence.
 func (m *Machine) busy() bool { return m.claim.State == StateWorking }
 
 func (m *Machine) workingForNoTurn() bool {
-	return m.busy() && (m.restoredHandoff || m.compacting != nil && !m.compacting.inTurn)
+	return m.busy() && (m.restoredHandoff || m.compactionWithoutTurn())
+}
+
+// compactionWithoutTurn reports whether a compaction explains the claim's working with no turn
+// under it: the compaction in flight, or, for a take claim, the one a gone verdict dropped
+// (Machine.lostCompaction), until a turn starts over it or the claim leaves working.
+func (m *Machine) compactionWithoutTurn() bool {
+	if run := m.compacting; run != nil {
+		return !run.inTurn
+	}
+	return m.keepsTakeBookkeeping() && m.lostCompaction != nil && !m.lostCompaction.inTurn
 }
 
 // turnsStarted is how many turns of the claim's process the machine has seen start in the launch

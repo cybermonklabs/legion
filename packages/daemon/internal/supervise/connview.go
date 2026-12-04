@@ -418,9 +418,8 @@ func (m *Machine) turnMayHaveRunUnseen() bool {
 // test of every site that marks: the reconnect deadline (reconnectDeadline), a stale-plugin
 // relaunch decided behind a cut backlog (markRestoredTurnUnseen), and a turn's end the daemon
 // never saw begin (blindTurnEnded). It is not the mark's only writer, and each writes it through
-// setTurnUnseen: the record of a let-go sets the mark to what that let-go reads
-// (turnMayHaveRunUnseen), and so clears it where the take no longer awaits its turn (recordEnd),
-// and the next accepted take clears it (accept).
+// setTurnUnseen: letGo keeps uncertainty across the view reset for a later take-back.
+// An end record clears it once the take's turn is known, as does the next accept.
 func (m *Machine) markTurnUnseen() {
 	if m.takeAwaitsTurn() {
 		m.setTurnUnseen(true)
@@ -429,9 +428,8 @@ func (m *Machine) markTurnUnseen() {
 
 // setTurnUnseen is the one writer of the mark of a take whose turn may have run unseen
 // (Machine.turnUnseen): markTurnUnseen sets it, by its one test, at every site that marks; the
-// record of a let-go sets it to what the let-go reads (recordEnd, turnMayHaveRunUnseen), which
-// marks it over a view not whole and clears it where the take no longer awaits its turn; and an
-// accepted take clears it (accept).
+// letGo keeps it for the take-back that follows. Once the take has run, recordEnd clears it;
+// the next accepted take clears it too (accept).
 func (m *Machine) setTurnUnseen(unseen bool) { m.turnUnseen = unseen }
 
 // answerView is the agent's answer to whether it is in a turn (streaming), on every path an answer
@@ -455,8 +453,10 @@ func (m *Machine) setTurnUnseen(unseen bool) { m.turnUnseen = unseen }
 // A turn running over a claim whose session is being compacted with no turn started under the
 // compaction is a turn's start too, by the rule of every start (turnStartedWhileBusy): the
 // compaction took the claim from ready or idle, so the turn the answer reports began under it, and
-// the first such turn after an accepted take is the take's. A claim a daemon start restored
-// working over a take a handoff may still run over
+// the first such turn after an accepted take is the take's. For a take claim the same holds over
+// a compaction a gone verdict dropped while the claim is still working for it
+// (compactionWithoutTurn): the answer is read before that compaction is cleared, and records the
+// turn's start. A claim a daemon start restored working over a take a handoff may still run over
 // (Machine.restoredHandoff) is not read so: the stored working state cannot tell a take whose text
 // Oh My Pi parked from a foreign turn the take was put back behind (notTheTakesTurn), so the answer
 // gives no task the turn there, and only an explicit start frame (turnStartedWhileBusy) or the
@@ -472,6 +472,7 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 	if cut {
 		m.log.Info(viewAnsweredLine, "streaming", streaming)
 	}
+	wasCompactingWithoutTurn := streaming && m.compactionWithoutTurn()
 	if streaming {
 		m.clearLostCompaction()
 	}
@@ -482,10 +483,12 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 		}
 		m.claim.State = StateWorking
 		return m.startOfTurn(ctx)
-	case streaming && m.compacting != nil && !m.compacting.inTurn:
-		// The turn began under the compaction (above), and its start frame, replayed behind the
-		// answer, counts nothing again (Machine.admittedByAnswer).
-		m.compacting.inTurn, m.compacting.back = true, StateIdle
+	case wasCompactingWithoutTurn:
+		// The turn began after the compaction took the claim, even if a gone verdict
+		// dropped that compaction. A start frame behind the answer counts nothing again.
+		if m.compacting != nil {
+			m.compacting.inTurn, m.compacting.back = true, StateIdle
+		}
 		if err := m.startOfTurn(ctx); err != nil {
 			return err
 		}

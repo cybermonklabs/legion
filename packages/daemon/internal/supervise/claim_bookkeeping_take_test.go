@@ -6,6 +6,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+func TestClearLostCompactionKeepsPushBookkeepingAtZero(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.deps.TaskTakeContract = 0
+	c := fixture(StateReady)
+	c.PluginContract = testTakeContract
+	h.restore(c)
+	lost := &compacting{back: StateReady}
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	h.m.lostCompaction = lost
+	h.m.clearLostCompaction()
+	if h.m.lostCompaction != lost {
+		t.Fatal("the push claim lost its dropped compaction at switch zero")
+	}
+}
+
 func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

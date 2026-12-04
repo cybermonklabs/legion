@@ -6147,6 +6147,10 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	if pendingNumber(m.claim.Pending) != 0 {
+		// Only a let-go keeps the old view's uncertainty for a take-back after the view resets.
+		m.setTurnUnseen(m.turnMayHaveRunUnseen())
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

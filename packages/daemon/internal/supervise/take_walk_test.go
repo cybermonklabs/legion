@@ -1,0 +1,267 @@
+package supervise
+
+import (
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+const takeWalkSteps = 24
+
+func TestTakeLifecycleWalk(t *testing.T) {
+	for seed := uint64(0); seed < 1024; seed++ {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) { walkTake(t, seed) })
+	}
+}
+
+func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
+	for _, seed := range []uint64{
+		24,  // A start during compaction now clears the restored push row's askFirst.
+		30,  // Ending a compaction over a numbered row now clears askFirst.
+		126, // A streaming answer now starts the take's turn after a false compaction death.
+		// The model drops a reported task even when the compaction still has to end.
+		433, 665, 723,
+	} {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) { walkTake(t, seed) })
+	}
+}
+
+type takeWalkEvent string
+
+const (
+	walkReplace      takeWalkEvent = "replace restored push row"
+	walkCompactStart takeWalkEvent = "start compaction"
+	walkCompactEnd   takeWalkEvent = "end compaction"
+	walkFalseDeath   takeWalkEvent = "false death and running verdict"
+	walkRealDeath    takeWalkEvent = "real death"
+	walkTurnStart    takeWalkEvent = "turn start"
+	walkStreaming    takeWalkEvent = "streaming answer after reconnect"
+	walkTurnEnd      takeWalkEvent = "turn end"
+	walkTakeTask     takeWalkEvent = "take"
+	walkReport       takeWalkEvent = "report task turn"
+)
+
+// The walk tracks the host's turn and which text it ran, not the daemon's state or turn flags.
+// An accepted take supplies the next turn's text; subsequent turns are the host's own.
+// A turn can start before the daemon reads the handoff answer, or reach it first as a streaming
+// answer if the start's frame was lost. A take sent while idle can arrive behind a foreign start.
+func walkTake(t *testing.T, seed uint64) {
+	rng := rand.New(rand.NewPCG(seed, 0))
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	// The old push row is a restore fixture, not a prompt to send. Retire it before driving
+	// turns and takes, but allow it to be retired while compaction still owns the claim.
+	h.deps.DeliveryWaits = func(c Claim) error {
+		if pendingNumber(c.Pending) == 0 {
+			return errBoom
+		}
+		return nil
+	}
+	c := fixture(StateReady)
+	c.PluginContract = testTakeContract
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	restoredPush := rng.IntN(2) == 0
+	pushed := restoredPush
+	var number uint64
+	if !pushed {
+		c.TaskWritten, c.Pending.Number = 1, 1
+		number = 1
+	}
+	h.restore(c)
+	h.helloOf(true, false)
+	if !pushed {
+		h.answerAsk(false)
+	}
+
+	var history []takeWalkEvent
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("seed %d, pushed restore %t, events: %v", seed, restoredPush, history)
+		}
+	})
+	var (
+		finish                     func(error)
+		running, sawTurn           bool
+		recoveredCompaction        bool
+		accepted, taskRan          bool
+		endedTurns, reportSequence uint64
+		lastAsked, atStart         TaskValue
+	)
+	check := func(e takeWalkEvent) {
+		t.Helper()
+		claim := h.claim()
+		if finish != nil {
+			if stored := h.store.load(h.token).State; claim.State != StateWorking || stored != StateWorking {
+				t.Fatalf("live compaction left memory %s and store %s, want both working", claim.State, stored)
+			}
+		}
+		if running && claim.State != StateWorking {
+			t.Fatalf("running turn left claim %s, want working", claim.State)
+		}
+		if !pushed && (sawTurn || e == walkCompactEnd) {
+			h.m.mu.Lock()
+			askFirst := h.m.askFirst
+			h.m.mu.Unlock()
+			if askFirst {
+				t.Fatal("askFirst survived a seen turn or compaction end")
+			}
+		}
+		if taskRan {
+			if p := claim.Pending; p == nil || p.Number != number || !p.startRecorded() {
+				t.Fatalf("task %d started, but its take's start was not recorded: %+v", number, p)
+			}
+		}
+	}
+	wantEnd := func(ended EndedWork, generation uint64) {
+		t.Helper()
+		if !ended.Died || ended.Generation != generation || ended.Turn != running || ended.TaskTurn != taskRan {
+			t.Errorf("end record = %+v, want death of generation %d with Turn=%t and TaskTurn=%t", ended, generation, running, taskRan)
+		}
+	}
+	death := func() RuntimeObservation {
+		return RuntimeObservation{Observation: runtime.Observation{
+			Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+			Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit},
+		}}
+	}
+	start := func(value TaskValue) {
+		running, sawTurn, atStart = true, true, value
+		taskRan = taskRan || accepted
+	}
+	check("")
+	for range takeWalkSteps {
+		value, offered := h.taskValues().value(h.token)
+		var events []takeWalkEvent
+		if pushed {
+			events = append(events, walkReplace)
+		} else {
+			events = append(events, walkRealDeath)
+			if running {
+				events = append(events, walkTurnEnd)
+			} else {
+				events = append(events, walkTurnStart)
+			}
+			events = append(events, walkStreaming)
+			if number != 0 && !accepted && offered && value != lastAsked && (!running || value == atStart) {
+				events = append(events, walkTakeTask)
+			}
+			if reportSequence != 0 {
+				events = append(events, walkReport)
+			}
+			if finish != nil && accepted {
+				events = append(events, walkFalseDeath)
+			}
+		}
+		switch {
+		case finish != nil:
+			events = append(events, walkCompactEnd)
+		case !running && !recoveredCompaction:
+			events = append(events, walkCompactStart)
+		}
+		e := events[rng.IntN(len(events))]
+		history = append(history, e)
+		h.advance(time.Nanosecond)
+		switch e {
+		case walkReplace:
+			replaceRestoredPushRow(h)
+			number, pushed = h.pending().Number, false
+		case walkCompactStart:
+			release, compacted := h.compactHeld()
+			t.Cleanup(release)
+			finish = func(want error) {
+				t.Helper()
+				release()
+				if err := <-compacted; !errors.Is(err, want) {
+					t.Fatalf("compaction answered %v, want %v", err, want)
+				}
+				finish = nil
+			}
+		case walkCompactEnd:
+			finish(nil)
+		case walkFalseDeath:
+			// The delivery write fails before the death can take the task back or start a new
+			// process. The running verdict is of the original process, not a second launch.
+			unavailable := brokenConnection()
+			h.store.fail("PutDelivery", unavailable)
+			h.store.fail("PutClaimAndDelivery", unavailable)
+			locator, generation := h.locator(), h.generation()
+			if err := h.handle(death()); !errors.Is(err, unavailable) {
+				t.Fatalf("first death = %v, want the take-back write failure", err)
+			}
+			wantEnd(h.claim().EndedWork, generation)
+			finish(ErrCompactProcessGone)
+			h.store.fail("PutDelivery", nil)
+			h.store.fail("PutClaimAndDelivery", nil)
+			h.conn.SetStreaming(running)
+			h.observe(runtime.Alive)
+			c := h.claim()
+			if c.ProcessGone || c.Locator == nil || *c.Locator != locator || c.EndedWork.Died {
+				t.Fatalf("running verdict did not give back the original process: gone=%t locator=%+v end=%+v", c.ProcessGone, c.Locator, c.EndedWork)
+			}
+			recoveredCompaction = !running
+		case walkRealDeath:
+			generation := h.generation()
+			h.must(death())
+			if finish != nil {
+				finish(ErrCompactProcessGone)
+			}
+			for _, claim := range []Claim{h.claim(), h.store.load(h.token)} {
+				wantEnd(claim.EndedWork, generation)
+				if accepted {
+					if p := claim.Pending; p == nil || p.Number != number || p.taken() || p.TurnStarted || p.Interrupted != taskRan {
+						t.Errorf("task after death = %+v, want number %d back untaken, interrupted=%t", p, number, taskRan)
+					}
+				}
+			}
+			return
+		case walkTurnStart:
+			start(value)
+			h.conn.SetStreaming(true)
+			h.must(StreamTurnStart{Claim: h.token})
+		case walkStreaming:
+			h.reconnectLater()
+			h.helloOf(running, true)
+			h.answerAsk(true)
+			if !running {
+				start(value)
+			}
+		case walkTurnEnd:
+			running, recoveredCompaction = false, false
+			endedTurns++
+			if taskRan && reportSequence == 0 {
+				reportSequence = endedTurns
+			}
+			h.conn.SetStreaming(false)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		case walkTakeTask:
+			lastAsked = value
+			answer := h.take()
+			accepted = answer.Outcome == TakeOutcomeAccepted
+			if accepted && running {
+				t.Fatal("take accepted during a foreign turn")
+			}
+		case walkReport:
+			h.reportOf(reportSequence, number)
+			accepted, taskRan = false, false
+			if p := h.claim().Pending; p != nil {
+				t.Fatalf("completed task still pending: %+v", p)
+			}
+			check(e)
+			if finish != nil {
+				finish(nil)
+				check(walkCompactEnd)
+			}
+			return
+		}
+		check(e)
+	}
+	if finish != nil {
+		finish(nil)
+		check(walkCompactEnd)
+	}
+}

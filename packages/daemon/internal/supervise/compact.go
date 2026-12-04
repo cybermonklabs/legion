@@ -472,6 +472,10 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	// The fence let this end through, so the claim holds the compaction it names (ownsCompaction).
 	run := *m.compacting
 	m.compacting = nil
+	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.keepsTakeBookkeeping()) {
+		// This compaction started ready or idle. No turn from before the restore can still run.
+		m.askFirst = false
+	}
 	m.disarm(TimerPromptRetry)
 	if ended.Answered && m.handoff != nil {
 		m.cancelProtectedAsk()

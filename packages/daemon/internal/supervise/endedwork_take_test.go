@@ -193,6 +193,15 @@ func TestTakeWaitsForLiveCompactionThenRuns(t *testing.T) {
 		t.Fatalf("compaction end wrote %d task values, want one", got-writes)
 	}
 
+	// A foreign turn can start before the take sent in response to the new value arrives.
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantRefused(HoldInTurn)
+	h.wantState(StateWorking)
+	if stored := h.store.load(h.token); stored.State != StateWorking {
+		t.Fatalf("stored state during the foreign turn = %s, want %s", stored.State, StateWorking)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
 	h.mustTake()
 	h.must(StreamTurnStart{Claim: h.token})
 	if p := h.pending(); p.Number != number || !p.startRecorded() {
@@ -203,13 +212,148 @@ func TestTakeWaitsForLiveCompactionThenRuns(t *testing.T) {
 	h.wantFinishedOnce(finishedByReport)
 }
 
+func TestTakeAfterCompactionWithNoPendingTaskWaitsForTurn(t *testing.T) {
+	h, finish := compactOverARestoredPushRow(t)
+	retireFixturePhaseTask(h)
+	finish(nil)
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantRefused(HoldInTurn)
+	h.wantState(StateWorking)
+}
+
+func TestTakeTurnEndDuringCompactionClearsAskFirst(t *testing.T) {
+	h, finish := compactOverARestoredPushRow(t)
+	replaceRestoredPushRow(h)
+	// The shim lost the start, but replays the end before the handoff answer arrives.
+	h.reconnectLater()
+	h.helloOf(false, false)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.m.mu.Lock()
+	askFirst := h.m.askFirst
+	h.m.mu.Unlock()
+	if askFirst {
+		t.Fatal("askFirst survived a turn end under compaction")
+	}
+	h.wantState(StateWorking)
+	finish(nil)
+}
+
+func TestTakeTurnEndClearsBusyPushTurn(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := fixture(StateReady)
+	c.PluginContract = testTakeContract
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	h.restore(c)
+	h.helloOf(true, false)
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+	h.wantState(StateWorking)
+	replaceRestoredPushRow(h)
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.m.mu.Lock()
+	busy := h.m.busyTurn
+	h.m.mu.Unlock()
+	if busy {
+		t.Fatal("the old push busy answer still asks about a turn that ended")
+	}
+}
+
+func TestTakeTurnEndClearsHandoffAfterTaskRetirement(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := reconnectFixture(StateWorking)
+	c.Pending.TurnStarted = false
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	h.restore(c)
+	retireFixturePhaseTask(h)
+	h.helloOf(true, true)
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.m.mu.Lock()
+	restored := h.m.restoredHandoff
+	h.m.mu.Unlock()
+	if restored {
+		t.Fatal("the restored handoff survived the end of its working state")
+	}
+}
+
+func TestTakeTurnEndClearsStreamingStartAfterTaskRetirement(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := reconnectFixture(StateReady)
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	h.restore(c)
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	h.reconnectLater()
+	h.helloOf(false, true)
+	h.answerAsk(true)
+	retireFixturePhaseTask(h)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatal(err)
+	}
+
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+	release, compacted = h.compactHeld()
+	t.Cleanup(release)
+	h.must(StreamTurnStart{Claim: h.token})
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatal(err)
+	}
+	h.wantState(StateWorking)
+}
+
+func TestTakeTurnAfterFalseCompactionDeathRecordsStartBeforeEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(*takeHarness)
+	}{
+		{"frame", func(h *takeHarness) { h.must(StreamTurnStart{Claim: h.token}) }},
+		{"streaming-answer", func(h *takeHarness) {
+			h.reconnectLater()
+			h.helloOf(false, true)
+			h.answerAsk(true)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, sent := takeAfterFalseCompactionDeath(t)
+			tc.start(h)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			// No report came. The end record distinguishes the ended turn from the task
+			// whose turn ran but still has to be given back on death.
+			h.observe(runtime.Gone)
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				if c.EndedWork.Turn || !c.EndedWork.TaskTurn || c.Pending == nil ||
+					c.Pending.Number != sent.Number || c.Pending.taken() || !c.Pending.Interrupted {
+					t.Errorf("end = %+v, pending = %+v; want task %d given back cut after its turn ended",
+						c.EndedWork, c.Pending, sent.Number)
+				}
+			}
+		})
+	}
+}
+
 func replaceRestoredPushRow(h *takeHarness) {
+	h.t.Helper()
+	retireFixturePhaseTask(h)
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+}
+
+func retireFixturePhaseTask(h *takeHarness) {
 	h.t.Helper()
 	p := h.pending()
 	if retired, err := h.m.RetireStoppedTask(h.ctx, p.Phase, p.Generation, 0); !retired || err != nil {
 		h.t.Fatalf("retiring the stopped phase task = %t, %v; want true, nil", retired, err)
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 }
 
 func compactOverARestoredPushRow(t *testing.T) (*takeHarness, func(error)) {
@@ -335,6 +479,83 @@ func TestHeldSuspensionDoesNotCutAnUnstartedTakeAfterCompactionLostItsProcess(t 
 	}
 	if lines := h.logs.lines("suspending it mid-turn"); len(lines) != 0 {
 		t.Errorf("suspension logged %q; want no mid-turn stop", lines)
+	}
+}
+
+func TestTakeSuspensionDeadlineDoesNotStopAMissingCompaction(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := reconnectFixture(StateReady)
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	h.restore(c)
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	h.mustTake()
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	h.store.fail("PutClaimAndDelivery", unavailable)
+	dropCompactionAtFalseDeath(h, unavailable)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+	h.store.fail("PutDelivery", nil)
+	h.store.fail("PutClaimAndDelivery", nil)
+	h.observe(runtime.Alive)
+	retireFixturePhaseTask(h)
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+	holdsTakeSuspension(h)
+
+	h.wantState(StateWorking)
+	if c := h.claim(); c.Compacting || c.Pending == nil || c.Pending.Number == 0 || c.Pending.taken() {
+		t.Fatalf("before the deadline: compacting=%t pending=%+v; want no compaction and an untaken numbered task", c.Compacting, c.Pending)
+	}
+	h.advance(testStop)
+
+	h.wantState(StateSuspended)
+	if lines := h.logs.lines("suspending it mid-compaction"); len(lines) != 0 {
+		t.Errorf("deadline logged %q for a compaction no longer in flight", lines)
+	}
+	if lines := h.logs.lines("with no turn, compaction or report of a take left"); len(lines) != 1 {
+		t.Errorf("deadline's no-work log = %q, want one line", lines)
+	}
+}
+
+func TestTakeFalseCompactionDeathDoesNotKeepAnUnprovenCut(t *testing.T) {
+	h, sent := takenBeforeACompaction(t)
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	h.reconnectLater()
+	h.helloOf(true, false)
+	// The running verdict and the complete replay both precede the real death. The
+	// first verdict arrived before the daemon could read the answer proving no turn ran.
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	dropCompactionAtFalseDeath(h, unavailable)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+	h.store.fail("PutDelivery", nil)
+	h.observe(runtime.Alive)
+	h.answerAsk(false)
+
+	wantTakeAfterDeath(h, sent, false)
+}
+
+func TestTakeSuspensionKeepsACutViewForTheTakeBack(t *testing.T) {
+	h := boundsHarness(t)
+	number := h.takeOf("implement the plan")
+	h.reconnectLater()
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+
+	h.wantState(StateSuspended)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if p := c.Pending; p == nil || p.Number != number || p.taken() || !p.Interrupted {
+			t.Errorf("pending = %+v, want task %d given back as a possible cut turn", p, number)
+		}
 	}
 }
 

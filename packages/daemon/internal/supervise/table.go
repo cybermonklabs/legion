@@ -2727,13 +2727,18 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
+	wasWithoutTurn := m.workingForNoTurn()
 	m.clearLostCompaction()
 	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
+		if m.keepsTakeBookkeeping() {
+			// A start frame is evidence of a turn now, not work left by a restore.
+			m.askFirst = false
+		}
 		if m.admittedByAnswer {
 			m.admittedByAnswer = false
 			return nil
 		}
-		if !m.workingForNoTurn() {
+		if !wasWithoutTurn {
 			m.counted().lose()
 			return nil
 		}
@@ -2871,13 +2876,15 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 		if _, frame := ev.(StreamTurnEnd); frame && m.workingForNoTurn() {
 			m.markTurnUnseen()
 		}
-		m.restoredHandoff, m.admittedByAnswer = false, false
 		m.logTakeTurn(turnEndedLine, m.turnsTask)
 		m.turnsTask = 0
 	} else {
 		m.endTurn()
 	}
 	if takeRow || ranTake || m.keepsTakeBookkeeping() {
+		// The turn may have lost its numbered row to a phase retirement.
+		m.restoredHandoff = false
+		m.admittedByAnswer = false
 		m.counted().ended++
 	}
 	m.turnsEnded.Add(1)
@@ -2929,12 +2936,15 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) turnEndedTake(ctx context.Context) error {
+	m.askFirst = false
+	if m.keepsTakeBookkeeping() {
+		m.busyTurn = false
+	}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
 		return nil
 	}
-	m.askFirst = false
 	if m.held != nil {
 		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
 	}

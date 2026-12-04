@@ -502,7 +502,10 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	p := m.claim.Pending
 	take := p != nil && p.Number != 0
 	if take {
-		m.setTurnUnseen(m.turnMayHaveRunUnseen())
+		// A recorded start makes earlier uncertainty moot, even if this end keeps the process.
+		if m.turnUnseen && !m.takeAwaitsTurn() {
+			m.setTurnUnseen(false)
+		}
 		m.untellUnstarted()
 	} else {
 		m.untellInFlight()
@@ -531,7 +534,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	if p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		if take {
-			ended.TaskTurn = taken || (ended.Turn && m.takesTurnRan()) || m.turnUnseen
+			ended.TaskTurn = taken || (ended.Turn && m.takesTurnRan()) || m.turnMayHaveRunUnseen()
 		} else {
 			ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
 		}

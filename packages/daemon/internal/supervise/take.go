@@ -534,15 +534,17 @@ func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 	return m.accept(ctx, request)
 }
 
-// takeInTurn is a take reaching a working claim. A working claim is in a turn, and a take into a
-// turn is refused in-turn, but for one claim: the one a restart restored working with its task
-// owed and no take of it accepted, whose turn this daemon has heard nothing of (askFirst). The
-// store holds such a claim when a compaction the restart cut off had taken it, and its worker
-// asks only once its host is idle, so the take is the worker's word that it is: the claim is
-// idle again, the turn the store recorded is over, and the take is answered as an idle claim's
-// is. Its turn then starts as any task's does, and moves the claim to working for that take.
-// A take that reaches the claim during this daemon's own compaction is refused in-turn;
-// the compaction's end offers the task again.
+// takeInTurn is a take reaching a working claim. An untaken task is refused in-turn unless the
+// claim still waits for an answer about work an earlier daemon may have left running (askFirst).
+// For example, a restart can restore the claim working after it cut off a compaction. The worker
+// asks only when its host is idle, so the take says that the old work is over. The claim goes
+// idle and answers the take as any idle claim would.
+//
+// A claim restored ready or idle owing an unconfirmed push task can carry askFirst into a
+// compaction this daemon starts. That compaction still owns the working claim, so a new take is
+// refused in-turn. The next end offers the owed task again: compactEnded if no turn is running,
+// or turnEnded for a turn that started during the compaction. If the process is judged gone,
+// the compaction loses the claim instead and its answer makes no offer.
 func takeInTurn(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestTake)
 	if m.answeredFromRecord(request) {
