@@ -331,7 +331,7 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 	b := log.join(p, Second, "b")
 	c := log.join(p, Second, "c")
 	log.join(p, Second, "d")
-	a.Leave() // The head, whose turn is pending.
+	a.Leave()
 	c.Leave()
 	clock.advance(2 * interval)
 	log.check(t, []entry{out("spent", Second, 0, 0), out("b", Second, 1, 1), out("d", Second, 2, 2)})
@@ -572,7 +572,7 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 		go f()
 	}
 	p := NewPacer(New(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
-	p.Join(Second) // the burst's one token lets it out at its join
+	p.Join(Second)
 	a, b := p.Join(Second), p.Join(Second)
 	bReleased, aReleased := make(chan struct{}), make(chan struct{})
 	if _, out := a.Bind(func(Let) { <-bReleased; close(aReleased) }); out {

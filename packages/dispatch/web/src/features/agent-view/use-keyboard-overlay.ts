@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import { putTheBoxAt } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { atLiveEnd } from "./use-live-follow";
@@ -78,7 +79,7 @@ function layOverVisualViewport(element: HTMLElement, viewport: VisualViewport): 
         element.style.top = `${viewport.offsetTop}px`;
         element.style.height = `${viewport.height}px`;
         if (!shown && thread !== null && kept !== null) {
-          thread.scrollTop = kept.atEnd ? thread.scrollHeight : kept.top;
+          putTheBoxAt(thread, kept.atEnd ? thread.scrollHeight : kept.top);
         }
       } else {
         clear();

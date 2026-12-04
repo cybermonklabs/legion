@@ -54,6 +54,8 @@ func Charges(o runtime.Outcome) bool {
 		return true
 	case runtime.OutcomeAdoptionRefused:
 		return true
+	case runtime.OutcomeStartAtRefused:
+		return false
 	case runtime.OutcomeIdentityUnavailable:
 		return false
 	case runtime.OutcomeTransportLost:
@@ -108,11 +110,12 @@ func failureCause(o runtime.Outcome) FailureCause {
 
 // sendOutcome is the outcome of a send that failed (refused): the member the error carries, where
 // the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
-// refusal of a prompt or of an adoption); else the runtime's own sentinel for the daemon's identity
-// mint and the shim's adoption; else, for an error that is no answer about the prompt at all — the
-// transport, or a refusal of the negotiation ahead of it, which mints nothing — the transport. A
-// prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the refusal's
-// words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
+// refusal of a prompt, of an adoption or of a start at the branch); else the runtime's own sentinel
+// for the daemon's identity mint and the shim's adoption; else, for an error that is no answer
+// about the prompt at all — the transport, or a refusal of the negotiation ahead of it, which mints
+// nothing — the transport. A prompt refusal that carries no member is OutcomeUnrecognised: nothing
+// here reads the refusal's words, and whether the agent was busy is the next rule's
+// (agentRefusalOutcome).
 func sendOutcome(err error) runtime.Outcome {
 	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
 		return minted

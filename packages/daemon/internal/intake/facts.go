@@ -195,12 +195,53 @@ const (
 	RefusedName
 )
 
-// LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
-// carries the label: the one kind of issue whose label's setter the prepare stage and the boot
-// listing read (LabelSetter), and admission then judges, so the two sides test one predicate.
+// LabelledTriageRoot says whether the fact shows, in triage and carrying the label, a root (no
+// Dispatch parent) or an issue at the top of a tree of its own (a parent of another project:
+// topOfATree): the one kind of issue whose label's setter the prepare stage and the boot listing
+// read (LabelSetter), and admission then judges, so the two sides test one predicate.
 func (i DispatchIssue) LabelledTriageRoot() bool {
-	return i.Status == "triage" && i.Parent == "" && i.HandedOver
+	return i.Status == "triage" && topOfATree(i.Key, i.Parent) && i.HandedOver
 }
+
+// topOfATree says whether the issue keyed key, under the Dispatch parent parent ("" for none),
+// stands at the top of a tree for a person's handover: it is a root, with no parent, or it is at
+// the top of a tree of its own, its parent of another project than the issue's own
+// (claim.KeyOfProject), whose own daemon runs that parent's tree. An issue under a parent of its
+// own project is a child, which runs in its tree.
+func topOfATree(key, parent string) bool {
+	return parent == "" || !claim.KeyOfProject(claim.ProjectOfKey(key), parent)
+}
+
+// UnderParentOfItsProject says whether the issue stands under a Dispatch parent of its own project
+// (claim.KeyOfProject), which makes it a child that runs in that parent's tree: the one rule of
+// topOfATree, read from the other side. An issue with no parent, or with a parent of another
+// project, which is at the top of a tree of its own, is not.
+func (i DispatchIssue) UnderParentOfItsProject() bool {
+	return !topOfATree(i.Key, i.Parent)
+}
+
+// AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
+// todo, handed to Legion or under a parent of its own project (UnderParentOfItsProject), which
+// makes it a child of that parent's tree. An unlabelled todo issue under a parent of another
+// project is at the top of a tree of its own, which nothing records until its own label hands it
+// over. The daemon's preparation of an event and of its boot listing read an unrecorded issue's
+// repository and its view in Dispatch only for such an event.
+func (i DispatchIssue) AdmissionBound() bool {
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
+}
+
+// QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
+// not record it), is a root the waiting line may hold under an unreleased child of an ancestor's
+// tree (the ancestry hold): a labelled todo under a Dispatch parent, unrecorded or recorded as a
+// root. Its preparation reads its Dispatch parent chain (Ancestry) for such a fact alone.
+func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
+	return i.Status == "todo" && i.HandedOver && i.Parent != "" &&
+		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
+}
+
+// ParentKey is the key a Dispatch parent names, as Dispatch's issue and listing and the record
+// hold one (nil for none), "" for none.
+func ParentKey(parent *string) string { return deref(parent) }
 
 // LabelSetByPerson says whether a person set the label (LabelSetter), by the one rule the daemon
 // has for who is a person (dispatch.Actor.Person): a session's or Dispatch's own label is not,
@@ -209,10 +250,11 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-// ObservedIssue is issue as Dispatch's detail shows it now, as an Observed fact at the sequence
-// Dispatch has run to: its status, title, parent, rank, priority, labels, hand-over, blockers and
-// repository, with no event's type or actor, since no one event wrote that state.
-// release_children's todo child and an unrecorded issue's admission event are applied from it.
+// ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
+// Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
+// labels, hand-over, blockers and repository, with no event's type or actor, since no one event
+// wrote that state. release_children's todo child and an unrecorded issue's admission event are
+// applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -226,7 +268,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
 // decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatus), the state the event carries, at the event's sequence, and its actor
+// (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
 // later than this one, then finds its fence.
@@ -341,22 +383,6 @@ type AdoptedChild struct {
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
-
-// MergeHoldsChanged is an event that changes the daemon's own project's merge holds document
-// (record.MergeHoldsDocument), which Dispatch publishes on
-// notifications.dispatch.document.<Project>.merge-holds-md.<type>: its creation, a new version,
-// its rename or its removal (the decoder's mergeHoldsChangeTypes), as when the controller created
-// it, added a hold, changed one or lifted one. Event is the Dispatch event's id, which ApplyFact
-// records the fact under, so a delivery of the same event again applies nothing. The workflow
-// tells the architect of each issue in accepting and the merger of each issue in merging
-// (workflow's mergeHoldsChanged): a role that a hold stops waits on nothing else, since a
-// Dispatch document event does not wake a released pod.
-type MergeHoldsChanged struct {
-	Project string
-	Event   string
-}
-
-func (MergeHoldsChanged) namedIssue() (string, bool) { return "", false }
 
 // DispatchArtifactKind identifies the four Dispatch artifact observations that affect a gate.
 type DispatchArtifactKind string
@@ -546,18 +572,23 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
-// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
-// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
-// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
-// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
-// one predicate.
+// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
+// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
+// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
+// approval queues the issue as the person's handover unless its tree is live or its status changed
+// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
+// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
+// the read side and the deciding side test one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	parent := ""
+	if view.Parent != nil {
+		parent = *view.Parent
+	}
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -868,10 +899,9 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
-// tickEntrySweep) and never decoded from an event. Admission is the only handler that acts on
-// it: it reads the project's issues, its slots and its line facts as its promote path does and
-// sends every role whose claim is behind the entry its phases row names that entry's work
-// (admit.Admission.convergeEntries).
+// tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
+// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
 // handler reads the whole project. What it is for is the running: an admission pass runs on the
@@ -914,6 +944,21 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
+// SignalDeadline is the moment a signal that admission by signals reads would cross its limit with
+// no event, applied as a synthetic fact and never decoded from an event: the one admission pass
+// that a project's one timer asks for at the next such moment. At is that moment. Admission
+// promotes on it as on every fact that is not a Dispatch issue, as a pass of kind deadline
+// (signals.PassDeadline), which starts below P0 where a tick's pass does not; the workflow engine
+// and the blockers mirror do nothing for it. It carries nothing else, since the pass reads the
+// whole project and the signals as its caller supplies them (admit.Admission.UseSignals).
+//
+// No live code emits it: the daemon registers no timer in this version.
+type SignalDeadline struct {
+	At time.Time
+}
+
+func (SignalDeadline) namedIssue() (string, bool) { return "", false }
+
 // P0BoundChanged is a change of the project's P0 bound while the daemon runs (dispatch://INFRA-5636
 // C3), applied as a synthetic fact by the P0 bound routes (api's changeP0Bound) and never decoded
 // from an event. Change is the change as the store records it: a set to a number
@@ -947,25 +992,36 @@ type PullRequestOpened struct {
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
+	// ForCompletion is whether this opened stands for the read of GitHub an implementer's
+	// completion of implementing made, which the completion route (api's implementationPullRequest)
+	// applies ahead of that completion in the same request; OpenedRead, which builds that opened,
+	// marks it. The completion decides the issue then, so the opened tells the architect nothing of
+	// a completion held at another head than the pull request's (workflow's
+	// heldImplementationReady); it still moves the issue on one held at its head. False for the
+	// webhook's opened and the daemon's per-issue read.
+	ForCompletion bool
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// OpenedRead is the PullRequestOpened a read of GitHub that found pull open on branch of repo
-// stands for, as its webhook would have carried it - its base, which the reads of the merge state
-// follow on before any of them has answered, and a reopen when recorded is the same pull request -
-// and the event id, under source "github", it is applied under: the project, the
-// repository and number, what the read observed, the head and GitHub's updated_at, and what the
-// workflow decides an opened by beside it, the issue's generation and its pull request record as
-// the read found it (nil for none: its number, state and clock). The id holds no read time and no
-// boot, so the same observation applied twice against the same record is one fact (ApplyFact
-// answers the second Duplicate, and Applied finds it before), whichever reader applies it - the
-// daemon's per-issue read or the implementer's completion - while a pull request that changed since,
-// or a record that changed since (a new generation removes a closed one the opened was declined
-// against), makes a new one.
+// OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
+// pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
+// webhook would have carried it - its base, which the reads of the merge state follow on before
+// any of them has answered, and a reopen when recorded is the same pull request - and the event
+// id, under source "github", it is applied under: the project, the repository and number, what the
+// read observed, the head and GitHub's updated_at, and what the workflow decides an opened by
+// beside it, the issue's generation and its pull request record as the read found it (nil for
+// none: its number, state and clock). It marks the opened for the completion
+// (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
+// issue. The id holds no read time and no boot, so the same observation applied twice against
+// the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
+// before), as a completion sent again makes it, while a pull request that changed since, or a
+// record that changed since (a new generation removes a closed one the opened was declined
+// against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
+// each read's own (daemon's issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
 	fact := PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number, ForCompletion: true}
 	against := "none"
 	if recorded != nil {
 		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
@@ -1212,6 +1268,13 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // head (workflow's mergeability): a read is one round trip to GitHub, a push can land during it,
 // and a verdict about another head's tree says nothing about this one.
 //
+// BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
+// /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It
+// decides nothing and is recorded nowhere; the engine logs it with the read (workflow's
+// MergeStateReadLine), so the log names the base of each read. It is the
+// commit the answer names and no more: GitHub does not say it is the base commit its
+// mergeability was computed against (record.ConflictRead).
+//
 // ReadAt is the moment the reader had GitHub's answer in hand, taken from the reader's own clock
 // rather than from the clock of whoever applies the fact: the engine takes no clock of its own, so
 // what it records is the time of the read rather than the time of the apply, and its tests stay
@@ -1236,6 +1299,7 @@ type PullRequestMergeability struct {
 	Repo       string
 	Number     int
 	Base       string
+	BaseSHA    string
 	HeadSHA    string
 	Mergeable  record.Mergeability
 	MergeState record.MergeState
@@ -1275,13 +1339,15 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, and HeadSHA,
-// the head the pull request merged at, "" when the observation names none.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, the head
+// and base it merged, and GitHub's merge time. A field is zero if the observation omits it.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
 	MergeSHA string
 	HeadSHA  string
+	Base     string
+	MergedAt time.Time
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1414,6 +1480,15 @@ type HandoffComplete struct {
 	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
 	// stand on.
 	Commit string
+	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
+	// an implementer completing implementing (api's implementationPullRequest: a repository the
+	// record cannot name, a failed token mint or a failed read), so that only the record says where
+	// that pull request stands. The workflow then moves the issue on a pull request the record
+	// holds open only at Commit, and holds the completion otherwise (workflow's handoff). A
+	// completion the route read GitHub for found its pull request open at Commit, a push the
+	// record's head can lag, or found none open with the record holding it merged, and it moves
+	// on the record as it stands.
+	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
 	// the issue, the phase's word, this version and the claim's session before it applied the fact.
@@ -1438,6 +1513,12 @@ type HandoffComplete struct {
 	// name is the workflow's to judge against the task's steps. 0 on every other completion, which
 	// returns to the step the workflow reads from the steps' types.
 	ReturnTo int
+	// Entry is the entry of the role's phase the completing claim serves (the claim's
+	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
+	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
+	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
+	// neither.
+	Entry int64
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -1446,7 +1527,8 @@ func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
 // architect's request from accepting (Requester claim.RoleArchitect, api's phaseBackward): the
 // claim of the architect, the issue's generation and the run of the step the issue stood in
 // (record.Store.OpenStep) as its route read them, which the workflow judges again under the fact
-// lock (ArchitectRequest, EnteredRequest). A phase worker's move carries none of the three.
+// lock (ArchitectRequest, EnteredRequest). A phase worker's move carries none of the three, and
+// carries PhaseEntry instead, which the architect's move does not: each check reads its own field.
 type BackwardMove struct {
 	Issue      string
 	Requester  claim.Role
@@ -1455,6 +1537,17 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// PhaseEntry is, for a phase worker's move, the entry of the requester's phases row its claim
+	// serves (supervise.Claim.ServingEntry, the entry of the task its turn is on), which the route
+	// sets for a phase worker's grant alone (api's phaseBackward): the move is the decision of a
+	// turn on that entry's task. The workflow judges it on the requester's phases row under the
+	// fact's lock (workflow's backward) and refuses the move where the row stands on a later entry:
+	// the phase was handed to the role again after that turn took its task, and the move would send
+	// the new entry's work back on a reason written about the work before it. It is
+	// not Entry: Entry is the run of accepting the architect's route read, judged against the run
+	// that stands (record.Store.OpenStep), which a worker's turn behind its entry can match. 0 for
+	// the architect's move and for a claim that serves no entry, which nothing of an entry judges.
+	PhaseEntry int64
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -2070,6 +2163,17 @@ type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 
+// OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
+// acceptances that a release before this one left with no owner at work: an acceptance whose open
+// run that release started under the architect above the issue, and an owner whose claim failed at
+// its acceptance with no start of it queued, since that release told the architect above and
+// started nothing (workflow's ownersAcceptanceRepair). It is never decoded from an event. The
+// daemon applies it under an id of the boot (`owners-acceptance-repair:<project>:<boot>`) and
+// retries it until it lands; a second apply finds nothing more to repair.
+type OwnersAcceptanceRepair struct{}
+
+func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
+
 // CheckReport is the checking role's report on one look of its closed issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
@@ -2173,20 +2277,24 @@ func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
-// role topic with no live holder and a message sent to the agent subject of a session that is
-// gone, and both must bring a released pod back. The listener does not know which daemon owns a
-// session and must not learn: it reports the role token or the session id it saw, every daemon
-// reads the report, and each acts only on a released claim of its own project.
+// role topic with no live holder, a message sent to the agent subject of a gone session, or a
+// message published on a topic a gone session follows, and each must bring a released pod back.
+// The listener does not know which daemon owns a session and must not learn: it reports the role
+// token or the session id it saw, every daemon reads the report, and each acts only on a released
+// claim of its own project.
 //
-// Kind is ListenerWakeRole, ListenerWakeAgent or ListenerWakeReady. Role is the claim token of
-// the role topic a message was published to, Session the session a message was sent to, and At
-// the listener's own clock at the report, because the stream's store time is the NATS server's.
+// Kind is ListenerWakeRole, ListenerWakeAgent, ListenerWakeFollowed or ListenerWakeReady. Role
+// is the claim token of the role topic a message was published to. Session is the session a
+// message was sent to or the session that follows Topic, the subject the message was published
+// on. At is the listener's own clock at the report, because the stream's store time is the NATS
+// server's.
 // A ListenerWakeReady report names neither a role nor a session: it is the positive liveness
 // signal R7's gate reads, published at the listener's start and every five minutes after it.
 type ListenerWake struct {
 	Kind    string
 	Role    string
 	Session string
+	Topic   string
 	At      time.Time
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
@@ -2197,9 +2305,10 @@ func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 // The kinds a ListenerWake report carries, as the listener writes them on the wire.
 const (
-	ListenerWakeRole  = "role_message"
-	ListenerWakeAgent = "agent_message"
-	ListenerWakeReady = "listener_ready"
+	ListenerWakeRole     = "role_message"
+	ListenerWakeAgent    = "agent_message"
+	ListenerWakeFollowed = "followed_topic"
+	ListenerWakeReady    = "listener_ready"
 )
 
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
@@ -2266,10 +2375,13 @@ type Handler interface {
 // giver the version does not name yet (record.Store.AddPlanGiver) and the mark of an id never seen.
 //
 // Unspent is a handler leaving the event unmarked, so the same id applies again when it is next
-// sent (ApplyFact), where this transaction marked it. A handler sets it only for a refusal whose
-// cause can clear while the fact's id stays the same, and writes nothing where it sets it. A
-// PlanGiven applies whatever its mark (factApplies), so its Unspent changes only what a release
-// before reads, which decides by the mark alone.
+// sent (ApplyFact), where this transaction marked it. A handler sets it for a refusal whose cause
+// can clear while the fact's id stays the same, and for the entry fence's refusal of a completion
+// under the fact's lock (workflow's handoff, EntryFence): the completion route refuses on the same
+// rule before the fact and records nothing under the completion's key, so the workflow records
+// nothing either, and a later call under that key is judged by the fence again. A handler writes
+// nothing where it sets it. A PlanGiven applies whatever its mark (factApplies), so its Unspent
+// changes only what a release before reads, which decides by the mark alone.
 type Result struct {
 	Refusal   *Refusal
 	Duplicate bool
@@ -2566,11 +2678,205 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 // NotCurrentPhase is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role, which
 // does not work p, the phase issue stands in: the code every phase worker's prompt names for a
 // completion of a phase it no longer works (prompts/go/worker-common.md). The workflow's handoff
-// answers it for such a completion it does not record (its leftItsPhase), and the completion
-// route's entry fence for one whose entry differs from the role's phases row, before the fact
-// (api's handoffComplete), so a worker reads the same words from either.
+// answers it for such a completion it does not record (its leftItsPhase), and the entry fence
+// (EntryFence) for one whose entry differs from the role's phases row, which the completion route
+// judges before the fact (api's answerCompletion) and the workflow's handoff again under the
+// fact's lock, so a worker reads the same words from either.
 func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)}
+}
+
+// EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
+// nil when the completion goes on. Two judges ask it, each on its own read of the role's phases
+// row: the completion route on its read, before the fact (api's answerCompletion), which is the
+// early refusal, and the workflow's handoff on the row the fact's own transaction reads (workflow's
+// Engine.handoff), which refuses a completion of an entry raised between the two reads. entry is
+// the entry the claim's worker is on (HandoffComplete.Entry), current the entry the role's phases
+// row names (record.PhaseRow.Entry), and movedBack whether the move that raised it was a move back
+// (record.PhaseRow.EntryMovedBack); issue is the record as the same read holds it, pr the pull
+// request it holds, and pending the claim's queued task, which only the route reads.
+//
+// Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase
+// entry the issue's phase has moved past is refused, and for the reason the run alone cannot
+// carry: every phase entry of one run carries that run, so a turn that outlived its phase — the
+// daemon ends no turn when a phase ends — would otherwise complete the next entry of the same
+// phase with the work of the entry before. The two numbers differ exactly while the worker is
+// still on the earlier entry, because a second delivery is refused while one is pending, so the
+// claim serves the first entry while the row already names the second. Every refusal is written
+// before anything is recorded under the completion's key.
+//
+// Either number zero is nothing to compare, as an empty assignment was before the entry replaced
+// it: a daemon upgraded in place has roles no start has stamped, whose row answers 0, and workers
+// that confirmed no task carrying an entry, whose claim answers 0 (supervise.Claim.ServingEntry).
+// A completion level with its row's entry is not this rule's: the workflow decides it, and records
+// one that arrives after the daemon moved the issue on by an event (workflow's leftItsPhase), or,
+// for a task its owner or a failed step stopped, refuses it as the report of the step the stop
+// ended (workflow's lateReport).
+//
+// Where the two differ, the rule first asks whether the role works the phase the issue stands in,
+// a running step of the role standing there (record.Issue.RunsAt), because the entry it
+// compares is the role's own row's, which stays where the role's last phase
+// left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
+// taken completion always moves the phase on, so a behind completion taken here leaves its claim
+// serving the entry it was behind on, and an issue can leave the phase again before a turn that
+// outlived an earlier entry reports. A completion from such a claim — the taken one sent again
+// after a dropped connection, as pi-shared's retryWhileDaemonRestarts sends it, one naming a newer
+// record, or one of an entry before the one the role was handed and left unreported — meets this
+// rule in another role's phase, where StaleEntry's words would tell the worker that the task of
+// the entry the phase is on is owed to it and comes by itself. That task is queued for the phase
+// the issue has left, and is dropped rather than sent (supervise's phaseHolds), so a worker that
+// obeyed would wait for a task nobody sends. Such a completion is answered
+// HANDOFF_NOT_CURRENT_PHASE instead (NotCurrentPhase), the code every worker's prompt names for a
+// completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
+// stands on.
+//
+// A completion at admitted is answered so too, whichever role sends it: no step runs there
+// (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
+//
+// An entry above the row's is refused with the entry below it (unraisedEntry), though the record
+// should never produce it: the transition raises the row's entry in the transaction that composes
+// that entry's task, so no delivery can carry an entry the row does not already name, and a row's
+// entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
+// takes it.
+func EntryFence(issue record.Issue, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+	if !record.EntriesDiffer(entry, current) {
+		return nil
+	}
+	p := issue.Phase
+	if !issue.RunsAt(p, role) {
+		return NotCurrentPhase(role, p, issue.Key)
+	}
+	if entry > current {
+		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, p, current, entry)}
+	}
+	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
+	_, _, recordBacked := phase.Handoff(p)
+	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
+		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
+	}
+	return nil
+}
+
+// unraisedEntry is the refusal of a completion of a phase entry above the one the role's phases
+// row names, the other side of StaleEntry: the record should never produce it, since the
+// transition raises the row's entry in the transaction that composes that entry's task, so no
+// task the daemon hands out carries an entry the row does not already name. It is said rather
+// than taken, because a daemon that recorded it would be recording a completion of work no
+// transition ever wrote. It names neither a queued task nor an owed one, as StaleEntry does:
+// there is no later entry for the worker to wait for, and what the worker does is tell the
+// architect.
+func unraisedEntry(issue string, role claim.Role, p phase.Phase, current, serving int64) string {
+	return fmt.Sprintf("this completion is of entry %d of phase %s of %s, and the %s's phases row is on entry %d: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect",
+		serving, p, issue, role, current)
+}
+
+// StaleEntryCode is the code of a completion refused for its phase entry: one of an entry behind
+// the one the role's phases row names (StaleEntry), and one of an entry above it (unraisedEntry).
+const StaleEntryCode = "HANDOFF_STALE_ENTRY"
+
+// StaleEntryInstruction is what StaleEntry tells the worker to do, after the clause that names the
+// entries. It is one text with the sentence the `legion` tool's description gives for
+// StaleEntryCode (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`), so a
+// worker reads the same words in the refusal and in its tool: api's TestStaleEntryInstructionGolden
+// writes both values to `packages/contracts/fixtures/daemon-api/stale-entry.json`, and
+// pi-shared's own test holds the description to that file.
+const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a handoff of its own, never this completion's record, commit or verdict"
+
+// BehindEntryClause decides a completion of a phase entry the issue has moved past, one found
+// behind the role's phases row (EntryFence), and says what decided it: it answers "" where the
+// completion is taken, and otherwise the clause StaleEntry carries of what decided the refusal,
+// the one place that wording lives.
+//
+// recordBacked says the phase ends with a Dispatch handoff record this role writes
+// (phase.Handoff), which is what makes the completion readable as this phase's own answer: the
+// record names the phase it is of, and the refusals below the fence hold the completion to it —
+// the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
+// HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
+// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
+// theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
+// refused. Its clause says that and names no head, because no head such a completion reported
+// on could have taken it — a clause naming the two heads would answer a worker refused at the very
+// head the record holds with the one reading under which a completion is taken. The move that
+// raised the entry is left unsaid there too: the missing record refuses that completion whatever
+// the move was.
+//
+// pr is the pull request the daemon's record holds for the issue, nil when it holds none; its
+// head is the record's own and never GitHub's: the rule answers from what the daemon holds, so a
+// GitHub that is slow, rate-limited or unreachable decides no completion.
+//
+// The completion is taken when the commit it names is that head, a verdict on the head the record
+// holds. What a worker reports is a fact about a head, not about an entry: when the phase was
+// entered again at that same head, the work the current entry's task asks for is the work this
+// completion did, and refusing it would have the worker do the same work again at the same head
+// for the same answer. A completion naming no commit says nothing about a head, and one at any
+// other commit is a verdict on a head the record has left — the head the entry before this one was
+// for among them.
+//
+// Unless the move that entered the phase again moved it back (movedBack). The architect's move
+// back and the reviewer's request for changes send the work back at the head that is already
+// there, so the two heads read alike and the heads alone would take this completion — over an
+// entry that exists to have the work done again, which the verdict of the entry before it is
+// exactly what must not stand in for. The record says which it was, written onto the entry by the
+// transition that raised it, so the rule reads the move rather than guessing at it from the heads
+// (record.PhaseRow.EntryMovedBack, which says why no count can tell it either).
+//
+// Otherwise the clause is the commit the completion gave, or that it gave none, against the head
+// the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
+// that the entry the phase stands on was raised by a move back, which is what refuses this
+// completion whatever those two heads read.
+func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack bool) string {
+	if !recordBacked {
+		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
+	}
+	head := ""
+	if pr != nil {
+		head = pr.HeadSHA
+	}
+	if !movedBack && commit != "" && commit == head {
+		return ""
+	}
+	gave := "this completion names no commit"
+	if commit != "" {
+		gave = "this completion is at commit " + commit
+	}
+	holds := "the record holds no pull request for the issue"
+	if head != "" {
+		holds = "the pull request the record holds is at head " + head
+	}
+	clause := gave + " while " + holds
+	if movedBack {
+		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	}
+	return clause
+}
+
+// StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's
+// phase has moved past: the role was given this phase's work again — the issue left the phase and
+// came back, or the phase ended under the worker and another role's round sent it here — and the
+// turn reporting this completion is on the earlier entry, current - serving entries behind. It
+// names the queued task of the entry the phase hands the role now when the claim already holds it
+// (pending, which only the completion route reads; the workflow passes nil), as api's
+// staleCompletion does for a run. Either way that entry's task is owed to this claim and comes by
+// itself: the claim is behind the entry its phases row names, which is what the admission pass
+// sends the row's own work for (record.PhaseRow.EntryTask, workflow's SendOwedEntry), so the
+// worker waits for that task rather than asking anyone for it. Both judges write it only for a
+// role that works the phase the issue stands in, so a worker reads the same words from either.
+//
+// Where staleCompletion sends the same completion again — a run's completion is the right work,
+// arrived early — this one does not, and that is the whole difference between the two: an entry
+// is new only because the phase was entered again, so the task it hands the role is work of its
+// own. A move back raises a new entry of the step it returns to, whose work is done again, so a
+// verdict reported for the earlier entry would stand as the new entry's. The worker does the new
+// task's work and writes a handoff of its own for it, which StaleEntryInstruction says.
+//
+// clause says what refused this completion (BehindEntryClause).
+func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving int64, pending *supervise.Delivery, clause string) *Refusal {
+	stale := fmt.Sprintf("%s handed the %s phase %s again: this completion is of entry %d, which is %d behind the entry %d the phase is on, and %s; nothing was recorded",
+		issue, role, p, serving, current-serving, current, clause)
+	if pending != nil && pending.Entry == current {
+		stale = fmt.Sprintf("%s, and your turn began before the daemon's task for entry %d (%s) reached this session", stale, current, pending.ID)
+	}
+	return &Refusal{Status: 409, Code: StaleEntryCode, Message: stale + ". " + StaleEntryInstruction}
 }
 
 // LateReportOfStoppedTask is the 409 TASK_STOPPED refusal of a report of step, run by role, of task
@@ -2737,12 +3043,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		// A refused report of a production check leaves its event unmarked, so a report sent
 		// again — the same look and verdict, which is the same fact id its route mints (api's
 		// checkReport) — applies instead of being answered as one already received. Beside it, a
-		// handler leaves a fact unmarked only where the refusal's cause can clear without changing
-		// the fact's id (Result.Unspent). An unmarked refusal of any other fact would make a
-		// refused handoff apply on its next delivery, which those refusals exist to stop. Only an
-		// id this transaction marked is unmarked again: a PlanGiven applies whatever its mark
-		// (factApplies), and its mark from a give taken stays, for a release before, which reads
-		// the give as one applied.
+		// fact is left unmarked only where its handler leaves it unspent (Result.Unspent). An
+		// unmarked refusal of any other kind would make a refused handoff apply on its next
+		// delivery, which those refusals exist to stop. Only an id this transaction marked is
+		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
+		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {

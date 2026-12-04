@@ -29,9 +29,11 @@ var v1CodeExceptions = map[string]string{
 	"HOST_MISMATCH 421":     "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
 	"QUERY_KEY_UNKNOWN 400": bothVersionRowCode,
 	"STATE_INVALID 400":     bothVersionRowCode,
+	"STEP_NOT_FOUND 404":    bothVersionRowCode,
 }
 
-// bothVersionRowCode is why /api/v1 answers the decoder's codes no route of c8a44f97 answered.
+// bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
+// and the commits row's STEP_NOT_FOUND (PUT /issues/{key}/steps/{id}/commit-set).
 const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
 	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
 
@@ -151,10 +153,10 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 			if !ok {
 				return true
 			}
-			at := fset.Position(literal.Pos())
 			switch kind := literal.Type.(type) {
 			case *ast.SelectorExpr:
 				if pkg, ok := kind.X.(*ast.Ident); ok && pkg.Name == "apicode" && (kind.Sel.Name == "Code" || kind.Sel.Name == "Condition") {
+					at := fset.Position(literal.Pos())
 					problems = append(problems, fmt.Sprintf("%s:%d: an apicode.%s literal outside package apicode", filepath.Base(at.Filename), at.Line, kind.Sel.Name))
 				}
 			case *ast.Ident:
@@ -165,6 +167,7 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 					writers[function]++
 					break
 				}
+				at := fset.Position(literal.Pos())
 				problems = append(problems, fmt.Sprintf("%s:%d: an errorBody literal outside writeVersionedError", filepath.Base(at.Filename), at.Line))
 			}
 			return true
@@ -193,7 +196,7 @@ func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
 				continue
 			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, 0)
+			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +215,7 @@ func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
 func refuse(w http.ResponseWriter) {
 	code := apicode.Code{}
 	WriteJSON(w, 400, errorBody{Code: "MADE_UP", Error: code.Name()})
-}`, 0)
+}`, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}

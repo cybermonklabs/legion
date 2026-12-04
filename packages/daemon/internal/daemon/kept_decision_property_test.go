@@ -1201,7 +1201,7 @@ func (r *keptRun) restart() {
 	r.sup = sup
 	r.runner = &outbox{
 		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
-		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine},
+		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
@@ -2533,7 +2533,7 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 // again now rather than after the lane's backoff, since the run's time is compressed.
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error())
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
 	})
 }
 
@@ -2670,7 +2670,7 @@ func (r *keptRun) noteRun(tree *keptTree, before supervise.ClaimState, answered 
 		}
 		if runErr == nil && r.publisher.answers()[keptNoHolder] > answered[keptNoHolder] {
 			r.counts.endedCatchUps++
-			if claimEnded(before) {
+			if record.ClaimEnded(before) {
 				r.counts.endedByFailure++
 			}
 			r.tracef("catch-up finished undelivered: nobody will hold the architect's role again (claim=%s)", keptClaimState(before))
@@ -2744,7 +2744,7 @@ func (r *keptRun) claimStates() map[string]supervise.ClaimState {
 
 // claimState is the architect's claim as the supervisor holds it now, and "" when this daemon
 // supervises none, which is what the notice executor reads for a claim it does not supervise
-// (claimEnded).
+// (record.ClaimEnded).
 func (r *keptRun) claimState(tree *keptTree) supervise.ClaimState {
 	if tree == nil {
 		return ""

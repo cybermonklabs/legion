@@ -2,14 +2,14 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   kbdHint,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   ALT_KEY_LABEL,
   type KeyBindingDescription,

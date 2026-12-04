@@ -1,9 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { main } from "./fetch-spec-sources";
+import { fileRowLimit } from "./test-limit";
+
+// Each row reads and writes its files in this process, which a loaded machine stretches: each test
+// and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
+setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("fetch-spec-sources", { real: true });
 
@@ -544,7 +549,7 @@ test("an --out inside a checkout, or a reference of another shape, exits 2 and r
   const out = path.join(checkout, "sources");
   expect(await main(["--out", out, "ACME-7"], inside.io)).toBe(2);
   expect(inside.stderr).toEqual([
-    `fetch-spec-sources: --out ${out} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`,
+    `fetch-spec-sources: Output directory ${out} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`,
   ]);
   const bad = io(fetch);
   expect(await main(["--out", path.join(dir("bad"), "s"), "acme-7"], bad.io)).toBe(2);

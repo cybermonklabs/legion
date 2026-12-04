@@ -255,10 +255,15 @@ export async function readAtCut(
   return { identity, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
 }
 
-/** `result` with the cut's `Left out at` line before its text, at a cut. */
+/** Keep the historical notice out of machine-readable output. */
 export function withLeftOut(
   result: DispatchToolResult,
-  cut: ReadCut | undefined
+  cut: ReadCut | undefined,
+  wholeJson: boolean
 ): DispatchToolResult {
-  return cut === undefined ? result : { ...result, text: `${cut.line()}\n${result.text}` };
+  if (cut === undefined) return result;
+  const line = cut.line();
+  return wholeJson
+    ? { ...result, warnings: [...(result.warnings ?? []), line] }
+    : { ...result, text: `${line}\n${result.text}` };
 }

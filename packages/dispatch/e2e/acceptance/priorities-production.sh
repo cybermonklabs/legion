@@ -6,7 +6,8 @@
 #
 # Inputs: DISPATCH_URL (the deployed Dispatch), MERGE_SHA (the merge commit the fleet must carry)
 # and LOGGING_PROJECT (the project that holds the deployment's container logs), all three
-# required; and FLEET_SINCE, the time an earlier look printed, from which the three hours run.
+# required; and an earlier look's values, both printed on the line that ends that look:
+# FLEET_SINCE, from which the three hours run, and FLEET_COMMIT, the commit they count for.
 # WINDOW_START, which only the check's negative control sets, is the start of the three hours: the
 # look then skips the test of the fleet's commit and the wait for it.
 #
@@ -19,21 +20,37 @@
 # read. Each form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending
 # order.
 #
+# FLEET_SINCE is the start of a look's three hours, which this look reads. The server writes the
+# line `msg="dispatch: every live server process serves one build; announced it"` once, when
+# every live server process serves one build
+# (packages/envoy/internal/dispatch/startup/started.go), and the look reads the newest such line
+# of the deployment's container logs over the 7 days before now (`fleet_since` of lib.sh). Where
+# that line's `commit` field names the fleet's commit, a look's three hours start at the moment
+# the fleet began to serve it: FLEET_SINCE is the time of that log entry, a fraction of a second
+# counted as a whole one. Where it names another commit, or the log holds no such line,
+# FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's commit, and now
+# otherwise. A look that found fewer than 200 reads of a form named the end of the three hours
+# it read, where the next three start, so an earlier look's value for the fleet's commit that is
+# past the announcement stands.
+#
 # Output: for each form, `the full read: p90 N ms over M reads, at most 200 ms` or `..., over 200
 # ms` and `the full read: smallest S bytes, largest L bytes`, the same two for `the summary`, and
 # `<form>: M reads, fewer than 200` for a form the three hours hold fewer than 200 reads of. A look
-# that waits for the three hours to pass, or for a form's 200 reads, ends on `read again at or
-# after <time> with FLEET_SINCE=<time>` (WINDOW_START=<time> under WINDOW_START), which names the
-# value the next look takes. A look that waits for the fleet ends on a line of its own that says
-# which: the fleet serves no one commit, it does not carry MERGE_SHA, GitHub did not answer, or
-# GitHub's compare says neither way. That line names no value: the next look takes the inputs this
-# one took.
+# that waits for the fleet's three hours ends on `production's fleet serves <commit>, and its three
+# hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with
+# FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`, and one that waits for a form's 200 reads on
+# `read again at or after <time> with FLEET_SINCE=<time> FLEET_COMMIT=<commit>`
+# (`WINDOW_START=<time>` under WINDOW_START), each naming what the next look takes. A look that
+# waits for the fleet ends on a line of its own that says which: the fleet serves no one commit,
+# it does not carry MERGE_SHA, GitHub did not answer, or GitHub's compare says neither way. That
+# line names no value: the next look takes the inputs this one took.
 #
 # Exit codes: 0 both forms at most 200 ms over at least 200 reads each; 1 a form over 200 ms; 2 the
 # look cannot measure (an input unset or malformed, no answer from /healthz, a log read that
-# failed, a line of the route without its fields); 3 a look that waits (a fleet that does not carry
-# the merge or serves no one commit, a compare GitHub does not answer, three hours still to come,
-# or a form with fewer than 200 reads). Exit 1 comes before exit 3.
+# failed, an announcement of the fleet's commit whose entry holds no time as Logging writes one, a
+# line of the route without its fields); 3 a look that waits (a fleet that does not carry the
+# merge or serves no one commit, a compare GitHub does not answer, three hours still to come, or a
+# form with fewer than 200 reads). Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -41,10 +58,11 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=<deployed Dispatch> MERGE_SHA=<merge commit> \
-         LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time>] \
+         LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time> FLEET_COMMIT=<commit>] \
          priorities-production.sh
-       (FLEET_SINCE as an earlier look printed it, YYYY-MM-DDTHH:MM:SSZ; WINDOW_START=<time> in
-       its place is for the check's negative control alone)
+       (FLEET_SINCE and FLEET_COMMIT as an earlier look printed them, the time
+       YYYY-MM-DDTHH:MM:SSZ; WINDOW_START=<time> in their place is for the check's negative
+       control alone)
 USAGE
 }
 
@@ -90,6 +108,7 @@ if [[ -n "${WINDOW_START:-}" ]]; then
     exit 3
   fi
 else
+  # A FLEET_SINCE this script does not print ends the look before it reads anything.
   [[ -z "${FLEET_SINCE:-}" ]] || epoch FLEET_SINCE
 
   # First: the commit every live server process serves, and whether it carries the merge.
@@ -104,21 +123,17 @@ else
     exit 3
   fi
 
-  # Second: the three hours from FLEET_SINCE, or from now where no earlier look named it.
+  # Second: the three hours from FLEET_SINCE.
   now_s="$(now)"
-  if [[ -n "${FLEET_SINCE:-}" ]]; then
-    start_s="$epoch_s"
-  else
-    start_s="$now_s"
-  fi
+  fleet_since "$now_s"
+  # A look that found fewer than 200 reads of a form named the end of the three hours it read,
+  # where the next three start: that value stands where it is past the announcement.
+  if ((earlier_s > since_s)); then since_s="$earlier_s" since="$FLEET_SINCE"; fi
+  fleet_waits "$now_s" "$window_s"
+  start_s="$since_s"
   since_name=FLEET_SINCE
-  if ((now_s < start_s + window_s)); then
-    printf "production's fleet serves %s, which carries the merge: read again at or after %s with FLEET_SINCE=%s\n" \
-      "$fleet" "$(stamp $((start_s + window_s)))" "$(stamp "$start_s")"
-    exit 3
-  fi
   printf "production's fleet serves %s, which carries %s (GitHub's compare: %s): this look reads the three hours from %s\n" \
-    "$fleet" "$merge" "$compared" "$(stamp "$start_s")"
+    "$fleet" "$merge" "$compared" "$since"
 fi
 readonly start_s since_name
 readonly end_s=$((start_s + window_s))
@@ -191,6 +206,12 @@ done
 
 ((failed == 0)) || exit 1
 if ((short)); then
-  printf 'read again at or after %s with %s=%s\n' "$(stamp $((end_s + window_s)))" "$since_name" "$end"
+  # The next three hours start where these end, which the next look takes for the fleet's commit.
+  if [[ "$since_name" == FLEET_SINCE ]]; then
+    printf 'read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n' \
+      "$(stamp $((end_s + window_s)))" "$end" "$fleet"
+  else
+    printf 'read again at or after %s with %s=%s\n' "$(stamp $((end_s + window_s)))" "$since_name" "$end"
+  fi
   exit 3
 fi

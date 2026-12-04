@@ -162,30 +162,86 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 // its depth, so no two rows of one chain are equal and `union`'s distinct step would remove
 // nothing. These terms walk on their own (issueComponentsWalk); the listing reads the same rows
 // from the one walk its other values share instead (issueComponentsTermsOn).
-var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk)
+var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 
 // issueComponentsTermsWith are issueComponentsTerms with chain as their walk, the term comp_chain:
-// issueComponentsWalk, or issueComponentsChainOf a walk the statement shares.
-func issueComponentsTermsWith(chain string) string {
-	return issueComponentsOwnerTerms(chain) + `, comp as (
+// issueComponentsWalk, or issueComponentsChainOf a walk the statement shares. It writes both forms
+// of the terms, and byteOrder picks one; the two answer the same rows:
+//
+//   - byteOrder false, the collated form: comp_owner sorts the subjects' keys under the database's
+//     collation, and comp joins each owner to its members and groups them by the owner's row. Every
+//     statement but the listing's takes it. The issue read (issueRowStatement, and
+//     issueRowStatementAtCut through issueComponentsTermsAtCut) takes it for the reason below. The
+//     read of several issues (issueRowsStatement), the architecture tree and the delivery
+//     timeline's issue facts sort many keys, so that reason does not cover them: they keep the
+//     collated form, and the byte order is unmeasured on them.
+//   - byteOrder true, the byte-order form, which the listing's statements take (issueListingQuery:
+//     every listing of /api/v1 and /api/v2, pinned or not, paged or not, and at a cut): comp_owner
+//     sorts the keys in byte order (collate "C"), comp_members groups the members of those owners
+//     alone by owner key in byte order, and comp joins each owner to its group. comp_owner is read
+//     twice here, by comp_members and by comp, so Postgres materializes it, one store for the
+//     statement, as is wanted: inlined, its distinct on would run twice.
+//
+// The answers are the same because the database's collation is deterministic: two keys are equal
+// under it exactly when their bytes are, so each subject's rows of the walk, and so its owner, are
+// the same in either order, and each array still sorts its ids under the collation (`order by
+// m.component_id`). What the order changes is the cost of the sorts: under a collation such as
+// en_US every comparison of two keys goes through the collation, and in byte order it compares
+// bytes. The listing's many keys gain from that, so its whole and open lists answer faster under
+// both plans, and its page of 50 no slower. One issue's few keys gain nothing, and for one issue
+// the byte-order form's plan reads issue_components and issue_component_members whole, where the
+// collated form probes issue_components_pkey, so the issue read is slower in it. So the listing
+// alone takes the byte order.
+func issueComponentsTermsWith(chain string, byteOrder bool) string {
+	if !byteOrder {
+		return issueComponentsOwnerTerms(chain, false) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
-		       coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
-		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown
+		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
 		left join issue_component_members m on m.issue_key = o.owner_key
-		left join components x on x.project_key = m.project_key and x.id = m.component_id
+		` + issueComponentsModelJoin + `
 		group by o.key, o.owner_key, o.mode, o.reason
+	)`
+	}
+	// cm.owner_key carries collate "C" and o.owner_key the database's default collation. Of two
+	// implicit collations Postgres takes the one that is not the default, and only two different
+	// non-default ones conflict, so the join is valid and compares bytes.
+	return issueComponentsOwnerTerms(chain, true) + `, comp_members as (
+		select m.issue_key collate "C" as owner_key,
+		       ` + issueComponentsMemberArrays + `
+		from issue_component_members m
+		` + issueComponentsModelJoin + `
+		where m.issue_key in (select owner_key from comp_owner)
+		group by 1
+	), comp as (
+		select o.key, o.owner_key, o.mode, o.reason, coalesce(cm.ids, '{}'::text[]) as ids, coalesce(cm.unknown, '{}'::text[]) as unknown
+		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
 	)`
 }
 
+// issueComponentsMemberArrays split the members `m` of an owner, joined to the project's component
+// model `x` by issueComponentsModelJoin, into the ids the model still holds and the ids a re-import
+// retired, each sorted under the database's collation: the two arrays of both forms of
+// issueComponentsTermsWith.
+const issueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
+		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown`
+
+// issueComponentsModelJoin joins each member `m` to the component of its project's model it names.
+const issueComponentsModelJoin = `left join components x on x.project_key = m.project_key and x.id = m.component_id`
+
 // issueComponentsOwnerTerms are chain, the walk of issueComponentsTerms, and comp_owner over it:
 // the nearest issue of each subject's own project on its parent chain with an issue_components
-// row, and that row's mode and reason.
-func issueComponentsOwnerTerms(chain string) string {
+// row, and that row's mode and reason. byteOrder sorts the subjects' keys in byte order rather than
+// under the database's collation, as issueComponentsTermsWith says.
+func issueComponentsOwnerTerms(chain string, byteOrder bool) string {
+	start := `c.start`
+	if byteOrder {
+		start = `c.start collate "C"`
+	}
 	return chain + `, comp_owner as (
-		select distinct on (c.start) c.start as key, c.key as owner_key, ic.mode, ic.reason
+		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c join issue_components ic on ic.issue_key = c.key
-		order by c.start, c.depth
+		order by ` + start + `, c.depth
 	)`
 }
 
@@ -220,12 +276,14 @@ func issueComponentsChainOf(chain string) string {
 // components) keep no history, so the read at a cut does not read them. An explicit attachment
 // leaves out its ids and its unknown ids (issueAtTheCut, issueSummariesAtTheCut), and an
 // attachment of another mode holds no member.
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk)
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk, false)
 
 // issueComponentsTermsAtCutWith are issueComponentsTermsAtCut with chain as their walk, as
-// issueComponentsTermsWith are issueComponentsTerms with it.
-func issueComponentsTermsAtCutWith(chain string) string {
-	return issueComponentsOwnerTerms(chain) + `, comp as (
+// issueComponentsTermsWith are issueComponentsTerms with it, and with comp_owner in the order
+// byteOrder picks, which statements take which order and why as issueComponentsTermsWith says. They
+// read no member, so comp_owner's sort is all the order changes.
+func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
+	return issueComponentsOwnerTerms(chain, byteOrder) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
@@ -233,14 +291,15 @@ func issueComponentsTermsAtCutWith(chain string) string {
 
 // issueComponentsTermsOn and issueComponentsTermsAtCutOn are issueComponentsTerms and
 // issueComponentsTermsAtCut over chain, the name of a refs.IssueChainTerm the statement defines
-// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing reads its rows'
-// components so (issueSummaryQuery).
+// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one, in byte order: the listing,
+// their one caller, reads its rows' components so (issueListingQuery), for the reason
+// issueComponentsTermsWith gives.
 func issueComponentsTermsOn(chain string) string {
-	return issueComponentsTermsWith(issueComponentsChainOf(chain))
+	return issueComponentsTermsWith(issueComponentsChainOf(chain), true)
 }
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain))
+	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain), true)
 }
 
 // issueComponentsJoin attaches issueComponentsTerms' answer to the issue aliased `i` in the

@@ -49,7 +49,6 @@ var caCertificatesPath = regexp.MustCompile(`^/v1/(projects/[^/]+/locations/[^/]
 // section 4.2.1.10), which a CSR asks for as one of its requested extensions.
 var nameConstraintsOID = []int{2, 5, 29, 30}
 
-// CAOptions is what a CAStand issues under.
 type CAOptions struct {
 	// Names are the policy's permitted names, which every certificate carries as its name
 	// constraints whatever the request asked for, as a pool's baseline values overwrite a
@@ -63,8 +62,6 @@ type CAOptions struct {
 	MaxLifetime time.Duration
 }
 
-// CAStand answers the certificate request, three routes that change what it answers, and
-// nothing else. Install it with Service.AnswerWith(stand.Answer).
 type CAStand struct {
 	root *Authority
 	now  func() time.Time

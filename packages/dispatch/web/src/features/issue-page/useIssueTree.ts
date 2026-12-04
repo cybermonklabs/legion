@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -208,17 +209,6 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
   if (answered) last.current = refs;
   return last.current;
 }
-
-/** The issue's asks as the tree reads them: every ask, open or closed (`listIssueAsks` with
- *  `all`), under the key the margin, a document's ask blocks and the feed's ask rules read and
- *  refresh (`["asks", key]`). One definition, so a view that observes the same read takes the
- *  key from here and cannot drift from it; such a view, like the tree, adds how it is kept fresh
- *  (`EVENT_FRESH`). */
-export const issueAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key],
-    queryFn: () => api.listIssueAsks(key, "all"),
-  });
 
 /** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
  *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
@@ -524,14 +514,15 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // Beside the readings go the references the read answered ambiguous and those it answered
   // gone, read by that same rule, each of which a surface draws as its author wrote it rather
   // than reading it itself; those it answered with nothing to name them by, which a surface reads
-  // itself, as a link to one does; the references whose post its author edited, which a link
-  // marks ` · edited` after it cuts the name to its own length, so no cut takes the mark, and
-  // those whose post its author deleted, by the delete, which a row's words draw as the deleted
-  // line with its actor named as the page names an author; and every reference the page asks the
-  // read for, which a surface waits on the page's answer for rather than reading it itself, from
-  // before the first answer on. A chip's reading is read from the issue, the documents' blocks
-  // and the names alone (`treeContext`), so it is built from those and nothing else: an answer of
-  // any other read - an ask, a comment, the coverage, the reader's login - names nothing new.
+  // itself, as a link to one does; each named issue's status, which the mark beside a reference
+  // to it draws; the references whose post its author edited, which a link marks ` · edited`
+  // after it cuts the name to its own length, so no cut takes the mark, and those whose post its
+  // author deleted, by the delete, which a row's words draw as the deleted line with its actor
+  // named as the page names an author; and every reference the page asks the read for, which a
+  // surface waits on the page's answer for rather than reading it itself, from before the first
+  // answer on. A chip's reading is read from the issue, the documents' blocks and the names alone
+  // (`treeContext`), so it is built from those and nothing else: an answer of any other read - an
+  // ask, a comment, the coverage, the reader's login - names nothing new.
   const naming = useMemo(
     () =>
       named === undefined
