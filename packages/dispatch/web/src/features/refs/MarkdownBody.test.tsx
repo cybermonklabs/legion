@@ -2267,7 +2267,7 @@ describe("A long body parsed in the worker", () => {
     );
   }
 
-  // Step the page's zero-delay tasks. The stored tree gives each parse answer synchronously.
+  // Step the page's zero-delay tasks, including paint batches.
   function stepPageTasks() {
     const tasks = new Map<number, () => void>();
     let nextId = -1;
@@ -2290,26 +2290,38 @@ describe("A long body parsed in the worker", () => {
         Reflect.apply(nativeClearTimeout, window, [id]);
       }
     });
+    const takeTask = (): (() => void) | undefined => {
+      const task = tasks.entries().next().value;
+      if (task === undefined) return;
+      const [id, run] = task;
+      tasks.delete(id);
+      return run;
+    };
     const stepUntil = (done: () => boolean): void => {
       for (let step = 0; step < 20 && !done(); step += 1) {
-        const task = tasks.entries().next().value;
-        if (task === undefined) break;
-        const [id, run] = task;
-        tasks.delete(id);
+        const run = takeTask();
+        if (run === undefined) break;
         act(run);
       }
       expect(done()).toBe(true);
     };
-    const stepUntilError = (done: () => boolean): unknown => {
-      let thrown: unknown;
-      act(() => {
-        try {
-          stepUntil(done);
-        } catch (error) {
-          thrown = error;
-        }
-      });
-      return thrown;
+    const stepUntilError = (): unknown => {
+      for (let step = 0; step < 20; step += 1) {
+        const run = takeTask();
+        if (run === undefined) break;
+        let threw = false;
+        let thrown: unknown;
+        act(() => {
+          try {
+            run();
+          } catch (error) {
+            threw = true;
+            thrown = error;
+          }
+        });
+        if (threw) return thrown;
+      }
+      throw new Error("Expected a scheduled page task to throw.");
     };
     return {
       stepUntil,
@@ -2397,7 +2409,7 @@ describe("A long body parsed in the worker", () => {
       try {
         view.rerender(storedFrame([...original, "The older ready frame."], onRendered));
         view.rerender(storedFrame(latest, onRendered));
-        expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
+        expect(clock.stepUntilError()).toBe(failure);
       } finally {
         insert.mockRestore();
       }
@@ -2427,7 +2439,7 @@ describe("A long body parsed in the worker", () => {
       expect(attached.length).toBeLessThan(original.length);
       expect(pendingMark(view.container)).toBe("true");
 
-      expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
+      expect(clock.stepUntilError()).toBe(failure);
       expect(topParagraphs(view.container).map((item) => item.textContent)).toEqual(original);
       expect(topParagraphs(view.container)[0]).toBe(attached[0]);
       expect(pendingMark(view.container)).toBeNull();
@@ -2451,7 +2463,7 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  test("shows literal source and clears portals when the final sliced paint throws", () => {
+  test("links the source and unmounts old portals when the final sliced paint throws", () => {
     const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "artifact-1",
       kind: "doc",
@@ -2483,13 +2495,17 @@ describe("A long body parsed in the worker", () => {
         throw failure;
       });
       try {
-        expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
+        expect(clock.stepUntilError()).toBe(failure);
       } finally {
         insert.mockRestore();
       }
 
-      expect(element.textContent).toBe(final.join("\n\n"));
-      expect(element.childElementCount).toBe(0);
+      expect(looseText(view.container)).toBe(`See \n\n${added.join("\n\n")}`);
+      expect(element.childElementCount).toBe(1);
+      const link = within(element).getByRole("link");
+      expect(link).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
+      expect(link.firstChild).not.toBeNull();
+      expect(element.contains(outlet)).toBe(false);
       expect(outlet.firstChild).toBeNull();
       expect(fallbackMark(view.container)).toBe("true");
       expect(pendingMark(view.container)).toBeNull();
@@ -2499,6 +2515,62 @@ describe("A long body parsed in the worker", () => {
       view.unmount();
       clock.restore();
       summary.mockRestore();
+    }
+  });
+
+  test("shows the failed frame's source while a newer worker frame is owed", async () => {
+    const worker = installFakeParseWorker();
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const source = original.join("\n\n");
+    const latest = `${source}\n\n**The new worker frame.**`;
+    const failure = new Error("Reconciliation failed while a worker frame was owed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      try {
+        clock.stepUntil(() => topParagraphs(view.container).length > 0);
+        view.rerender(
+          <MarkdownBody markdown={latest} onRendered={onRendered} preservePaintedNodes />
+        );
+        clock.stepUntil(() => worker.requests.length === 1);
+        expect(worker.requests[0]?.markdown).toBe(latest);
+        expect(topParagraphs(view.container).length).toBeLessThan(original.length);
+
+        const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+          throw failure;
+        });
+        try {
+          expect(clock.stepUntilError()).toBe(failure);
+        } finally {
+          insert.mockRestore();
+        }
+
+        expect(looseText(view.container)).toBe(source);
+        expect(topParagraphs(view.container)).toHaveLength(0);
+        expect(pendingMark(view.container)).toBe("true");
+        expect(fallbackMark(view.container)).toBeNull();
+        expect(completed).toBe(0);
+      } finally {
+        // The fake worker delivers its answer on a real timer.
+        clock.restore();
+      }
+
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(
+        within(element).getByText("The new worker frame.", { selector: "strong" })
+      ).toBeInTheDocument();
+      expect(topParagraphs(view.container)).toHaveLength(original.length + 1);
+      expect(looseText(view.container)).toBe("");
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(completed).toBe(1);
+    } finally {
+      view.unmount();
     }
   });
 

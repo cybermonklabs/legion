@@ -594,7 +594,8 @@ class PreservingPaintRunner {
  * wait for the complete paint. A newer ready answer cancels an unfinished replacement, restoring
  * the prior body before starting the next paint. A preserving paint keeps unchanged nodes and portal
  * children in place, and finishes before the newest ready answer is allowed to paint.
- * If reconciliation fails on the newest frame, the body shows its source as literal text.
+ * If reconciliation fails, the body shows the failed frame's source as text with its references
+ * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
  * A frame whose answer is still owed leaves either paint running. Repainting the same source
  * normally takes one task, but still waits its turn if a preserving paint is running.
  */
@@ -690,6 +691,17 @@ export function useRenderedMarkdown(
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
 
+    function setAnchors(anchors = portalAnchors(element, decorate, references, host)): void {
+      setReferenceAnchors(anchors.references);
+      setPictureAnchors(anchors.pictures);
+    }
+
+    function showSource(): void {
+      element.replaceChildren(document.createTextNode(markdown));
+      setAskHosts(NO_ASK_HOSTS);
+      setAnchors();
+    }
+
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       drawing.current?.();
       drawing.current = undefined;
@@ -711,15 +723,14 @@ export function useRenderedMarkdown(
         const pending = owed();
         if (runner !== undefined) wasPending.current = pending;
         setIsPending(pending);
-        setAskHosts(
-          prepared?.asks ??
-            (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
-        );
-        const { pictures: placeholders, references: anchors } =
-          prepared ?? portalAnchors(element, decorate, references, host);
-        setReferenceAnchors(anchors);
-        setPictureAnchors(placeholders);
-        if (engine !== undefined && parsed !== undefined) {
+        if (engine === undefined || parsed === undefined) {
+          showSource();
+        } else {
+          setAskHosts(
+            prepared?.asks ??
+              (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
+          );
+          setAnchors(prepared);
           drawing.current = drawMermaidDiagrams(
             element,
             parsed,
@@ -740,7 +751,6 @@ export function useRenderedMarkdown(
         painted.current = undefined;
         blockPaint.current = undefined;
         setIsFallback(true);
-        element.replaceChildren(document.createTextNode(markdown));
         finish();
         return;
       }
@@ -830,23 +840,16 @@ export function useRenderedMarkdown(
         } finally {
           if (failed && preservingPaint.current === runner) {
             const pending = owed();
+            wasPending.current = pending;
+            setIsPending(pending);
             if (reconciling) {
               // There is no rollback for a preserving paint. Detach the partial body whole so
               // React can unmount its portals, and do not borrow it for the next reconciliation.
               blockPaint.current = undefined;
               painted.current = undefined;
-              setAskHosts(NO_ASK_HOSTS);
-              setReferenceAnchors(NO_ANCHORS);
-              setPictureAnchors(NO_PICTURES);
-              if (pending) {
-                element.replaceChildren();
-              } else {
-                element.replaceChildren(document.createTextNode(markdown));
-                setIsFallback(true);
-              }
+              setIsFallback(!pending);
+              showSource();
             }
-            wasPending.current = pending;
-            setIsPending(pending);
           }
         }
       };
@@ -877,16 +880,7 @@ export function useRenderedMarkdown(
             // Do not put literal text beside the formatted batches already reaching the page.
             return;
           }
-          element.replaceChildren(document.createTextNode(markdown));
-          setAskHosts(NO_ASK_HOSTS);
-          const { pictures: placeholders, references: anchors } = portalAnchors(
-            element,
-            decorate,
-            references,
-            host
-          );
-          setReferenceAnchors(anchors);
-          setPictureAnchors(placeholders);
+          showSource();
           return;
         }
         readyRender.current = render;
