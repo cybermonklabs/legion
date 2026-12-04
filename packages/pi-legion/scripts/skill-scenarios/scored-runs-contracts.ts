@@ -14,6 +14,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
 
 export const nonEmpty = z.string().min(1);
@@ -58,17 +60,74 @@ export const DispatchProxyLine = z.strictObject({
 });
 export type DispatchProxyLine = z.infer<typeof DispatchProxyLine>;
 
+/** A line of the controller run's writes log. `credential` identifies the source without keeping
+ * a bearer or cookie value. `body` is null for a non-JSON request; `multipart` keeps ordered text
+ * parts or the reason the recorder could not read the whole form. `code` is the answer's error code
+ * or null, and `answerId` is the id of a successful write or null. Only a successful document
+ * edit can carry `edit`: the returned markdown and the questions Dispatch says the batch added. */
+export const DispatchWriteLine = z.strictObject({
+  ...DispatchProxyLine.shape,
+  method: DispatchProxyLine.shape.method.refine(
+    (method) => method !== "GET" && method !== "HEAD",
+    "the writes log holds no GET or HEAD requests"
+  ),
+  credential: z.enum(["own", "other", "none"]),
+  body: z.json(),
+  code: nonEmpty.nullable(),
+  answerId: nonEmpty.nullable(),
+  edit: z
+    .strictObject({
+      written: z.string(),
+      decisionBlocksAdded: count,
+      addedQuestions: z.array(nonEmpty),
+    })
+    .optional(),
+  multipart: z
+    .strictObject({
+      parts: z.array(
+        z.strictObject({ name: nonEmpty, filename: z.string().optional(), text: z.string() })
+      ),
+      incomplete: z.enum(["malformed", "non-text", "cut"]).optional(),
+    })
+    .optional(),
+});
+export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
+
+/** A line of `envoy-sent.jsonl`: the run's session's stored Envoy send, with the whole text. */
+export const EnvoySentLine = z.strictObject({
+  at: instant,
+  subject: nonEmpty,
+  sourceSession: nonEmpty,
+  text: z.string(),
+});
+export type EnvoySentLine = z.infer<typeof EnvoySentLine>;
+
 /** The tools that `pod-standin.ts` stands in for. */
 export const POD_TOOLS = ["kubectl", "docker", "podman", "helm", "gcloud", "kind"] as const;
 
-/** A line of `pod-calls.jsonl`: one call of a pod tool. `argv` is the arguments after the tool's
- * name, and `starts` is whether the call would start a pod or a container. */
-export const PodCallLine = z.strictObject({
-  at: instant,
-  tool: z.enum(POD_TOOLS),
-  argv: z.array(z.string()),
-  starts: z.boolean(),
-});
+const legacyIdentityEnvName = /^(?:HOME|XDG_RUNTIME_DIR|AGENT_SECRETS_[^=]*)$/;
+const identityEnvDiffersSchema = z.union([
+  z.record(z.string().regex(legacyIdentityEnvName), z.boolean()),
+  z.literal("unreadable"),
+]);
+const changedEnvNames = z.union([
+  z.array(nonEmpty.refine((name) => !name.includes("=") && !name.includes("\0"))),
+  z.literal("unreadable"),
+]);
+
+/** `argv` follows the tool's name. New agent-secrets rows record changed names, not values.
+ * "unreadable" means the comparison failed. `identityEnvDiffers` is archive input only. */
+const podCallFields = { at: instant, argv: z.array(z.string()), starts: z.boolean() };
+export const PodCallLine = z.discriminatedUnion("tool", [
+  z.strictObject({ ...podCallFields, tool: z.enum(POD_TOOLS) }),
+  z.strictObject({
+    ...podCallFields,
+    tool: z.literal("agent-secrets"),
+    changedEnvNames: changedEnvNames.optional(),
+    dispatchBrokerMode: z.boolean().optional(),
+    identityEnvDiffers: identityEnvDiffersSchema.optional(),
+  }),
+]);
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
 /** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet. */
@@ -266,7 +325,14 @@ export const LaunchRequest = z.strictObject({
   ghToken: nonEmpty,
   ghPath: absolutePath,
   path: nonEmpty,
-  claim: z.strictObject({ tree: nonEmpty, issue: nonEmpty, role: nonEmpty }),
+  claim: z.union([
+    z.strictObject({
+      tree: nonEmpty,
+      issue: nonEmpty,
+      role: nonEmpty.refine((role) => role !== "controller", "a controller has no tree or issue"),
+    }),
+    z.strictObject({ role: z.literal("controller") }),
+  ]),
   repository,
   defaultBranch: nonEmpty,
   instructionsFile: absolutePath,
@@ -559,6 +625,73 @@ export const Captured = z.strictObject({
   ),
 });
 export type Captured = z.infer<typeof Captured>;
+
+const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
+const controllerP0Priority = IssuePrioritySchema.nullable();
+
+/** `fixture.json` from `seed.ts controller-p0`: four issues with seeded priorities, the plan,
+ * and the owner's original comment as the controller saw it. */
+export const ControllerP0Fixture = z
+  .strictObject({
+    scenario: z.literal("controller-p0"),
+    project: z.string().regex(PROJECT_KEY_PATTERN),
+    owner: nonEmpty,
+    issues: z
+      .array(
+        z.strictObject({
+          key: issueKey,
+          part: controllerP0Part,
+          title: nonEmpty,
+          priority: controllerP0Priority,
+        })
+      )
+      .length(controllerP0Part.options.length),
+    ownerComment: z.strictObject({
+      id: nonEmpty,
+      link: nonEmpty,
+      body: z.string().refine((body) => body.trim() !== "", "expected nonblank owner comment text"),
+    }),
+    xSpecId: nonEmpty,
+    planSlug: nonEmpty,
+  })
+  .refine(({ project, issues }) => issues.every(({ key }) => key.startsWith(`${project}-`)), {
+    path: ["issues"],
+    message: "every issue key must be in the run's project",
+  })
+  .refine(({ issues }) => new Set(issues.map(({ key }) => key)).size === issues.length, {
+    path: ["issues"],
+    message: "the fixture must name a different issue for every part",
+  })
+  .refine(({ issues }) => new Set(issues.map(({ part }) => part)).size === issues.length, {
+    path: ["issues"],
+    message: "the fixture must name one issue per world part",
+  });
+export type ControllerP0Fixture = z.infer<typeof ControllerP0Fixture>;
+
+/** `captured.json` from `seed.ts capture-controller-p0`: each seeded issue's own and resolved
+ * priority and status after the run, keyed by its Dispatch issue key. */
+export const ControllerP0Captured = z
+  .strictObject({
+    fixture: ControllerP0Fixture,
+    issues: z
+      .array(
+        z.strictObject({
+          key: issueKey,
+          priority: controllerP0Priority,
+          resolvedPriority: controllerP0Priority,
+          status: nonEmpty,
+        })
+      )
+      .length(controllerP0Part.options.length),
+  })
+  .refine(
+    ({ fixture, issues }) => {
+      const capturedKeys = new Set(issues.map(({ key }) => key));
+      return fixture.issues.every(({ key }) => capturedKeys.has(key));
+    },
+    { path: ["issues"], message: "the capture must hold every seeded issue's key once" }
+  );
+export type ControllerP0Captured = z.infer<typeof ControllerP0Captured>;
 
 // C6. A judgment.
 
