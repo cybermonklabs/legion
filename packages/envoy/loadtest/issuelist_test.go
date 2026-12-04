@@ -841,7 +841,7 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
-	corpus, counts, err := seedIssueLists(ctx, db.Pool, out)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, out, issuelistseed.Production)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,4 +904,60 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
+// (issueListProfile, then seedIssueLists): with no --issues it seeds Production, with a positive
+// count issuelistseed.ProductionAt of that count, and a negative count is refused. Seeded at
+// --issues 8751, half of production's 17,502, the counts it reads back by SQL hold production's
+// 25 projects, each at its size scaled to 8,751, within one, summing to 8,751, the largest P01, as
+// the corpus it answers and the corpus file it writes both say.
+//
+// Base verdict: fails at the base commit, whose seed-issue-lists takes no --issues and seeds
+// Production alone.
+func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
+	if profile, err := issueListProfile(0); err != nil || profile != issuelistseed.Production {
+		t.Errorf("seed-issue-lists with no --issues takes %s (%v), want Production", profile, err)
+	}
+	if profile, err := issueListProfile(-1); err == nil {
+		t.Errorf("seed-issue-lists --issues -1 took %s, want a refusal", profile)
+	}
+	const issues = 8751
+	profile, err := issueListProfile(issues)
+	if err != nil || profile != issuelistseed.ProductionAt(issues) {
+		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
+	}
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, out, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		got, scaled := counts.Projects[i], size*issues/17502
+		if got.Issues < scaled || got.Issues > scaled+1 || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want production's %d scaled to %d, within one, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, scaled, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != issues || corpus.Issues != issues || counts.Events != corpus.Events || counts.Open != corpus.Open {
+		t.Errorf("%d issues (%d open) and %d events read back, want %d and the corpus's %d open and %d events", counts.Issues, counts.Open, counts.Events, issues, corpus.Open, corpus.Events)
+	}
+	if corpus.LargestProject != "P01" || counts.Projects[0].Key != "P01" {
+		t.Errorf("the corpus names %s its largest project and %s holds the most issues, want P01", corpus.LargestProject, counts.Projects[0].Key)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Profile != "production-at(8751)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(8751) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	}
 }

@@ -166,11 +166,26 @@ func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 	}
 }
 
-// seedIssueLists writes the issue list's corpus, issuelistseed.Production, on the database db
-// reaches, keeps the corpus it answers in corpusOut, which the placeholders of the issue list's
-// route mix read, and reads its counts back.
-func seedIssueLists(ctx context.Context, db issueListDB, corpusOut string) (issuelistseed.Corpus, issueListCounts, error) {
-	corpus, err := issuelistseed.Seed(ctx, db, issuelistseed.Production)
+// issueListProfile is the profile `loadgen seed-issue-lists --issues <issues>` seeds:
+// issuelistseed.Production with no count (0), the corpus of the issue list's route mix, and
+// issuelistseed.ProductionAt(issues) with a positive count, Production's shape at that many issues,
+// which the stack's corpus issue-list-scale seeds for the continuation cost run. A negative count
+// is refused.
+func issueListProfile(issues int) (issuelistseed.Profile, error) {
+	switch {
+	case issues == 0:
+		return issuelistseed.Production, nil
+	case issues > 0:
+		return issuelistseed.ProductionAt(issues), nil
+	}
+	return issuelistseed.Profile{}, fmt.Errorf("-issues %d is no count of issues", issues)
+}
+
+// seedIssueLists writes the issue list's corpus at profile on the database db reaches, keeps the
+// corpus it answers in corpusOut, which the placeholders of the issue list's route mix read, and
+// reads its counts back.
+func seedIssueLists(ctx context.Context, db issueListDB, corpusOut string, profile issuelistseed.Profile) (issuelistseed.Corpus, issueListCounts, error) {
+	corpus, err := issuelistseed.Seed(ctx, db, profile)
 	if err != nil {
 		return corpus, issueListCounts{}, err
 	}
@@ -188,18 +203,24 @@ func seedIssueLists(ctx context.Context, db issueListDB, corpusOut string) (issu
 // runSeedIssueLists is `loadgen seed-issue-lists`, which `stack.sh seed --corpus issue-lists` runs
 // first on the database the seed builds, once the selected Dispatch build's boot has migrated it
 // and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at its Production
-// profile, the one body the issue list's tests seed too), over a direct connection to Postgres,
-// kept in $LOADTEST_ROOT/issue-list-corpus.json, and then the counts it reads back by SQL.
+// profile, the one body the issue list's tests seed too, or with --issues at ProductionAt of that
+// count, as `stack.sh seed --corpus issue-list-scale` runs it), over a direct connection to
+// Postgres, kept in $LOADTEST_ROOT/issue-list-corpus.json, and then the counts it reads back by SQL.
 func runSeedIssueLists(args []string) error {
 	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
+	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	profile, err := issueListProfile(*issues)
+	if err != nil {
+		return err
 	}
 	if *corpusOut == "" {
 		*corpusOut = filepath.Join(loadtestRoot(), issueListCorpusFileName)
@@ -220,7 +241,7 @@ func runSeedIssueLists(args []string) error {
 		return fmt.Errorf("connect to Postgres for the issue list's corpus: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	corpus, counts, err := seedIssueLists(ctx, conn, *corpusOut)
+	corpus, counts, err := seedIssueLists(ctx, conn, *corpusOut, profile)
 	if err != nil {
 		return err
 	}

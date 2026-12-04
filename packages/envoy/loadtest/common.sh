@@ -1065,10 +1065,12 @@ export SEED_COUNTS_SQL
 # ---- the seed's writes ------------------------------------------------------------------------------
 
 # SEED_CORPORA are the corpora `stack.sh seed --corpus` takes: dispatch-seed, the ten-times corpus of
-# cmd/dispatch-seed at scale 1 under the stack's own seed and the list seed, and issue-lists, the
-# issue list's corpus of production's shape under the stack's own seed (README.md, "The seed").
+# cmd/dispatch-seed at scale 1 under the stack's own seed and the list seed; issue-lists, the issue
+# list's corpus of production's shape under the stack's own seed; and issue-list-scale, the issue
+# list's corpus of production's shape at LOADTEST_ISSUE_LIST_ISSUES issues alone, with no seed of
+# the stack's own beside it, which the continuation cost run measures (README.md, "The seed").
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 # dispatch_seed_tree BUILD_JSON: the packages/envoy tree the Dispatch build that BUILD_JSON records
 # (bin/envoy-dispatch.json) was built from: its dispatch_src, which stack.sh setup writes, the
@@ -1108,10 +1110,18 @@ run_dispatch_seed() {
 # (loadgen seed-refs), with CORPUS dispatch-seed the list seed and the people's tokens (loadgen
 # seed-lists), with CORPUS issue-lists the people's tokens alone (loadgen seed-tokens), and last
 # loadgen seed-finish, which waits for the outbox and the block index and installs the commit
-# recorder; then Dispatch stops. Each step but cmd/dispatch-seed's is seed_step NAME, which
-# stack.sh defines (a test defines its own), and so is seed_database_url, the URL of that database.
+# recorder; then Dispatch stops. With CORPUS issue-list-scale it writes the issue list's corpus at
+# LOADTEST_ISSUE_LIST_ISSUES issues (loadgen seed-issue-lists --issues, issuelistseed.ProductionAt),
+# the people's tokens and seed-finish alone, no stack seed and no references, so the database holds
+# the profile's issues alone and the continuation cost run's largest list holds exactly that many;
+# a count that is unset or not a positive whole number is refused before Dispatch starts. Each
+# step but cmd/dispatch-seed's is seed_step NAME [ARG...], which stack.sh defines (a test defines
+# its own), and so is seed_database_url, the URL of that database.
 seed_writes() {
-  local corpus=$1 tree
+  local corpus=$1 tree issues
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
@@ -1121,6 +1131,13 @@ seed_writes() {
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
   fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish
+    seed_step stop-dispatch
+    return
+  fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
@@ -1128,6 +1145,15 @@ seed_writes() {
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
   seed_step stop-dispatch
+}
+
+# issue_list_scale_issues: LOADTEST_ISSUE_LIST_ISSUES, the issues of the corpus issue-list-scale,
+# which `stack.sh seed` reads before it drops the old seed and seed_writes before Dispatch starts,
+# refused by name unless it is a positive whole number.
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
 }
 
 # ---- the replay's inputs ------------------------------------------------------------------------------

@@ -185,7 +185,8 @@ var productionGroups = []group{
 	{size: 6396, open: 1167, specials: []special{{roleDeep, 100, 2}}},
 }
 
-// productionIssues and productionOpen are production's issue counts, which Scale scales by.
+// productionIssues and productionOpen are production's issue counts, which Scale and ProductionAt
+// scale by.
 const (
 	productionIssues = 17502
 	productionOpen   = 5012
@@ -803,15 +804,22 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
-// productionLayout is Production's layout.
-func productionLayout() *layout {
-	projects := make([]project, len(productionSizes))
-	for index, size := range productionSizes {
+// productionProjects are the projects P01 to P25 holding sizes, in Production's order, the first
+// six with a repository an issue with none of its own resolves to.
+func productionProjects(sizes []int) []project {
+	projects := make([]project, len(sizes))
+	for index, size := range sizes {
 		projects[index] = project{key: fmt.Sprintf("P%02d", index+1), issues: size}
 		if index < 6 {
 			projects[index].defaultRepo = "example-org/" + strings.ToLower(projects[index].key)
 		}
 	}
+	return projects
+}
+
+// productionLayout is Production's layout.
+func productionLayout() *layout {
+	projects := productionProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-")
 	l.corpus.Profile = Production.String()
 	for _, p := range projects {
@@ -830,10 +838,10 @@ func productionLayout() *layout {
 	return l
 }
 
-// scaleLayout is Scale(n)'s layout: one project, PS, of n issues, its groups production's scaled by
-// n over production's 17,502 issues (the priority lists rounded down, the issues advancing none
-// taking what they leave), each special tree written where its group holds it.
-func scaleLayout(n int) *layout {
+// scaledGroups are production's groups scaled by n over production's 17,502 issues: each priority
+// list and its open issues rounded down, the issues advancing none taking what they leave, each
+// special tree written where its group holds it.
+func scaledGroups(n int) []group {
 	groups := make([]group, len(productionGroups))
 	sized, opened := 0, 0
 	for index, g := range productionGroups {
@@ -851,9 +859,31 @@ func scaleLayout(n int) *layout {
 			groups[index].open = min(max(n*productionOpen/productionIssues-opened, 0), n-sized)
 		}
 	}
+	return groups
+}
+
+// scaleLayout is Scale(n)'s layout: one project, PS, of n issues, its groups production's scaled to
+// n (scaledGroups).
+func scaleLayout(n int) *layout {
 	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
-	l, roles, largest := groupedLayout("scale", projects, groups, "scale-")
+	l, roles, largest := groupedLayout("scale", projects, scaledGroups(n), "scale-")
 	l.corpus.Profile = Scale(n).String()
+	l.nameTrees(roles, largest)
+	return l
+}
+
+// productionAtSizes are Production's 25 project sizes scaled from 17,502 to n issues by their
+// shares, the largest remainders taking what the floors leave (apportion), so they sum to n and
+// each is its production size scaled, within one.
+func productionAtSizes(n int) []int { return apportion(n, productionSizes) }
+
+// productionAtLayout is ProductionAt(n)'s layout: Production's projects at productionAtSizes(n),
+// their issues falling into production's groups scaled to n (scaledGroups), as Scale(n)'s fall into
+// its one project's. Production's named projects of 2,243, 108, 12 to 49 and one issue hold other
+// sizes here, so the corpus names none of them.
+func productionAtLayout(n int) *layout {
+	l, roles, largest := groupedLayout("production", productionProjects(productionAtSizes(n)), scaledGroups(n), "priority-")
+	l.corpus.Profile = ProductionAt(n).String()
 	l.nameTrees(roles, largest)
 	return l
 }

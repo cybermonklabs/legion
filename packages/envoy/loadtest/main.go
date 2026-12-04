@@ -25,8 +25,9 @@ commands:
                    then one personal agent token for each of person-0 to person-6 through Dispatch;
                    writes tokens.json (mode 600)
   seed-issue-lists the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502
-                   issues in 25 projects, the largest of 7,558) by SQL; writes issue-list-corpus.json and
-                   prints the counts it reads back
+                   issues in 25 projects, the largest of 7,558; with -issues n, ProductionAt(n): those
+                   projects scaled to n) by SQL; writes issue-list-corpus.json and prints the counts it
+                   reads back
   seed-tokens      one personal agent token for each of person-0 to person-6 through Dispatch, the
                    token half of seed-lists; writes tokens.json (mode 600)
   probe            one write of each kind of a step's write mix and one read with each identity, on
@@ -41,6 +42,19 @@ commands:
                    -judge holds each to the read limits and exits 1 on a route that fails
   issue-list-forms each form of a route mix as the load client sends it over the issue list's
                    corpus, one JSON line a form: rate, rendered path, identity, encoding and trees
+  continuation-cost
+                   the continued /api/v2 issue lists of dispatch://INFRA-7641 timed as one caller, one
+                   request at a time, against a Dispatch on loopback, and what the server's own
+                   executions read of the continuation tables; writes summary.json and report.md as
+                   each phase ends and runs continuation-judge; exit 1 on a failed verdict
+  continuation-judge
+                   a file of access lines grouped by the cost run's forms or by production's
+                   continuation field and held to the read limits, with the cost run's growth
+                   verdict; exit 1 on a failed verdict
+  continuation-check
+                   the walk of one project's continued list to its end against a deployment, behind
+                   the fleet gate of /healthz, or with -expect-unknown the refusal of a build before
+                   the merge; prints no token; exit 1 on a failed verdict
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -127,6 +141,12 @@ func main() {
 		err = runAccessLog(os.Args[2:])
 	case "issue-list-forms":
 		err = runIssueListForms(os.Args[2:])
+	case "continuation-cost":
+		err = runContinuationCost(os.Args[2:])
+	case "continuation-judge":
+		err = runContinuationJudge(os.Args[2:])
+	case "continuation-check":
+		err = runContinuationCheck(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

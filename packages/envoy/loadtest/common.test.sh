@@ -71,7 +71,12 @@
 # corpus runs no dispatch-seed and no seed-lists, and a build record that names no tree is refused;
 # (v) `stack.sh seed --corpus issue-lists`, a corpus stack.sh's seed takes, starts Dispatch, whose
 # boot migrates the database, runs loadgen seed-issue-lists, then seed, seed-refs, seed-tokens and
-# seed-finish, in that order, and stops Dispatch, with no cmd/dispatch-seed and no seed-lists.
+# seed-finish, in that order, and stops Dispatch, with no cmd/dispatch-seed and no seed-lists; (w)
+# `stack.sh seed --corpus issue-list-scale`, a corpus stack.sh's seed takes, starts Dispatch, runs
+# loadgen seed-issue-lists --issues LOADTEST_ISSUE_LIST_ISSUES, then seed-tokens and seed-finish,
+# and stops Dispatch, with no seed, no seed-refs, no seed-lists and no cmd/dispatch-seed, and a
+# LOADTEST_ISSUE_LIST_ISSUES that is unset or not a positive count is refused by name before
+# Dispatch starts.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -597,6 +602,58 @@ step stop-dispatch"
   fi
   out=""
   printf 'PASS: seed --corpus issue-lists starts Dispatch, then runs seed-issue-lists, seed, seed-refs, seed-tokens and seed-finish, in that order, and no cmd/dispatch-seed\n'
+}
+
+# case_seed_issue_list_scale_order: `stack.sh seed --corpus issue-list-scale` writes the scaled
+# issue list corpus alone (common.sh seed_writes, whose steps stack.sh's seed_step runs and this
+# case records): Dispatch starts on the database the seed builds, and its boot migrates it; then
+# loadgen seed-issue-lists --issues LOADTEST_ISSUE_LIST_ISSUES writes issuelistseed.ProductionAt of
+# that count, loadgen seed-tokens the people's tokens, and loadgen seed-finish the last write;
+# then Dispatch stops. No loadgen seed or seed-refs runs, so the database holds the profile's
+# issues alone, no cmd/dispatch-seed and no seed-lists. SEED_CORPORA names issue-list-scale, and a
+# LOADTEST_ISSUE_LIST_ISSUES that is unset, zero or not a number is refused by name before
+# Dispatch starts.
+case_seed_issue_list_scale_order() {
+  local dir="${temporary_dir}/seed-issue-list-scale" rc want issues
+  mkdir -p "$dir/fakebin" "$dir/root/bin" "$dir/root/logs"
+  cat >"$dir/fakebin/go" <<'EOF'
+#!/usr/bin/env bash
+printf 'go %s\n' "$*" >>"$SEED_TEST_CALLS"
+EOF
+  chmod +x "$dir/fakebin/go"
+  scale_order() {
+    : >"$dir/calls"
+    # shellcheck disable=SC2016 # $1, $2 and $* are the inner bash's own
+    out=$(env -u LOADTEST_ISSUE_LIST_ISSUES PATH="$dir/fakebin:$PATH" SEED_TEST_CALLS="$dir/calls" LOADTEST_ROOT="$dir/root" "$@" \
+      bash -c 'source "$1"; resolve_paths
+        [[ " ${SEED_CORPORA[*]} " == *" $2 "* ]] || { printf "SEED_CORPORA (%s) names no %s\n" "${SEED_CORPORA[*]}" "$2"; exit 1; }
+        seed_step() { printf "step %s\n" "$*" >>"$SEED_TEST_CALLS"; }
+        seed_database_url() { printf "postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable\n"; }
+        seed_writes "$2"' _ "$helper" issue-list-scale 2>&1) && rc=0 || rc=$?
+  }
+  scale_order LOADTEST_ISSUE_LIST_ISSUES=178440
+  want="step start-dispatch
+step seed-issue-lists --issues 178440
+step seed-tokens
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(w) seed --corpus issue-list-scale did not write in its order, with no seed, seed-refs or cmd/dispatch-seed: $out $(<"$dir/calls")"
+    return
+  fi
+  for issues in unset 0 many; do
+    if [ "$issues" = unset ]; then
+      scale_order
+    else
+      scale_order LOADTEST_ISSUE_LIST_ISSUES="$issues"
+    fi
+    if ((rc == 0)) || [[ $out != *LOADTEST_ISSUE_LIST_ISSUES* ]] || [ -s "$dir/calls" ]; then
+      fail "(w) seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES $issues was not refused by name before Dispatch started: $out $(<"$dir/calls")"
+      return
+    fi
+  done
+  out=""
+  printf 'PASS: seed --corpus issue-list-scale starts Dispatch, then runs seed-issue-lists --issues LOADTEST_ISSUE_LIST_ISSUES, seed-tokens and seed-finish, in that order, with no seed, seed-refs or cmd/dispatch-seed, and refuses a count that is not one\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that
@@ -1300,6 +1357,7 @@ case_prepare_stack_built_migration || failed=$((failed + 1))
 case_prepare_stack_migration_set || failed=$((failed + 1))
 case_seed_corpus_order || failed=$((failed + 1))
 case_seed_issue_lists_order || failed=$((failed + 1))
+case_seed_issue_list_scale_order || failed=$((failed + 1))
 case_stack_ports || failed=$((failed + 1))
 case_ephemeral_ports || failed=$((failed + 1))
 case_lock_wait_tries || failed=$((failed + 1))
@@ -1313,6 +1371,6 @@ case_cpu_quota || failed=$((failed + 1))
 case_generator_cpus || failed=$((failed + 1))
 case_ports_below_ephemeral_range || failed=$((failed + 1))
 if ((failed > 0)); then
-  printf 'FAIL: %d of 23 cases failed\n' "$failed" >&2
+  printf 'FAIL: %d of 24 cases failed\n' "$failed" >&2
   exit 1
 fi

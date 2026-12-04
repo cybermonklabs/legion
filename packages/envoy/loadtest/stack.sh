@@ -14,7 +14,7 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N] [--corpus dispatch-seed|issue-lists]
+#   stack.sh seed [--force] [--min-events N] [--corpus dispatch-seed|issue-lists|issue-list-scale]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
 #                           on 2 vCPU in all), drain the outbox, vacuum, install the commit-time trigger,
 #                           write seed.meta.json and keep the result as the template database
@@ -26,8 +26,11 @@
 #                           once that build's boot has migrated it, and runs loadgen seed-lists after
 #                           seed-refs; --corpus issue-lists first writes the issue list's corpus
 #                           (loadgen seed-issue-lists) on the database that build's boot migrated,
-#                           and runs loadgen seed-tokens after seed-refs (common.sh seed_writes); a
-#                           seed of another corpus is refused unless --force.
+#                           and runs loadgen seed-tokens after seed-refs; --corpus issue-list-scale
+#                           writes the issue list's corpus at LOADTEST_ISSUE_LIST_ISSUES issues
+#                           (loadgen seed-issue-lists --issues), seed-tokens and seed-finish alone,
+#                           with no seed and no seed-refs (common.sh seed_writes); a seed of another
+#                           corpus is refused unless --force.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
@@ -1039,11 +1042,12 @@ seed_step() {
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-issue-lists)
-      # The issue list's corpus (issuelistseed.Production) by SQL on the database Dispatch serves,
-      # which its boot migrated, before the stack's own seed; it keeps the corpus in
+      # The issue list's corpus by SQL on the database Dispatch serves, which its boot migrated,
+      # before the stack's own seed: issuelistseed.Production, or with the corpus
+      # issue-list-scale --issues N, ProductionAt(N). It keeps the corpus in
       # $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
-      note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
-      loadgen seed-issue-lists 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
+      note "writing the issue list's corpus${2:+ (${*:2})}; log $LOGS/seed-issue-lists.log"
+      loadgen seed-issue-lists "${@:2}" 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;
     seed-tokens)
       # The people's agent tokens through Dispatch's own route, so each token is a row of the
@@ -1127,11 +1131,18 @@ cmd_seed() {
         die "the loadgen at $BIN was built from a checkout that has no seed-lists, which --corpus $corpus runs; set up with a checkout that has it"
       dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
       ;;
-    issue-lists)
+    issue-lists | issue-list-scale)
       for command in seed-issue-lists seed-tokens; do
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
       done
+      if [ "$corpus" = issue-list-scale ]; then
+        issue_list_scale_issues >/dev/null
+        local help
+        help=$(loadgen seed-issue-lists -h 2>&1) || true
+        [[ $help == *-issues* ]] ||
+          die "the loadgen at $BIN was built from a checkout whose seed-issue-lists takes no -issues, which --corpus $corpus runs; set up with a checkout that has it"
+      fi
       ;;
   esac
   local started=$SECONDS
