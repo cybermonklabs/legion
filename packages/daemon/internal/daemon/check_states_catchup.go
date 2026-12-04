@@ -24,7 +24,7 @@ import (
 // first state event it reads again at the next boot — one whose fact failed to apply, or one whose
 // state this release does not know (intake.ErrUnknownCheckStateWord) — so the next boot reads that
 // event again. Every issue starts at 0, the default of the migration that adds the cursor, and
-// 20261130205627_check_state_serials sets each back to 0, so the first catch-up of each issue
+// 20261204043300_check_state_serials sets each back to 0, so the first catch-up of each issue
 // after either release reads its log from the start, and an issue the workflow records only later
 // is read from the start at the boot after that.
 

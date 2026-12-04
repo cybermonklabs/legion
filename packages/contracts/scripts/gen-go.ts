@@ -6,6 +6,7 @@ import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
@@ -17,6 +18,7 @@ import {
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -24,12 +26,23 @@ import {
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
+  DISPATCH_WEB_BUILD_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
+  DOCUMENT_BUSY_CLOSE_CODE,
+  DOCUMENT_BUSY_CLOSE_REASON,
+  DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
+  DOCUMENT_CLIENT_ID_PARAMETER,
+  DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
+  DOCUMENT_TOO_TANGLED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   ID_AMBIGUOUS,
@@ -50,10 +63,12 @@ import {
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
   LIVE_SOCKET_MAX_SUBSCRIPTIONS,
   LIVE_SOCKET_MIN_AGE_MS,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
   MAX_BROADCAST_RECIPIENTS,
@@ -70,6 +85,7 @@ import {
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
@@ -77,6 +93,7 @@ import {
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
+  SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
@@ -501,6 +518,9 @@ const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}
 
+// SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
+const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from
@@ -622,6 +642,12 @@ const SpecCheckObservedMax = ${SPEC_CHECK_OBSERVED_MAX}
 const SpecCheckObservedStart = ${SPEC_CHECK_OBSERVED_START}
 const SpecCheckObservedCutNote = ${JSON.stringify(SPEC_CHECK_OBSERVED_CUT_NOTE)}
 const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
+
+// SpecCheckResultBound is the one bound of a CI job's \`dispatch result --project\`: the command
+// ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
+// packages/contracts, so a Go program that runs the command reads the command's own bound from the
+// one source, whatever that bound becomes.
+const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
@@ -823,6 +849,36 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
 
+// DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
+// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
+// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
+// sends either code yet.
+// Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
+// DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
+// DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+// DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
+// reading of them cannot drift apart.
+const DocumentTooLargeCloseCode = ${DOCUMENT_TOO_LARGE_CLOSE_CODE}
+const DocumentTooLargeCloseReason = ${JSON.stringify(DOCUMENT_TOO_LARGE_CLOSE_REASON)}
+const DocumentTooTangledCloseReason = ${JSON.stringify(DOCUMENT_TOO_TANGLED_CLOSE_REASON)}
+const DocumentNeedsRebuildCloseReason = ${JSON.stringify(DOCUMENT_NEEDS_REBUILD_CLOSE_REASON)}
+const DocumentUpdateRefusedCloseReason = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_CLOSE_REASON)}
+const DocumentClientIdRefusedCloseReason = ${JSON.stringify(DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON)}
+const DocumentBusyCloseCode = ${DOCUMENT_BUSY_CLOSE_CODE}
+const DocumentBusyCloseReason = ${JSON.stringify(DOCUMENT_BUSY_CLOSE_REASON)}
+
+// DocumentClientIdParameter is the query parameter a document websocket's page is to present the
+// Yjs client id it holds for that document under, and DocumentClientIdMessagePrefix starts the
+// stateless message that socket is to be sent first, naming the client id Dispatch gives the page.
+// No server reads the parameter or sends the message yet.
+// Generated from DOCUMENT_CLIENT_ID_PARAMETER and DOCUMENT_CLIENT_ID_MESSAGE_PREFIX in
+// packages/contracts so the server's admission and the dashboard's reading of it cannot drift
+// apart.
+const DocumentClientIdParameter = ${JSON.stringify(DOCUMENT_CLIENT_ID_PARAMETER)}
+const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAGE_PREFIX)}
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
 // reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
@@ -851,6 +907,20 @@ const LiveSocketMaxAgeClose = ${LIVE_SOCKET_MAX_AGE_CLOSE}
 const LiveSocketMinAge = ${LIVE_SOCKET_MIN_AGE_MS} * time.Millisecond
 const LiveSocketMaxAge = ${LIVE_SOCKET_MAX_AGE_MS} * time.Millisecond
 const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
+
+// LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with at once when its
+// page is of a retired build, which the page answers with Reload rather than a reconnect.
+// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
+// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
+// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
+// parameter its live socket names it in, since a browser sets no header on a websocket; the
+// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
+// packages/contracts so the server and the dashboard name them once.
+const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
+const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
+const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
+const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
@@ -962,6 +1032,12 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+// be served markdown with none of an ask block's eight server-owned attributes. Generated from
+// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
+const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
@@ -1335,6 +1411,35 @@ function envelopeObjects(schema: Schema) {
   );
 }
 
+// The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
+// key names and codes its Dispatch client reads a keyed write's answer by are written into its
+// dispatch package as well (packages/daemon/internal/dispatch/keyed_generated.go), from the same
+// constants, so the daemon's reading of Dispatch's keyed layer cannot drift from the server's.
+function renderDaemonKeyed() {
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package dispatch
+
+// IdempotencyKeyHeader is the request header a write names its intent with, the same on every
+// retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
+// Dispatch replayed from the first request under the key rather than ran again. Generated from
+// IDEMPOTENCY_KEY_HEADER and IDEMPOTENCY_REPLAYED_HEADER in packages/contracts.
+const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
+const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
+
+// IdempotencyKeyMax is the longest key Dispatch takes. Generated from IDEMPOTENCY_KEY_MAX.
+const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
+
+// The codes of the keyed layer's own answers: a key used for another request (422), a key whose
+// first request still runs (409), and a key whose request committed and whose answer was lost
+// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
+// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
+const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
+const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+`;
+}
+
 // The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
 // which the listener and its clients import and which imports the standard library and
 // httpoutage alone; the generated file imports the standard library alone.
@@ -1387,12 +1492,13 @@ ${keep}
 // renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
 // `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
 // map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum.
+// string enum. `default` is the value a field holds where the manifest names none.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
   $ref?: string;
   const?: string;
+  default?: unknown;
   enum?: string[];
   items?: BlockProp;
   anyOf?: BlockProp[];
@@ -1447,7 +1553,9 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      return "bool";
+      // A flag true by default is held as a pointer: an absent one then reads as its default,
+      // and a false one is written back rather than dropped as the zero value `omitempty` drops.
+      return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
       return `[]${blockGoType(prop.items)}`;
@@ -1651,6 +1759,11 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+    rendered: renderDaemonKeyed(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

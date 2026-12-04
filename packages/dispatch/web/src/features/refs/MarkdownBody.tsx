@@ -317,8 +317,12 @@ interface MarkdownBodyProps {
  * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
  * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
  * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A preview that must clamp its rendered line is
- * `MarkdownPreview`, which draws the same trees with the same engine.
+ * an 8,000-item list never reach it in one task. A body is not a document, so raw HTML in one
+ * is read as the text it shows (`rawHtml: "text"`): an HTML comment - the `<!-- legion: … -->`
+ * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
+ * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
+ * ever. A preview that must clamp its rendered line is `MarkdownPreview`, which draws the same
+ * trees with the same engine and the same policy.
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`). A caller names the
@@ -327,10 +331,11 @@ interface MarkdownBodyProps {
  * The text those references are read from is `markdown`, unless the caller names another in
  * `referenceText`.
  *
- * A body that is nothing but references draws a card for each of them under itself
- * (`Unfurl`): one renderer draws the record and everything that hangs off it, so no surface
- * pairs a body with a card of its own. Whether a reference in the body is a live link, and
- * whether those cards are drawn at all, is the host's property (`ReferenceHostIs`): inside a
+ * A body that is one reference and nothing else draws its card under itself (`Unfurl`); a body
+ * of two or more references draws each inline and no card. One renderer draws the record and
+ * everything that hangs off it, so no surface pairs a body with a card of its own. Whether a
+ * reference in the body is a live link, and whether that card is drawn at all, is the host's
+ * property (`ReferenceHostIs`): inside a
  * link or a button nothing is a link of its own, and an element that can hold no markup - or a
  * diff, whose point is the characters it swaps - holds this text as the characters it is.
  *
@@ -338,6 +343,13 @@ interface MarkdownBodyProps {
  * (`.dispatch-markdown`'s `font-size: inherit; line-height: inherit`, styles.css, a rule in no
  * layer that overrides any utility on the renderer's own element), so a caller sizes a wrapper,
  * as it does for `MarkdownPreview`.
+ *
+ * A copy of a selection that holds a reference the body drew puts each reference's address in the
+ * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
+ * in its rich text (`copy-references.ts`). The renderer hands what each element drew to one copy
+ * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
+ * a selection that starts outside every body, in a turn's head, or that runs from one body into
+ * the next, keeps the address of each reference in each body it crosses.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
@@ -345,7 +357,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
- *  host links them, and the cards under a body that is nothing but references. */
+ *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
   markdown,
   onRendered,
@@ -370,6 +382,7 @@ function PaintedBody({
       pictures: variant,
       onRendered,
       paintInSlices: inline ? undefined : paintBlockInSlices,
+      rawHtml: "text",
       references,
       softBreaks,
     }

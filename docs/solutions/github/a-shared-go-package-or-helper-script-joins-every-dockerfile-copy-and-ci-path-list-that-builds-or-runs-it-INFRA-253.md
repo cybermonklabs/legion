@@ -68,6 +68,6 @@ Extends docs/solutions/github/a-worker-image-path-filter-covers-the-code-the-ini
   (#2441: `cmd/broker` and `internal/broker/config` import it).
 - `packages/envoy/brokeraddr` repeated it in #2856, and nothing failed until its merge group (run
   44041307089): envoy-smoke, the one ci.yaml job that builds the Envoy image, runs on a pull
-  request only under the `full-ci` label. After the third slip, #4307 made the Envoy image and the
+  request only under its `lane:envoy_smoke` label. After the third slip, #4307 made the Envoy image and the
   held-port wrapper copy the module whole, as the worker image already did, so no new package needs
   a `COPY` line.

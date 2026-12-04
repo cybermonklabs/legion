@@ -35,9 +35,9 @@ const (
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
 	statesHeadThree = "3333333333333333333333333333333333333333"
 
-	checkStatesMigrationFile       = "internal/store/migrations/20261126110300_check_states.up.sql"
-	checkStatesCursorMigrationFile = "internal/store/migrations/20261130161825_check_states_seq.up.sql"
-	checkStateSerialsVersion       = 20261130205627
+	checkStatesMigrationFile       = "internal/store/migrations/20261204043256_check_states.up.sql"
+	checkStatesCursorMigrationFile = "internal/store/migrations/20261204043257_check_states_seq.up.sql"
+	checkStateSerialsVersion       = 20261204043300
 )
 
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
@@ -360,12 +360,11 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 }
 
 // The ways back of the check states' three migrations drop the three tables and the cursor column,
-// and the roll-forward creates them again empty, every cursor at 0. processed_events is not
-// dropped: it still holds the id of every state event the daemon applied before the ways back, both
-// the id the live consumer applied one under (dispatch-<event id>) and the id an earlier catch-up
-// applied one under. The roll-forward's first catch-up reads each log from the start and applies
-// each state event it reads whatever processed_events records of it, so every state and every
-// serial is held again, as the headers of the migrations say.
+// and the roll-forward creates them again empty, every cursor at 0. processed_events still holds
+// the id of every state event applied before the ways back, including live and catch-up ids.
+// The roll-forward's first catch-up reads from the start the log of each issue that is not done
+// and does not linger, and applies each state event it reads whatever processed_events records of
+// it, so the states and serials of each such issue are held again.
 func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,8 +467,8 @@ func deliverLive(t *testing.T, w *workflowRuntime, issue string, event json.RawM
 // ACME-1 is in testing, and a boot of the release before read its two state events, k1 and k2 at
 // its head, both yes, and raised its cursor past them: that release held each state and recorded no
 // serial. The test stands that store up on this release's schema — it applies both events, raises
-// the cursor to 11 and runs the way back of 20261130205627, which drops the serials and the
-// migration's row — and then runs Migrate, which applies 20261130205627 to that store as the
+// the cursor to 11 and runs the way back of 20261204043300, which drops the serials and the
+// migration's row — and then runs Migrate, which applies 20261204043300 to that store as the
 // upgrade does. The first boot's catch-up reads ACME-1's log from the start and holds both
 // serials, and the tester's completion after the boot, its test record naming serial 2, passes the
 // fence on the states held and moves ACME-1 to reviewing, though no state event arrives after the

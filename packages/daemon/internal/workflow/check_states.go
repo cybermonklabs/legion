@@ -269,7 +269,7 @@ func (m testingMove) notice(row record.PhaseRow) record.Notice {
 // namedReturn is the phase of the step the tester's completion, row, named for its task to
 // return to (row.ReturnTo), which a fail of the check states returns the work to, and "" where
 // it named none, which leaves the walk's default (transition's returnOf). The completion's step
-// was judged against the task's steps when it was taken (refusedReturn). Should a later version
+// was judged against the task's steps when it was taken (returnToOf). Should a later version
 // of the plan have changed those steps while the move waited, a step they no longer take is
 // logged and left, and the default holds.
 func (e *Engine) namedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow) (phase.Phase, error) {
@@ -383,7 +383,7 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 	if issue.Phase != phase.Testing {
 		return nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+	row, err := e.phaseRow(ctx, tx, issue, claim.RoleTester)
 	if err != nil || !row.Completed() {
 		return err
 	}

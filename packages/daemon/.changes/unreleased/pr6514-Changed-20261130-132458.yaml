@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    `register_plan` judges an owner's plan against the roles of the deployment the daemon gives
+    it, which in this release are Legion's own alone, so it takes and refuses the plans it did
+    before. A plan that names a role of the deployment of the type implementation after the step
+    `implementer` is refused, since Legion's retro is done by the implementer. The reason of a step
+    that reads a pull request with no `implementer` step before it adds that a role of this
+    deployment that reports pass or fail needs none.
+time: 2026-11-30T13:24:58Z
+custom:
+    Issue: pr6514

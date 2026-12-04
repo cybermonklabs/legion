@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the four workflows it reads (the three release
-# workflows and the reusable notes names workflow) that holds a credential runs no dependency
-# code, uses only allow-listed actions, restores no cache and holds the deploy key only in the env
-# of a step that runs the one push command (a release's push-tag);
-# a job that runs dependency code holds no credential and ends in the no-credential
-# tripwire; every checkout persists no credential, and a checkout comes before the step that runs
-# release-push.sh;
+# Tests for `check-release-credentials.sh`: a job of the three release workflows or the image
+# candidate promoter that holds a
+# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
+# the deploy key only in the env of a step that runs the one push command (a release's push-tag);
+# a job that runs dependency code holds no credential, packages: write among them, and ends in the
+# no-credential tripwire; every checkout persists no credential, and a checkout comes before the
+# step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# release_publish stays in its concurrency group; and a job condition downstream of a skippable job
-# calls `always()` and tests the result of every job whose outputs it reads. The check is a tripwire
-# over named patterns (the commands, actions and paths its lists hold), not a proof that no other
-# code runs, and these cases exercise those patterns, on each side of each line.
+# release_publish stays in its concurrency group; a job condition downstream of a skippable job
+# calls `always()` and tests the result of every job whose outputs it reads; and a job of the
+# workflow_run promoter checks out nothing and admits only another branch's run of this repository
+# from a dispatch. The check is a tripwire over named patterns (the commands,
+# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
+# those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
 # the shell_commands.py module it imports symlinked into it and the four workflows written green,
@@ -83,7 +85,7 @@ SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
-NOTES_NAMES=.github/workflows/release-notes-names.yaml
+CANDIDATE=.github/workflows/image-candidate.yaml
 
 # write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
@@ -94,10 +96,14 @@ NOTES_NAMES=.github/workflows/release-notes-names.yaml
 # with no steps and no `if:`. pi_legion_publish needing pi_envoy_publish and testing its result is a generic rule-5
 # shape, a chain of skippable jobs, which the if-two-needs-one-result and if-steps-less-job cases
 # below mutate; the real release.yaml publishes every package from one job. The listener: a docker
-# build job (`packages: write`, a build-push) and release_publish in its concurrency group, with
-# `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi package
-# get-schema`, tripwire) and a publish job. The notes names workflow: one job that checks out and
-# runs check-private-names.sh from the checkout with the term list, and no dependency code.
+# build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
+# on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
+# group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
+# package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
+# the `release` Environment and scans the notes without running dependency code.
+# The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
+# `if:` admits only another branch's run of this repository from a dispatch,
+# and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
 write_green() {
   local dir=$1
   cat > "$dir/release.yaml" <<'YAML'
@@ -243,13 +249,26 @@ jobs:
       id-token: write
       attestations: write
   notes_names:
+    runs-on: ubuntu-24.04
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: pi-envoy-notes
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: pi-envoy-notes
+          path: ${{ runner.temp }}/notes
+      - name: Check the entries name nothing private
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -258,30 +277,55 @@ on:
     branches: [main]
 permissions: {}
 jobs:
+  ref:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: echo "main=true" >> "$GITHUB_OUTPUT"
   docker:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: docker/setup-qemu-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          context: .
+          outputs: type=oci,dest=${{ runner.temp }}/envoy.oci.tar
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: envoy-image-oci
+          path: ${{ runner.temp }}/envoy.oci.tar
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+  docker_push:
+    needs: [docker, ref]
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    steps:
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: envoy-image-oci
+          path: ${{ runner.temp }}/oci
       - uses: docker/login-action@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/cybermonklabs/legion/envoy:${{ github.sha }}
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - name: Push the archive by its digest
+        run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
   release_publish:
-    needs: docker
+    needs: docker_push
     concurrency:
       group: release-envoy-listener
       cancel-in-progress: false
@@ -371,38 +415,44 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
 YAML
-  cat > "$dir/release-notes-names.yaml" <<'YAML'
-name: Release Notes Names
+  cat > "$dir/image-candidate.yaml" <<'YAML'
+name: Image Candidate
 on:
-  workflow_call:
-    inputs:
-      artifact:
-        type: string
-        required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        required: false
-permissions:
-  contents: read
+  workflow_run:
+    workflows: [Release Envoy Listener]
+    types: [completed]
+permissions: {}
 jobs:
-  names:
+  listener:
+    if: >-
+      github.event.workflow_run.name == 'Release Envoy Listener' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      actions: read
+      packages: write
+    cache-mode: none
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
       - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          name: ${{ inputs.artifact }}
-          path: ${{ runner.temp }}/notes
-      - name: Check the entries name nothing private
+          pattern: envoy-image-oci-*
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the candidate
         env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
+          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
+          docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
 YAML
 }
 
@@ -423,64 +473,38 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 4 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 6 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
 
-echo "case: the notes names workflow's job, which holds the term list, runs bun"
-# The control that this check reads the reusable workflow at all: the release workflows' names
-# jobs only call it, so a dependency command in its job is caught here or nowhere.
-root=$(fixture names-workflow-bun)
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'
+echo "case: the notes names job runs bun beside the term list"
+root=$(fixture names-job-bun)
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job's secret, beside the dependency code" \
-  "$(contains "$out" "^::error::$NOTES_NAMES:[0-9]*: job 'names' runs dependency code (step 3 runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
+  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
 check "and the missing tripwire" \
-  "$(contains "$out" "^::error::$NOTES_NAMES:[0-9]*: job 'names' runs dependency code (step 3 runs 'bun'), so its last step must be the tripwire")"
+  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), so its last step must be the tripwire")"
 
-echo "case: the notes names workflow's checkout keeps its credential"
-root=$(fixture names-workflow-persist)
-mutate "$root/$NOTES_NAMES" $'          persist-credentials: false\n' $'          persist-credentials: true\n'
+echo "case: the notes names job's checkout keeps its credential"
+root=$(fixture names-job-persist)
+mutate "$root/$RELEASE" $'          sparse-checkout: .github\n          persist-credentials: false\n' $'          sparse-checkout: .github\n          persist-credentials: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the reusable workflow's checkout" "$(contains "$out" "^::error::$NOTES_NAMES:[0-9]*: .*persist-credentials")"
-
-echo "case: the notes names workflow is missing"
-root=$(fixture names-workflow-missing)
-rm "$root/$NOTES_NAMES"
-run_check "$root"
-check "exits 1, so the release workflows' calls cannot reach a workflow this check never read" \
-  "$(is "$status:$(contains "$out" "^::error::$NOTES_NAMES is missing\$")" 1:true)"
-
-echo "case: a names job pointed at a workflow this check does not read, still handing it the term list"
-# The job has no steps, so rules 1-3 and 6 never read it; rule 7 is what sees where the list goes.
-root=$(fixture names-call-elsewhere)
-mutate "$root/$RELEASE" '    uses: ./.github/workflows/release-notes-names.yaml' '    uses: ./.github/workflows/worker-image.yaml'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call and the secret at the secret's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      PRIVATE_NAME_TERMS:'): job 'notes_names' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-
-echo "case: a call to the names workflow with secrets: inherit, which hides from rule 8 which secret it passes"
-root=$(fixture names-call-inherit)
-mutate "$root/$RELEASE" $'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' $'    secrets: inherit\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call at its secrets line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit'): job 'notes_names' calls ./.github/workflows/release-notes-names.yaml with 'secrets: inherit'")"
+check "names the checkout" "$(contains "$out" "^::error::$RELEASE:[0-9]*: .*persist-credentials")"
 
 echo "case: a names job uses only the allow-listed actions, through its local composite actions too"
 third_party=$'      - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n'
 root=$(fixture names-third-party)
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' "$third_party"$'      - name: Check the entries name nothing private\n'
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' "$third_party"$'      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a third-party action beside the term list: exits 1" "$(is "$status" 1)"
 check "names the job and the action" \
-  "$(contains "$out" "^::error::$NOTES_NAMES:[0-9]*: job 'names' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), but step 'some-org/any-js-action@[0-9a-f]*' uses 'some-org/any-js-action@[0-9a-f]*' which is not on the checker's allow-list")"
+  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), but step 'some-org/any-js-action@[0-9a-f]*' uses 'some-org/any-js-action@[0-9a-f]*' which is not on the checker's allow-list")"
 root=$(fixture names-composite-third-party)
 mkdir -p "$root/.github/actions/wrap"
 printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
   > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a local composite action that brings one in: exits 1" "$(is "$status" 1)"
 check "names the action it brings in" \
@@ -489,35 +513,16 @@ root=$(fixture names-composite-allowed)
 mkdir -p "$root/.github/actions/wrap"
 printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
   > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
 
-echo "case: worker_image, which calls a workflow this check does not read, is handed a secret"
-root=$(fixture worker-image-secret)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      DEPLOY_TOKEN: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names worker_image and the secret" \
-  "$(contains "$out" "job 'worker_image' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-root=$(fixture worker-image-inherit)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets: inherit\n'
-run_check "$root"
-check "secrets: inherit, which hands it every secret, is refused too" \
-  "$(is "$status:$(contains "$out" "job 'worker_image' calls .*, but its text names every secret ('secrets: inherit')")" 1:true)"
-root=$(fixture worker-image-github-token)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n'
-run_check "$root"
-check "GITHUB_TOKEN alone, which every job holds, passes" "$(is "$status" 0)"
-
 echo "case: a step that starts publishing a build's output waits for the names job that checks it"
-# gated_fixture <name>: the green fixture with notes_names checking pi_envoy_build's output (it
-# needs that build and holds the term list) and pi_envoy_publish needing both, so rule 8 reads
-# pi_envoy_publish's steps.
+# gated_fixture <name>: notes_names checks pi_envoy_build's output, and pi_envoy_publish needs both.
 gated_fixture() {
   local dir
   dir=$(fixture "$1")
-  mutate "$dir/$RELEASE" $'  notes_names:\n    permissions:\n' $'  notes_names:\n    needs: pi_envoy_build\n    permissions:\n'
+  mutate "$dir/$RELEASE" $'  notes_names:\n    runs-on:' $'  notes_names:\n    needs: pi_envoy_build\n    runs-on:'
   mutate "$dir/$RELEASE" $'  pi_envoy_publish:\n    needs: pi_envoy_build\n' $'  pi_envoy_publish:\n    needs: [pi_envoy_build, notes_names]\n'
   echo "$dir"
 }
@@ -766,6 +771,17 @@ check "exits 1" "$(is "$status" 1)"
 check "names the scope at the permissions line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'actions: write'")"
 
+echo "case: a build job holding packages: write"
+# The token of a job that runs bun install pushes to every package the repository may write, so it
+# may hold packages: write no more than any other write scope: only a push job that runs no
+# dependency code holds it.
+root=$(fixture build-packages-write)
+mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      packages: write\n' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the scope at the permissions line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'packages: write'")"
+
 echo "case: a build job naming the deploy key"
 root=$(fixture build-deploy-key)
 mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: bun install --frozen-lockfile\n' 1
@@ -861,6 +877,70 @@ mutate "$root/$LISTENER" $'  release_publish:\n' $'  publish:\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^jobs:$'): no job 'release_publish'")"
+
+# The promoter's green `if:` lines, for the cases below to replace.
+candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
+candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
+candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
+
+echo "case: the promoter, which holds packages: write, runs bun"
+# The control that this check reads the promoter at all: a dependency command in its job is caught
+# here or nowhere.
+root=$(fixture candidate-bun)
+mutate "$root/$CANDIDATE" $'      - name: Push the candidate\n' $'      - name: Install\n        run: bun install\n      - name: Push the candidate\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the step at its line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^      - name: Install$'): job 'listener' holds a credential, but step 'Install' runs 'bun'; dependency code runs only in a job that holds none")"
+
+echo "case: the promoter checks out the run's head"
+root=$(fixture candidate-checkout)
+mutate "$root/$CANDIDATE" $'    steps:\n' $'    steps:\n      - uses: actions/checkout@'"$SHA"$'\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n          persist-credentials: false\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the checkout at its line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^      - uses: actions/checkout@'): job 'listener' step 'actions/checkout@$SHA' checks out a tree, but a job of a workflow_run workflow checks out nothing: the run it pushes from is data, and no code of it runs where the job's credentials are")"
+
+echo "case: the promoter's if: admits the default branch"
+root=$(fixture candidate-default-branch)
+mutate "$root/$CANDIDATE" "$candidate_branch" ''
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the term it lacks at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.head_branch != github.event.repository.default_branch' as a conjunct of its top level: a run of the default branch publishes through its own release, never as a candidate")"
+
+echo "case: the promoter's if: admits a pull request's run, which builds the merge ref and not the head its tag names"
+root=$(fixture candidate-pull-request)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'pull_request\' || github.event.workflow_run.event == \'workflow_dispatch\')\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the event term it lacks at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_event_message")"
+
+echo "case: the promoter's if: admits a merge group's run"
+root=$(fixture candidate-merge-group)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'workflow_dispatch\' || github.event.workflow_run.event == \'merge_group\')\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the event term it lacks" "$(contains "$out" "$candidate_event_message")"
+
+echo "case: the promoter's if: joins a term with || at its top level"
+root=$(fixture candidate-top-level-or)
+mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' ||\n      github.event_name == \'workflow_run\'\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the ||" \
+  "$(contains "$out" "job 'listener' runs on workflow_run, but its if: joins terms with || at its top level, so either side admits a run alone")"
+
+echo "case: the promoter's if: with its terms in another order, in an expression"
+# The rule reads the top level's conjuncts as a set, so their order, a \${{ }} wrapper and the line
+# breaks of a folded scalar decide nothing.
+root=$(fixture candidate-reordered)
+mutate "$root/$CANDIDATE" "$candidate_branch" ''
+mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.event == \'workflow_dispatch\' &&\n'"${candidate_branch%' &&'$'\n'}"$' }}\n'
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
 
 # The green job-level conditions of the two publish jobs, for the rule-5 cases to replace.
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
@@ -1025,15 +1105,15 @@ check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: a build job holding another secret and the whole secrets context"
 root=$(fixture build-other-secrets)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}\n        run: bun install --frozen-lockfile\n' 1
+mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: bun install --frozen-lockfile\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the secret at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'NPM_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
 check "names the whole secrets context" \
   "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names \${{ toJSON(secrets) }}; a build job holds no secret but GITHUB_TOKEN")"
-check "the listener's docker job, whose login holds secrets.GITHUB_TOKEN, is not named" \
-  "$(is "$(contains "$out" "job 'docker'")" false)"
+check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not named" \
+  "$(is "$(contains "$out" "names secrets.GITHUB_TOKEN")" false)"
 
 echo "case: check-private-names.sh, run from the checkout, is no dependency code, so a job running it may hold the term list"
 # The step release.yaml's claude_envoy_names runs, in the fixture's plain job. Only that one
@@ -1254,7 +1334,7 @@ check "one walk reads each of the 13 actions once (read: $reads)" "$(is "$reads"
 root=$(fixture walk-diamond-names)
 diamond "$root"
 record_reads "$root"
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a names job's step: exits 0" "$(is "$status" 0)"
@@ -1304,7 +1384,7 @@ check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
 root=$(fixture outside-names)
 record_reads "$root"
-mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
+mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "./../ in a names job's step: exits 1" "$(is "$status" 1)"

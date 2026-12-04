@@ -532,7 +532,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request merged",
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-merged.json",
-			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured"},
+			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured", Base: "main"},
 		},
 		{
 			name:    "pull request review",
@@ -728,6 +728,39 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
+// The daemon records one pull request for each branch of an issue (record.Store.PutPullRequest
+// keys it by the issue and the branch), and the branch of a task of the issue's plan,
+// legion/<KEY>.<slug>, is the issue's (claim.BranchIssue): a pull request opened from it, or
+// pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
+// on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
+// request on the issue's own branch. The same events on the issue's own branch are the issue's
+// facts too.
+func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
+	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
+		captured := capturedGitHubEnvelope(t, file)
+		if !bytes.Contains(captured, issueBranch) {
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+		}
+		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
+		if err != nil || onIssue.Fact == nil {
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+		}
+		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
+			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask)
+			if err != nil {
+				t.Fatalf("decode %s from %s: %v", file, branch, err)
+			}
+			if got.Fact == nil {
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+			}
+		}
+	}
+}
+
 // Dispatch sends an issue's blocked_by keys on every issue event, already ordered: the decoder
 // carries that order onto the fact, and an event retained from a Dispatch that sent no such field
 // decodes as an issue waiting on nothing does.
@@ -816,10 +849,9 @@ func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 	}
 }
 
-// settingsSubject is the subject Dispatch publishes its project settings event
-// settings.repo_project.updated on, for project: Dispatch's own event of its repo-projects table,
-// which no consumer of the daemon filters on. It is named only to prove that, and
-// dispatch://INFRA-3532's own change deletes it and its test, with the rename pass.
+// settingsSubject is the subject Dispatch publishes its stored settings.repo_project.updated
+// events on for the project. The test uses this subject only to show that no consumer of the
+// daemon filters on it.
 func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }
@@ -832,11 +864,9 @@ func settingsSubject(project string) string {
 // or awaiting its acknowledgement, and processed_events holds a row for the issue events alone.
 //
 // The read-back of the filters is the control: with the settings subject put back among them, and
-// no decode of its event left (A8: no branch stays for it), the event is delivered and terminated
+// no decode of its event left (no branch stays for it), the event is delivered and terminated
 // as poison, so the counts and the rows below read the same, and only the filters tell the two
-// apart (INFRA-4401 P4; dispatch://INFRA-4401 check a-go, item 2). dispatch://INFRA-3532's own
-// change deletes this test, which names Dispatch's settings event only to prove the daemon hears
-// none of it, with the rename pass.
+// apart. The test names Dispatch's settings event only to show that the daemon hears none of it.
 func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1446,13 +1476,13 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 	}
 }
 
-// A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
-// Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// A push to an issue's own branch, legion/ followed by its key, or to a task's branch,
+// legion/<KEY>.<slug>, each of them the issue's (claim.BranchIssue), decodes to the Push the
+// workflow applies to the pull request it records there; a push to a branch of any other shape
+// decodes to the BasePush that says a pull request's base may have moved, since that is the shape
+// of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
+// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
+// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1467,6 +1497,8 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}{
 		{ref: "refs/heads/legion/LEGION-208", branch: "legion/LEGION-208"},
 		{ref: "refs/heads/legion/ACME-19", branch: "legion/ACME-19"},
+		{ref: "refs/heads/legion/LEGION-208.b", branch: "legion/LEGION-208.b"},
+		{ref: "refs/heads/legion/LEGION-208.Wip", base: "legion/LEGION-208.Wip"},
 		{ref: "refs/heads/main", base: "main"},
 		{ref: "refs/heads/legion/main", base: "legion/main"},
 		{ref: "refs/heads/legion/legion-208", base: "legion/legion-208"},
@@ -2546,4 +2578,13 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 func withState(review PullRequestReview, state string) PullRequestReview {
 	review.State = state
 	return review
+}
+
+func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
+	t.Parallel()
+	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
+	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, message)
+	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
+		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
+	}
 }

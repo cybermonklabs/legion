@@ -96,7 +96,7 @@ func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (st
 		if err != nil || issue == nil || issue.Phase != phase.Testing {
 			return "", err
 		}
-		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+		row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
 		if err != nil || !row.Completed() {
 			return "", err
 		}

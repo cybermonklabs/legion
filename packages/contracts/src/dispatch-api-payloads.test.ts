@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { z } from "zod";
+import { AskAnsweredEventPayloadSchema } from "./dispatch-api";
 import { CheckStateChangedEventPayloadSchema } from "./dispatch-api-issues";
 
 /**
@@ -54,6 +56,7 @@ const PAYLOAD_TYPES = [
   "IssueEventChanges",
   "IssueEventPayload",
   "IssuePullRequestAttributionEventPayload",
+  "IssuePullRequestClosedEventPayload",
   "IssueReleasedEventPayload",
   "IssueRoleHoldersChangedEventPayload",
   "MessageAcceptedEventPayload",
@@ -66,6 +69,7 @@ const PAYLOAD_TYPES = [
   "ReferenceChangesPayload",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
+  "SpecSourceUpdatedEventPayload",
   "SubscriptionRemovedEventPayload",
   "ThreadFollowerEventPayload",
   "ThreadLoginsPayload",
@@ -118,7 +122,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 71;
+const SCHEMA_DERIVATIONS = 73;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -276,5 +280,131 @@ describe("check.state_changed as Go writes it", () => {
         ci_case: "a_case_no_dispatch_writes",
       }).success
     ).toBe(false);
+  });
+});
+
+/**
+ * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
+ * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
+ * recorded the parties its text names (`named_targets`), with each piece it was built from
+ * (`askFields`, `askOptionFields`, `askAnswerFields`, `anchorFields`, `askAnchorArtifactFields`,
+ * `askResolutionFields`, `threadLoginsFields`, `askEventPayloadFields.restored`) written out as it
+ * stood then. It is deliberately a copy and not an import, as the parsers of
+ * `dispatch-inbound-parity.test.ts` are: the exported reader declares `named_targets` now, and the
+ * point is to hold still what a client built before it reads.
+ */
+const DeployedAskEventPayloadSchema = z.intersection(
+  z.object({
+    id: z.string().optional(),
+    opened_event_id: z.number().int().positive(),
+    kind: z.string().optional(),
+    question: z.string().optional(),
+    options: z
+      .array(z.object({ id: z.string().optional(), label: z.string().optional() }))
+      .optional(),
+    revision: z.number().int().positive().optional(),
+    answer: z
+      .object({
+        id: z.string().optional(),
+        selected: z.array(z.string()).nullish(),
+        text: z.string().nullable().optional(),
+      })
+      .nullish(),
+    previous_answer: z
+      .object({
+        user: z.string().optional(),
+        selected: z.array(z.string()).nullish(),
+        text: z.string().nullable().optional(),
+        at: z.string().optional(),
+      })
+      .nullish(),
+    restored: z.boolean().optional(),
+    anchor: z
+      .object({
+        quote: z.string().optional(),
+        mark_id: z.string().optional(),
+        block_id: z.string().nullable().optional(),
+      })
+      .passthrough()
+      .nullish(),
+    anchor_artifact: z
+      .object({
+        project: z.string().optional(),
+        slug: z.string().optional(),
+        name: z.string().optional(),
+        primary: z.boolean().optional(),
+      })
+      .optional(),
+    resolution: z
+      .object({
+        kind: z.string().optional(),
+        reason: z.string().optional(),
+        dispatch_words: z.string().optional(),
+        actor: z
+          .object({ kind: z.string().optional(), id: z.string().optional() })
+          .passthrough()
+          .optional(),
+        at: z.string().optional(),
+      })
+      .nullish(),
+    asked_of: z.string().nullable().optional(),
+    asked_of_by: z.string().nullable().optional(),
+    asked_of_at: z.string().nullable().optional(),
+    thread_logins: z.array(z.string()).optional(),
+  }),
+  z.object({
+    previous: z.never().optional(),
+    edited_by: z.never().optional(),
+  })
+);
+
+describe("a client already deployed reads an answered event that names its parties", () => {
+  // An `ask.answered` payload as a server that records the parties an answer names writes it:
+  // the ask row, flat, and the route of each agent and role its text names. The contract of this
+  // change declares it (the strict `AskAnsweredEventPayloadSchema`), and the reader of a client
+  // built before the field must still read it: it strips the key it does not know and keeps the
+  // rest, so the card it draws is the card it drew before.
+  const text =
+    "Ship it. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it.";
+  const named = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "answered",
+    answer: { user: "alice", selected: ["Ship"], text, at: "2026-11-29T10:00:00Z" },
+    opened_event_id: 12,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    thread_logins: ["alice"],
+    named_targets: ["session:session-planner", "role:reviewer"],
+  };
+  const { named_targets: _, ...unnamed } = named;
+
+  test("the reader of a client built before named_targets parses it and keeps the fields it knows", () => {
+    expect(AskAnsweredEventPayloadSchema.parse(named).named_targets).toEqual(named.named_targets);
+    const read = DeployedAskEventPayloadSchema.safeParse(named);
+    expect(read.error).toBeUndefined();
+    expect(read.data).toMatchObject({
+      id: "ask-1",
+      opened_event_id: 12,
+      kind: "question",
+      question: "Should we ship?",
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      answer: { selected: ["Ship"], text },
+      thread_logins: ["alice"],
+    });
+    expect(read.data).not.toHaveProperty("named_targets");
+    expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
   });
 });

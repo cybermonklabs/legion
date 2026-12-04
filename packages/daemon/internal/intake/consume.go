@@ -274,12 +274,13 @@ type Consumers struct {
 	github   jetstream.Consumer
 	// wake is the durable on the Envoy listener's wake reports (legionWakeSubject): a message
 	// published to a role topic of a released pod, a message sent to the agent subject of a
-	// released session, and the listener's own `listener_ready`. It is a durable of its own
-	// because every daemon consumes the subject: the listener does not know which daemon owns a
-	// session, so each reads every report and acts only on a claim of its own. A role report of
-	// another project decodes to no fact (decodeListenerWake). A report that finds its own claim
-	// live in a release that has not ended is sent back and applied again after its delay
-	// (RetryLater, Waiting), and one that finds its claim released wakes it.
+	// released session, a message on a topic a released session follows, and the listener's own
+	// `listener_ready`. It is a durable of its own because every daemon consumes the subject:
+	// the listener does not know which daemon owns a session, so each reads every report and
+	// acts only on a claim of its own. A role report of another project decodes to no fact
+	// (decodeListenerWake). A report that finds its own claim live in a release that has not
+	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
+	// that finds its claim released wakes it.
 	wake jetstream.Consumer
 
 	progress struct{ dispatch, github, wake *consumerProgress }
@@ -1081,6 +1082,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if decoded.Refused != nil && run.dropped.refused.Add(decoded.EventID) {
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
+	}
+	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
+	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
+	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
+	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	if foreign := decoded.ForeignHead; foreign != nil {
+		level := slog.LevelInfo
+		if foreign.headRepo == "" {
+			level = slog.LevelWarn
+		}
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {

@@ -46,10 +46,15 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 		// which records none.
 		arm func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64
 	}{
-		{name: "the release", arm: func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64 {
+		{name: "the release", arm: func(r *pauseRig, _ record.Issue, implementer supervise.Claim) int64 {
 			r.putClaim(implementer)
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger()}
+			// The issue as the release's teardown reads it, with its running step.
+			issue, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				r.t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+			}
 			if err := runner.armBackstops(r.ctx, issue); err != nil {
 				r.t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
 			}

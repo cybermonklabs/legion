@@ -144,7 +144,7 @@ func TestIntakeReplayPrintsEachOutcomeAndExitsOneOnAFailure(t *testing.T) {
 	t.Run("the daemon refuses", func(t *testing.T) {
 		d := newIntakeDaemon(t, &standInGiveUps{err: record.ErrIntakeGiveUpNotFound})
 		code, out, errb := d.intake("replay", "--give-up", "41")
-		want := "legion intake replay: the daemon answered 404 Not Found: give-up 41: " + record.ErrIntakeGiveUpNotFound.Error() + "\n"
+		want := "legion intake replay: the daemon answered 404 Not Found (GIVE_UP_NOT_FOUND): give-up 41: " + record.ErrIntakeGiveUpNotFound.Error() + "\n"
 		if code != 1 || out != "" || errb != want {
 			t.Fatalf("legion intake replay = %d, stdout %q, stderr %q; want 1 and %q", code, out, errb, want)
 		}

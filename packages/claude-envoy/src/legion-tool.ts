@@ -1,4 +1,4 @@
-import type { LegionRole } from "@legion/contracts"
+import type { LegionStepRole } from "@legion/contracts"
 import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffReport } from "@legion/pi-shared/handoff-record"
@@ -51,7 +51,7 @@ export interface LegionToolRuntime {
    * In implementing it throws if the implementer's record names no head or its workspace's
    * commit is not pushed or does not match the record. In testing it throws if the tester's
    * `test` record names no head (TESTED_HEAD_REQUIRED). */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
   readonly branchHead: () => Promise<string>

@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// revisionGoneKV is the CI bucket with one fault planted in the leader's read of a revision
-// (bus.LeaderRevisionReads): once armed, the next such read of key runs before, which a test uses to
-// land a later write first, and then answers err; every other read is the bucket's own.
 type revisionGoneKV struct {
 	natsgo.KeyValue
-	// leader is the bucket's own handle, which an unarmed read goes through, as the store's does.
 	leader bus.KeyValue
 	key    string
 
@@ -62,9 +58,6 @@ func (kv *revisionGoneKV) RevisionFromLeader(ctx context.Context, key string, re
 	return nil, err
 }
 
-// stuckHead records a head whose one check run is still running, with its last event past
-// heldAfter, so a summary pass files it stuck and owes its held line, and wraps the store's bucket
-// in a revisionGoneKV.
 func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -81,7 +74,6 @@ func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
 	return s, gone, h
 }
 
-// heldLines is each `checks held a head` line logged so far.
 func heldLines(logs *logtest.Buffer) []string {
 	var lines []string
 	for _, line := range strings.Split(logs.Lines("checks held a head"), "\n") {
@@ -92,8 +84,6 @@ func heldLines(logs *logtest.Buffer) []string {
 	return lines
 }
 
-// A held line whose record read fails is logged from the row at WARN, naming the error, and keeps
-// its mark, so the same snapshot is not owed again at every pass.
 func TestAHeldLineWhoseRecordReadFailsIsLoggedFromTheRowNamingTheError(t *testing.T) {
 	s, gone, h := stuckHead(t)
 	failed := errors.New("the stream's leader did not answer")
@@ -127,9 +117,6 @@ func TestAHeldLineWhoseRecordReadFailsIsLoggedFromTheRowNamingTheError(t *testin
 	}
 }
 
-// A held line whose record the leader no longer holds at its revision, because a later write
-// replaced it, which the cache has taken, logs nothing, and the later record's filing logs the line
-// once, read whole.
 func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord(t *testing.T) {
 	s, gone, h := stuckHead(t)
 	gone.arm(func() {
@@ -160,24 +147,25 @@ func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord
 func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		claim func(st *State)
+		claim func(st *State, now int64)
 	}{
-		{"the claim is gone", func(st *State) {
+		{"the claim is gone", func(st *State, _ int64) {
 			st.Generation++
 			st.Claim = nil
 		}},
-		{"another generation's claim", func(st *State) {
+		{"another generation's claim", func(st *State, now int64) {
 			st.Generation++
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: time.Now().UnixMilli(), Verify: true}
+			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s, _, z, pub, writer := answeredVerifyWait(t)
+			fake := verifyFake()
+			s, _, z, pub, writer := answeredVerifyWait(t, fake)
 			// The cache stops following the bucket, so its row keeps the claim the leader's record
 			// loses.
 			s.StopWatch()
 			st, revision := recordRunsStored(t, s)
-			row.claim(&st)
+			row.claim(&st, fake.Now().UnixMilli())
 			raw, err := json.Marshal(st)
 			if err != nil {
 				t.Fatalf("encode the leader's record: %v", err)
@@ -189,7 +177,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 				t.Fatalf("the row followed the leader's record with the watcher stopped: %+v", cached)
 			}
 
-			z.pass(pub, logging.New("test"), time.Now().UnixMilli())
+			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
 			if pub.count() != 0 {
 				t.Fatalf("published %d settlements from a leader record that does not carry the claim waited on", pub.count())
 			}

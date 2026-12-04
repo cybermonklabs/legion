@@ -762,6 +762,7 @@
               "REST"
             ],
             "answer": "Ship REST first.\\u202fThe six characters before this sentence are text, not a space.",
+            "shaped": null,
             "blockId": "ask-1"
           },
           "content": [
@@ -882,6 +883,7 @@
               "REST"
             ],
             "answer": "Ship REST first.",
+            "shaped": null,
             "blockId": "ask-1"
           },
           "content": [
@@ -996,6 +998,7 @@
             "urgency": "med",
             "multiple": false,
             "state": "open",
+            "shaped": null,
             "blockId": "ask-1"
           },
           "content": [
@@ -1104,6 +1107,7 @@
             "urgency": "high",
             "multiple": false,
             "state": "open",
+            "shaped": null,
             "blockId": "ask-1"
           },
           "content": [
@@ -18070,6 +18074,7 @@
                 "urgency": "med",
                 "multiple": false,
                 "state": "open",
+                "shaped": null,
                 "blockId": "ask-1"
               },
               "content": [
@@ -88154,6 +88159,7 @@
             "answer": "Ship REST first.",
             "copied_from": "q1",
             "copied_from_document": "spec",
+            "shaped": null,
             "blockId": "q2"
           },
           "content": [
@@ -88628,6 +88634,7 @@
             "urgency": "low",
             "multiple": true,
             "state": "open",
+            "shaped": null,
             "blockId": "q1"
           },
           "content": [

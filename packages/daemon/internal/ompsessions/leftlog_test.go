@@ -347,8 +347,8 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 		pids       map[uint32]bool
 		statements int
 		other      int
-		otherLines []int  // the line numbers the entries of other name, in order, where the row names them
-		problem    string // the start of the one problem the rule must name, "" for none
+		otherLines []int
+		problem    string
 	}
 	var rows []row
 	for n, s := range sessions {

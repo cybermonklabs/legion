@@ -1,0 +1,9 @@
+# The tests that this change adds; each failed at the merge base of the change that added it, as
+# bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/check-states-keep.red.txt shows
+# with that merge base as <commit> (the header of scripts/red-at-base.sh gives the format).
+go packages/envoy/internal/dispatch/model ^(TestCheckStateChangedEventPayloadGolden|TestCheckStateChangedEventPayloadWritesEachListAsAList|TestTheCICaseTagIsContractsList)$ packages/envoy/internal/dispatch/model/check_state_payload_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/envoy/cicase ^TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown$ packages/envoy/cicase/cicase_test.go
+go packages/daemon/internal/intake ^TestTheIntakeDecodesACheckStateChangedEvent$ packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
+go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1

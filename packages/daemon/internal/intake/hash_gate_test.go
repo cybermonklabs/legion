@@ -45,17 +45,6 @@ func hashGateEvent(t *testing.T, name string, seq int64, at string, actor dispat
 	return event
 }
 
-// Intake decodes the hash-gate event fixtures, each in the envelope of its event (hashGateEvent):
-// an artifact.version reads digest_owed, true (artifact-version.json) or false
-// (artifact-version-filled.json), and its content_sha256, the digest of the version's text; an
-// artifact.digest is a DispatchArtifact of its own kind, with its version, its verdict
-// (approval_current), the event's mark and actor and its digests, with approved_sha256
-// (artifact-digest.json) and without it (that digest with approval_current false and no
-// approved-version field, which the fixtures do not hold). Each decodes alike from the event log
-// (DecodeDispatchEvent) and from the Envoy envelope on its subject
-// (notifications.dispatch.issue.<PROJECT>.<KEY>.<type>). The captured events of a Dispatch that
-// sends no digest field decode with none set, and a digest that names no artifact, no positive
-// version or no verdict is refused, as the other artifact events are.
 func TestHashGateDecodesDigestEvents(t *testing.T) {
 	t.Parallel()
 	const (

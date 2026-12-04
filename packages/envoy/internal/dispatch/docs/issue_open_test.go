@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -628,16 +629,18 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 }
 
 // A writer of a closed issue's documents flushes the room before its own write, and the close can
-// cut that run: WriteIssueAskStates writes each withdrawn ask's state into the document, on the
-// issue's row and owner-verified, through a live write whose Ledger.flushThrough stores the room's
-// queued keystrokes first. The gate admits the keystroke the room took in time and refuses the one
-// it took after the margin, and the write must fail there rather than carry on: its own update is
-// derived from a room that holds the refused keystroke, so stored on top of the admitted prefix it
-// would store a document the store refused the makings of. Nothing of the run is stored, no ask
-// state with it, and both keystrokes are left to the room's own call.
+// cut that run: while another build serves (serveTwoBuilds), WriteIssueAskStates writes each
+// withdrawn ask's state into the document, on the issue's row and owner-verified, through a live
+// write whose Ledger.flushThrough stores the room's queued keystrokes first. The gate admits the
+// keystroke the room took in time and refuses the one it took after the margin, and the write
+// must fail there rather than carry on: its own update is derived from a room that holds the
+// refused keystroke, so stored on top of the admitted prefix it would store a document the store
+// refused the makings of. Nothing of the run is stored, no ask state with it, and both keystrokes
+// are left to the room's own call.
 func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -1010,7 +1013,7 @@ func awaitSocketParked(t *testing.T, parked <-chan struct{}) {
 // dialedBrowser is what connectBrowserAsync's goroutine answers with: the browser it connected,
 // or the failure its dial returned.
 type dialedBrowser struct {
-	peer *docstest.Peer
+	peer *docspeer.Peer
 	err  error
 }
 
@@ -1018,14 +1021,14 @@ type dialedBrowser struct {
 // document server at serverURL on a goroutine of its own, at the schema version the dashboard
 // presents (socketURL), for a test that parks that socket's admission
 // (parkSocketAfterItsIssueRead): the dial returns only once the admission is let go, and the
-// goroutine is what keeps the test from waiting there with it. It dials through DialContext
-// rather than connectPeer, which fails the test from whatever goroutine it runs on; a failure
-// comes back on the channel instead, for the test's own goroutine to read
+// goroutine is what keeps the test from waiting there with it. It dials through
+// docspeer.DialContext rather than connectPeer, which fails the test from whatever goroutine it
+// runs on; a failure comes back on the channel instead, for the test's own goroutine to read
 // (awaitConnectedBrowser).
 func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
 	dialed := make(chan dialedBrowser, 1)
 	go func() {
-		peer, err := docstest.DialContext(context.Background(), socketURL(serverURL, artifactID),
+		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
 			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 		dialed <- dialedBrowser{peer: peer, err: err}
 	}()
@@ -1043,7 +1046,7 @@ func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login stri
 			t.Fatalf("connect %s's browser: %v", login, connected.err)
 		}
 		testcleanup.Add(t, connected.peer.Close)
-		return connected.peer
+		return &docstest.Peer{Peer: connected.peer}
 	case <-time.After(roomWait(t)):
 		t.Fatalf("%s's browser had not connected after %v", login, roomWait(t))
 		return nil
