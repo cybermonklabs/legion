@@ -337,8 +337,6 @@ describe("Mermaid diagrams", () => {
     await warmMarkdownRenderer();
     const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: First")} />);
     const gone = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")} />);
-    // Each superseded code block stays in an element of its own, the one the re-paint replaced
-    // and the one the unmount removed; only the cancel keeps a late draw from wrapping it.
     const first = view.container.querySelector("pre");
     const gonePre = gone.container.querySelector("pre");
     try {
@@ -348,12 +346,10 @@ describe("Mermaid diagrams", () => {
       gone.unmount();
       view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")} />);
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      // The rerender may reuse the first <pre>. Check which source drew instead.
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Second");
-      // The unmount and the re-paint cancelled both earlier draws in one task, and the cancel's
-      // microtask dropped both sources before the worker posted `ready`, so neither was ever
-      // sent, and nothing drew either code block.
+      // Neither earlier source reaches the worker, and the unmounted block stays undrawn.
       expect(FakeWorker.sent).toEqual(["sequenceDiagram\n  Carol->>Dave: Second"]);
-      expect(first?.closest("figure")).toBeNull();
       expect(gonePre?.closest("figure")).toBeNull();
       expect(FakeWorker.created).toHaveLength(1);
     } finally {
