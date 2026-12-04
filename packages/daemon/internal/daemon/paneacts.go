@@ -439,8 +439,9 @@ type PaneAnswers struct {
 	// Log is where the act's log lines go, and Step takes the name of each step it began, which
 	// the daemon hands to the request's own Steps. Log is a plain logger (paneuser.Lines):
 	// PaneAct relays the lines to it within the bound on how many lines of one act the daemon
-	// logs and on how much of each (paneuser.Relay), since any process of the pane user's may
-	// write lines on a helper's output.
+	// logs and on how much of each (paneuser.Relay), since what a helper writes on its output
+	// carries what a process it starts for its act prints, and a process of the pane user's that
+	// may trace the helper writes there as it likes.
 	Log  paneuser.Lines
 	Step func(name string)
 	// Wrote is where each shared clone the credential fix-up rewrote is named, Passed each entry

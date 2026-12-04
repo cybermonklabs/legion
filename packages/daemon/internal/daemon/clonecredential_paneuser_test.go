@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -286,6 +288,51 @@ func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.
 	}
 }
 
+// With no pane user the boot's credential fix-up runs the daemon's own git, which says of a
+// command the fix-up's bound ended only that it timed out. The fix-up's error names the
+// configure-credential op and that bound (cloneCredentialFixUpBound) before git's words, as the
+// switch's end of the act does under a pane user. The row's clone includes in its `.git/config` a
+// FIFO no process writes, so the git that reads it blocks until the bound ends it.
+func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does, and shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skipf("no git at %s: %v", realGit, err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	bound := cloneCredentialFixUpBound
+	t.Cleanup(func() { cloneCredentialFixUpBound = bound })
+	cloneCredentialFixUpBound = paneusertest.RowBound
+	tools := map[string]string{"git": realGit}
+	cfg := config.Config{StateDir: t.TempDir(), Runtime: config.Runtime{Name: "tmux"}}
+	clone := rowsClone(t, cfg.StateDir, paneuser.Modes{})
+	held := filepath.Join(t.TempDir(), "held")
+	if err := syscall.Mkfifo(held, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.OpenFile(filepath.Join(clone, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.WriteString("[include]\n\tpath = " + held + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Close(); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		answered <- reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(nil, tools, ""), quietLogger())
+	}()
+
+	err = testwait.ReceiveWithin(t, cloneCredentialFixUpBound+paneusertest.Past, "the fix-up's answer", "it waits on a git that blocks past the fix-up's bound", answered)
+
+	var ended *paneuser.BoundError
+	if err == nil || !errors.As(err, &ended) || ended.Op != paneuser.OpConfigureCredential || ended.Bound != cloneCredentialFixUpBound || !strings.Contains(err.Error(), "command timed out") {
+		t.Fatalf("the fix-up with no pane user whose git blocked past its bound answered %v, want the end of the configure-credential op's bound of %s before git's own words", err, cloneCredentialFixUpBound)
+	}
+}
+
 // A helper that cannot read the shared clones' root itself passes that root over, as
 // paneuser.SharedClones passes it where the read of its names fails: the act takes the one line
 // naming the root, which is no path of a pane's choosing, and finishes, and the boot logs that
@@ -409,13 +456,20 @@ func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []
 // waits on its helper, and a pane outlives the daemon's restart. The fix-up waits no longer than a
 // bound of its own (cloneCredentialFixUpBound), which no other step of the boot shares: the boot
 // logs one warning that names the configure-credential op and that bound, makes its budget for
-// the steps after the fix-up once the fix-up has returned, and serves. A fix-up run on the boot's
-// own budget would spend it, and supervision, which opens on that budget, would fail the boot.
+// the steps after the fix-up once the fix-up has returned, and serves.
+//
+// The row gives the boot's budget (bootTimeout) less time than the fix-up's bound, and reads that
+// the boot serves and that its one warning names the fix-up's own bound. A fix-up run on the
+// budget of the steps before it would end at that budget's end instead, its warning naming no
+// bound, and supervision, which opens on the same budget, would have none of it left and fail the
+// boot.
 func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.T) {
-	// Not parallel: it shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
-	previous := cloneCredentialFixUpBound
-	cloneCredentialFixUpBound = paneusertest.RowBound
-	t.Cleanup(func() { cloneCredentialFixUpBound = previous })
+	// Not parallel: it shortens the boot's budget (bootTimeout) and the fix-up's bound (cloneCredentialFixUpBound), variables of the whole test binary.
+	budget, bound := bootTimeout, cloneCredentialFixUpBound
+	t.Cleanup(func() { bootTimeout, cloneCredentialFixUpBound = budget, bound })
+	// The budget holds the boot's steps on a loaded machine; the fix-up's bound outlasts it.
+	bootTimeout = 5 * paneusertest.RowBound
+	cloneCredentialFixUpBound = bootTimeout + paneusertest.RowBound
 	cfg := testConfig(t)
 	// A project of the deployment's own, for which boot resolves the git the fix-up runs.
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
@@ -430,9 +484,9 @@ func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.
 	if len(lines) != 1 {
 		t.Fatalf("the boot logged its fix-up's end in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
 	}
-	why, _ := lines[0]["error"].(string)
-	if lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, paneuser.OpConfigureCredential) || !strings.Contains(why, paneusertest.RowBound.String()) {
-		t.Errorf("the boot's line of its fix-up's end is %v, want a warning whose error names the configure-credential op and the fix-up's bound of %s", lines[0], paneusertest.RowBound)
+	ended := (&paneuser.BoundError{Op: paneuser.OpConfigureCredential, Bound: cloneCredentialFixUpBound}).Error()
+	if why, _ := lines[0]["error"].(string); lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, ended) {
+		t.Errorf("the boot's line of its fix-up's end is %v, want a warning whose error says %q", lines[0], ended)
 	}
 }
 

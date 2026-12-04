@@ -14,8 +14,9 @@ import (
 // first words, and its end, where workspace.RunCommand puts the note it adds to a failure
 // (workspace.StaleGitLockNote, which tells the role what to do about a git lock). The daemon names
 // the reason on its log lines, and for the read in the message on the issue too, which a short
-// reason keeps readable. It is the bound the daemon cuts every refusal a pane's shim answers to
-// (paneuser.LineKept), so the daemon's cut of a reason the shim cut leaves it as it is.
+// reason keeps readable. The daemon cuts every refusal a pane's shim answers to this same bound,
+// which paneuser.LineKept is defined as, so the daemon's cut of a reason the shim cut leaves it
+// as it is.
 const MaxAnswerErrorBytes = 4 << 10
 
 // CutAnswerError is reason as a one-line answer carries it (redact.Ends): with any credential a

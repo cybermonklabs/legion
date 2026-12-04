@@ -33,6 +33,10 @@ type paneUserSessions struct {
 	// user, so that is the same search the helper would make. A row whose session only the
 	// daemon may read answers for the pane user itself.
 	find func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer
+	// afterFind is what the find-session op answers once its line is handed over: nil, as a
+	// helper that answered and exited does, or the failure of the run itself after the helper
+	// answered, as a helper a pane killed once it had written its line.
+	afterFind error
 	// carry answers the carry-session op, writing the copy where the request names it as the
 	// helper would (CarrySession). A row that names none carries nothing, and a carry sent to
 	// it fails that row: the bytes themselves travel on a pipe no switch of a test holds, and
@@ -59,7 +63,10 @@ func (s *paneUserSessions) Host(_ context.Context, op string, request any, answe
 		if search == nil {
 			search = FindSession
 		}
-		return answered(answer, search(wanted))
+		if err := answered(answer, search(wanted)); err != nil {
+			return err
+		}
+		return s.afterFind
 	case paneuser.OpCarrySession:
 		wanted, ok := request.(paneuser.CarrySessionRequest)
 		if !ok {
@@ -312,6 +319,30 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 		}
 		if opened(p.argvs) {
 			t.Error("a resume whose search could not look opened a pane")
+		}
+	})
+
+	// A run that failed after its helper wrote its line is the run's failure alone: what the line
+	// said it skipped is no answer of the helper's, so the launch names none of it.
+	t.Run("a search whose run failed after its helper answered", func(t *testing.T) {
+		shut := "/home/legion-pane/.omp/agent/sessions/--pod-work--"
+		var logs strings.Builder
+		killed := errors.New("find-session as the pane user legion-pane: signal: killed")
+		host := &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Skipped: []string{denied(shut)}, Error: "read " + shut + ": permission denied"}
+		}, afterFind: killed}
+		p := newPaneUserRuntime(t, host, warningLog(&logs))
+
+		err := p.resume(t, "", resumeSessionID)
+
+		if !errors.Is(err, killed) {
+			t.Errorf("Resume whose search's run failed after its helper answered = %v, want that failure", err)
+		}
+		if warned := logLines(logs.String(), "tmux runtime: the session search skipped what it could not read"); len(warned) != 0 {
+			t.Errorf("the launch warned %q of what a search whose run failed skipped, want no such line; log: %s", warned, logs.String())
+		}
+		if opened(p.argvs) {
+			t.Error("a resume whose search's run failed opened a pane")
 		}
 	})
 }

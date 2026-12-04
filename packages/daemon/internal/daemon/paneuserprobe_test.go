@@ -131,8 +131,7 @@ func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host pan
 		if err != nil {
 			return paneUserRead{}, err
 		}
-		return probedPaneUser(pane, paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: tmux.PaneUserEnvironment(environ, account),
-			lookup: lookup, readProc: os.ReadFile, groups: daemonGroups})
+		return probedPaneUser(pane, newPaneUserProbe(host, account, cfg, tmux.PaneUserEnvironment(environ, account), lookup))
 	}
 	return cfg, panes
 }
@@ -539,6 +538,88 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	})
 }
 
+// canReadAnswering is a paneuser.Switch whose can-read answers the lines answers makes of the
+// paths it was asked about, in order: a helper of the pane user's, whose lines are its own.
+type canReadAnswering func(asked []string) []paneuser.CanReadAnswer
+
+func (a canReadAnswering) Host(_ context.Context, op string, request any, answer func(line []byte) error) error {
+	asked, ok := request.(paneuser.CanReadRequest)
+	if op != paneuser.OpCanRead || !ok {
+		return fmt.Errorf("the can-read stand-in was sent the op %q with a %T", op, request)
+	}
+	for _, said := range a(asked.Paths) {
+		line, err := json.Marshal(said)
+		if err != nil {
+			return err
+		}
+		if err := answer(line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The can-read op answers one line for each path the probe asked about, and the probe reads
+// nothing else: a line for a path it did not ask about, or a second line for one it did, is
+// refused as a line that does not decode is, naming the path, and the boot with it. Each row's
+// lines would pass the probe without that refusal: a line of another path in place of the
+// daemon's key leaves as many answers as paths asked, and the key read as one the pane user cannot
+// read; and a second line for the key that says it cannot be read hides the first, which says it
+// can.
+func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	key, overlay := filepath.Join(dir, "operator-token"), filepath.Join(dir, "overlay.json")
+	for _, path := range []string{key, overlay} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{OperatorTokenFile: key, RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+	const unasked = "/etc/legion-pane-chose-this"
+	for _, tc := range []struct {
+		name    string
+		answers canReadAnswering
+		says    string
+	}{
+		{name: "a line of a path it did not ask about, in place of the key's", says: unasked + ", which it was not asked about",
+			answers: func(asked []string) []paneuser.CanReadAnswer {
+				var said []paneuser.CanReadAnswer
+				for _, path := range asked {
+					if path == key {
+						path = unasked
+					}
+					said = append(said, paneuser.CanReadAnswer{Path: path, Readable: path == overlay})
+				}
+				return said
+			}},
+		{name: "a second line of the key, which says it cannot be read", says: key + " a second time",
+			answers: func(asked []string) []paneuser.CanReadAnswer {
+				var said []paneuser.CanReadAnswer
+				for _, path := range asked {
+					said = append(said, paneuser.CanReadAnswer{Path: path, Readable: path == overlay || path == key})
+					if path == key {
+						said = append(said, paneuser.CanReadAnswer{Path: key, Why: "permission denied"})
+					}
+				}
+				return said
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			probe := newPaneUserProbe(tc.answers, account, cfg, nil, lookup(nil))
+
+			err := probe.keys(context.Background())
+
+			var unanswered *unansweredProbe
+			if err == nil || errors.As(err, &unanswered) || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), paneUserSudoRule) {
+				t.Fatalf("the probe whose can-read answered %s = %v, want the boot refused, naming %q", tc.name, err, tc.says)
+			}
+		})
+	}
+}
+
 // A boot says, once, what the agents it launches hold of the daemon's own credentials: with no
 // pane user every pane is the daemon's own Unix user and reads every key it reads, and where the
 // daemon's own NATS credential is the pane seed, every agent holds that identity whether or not
@@ -651,7 +732,7 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{OperatorTokenFile: key, RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}}
-	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneEnv, lookup: lookup(nil), readProc: os.ReadFile, groups: daemonGroups}
+	probe := newPaneUserProbe(host, account, cfg, paneEnv, lookup(nil))
 
 	if err := probe.run(t.Context()); err != nil {
 		t.Fatalf("the boot probe through the operator's sudo rule: %v", err)

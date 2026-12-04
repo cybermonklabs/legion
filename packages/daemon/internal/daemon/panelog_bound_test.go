@@ -22,9 +22,10 @@ import (
 )
 
 // What the daemon logs of a pane's doing is bounded, since a pane chooses how much of it there
-// is: any process of the pane user's may write lines on the output of a helper of that user's,
-// and a pane names every entry it leaves where the boot reads. Each row here is a pane that
-// floods one of those, and reads the daemon's log for the bound and for what it says it left out.
+// is: what a helper of the pane user's writes on its output carries what a process it starts for
+// its act prints, a process that may trace the helper writes there as it likes, and a pane names
+// every entry it leaves where the boot reads. Each row here is a pane that floods one of those,
+// and reads the daemon's log for the bound and for what it says it left out.
 
 // helperLine is one line of a helper's output, as the switch hands it over.
 func helperLine(t *testing.T, line paneuser.ActLine) string {

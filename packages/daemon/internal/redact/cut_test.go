@@ -366,7 +366,11 @@ func TestEndsKeepsBothEndsWithTheCountOfWhatItCut(t *testing.T) {
 // characters of each width starting at each alignment, so a text one process cut is not cut again
 // by another that holds it to the same bound, and keeps the first cut's count. Each cut leaves
 // valid UTF-8 valid, and the count is every byte between the two ends. A text the rule takes
-// credentials out of keeps no part of them, wherever the cuts fall.
+// credentials out of keeps no part of them, wherever the cuts fall. And no cut falls inside a
+// word that holds a "://", which the rule reads as a URL only whole: a file URL whose query or
+// whose path's "@" the rule keeps, or a Dispatch reference's pin, read again from inside its
+// scheme or cut before its version, is a URL the rule then takes apart, and a second cut would
+// count that again.
 func TestEndsOfWhatEndsAnsweredIsThatText(t *testing.T) {
 	const bound = 128
 	const mark = " bytes cut] "
@@ -406,6 +410,20 @@ func TestEndsOfWhatEndsAnsweredIsThatText(t *testing.T) {
 		}
 		if again := Ends(once, 80); len(once) > 80 || again != once {
 			t.Fatalf("Ends(%q, 80) = %q (%d bytes), and Ends of that = %q, want at most 80 bytes kept as they are", text, once, len(once), again)
+		}
+	}
+	for _, tc := range []struct {
+		name, text string
+		n          int
+	}{
+		{"the end starts inside a file URL whose query the rule keeps", strings.Repeat("a", 72) + " file:///m.js?mtime=1zzzzzzz", 64},
+		{"the start ends inside a Dispatch reference's pin", "ab dispatch://I/a/plan@v2 " + strings.Repeat("z", 74), 64},
+		{`the end starts inside a file URL whose path holds an "@"`, strings.Repeat("a", 81) + " file:///n/@s/p.js:1", 50},
+		{"a URL longer than the room either end has", "see https://example.com/" + strings.Repeat("p", 200) + " now", 64},
+	} {
+		once := Ends(tc.text, tc.n)
+		if again := Ends(once, tc.n); len(once) > tc.n || again != once {
+			t.Errorf("%s: Ends(%q, %d) = %q (%d bytes), and Ends of that = %q, want at most %d bytes kept as they are", tc.name, tc.text, tc.n, once, len(once), again, tc.n)
 		}
 	}
 }

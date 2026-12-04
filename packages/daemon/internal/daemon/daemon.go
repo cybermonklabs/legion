@@ -68,12 +68,6 @@ import (
 )
 
 const (
-	// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a
-	// connection and never answers cannot hang the daemon. The admission reconcile uses
-	// admissionReconcileBound. The plugin gate waits out host load, and the store open,
-	// GitHub App logins and key proof, and image probe have retries of their own
-	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
-	bootTimeout = 30 * time.Second
 	// admissionReconcileBound gives the transaction that reconciles the whole project room to
 	// finish on large projects, without waiting forever for a database that stops answering.
 	admissionReconcileBound = 5 * time.Minute
@@ -157,6 +151,18 @@ const (
 	// registration is the two conditions the stop carries (cleanSessionStop), not this bound.
 	cleanSessionStopBudget = 5 * time.Second
 )
+
+// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a connection
+// and never answers cannot hang the daemon. The admission reconcile uses admissionReconcileBound.
+// The plugin gate waits out host load, and the store open, GitHub App logins and key proof, and
+// image probe have retries of their own (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
+// It is a variable registered with programbound, so a test that reads what a step leaves of the
+// boot's budget sets a short one of its own.
+var bootTimeout = 30 * time.Second
+
+func init() {
+	programbound.Register(&bootTimeout)
+}
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
 // can clear (store.OpenRetryable): 1 s doubling to 16 s, ten attempts. The waits are 1, 2, 4, 8
@@ -462,7 +468,7 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 // at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), programbound.Of(&bootTimeout))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -896,7 +902,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// open run, and a fact its agent's request applies waits for that agent's stream. It is
 		// one Postgres transaction with a bound of its own, and a failure of it stops the boot as
 		// the reconcile's own transaction's does.
-		opening, cancelOpening := context.WithTimeout(probing, bootTimeout)
+		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
 		// The repair of the open production checks (repairOpenChecks, which runs
@@ -905,7 +911,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// before any fact. It is one Postgres transaction with a bound of its own, and a failure of
 		// it stops the boot as the reconcile's own transaction's does.
 		if err == nil {
-			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeout)
+			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
@@ -913,7 +919,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeout, plan.nats.credential.WaitsOut))
+				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
@@ -938,7 +944,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// transaction's does; its bound is its own, so a database that stops answering cannot hang
 		// the boot.
 		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, bootTimeout)
+			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()
 		}
@@ -1011,7 +1017,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err := workflow.catchUps.restore(starting, workflow.records, cfg.Project); err != nil {
 				return err
 			}
-			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, bootTimeout)
+			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, programbound.Of(&bootTimeout))
 		}
 	}
 	go func() {
@@ -1248,7 +1254,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 		var err error
 		held, err = client.Token(ctx)
 		return err
-	}, bootTimeout, tradeTransient))
+	}, programbound.Of(&bootTimeout), tradeTransient))
 	if err != nil {
 		return nil, fmt.Errorf("dispatch_token_broker: the daemon's Dispatch credential, a token of the session %s, cannot be traded at %s: %w", session, broker, err)
 	}
@@ -1259,7 +1265,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return err
-	}, bootTimeout, dispatch.Unreachable))
+	}, programbound.Of(&bootTimeout), dispatch.Unreachable))
 	if err != nil {
 		return nil, err
 	}
@@ -2295,7 +2301,10 @@ func init() {
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
 // is nothing to do: provisioning writes the helper into a clone it makes, and a configuration with
 // no repository resolved no git to run. It runs under its own bound, cloneCredentialFixUpBound,
-// whose end names the configure-credential op and that bound (paneuser.BoundError).
+// whose end names the configure-credential op and that bound (paneuser.BoundError) in either mode:
+// under a pane user the switch answers the bound's end itself, and with no pane user, whose git
+// runs in the daemon's own process and says of that end only that its command timed out, the
+// bound's end is said before the fix-up's error here.
 //
 // Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
 // it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
@@ -2321,10 +2330,9 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 	if tools == nil {
 		return nil
 	}
-	bound := programbound.Of(&cloneCredentialFixUpBound)
-	ctx, done := context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: paneuser.OpConfigureCredential, Bound: bound})
+	ctx, done := paneuser.WithBoundOf(ctx, paneuser.OpConfigureCredential, programbound.Of(&cloneCredentialFixUpBound))
 	defer done()
-	return acts.ConfigureCloneCredential(ctx, cfg.StateDir, paneuser.Entries{
+	err := acts.ConfigureCloneCredential(ctx, cfg.StateDir, paneuser.Entries{
 		Log: log, Level: slog.LevelInfo,
 		Message: "legion daemon set the shared clone's git credential helper",
 		Summary: "legion daemon set the git credential helper of more shared clones than it names with a line each, and counts the rest here",
@@ -2334,6 +2342,10 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		Message: "legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
 		Summary: "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
 	}, log)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", context.Cause(ctx), err)
+	}
+	return err
 }
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,

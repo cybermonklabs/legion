@@ -78,38 +78,46 @@ body: |-
     That proves no fault and stops no boot: the boot logs one warning naming the op and how it ended, and each launch under the pane user runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, after which no launch runs it again.
     A refusal of the rule by sudo, which exits 1 before any process of the pane user's runs, and an answer that names a fault, another user, a dropped variable or a key that user reads, still refuse the boot, and `legion config check` refuses and warns by the same rule.
     The boot's fix-up of the shared clones' credential helper runs under a deadline of its own, two minutes, which no other step of the boot shares, so a pane that holds the fix-up's helper costs each boot those two minutes and the helper's end, and no more.
+    With no pane user the same deadline bounds the fix-up in the daemon's own process, and a fix-up it ends refuses the boot, naming the `configure-credential` op and the deadline.
 
     Every act the daemon makes as the pane user runs under a bound of its own: four hours for a
     workspace's or a review clone's provision or removal, `slow_command_timeout_seconds` and a
     minute for each run of the boot gate, the boot's and each launch's, ten minutes for the
-    boot's credential fix-up and for the carry of a session, two minutes for the search for a
-    session, and one or two minutes for each other act. At the bound the daemon ends that
-    act's helper and every process of the pane user's in the helper's session, through
-    `legion worker-shim host end` run as the pane user under the same sudo rule, which must leave
-    I/O logging off, since under it sudo runs the helper in a session the end cannot name. The
-    end's helper is the pane user's too, so a pane can stop it or have it fail; however the end
-    goes, the daemon continues, kills where it must and reaps the sudo it started, and what of
-    the pane user's the end did not reach can outlive the act. The act fails with a reason naming
-    its bound, and the store lock and the checkout place it held are given back when it returns.
-    So a pane that stops its helper with SIGSTOP, or writes it a line with no end, holds no act
-    of the daemon's past that act's bound. What the daemon logs of what a pane or its helper
-    wrote is bounded as well, by the act itself whatever its caller logs to: each line, path or
-    reason is cut to its first 4 KiB, with `cut_bytes` naming how many bytes were cut; each error
-    a helper answers, and each refusal, prompt failure or malformed frame's error a pane's shim
+    boot's credential fix-up, whose own deadline of two minutes comes first, and for the carry of
+    a session, two minutes for the search for a session, and one or two minutes for each other
+    act. At the bound the daemon ends that act's helper and every process of the pane user's in
+    the helper's session, through `legion worker-shim host end` run as the pane user under the
+    same sudo rule, which must leave I/O logging off, since under it sudo runs the helper in a
+    session the end cannot name. The end's helper is the pane user's too, so a pane can stop it
+    or have it fail; however the end goes, the daemon continues, kills where it must and reaps
+    the sudo it started, and what of the pane user's the end did not reach can outlive the act.
+    The act fails with a reason naming its bound, and the store lock and the checkout place it
+    held are given back when it returns. So a pane that stops its helper with SIGSTOP, or that
+    may trace the helper and has it write a line with no end, holds no act of the daemon's past
+    that act's bound. Only a process of the pane user's that may trace the helper can write on
+    its output, a pipe the daemon's user made; what the helper writes there carries what a
+    process it starts for its act prints, such as a git hook or a configured program of a clone
+    a pane writes, or a plugin the gate's Oh My Pi loads. What the daemon logs of what a pane or
+    its helper wrote is bounded as well, by the act itself whatever its caller logs to: each
+    line, path or reason is cut to its first 4 KiB once a URL's credentials and query are taken
+    out of it, with `cut_bytes` naming how many bytes of what was left were cut; each error a
+    helper answers, and each refusal, prompt failure or malformed frame's error a pane's shim
     sends on the worker stream, reaches the daemon cut where the daemon reads it: an error within
     4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with
     ` [<n> bytes cut] ` between them, so a failed `jj` command's last words on a git lock are
     kept, and a pane that writes a long manifest version, path or reason makes no long line. A
-    URL's credentials and query in such an error are taken out. A shim cuts its own refusal's
-    reason to the same 4 KiB with the same mark, so the daemon carries it as the shim cut it,
-    with the shim's count. Every other text a pane's shim sends that the daemon logs or keeps is
-    cut the same way: a prompt failure's provider, model and code, a delivery id, a tool step's
-    name and call id, the model a message answered with, the command a response names and the
-    models a launch's totals name; a refusal's code and request id are logged cut to their first
-    4 KiB with `cut_bytes`. One act relays at most 100 of its helper's lines, and then logs one
-    warning whose `dropped_lines` says how many more it dropped; and one boot step names at most
-    10 entries it passed over or renamed aside, and counts the rest in one line with
-    `unnamed_entries`.
+    URL's credentials and query in such an error are taken out, and neither end of the cut stops
+    inside a word that holds `://`: the start ends before such a word and the end begins after
+    it, so a URL is kept whole or left out whole, and a text cut once and cut again to the same
+    bound is that same text. A shim cuts its own refusal's reason to the same 4 KiB with the
+    same mark, so the daemon carries it as the shim cut it, with the shim's count. Every other
+    text a pane's shim sends that the daemon logs or keeps is cut the same way: a prompt
+    failure's provider, model and code, a delivery id, a tool step's name and call id, the model
+    a message answered with, the command a response names and the models a launch's totals
+    name; a refusal's code and request id are logged cut to their first 4 KiB with `cut_bytes`.
+    One act relays at most 100 of its helper's lines, and then logs one warning whose
+    `dropped_lines` says how many more it dropped; and one boot step names at most 10 entries it
+    passed over or renamed aside, and counts the rest in one line with `unnamed_entries`.
     `docs/deployment.md` ("Running panes as their own user") has the whole of it, with the list of
     acts and their bounds and the list of boot steps that read a directory the pane user writes.
 

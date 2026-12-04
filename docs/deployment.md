@@ -1563,7 +1563,7 @@ These are the steps of the boot that read such a directory, and none of them sto
   The overlays' check runs Oh My Pi once for each overlay file it reads alone and once for each whole `PI_CONFIG_FILES` value of a role, each run under the bound of `run` in the list of acts below, two minutes, and a run that never answers does not stop the next.
   The plugin verification then makes one attempt of the load probe, with no wait for a transient failure to pass, under the bound of `gate` there.
   So the whole gate takes no longer than the sum of the `run` bounds of every overlay run and the `gate` bound, and of the end of each helper a pane stopped, even where a pane hangs the probe.
-  The end of a stopped helper is the two seconds of an orderly stop, then at most the end op's minute (`end`), then the two seconds the daemon gives its own sudo.
+  The end of a stopped helper is the two seconds of an orderly stop and one more second for the helper to exit, then the end op (`end`), at most its minute and, where a pane stopped the end's own helper too, six seconds more for that helper's stop and kill, then the two seconds the daemon gives its own sudo and one more second where it kills that sudo: at most 72 seconds.
   Where it refuses or reaches one of those bounds, the boot logs one warning that gives the gate's reason, and goes on.
   Each launch then runs the whole gate again as the pane user before its pane starts, the same way and under the same bounds.
   Launches that ask while a run of the gate is in flight wait together for the one run that starts once it ends, so launches that ask at once, as every claim does on a boot that relaunches them all, start two runs between them at most, and each takes the answer of a run that began after it asked.
@@ -1705,6 +1705,7 @@ Otherwise it exits with the helper's own status, or, where a signal ended the he
 So a helper a pane killed is a sudo that died of a signal, and a helper a pane stopped runs to the probe's bound.
 A helper a pane sent `SIGQUIT`, `SIGABRT` or another signal on which the Go runtime prints its stack exits 2, and the helper catches `SIGINT` and `SIGTERM` and answers all the same.
 The helper exits 1 only where it refuses its own request, which the daemon writes on a pipe of its own.
+The self-test and the can-read start no process of their own, and a helper's output is a pipe the daemon's user made, which no other user can open through `/proc/<pid>/fd/1`, so no process of the pane user's but one that may trace the helper can put a line on what those two answer.
 A pane that may trace the helper's process, where `kernel.yama.ptrace_scope` lets one process trace another of its user's, can make it exit or answer as it likes, a fault among the answers, so set `kernel.yama.ptrace_scope` to 1 or more on a host that runs panes as their own user.
 
 What no key of the daemon's protects, and what this check cannot see:
@@ -1767,7 +1768,9 @@ The acts, the op each sends and its bound:
 A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
 
 What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review clone's as warnings, and the boot gate's as the gate logs them where there is no pane user.
-Any process of the pane user's can write on a helper's output, so the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
+No process of the pane user's can write on a helper's output through `/proc/<pid>/fd/1`: that output is a pipe the daemon's user made, which the kernel opens for no other user.
+What the helper writes there carries what a process it starts for its act prints, though, such as a git hook or a configured program of a clone a pane writes, or a plugin the gate's Oh My Pi loads, and a process that may trace the helper writes there as it likes.
+So the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
 A provision or a review clone the daemon makes in its own process, with no pane user, logs its lines within the same bound.
 A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
 The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.

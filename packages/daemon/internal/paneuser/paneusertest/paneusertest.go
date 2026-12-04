@@ -121,7 +121,7 @@ func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *H
 	}
 	h.Switch = host
 	t.Cleanup(func() {
-		if pid, ok := h.pid(); ok {
+		if pid, ok := pidIn(h.pids); ok {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
@@ -233,7 +233,7 @@ func (h *Helper) Gone(t *testing.T) {
 	if err != nil {
 		return
 	}
-	if state := stateOf(stat); !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+	if state := StateOf(stat); !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
 		t.Errorf("the stand-in helper, pid %d, is still there (state %.1s) after its act answered", pid, state)
 	}
 }
@@ -256,19 +256,15 @@ func ReapedAt(t *testing.T, what, pids string) {
 		t.Fatalf("%s never ran: it wrote no pid to %s", what, pids)
 	}
 	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		t.Errorf("%s, pid %d, is still there (state %.1s) after its act answered, want it ended and reaped", what, pid, stateOf(stat))
+		t.Errorf("%s, pid %d, is still there (state %.1s) after its act answered, want it ended and reaped", what, pid, StateOf(stat))
 	}
 }
 
-// stateOf is the state of a process as its /proc/<pid>/stat gives it, which follows the process's
-// name, and the name ends at the last ')': a name may hold one.
-func stateOf(stat []byte) string {
+// StateOf is what a process's /proc/<pid>/stat gives after the process's name: its state, then
+// its parent's pid and every field after them, space-separated. The name ends at the last ')',
+// since a name may hold one.
+func StateOf(stat []byte) string {
 	return strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-}
-
-// pid is the pid the helper's last run wrote, and false where none has run.
-func (h *Helper) pid() (int, bool) {
-	return pidIn(h.pids)
 }
 
 // pidIn is the pid written to the file pids, and false where none is.

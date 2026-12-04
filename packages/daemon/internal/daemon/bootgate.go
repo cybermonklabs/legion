@@ -356,8 +356,7 @@ func (g pluginGate) launchProbeBound() time.Duration {
 // slow_command_timeout_seconds is under 59 minutes.
 func (g pluginGate) verifyBeforeLaunch(ctx context.Context) error {
 	g.retry.Attempts = 1
-	bound := g.launchProbeBound()
-	ctx, cancel := context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: paneuser.OpGate, Bound: bound})
+	ctx, cancel := paneuser.WithBoundOf(ctx, paneuser.OpGate, g.launchProbeBound())
 	defer cancel()
 	return g.verify(ctx)
 }

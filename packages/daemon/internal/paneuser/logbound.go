@@ -8,13 +8,16 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// How much of a pane's doing the daemon logs. A helper runs as the pane user, so any process of
-// that user's may write lines on its output (/proc/<the helper's pid>/fd/1), as many and as long
-// as it likes up to the switch's own bound on one line (lineBound); and a pane names every entry
-// it leaves in a directory that user writes, which a boot step reads and logs. So the daemon logs
-// a bounded part of each: every line and every value a pane chose cut to LineKept, an act's lines
+// How much of a pane's doing the daemon logs. A helper runs as the pane user, and no process of
+// that user's but one that may trace the helper can write on its output, a pipe the daemon's user
+// made; what the helper writes there, though, carries what a process it starts for its act prints
+// — a git hook or a configured program of a clone a pane writes, a plugin the gate's Oh My Pi
+// loads — up to the switch's own bound on one line (lineBound). And a pane names every entry it
+// leaves in a directory that user writes, which a boot step reads and logs. So the daemon logs a
+// bounded part of each: every line and every value a pane chose cut to LineKept, an act's lines
 // relayed up to LinesRelayed, a boot step's entries named up to EntriesLogged. What it leaves out
 // it says, on the record itself or in one line once the act or the step is over, so nothing is
 // dropped in silence. An error a helper answers, or a refusal a pane's shim answers on the worker
@@ -33,10 +36,10 @@ const (
 	// few paths and, at the most, a failed git's standard error joined onto one line, a few
 	// hundred bytes; 4 KiB holds those whole, as the switch keeps 4 KiB of a helper's standard
 	// error (stderrKept), while a line a pane fills to the switch's 4 MiB bound reaches the log
-	// at a thousandth of that. It is the bound a pane's shim cuts a refusal's reason to
-	// (shimwire.MaxAnswerErrorBytes), so the daemon's cut of a reason the shim cut leaves it as
-	// it is.
-	LineKept = 4 << 10
+	// at a thousandth of that. It is the bound a pane's shim cuts a refusal's reason to,
+	// shimwire.MaxAnswerErrorBytes itself, so the daemon's cut of a reason the shim cut leaves it
+	// as it is.
+	LineKept = shimwire.MaxAnswerErrorBytes
 	// LinesRelayed is how many lines of one act the daemon relays (Relay). A provision logs a
 	// line for each transfer it tries again, each stale lock it removes and each cache object it
 	// reads, and the boot gate one for each failure it waits out and one when it passes: a few
@@ -62,16 +65,19 @@ const (
 	UnnamedEntriesKey = "unnamed_entries"
 )
 
-// cutValue is value as a record carries it: its first LineKept bytes once the URL rule has read
-// it whole, the end moved back to the start of the character the bound falls inside
-// (redact.Bytes), and how many bytes of value the record does not carry, 0 where it is within
-// the bound.
+// cutValue is value as a record carries it, and how many bytes of what the URL rule left of it
+// the record does not carry: the first LineKept bytes of that text once the rule has read value
+// whole, the end moved back to the start of the character the bound falls inside (redact.Bytes),
+// and 0 where that text is within the bound. The count is of the rule's text, not of value: the
+// rule can make a value longer (a URL's userinfo becomes redact.URLWithCredentials), so a count
+// against value could be none, or less than none, for a value the record does not carry whole.
 func cutValue(value string) (string, int) {
-	kept, cut := redact.Bytes(value, LineKept)
+	redacted := redact.URLCredentials(value)
+	kept, cut := redact.Bytes(redacted, LineKept)
 	if !cut {
 		return kept, 0
 	}
-	return kept, len(value) - len(kept)
+	return kept, len(redacted) - len(kept)
 }
 
 // CutAttrs is the attributes of a record that carries values a helper or a pane chose — a path,

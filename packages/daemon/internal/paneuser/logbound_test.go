@@ -152,6 +152,32 @@ func TestAValueAPaneWroteIsCutAtACharacterWithinTheBound(t *testing.T) {
 	}
 }
 
+// A value the URL rule makes longer, a URL's userinfo written as redact.URLWithCredentials, is
+// cut and counted against what the rule left of it: a value of 4,091 bytes that ends in such a URL
+// is past the bound once the rule has read it, so its record carries the first LineKept bytes of
+// the rule's text and names the rest of that text as cut, a count above zero.
+func TestAValueTheURLRuleMakesLongerIsCountedAgainstWhatTheRuleLeft(t *testing.T) {
+	t.Parallel()
+	const url = " https://a@b"
+	value := strings.Repeat("x", 4091-len(url)) + url
+	redacted := redact.URLCredentials(value)
+	if len(value) > LineKept || len(redacted) <= LineKept {
+		t.Fatalf("test setup: a value of %d bytes, %d once the URL rule read it, is no value the rule takes past the bound of %d", len(value), len(redacted), LineKept)
+	}
+
+	attrs := CutAttrs("value", value)
+
+	kept, _ := attrs[1].(string)
+	cut := 0
+	if len(attrs) == 4 && attrs[2] == CutBytesKey {
+		cut, _ = attrs[3].(int)
+	}
+	if cut <= 0 || len(kept) > LineKept || !strings.HasPrefix(redacted, kept) || len(kept)+cut != len(redacted) {
+		t.Errorf("CutAttrs of a value of %d bytes, %d once the URL rule read it, kept %d bytes and named %d cut, want at most %d bytes from the start of the rule's text and the rest of it counted",
+			len(value), len(redacted), len(kept), cut, LineKept)
+	}
+}
+
 // A list a pane chose that a record carries — what a launch's session search skipped — names its
 // first EntriesLogged entries, each cut as a value is, counts the rest, and names the bytes cut.
 func TestAListAPaneChoseIsNamedWithinTheBound(t *testing.T) {

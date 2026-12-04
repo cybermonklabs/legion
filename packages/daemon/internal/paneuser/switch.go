@@ -151,11 +151,18 @@ func Bound(op string) time.Duration {
 }
 
 // WithBound is ctx ended at op's bound where that comes before ctx's own end, with a BoundError as
-// its cause. Host runs every op under it, and a caller whose answer function waits on something
-// of the daemon's own — PaneAct's wait for the store lock — runs that wait under it too, so the
-// wait ends with the op and never holds the helper's answer past it.
+// its cause (WithBoundOf). Host runs every op under it, and a caller whose answer function waits
+// on something of the daemon's own — PaneAct's wait for the store lock — runs that wait under it
+// too, so the wait ends with the op and never holds the helper's answer past it.
 func WithBound(ctx context.Context, op string) (context.Context, context.CancelFunc) {
-	bound := Bound(op)
+	return WithBoundOf(ctx, op, Bound(op))
+}
+
+// WithBoundOf is ctx ended once bound has passed where that comes before ctx's own end, with a
+// BoundError naming op and bound as its cause: the bound of op itself (WithBound), or a deadline a
+// caller of op holds a step to that is its own, such as the boot probe's or the boot's credential
+// fix-up's, whose end names op and that deadline as the end of op's own bound does.
+func WithBoundOf(ctx context.Context, op string, bound time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, bound, &BoundError{Op: op, Bound: bound})
 }
 
@@ -831,10 +838,14 @@ const refusedStatus = 1
 //
 // What stays a refusal is sudo's refusal before any process of the pane user's runs, which no
 // pane can reach, and an answer the helper wrote that is no answer: no line at all from a run
-// that exited 0, a second line, or a line that does not decode. A pane that may trace the helper
-// (ptrace, where kernel.yama.ptrace_scope lets a process trace another of its user's) can make it
-// write or exit as it likes, as it can make it answer a fault: that is no case a read of how the
-// helper ended can tell apart, and the hardening of such a host is the operator's.
+// that exited 0, a second line, or a line that does not decode. The self-test and the can-read
+// start no process of their own (cmd/legion's worker_shim_host.go), and a helper's output is a
+// pipe this daemon's user made, which the kernel opens for no other user through
+// /proc/<pid>/fd/1, so no process of the pane user's but one that may trace the helper can put a
+// line on what those two ops answer. A pane that may trace the helper (ptrace, where
+// kernel.yama.ptrace_scope lets a process trace another of its user's) can make it write or exit
+// as it likes, as it can make it answer a fault: that is no case a read of how the helper ended
+// can tell apart, and the hardening of such a host is the operator's.
 func Unanswered(err error) bool {
 	var exit *exec.ExitError
 	var unended *unendedError
@@ -938,7 +949,7 @@ func (s *commandSwitch) end(op string, session int) error {
 	}
 	answer, err := HostOne[ActLine](context.Background(), s, OpEnd, EndRequest{Session: session})
 	if err == nil && answer.Kind != LineDone {
-		return errors.New("the end helper ended before it answered")
+		return fmt.Errorf("the %s helper %w", OpEnd, ErrNoAnswer)
 	}
 	return err
 }
@@ -952,22 +963,30 @@ var (
 
 // failure is an answer that carries an error of its helper's own, the Error field the run,
 // find-session and end ops answer it in (RunAnswer, FindSessionAnswer, ActLine), which HostOne
-// cuts and answers as the op's error.
+// cuts and answers as the op's error (AnsweredError).
 type failure interface{ failure() string }
 
 func (a RunAnswer) failure() string         { return a.Error }
 func (a FindSessionAnswer) failure() string { return a.Error }
 func (a ActLine) failure() string           { return a.Error }
 
+// AnsweredError is an error an op's helper answered of its own (failure), as HostOne answers it:
+// cut as CutError cuts it. It is the op's error only where the run itself went with no failure of
+// its own, so errors.As tells an op whose helper answered that it failed from one whose run
+// failed — its helper ended, sudo refused it, a line was no answer — whatever line it read.
+type AnsweredError struct{ text string }
+
+func (e *AnsweredError) Error() string { return e.text }
+
 // HostOne runs op through sw with request, as Host does, and reads the one line the op answers as
 // a T: the self-test, run, find-session and end ops each answer exactly one. A second line ends
 // the op (ErrSecondAnswer), as a line that is no T does with the decode's error, and an op that
 // ended with no line is ErrNoAnswer, each naming the op. An answer that carries an error of its
-// helper's own (failure) is the op's error. The helper is the pane user's, which writes as much
-// as it likes, so that error and the decode's, which quotes what the helper wrote, are cut
-// (CutError) here, the one place every such read goes through. It answers the T it read, the
-// zero T where it read none, beside the error, so a caller still reads what an answer that
-// failed carried.
+// helper's own (failure) is the op's error, an AnsweredError. The helper is the pane user's,
+// which writes as much as it likes, so that error and the decode's, which quotes what the helper
+// wrote, are cut (CutError) here, the one place every such read goes through. It answers the T it
+// read, the zero T where it read none, beside the error, so a caller still reads what an answer
+// that failed carried.
 func HostOne[T any](ctx context.Context, sw Switch, op string, request any) (T, error) {
 	var answer T
 	answered := false
@@ -988,7 +1007,7 @@ func HostOne[T any](ctx context.Context, sw Switch, op string, request any) (T, 
 		return answer, fmt.Errorf("the %s helper %w", op, ErrNoAnswer)
 	}
 	if failed, ok := any(answer).(failure); ok && failed.failure() != "" {
-		return answer, CutError(failed.failure())
+		return answer, &AnsweredError{text: CutText(failed.failure())}
 	}
 	return answer, nil
 }

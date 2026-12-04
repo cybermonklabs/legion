@@ -18,12 +18,15 @@ import (
 )
 
 // The daemon's real switch and the real helper hold an op to its bound when a process of the pane
-// user's stops the helper with SIGSTOP: once with nothing written, and once in the middle of a
-// line that never ends, which a process of that user's writes on the helper's own output from
-// the background. Each is the run op's own child, which runs as the pane user and reaches its
-// parent, the helper, as any process of that user's may. The op fails at its bound naming the op
-// and the bound, and the helper, the child and the writer are gone: ended by the end op (`legion
-// worker-shim host end`), run as the pane user through the same switch.
+// user's stops the helper with SIGSTOP: once with nothing written, and once with a writer that
+// tries to write a line that never ends on the helper's own output from the background. Each is
+// the run op's own child, which runs as the pane user and reaches its parent, the helper, as any
+// process of that user's may. The writer's open of /proc/<pid>/fd/1 lands only where the helper
+// is this test's own user (CI and this pod): under the Job's sudo that output is a pipe of the
+// daemon's user's, which the kernel refuses to open for the pane user, so that row then holds the
+// stopped helper alone. The op fails at its bound naming the op and the bound, and the helper,
+// the child and the writer are gone: ended by the end op (`legion worker-shim host end`), run as
+// the pane user through the same switch.
 //
 // The helper is who paneUserForTheSwitch says: in CI and in this pod a copy of this test binary
 // run as this process's own user, and in the Job of the live check the deployment's own pane user
@@ -193,8 +196,8 @@ func childrenOfThisProcess(t *testing.T, word string) []string {
 		if err != nil {
 			continue
 		}
-		// The state and the parent follow the process's name, which ends at the last ')'.
-		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+		// The state and the parent follow the process's name (paneusertest.StateOf).
+		fields := strings.Fields(paneusertest.StateOf(stat))
 		if len(fields) < 2 || fields[1] != self {
 			continue
 		}

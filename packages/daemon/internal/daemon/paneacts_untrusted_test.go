@@ -10,8 +10,8 @@ import (
 )
 
 // sayingSwitch is a paneuser.Switch that answers with the lines it holds, as a helper writes
-// them. The pane user owns the helper and its output is dumpable, so any process of that user
-// can write a line of its own on it: these are the lines such a process writes.
+// them. The pane user owns the helper, so a process of that user's that may trace it can make it
+// write any line it likes: these are the lines such a helper writes.
 type sayingSwitch struct{ lines []string }
 
 func (s sayingSwitch) Host(_ context.Context, _ string, _ any, answer func(line []byte) error) error {

@@ -577,16 +577,19 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 // the search is that user's to make and not this daemon's. A launch's context has no deadline of
 // its own, so the switch holds the helper to the find-session op's bound (paneuser.Bounds), and
 // ends a helper that does not stop at it. The helper's failure to look is its own words, cut
-// (paneuser.HostOne), and still names where it looked and what it skipped.
+// (paneuser.HostOne), and still names where it looked and what it skipped; a failure of the run
+// itself (any error but a paneuser.AnsweredError) names neither, whatever line the helper wrote
+// before it.
 func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if r.pane == nil {
 		return findSession(wanted)
 	}
 	answer, err := paneuser.HostOne[paneuser.FindSessionAnswer](ctx, r.pane.Switch(), paneuser.OpFindSession, wanted)
+	var failedToLook *paneuser.AnsweredError
 	switch {
 	case err == nil:
 		return answer.Found, answer.Searched, answer.Skipped, nil
-	case answer.Error != "":
+	case errors.As(err, &failedToLook):
 		return "", answer.Searched, answer.Skipped, err
 	}
 	return "", nil, nil, err

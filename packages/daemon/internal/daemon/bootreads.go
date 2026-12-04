@@ -417,7 +417,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		if err != nil {
 			return tmuxReads{}, err
 		}
-		r.pane, r.unproven = read.pane, read.launches
+		r.pane, r.unproven = read.pane, read.unproven
 	}
 	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, r.pane, log); err != nil {
 		return tmuxReads{}, err
@@ -447,12 +447,12 @@ func thisHost() paneUserHost {
 }
 
 // paneUserRead is the pane user whole as readTmux reads it (paneUserHost.deployment): the
-// deployment, and launches, the probe each launch under that user runs again before its pane
+// deployment, and unproven, the probe each launch under that user runs again before its pane
 // starts, where the boot's own ended or was stopped before it answered (probedPaneUser); nil
 // where the boot's probe answered with no fault.
 type paneUserRead struct {
 	pane     *paneuser.Deployment
-	launches *launchProbe
+	unproven *launchProbe
 }
 
 // readPaneUser is the pane user whole as readTmux builds it for runtime.tmux.pane_user, over the
@@ -473,7 +473,7 @@ func readPaneUser(cfg config.Config, environ []string, lookup func(string) (stri
 	if err != nil {
 		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
 	}
-	return probedPaneUser(pane, paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile, groups: daemonGroups})
+	return probedPaneUser(pane, newPaneUserProbe(host, account, cfg, paneUserEnv, lookup))
 }
 
 // probedPaneUser is pane once the boot's probe has run through its switch (paneUserProbe). Where
@@ -493,7 +493,7 @@ func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRea
 	case err == nil:
 		return paneUserRead{pane: pane}, nil
 	case errors.As(err, &unanswered):
-		return paneUserRead{pane: pane, launches: newLaunchProbe(probe, err)}, nil
+		return paneUserRead{pane: pane, unproven: newLaunchProbe(probe, err)}, nil
 	}
 	return paneUserRead{}, err
 }
@@ -595,6 +595,14 @@ type paneUserProbe struct {
 	groups   func() []int
 }
 
+// newPaneUserProbe is the probe boot and `legion config check` run through host, the switch of
+// account, over paneEnv, the environment that user's helpers run under (tmux.PaneUserEnvironment),
+// and lookup, the daemon's own environment: it reads this host's own /proc (os.ReadFile) and the
+// groups the kernel counts this daemon a member of (daemonGroups).
+func newPaneUserProbe(host paneuser.Switch, account paneuser.Account, cfg config.Config, paneEnv map[string]string, lookup func(string) (string, bool)) paneUserProbe {
+	return paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneEnv, lookup: lookup, readProc: os.ReadFile, groups: daemonGroups}
+}
+
 // daemonGroups is every group the kernel counts this process a member of where /proc's `gid=`
 // lets a group see every process: its effective gid, which its filesystem gid follows, and its
 // supplementary groups. Where the supplementary groups cannot be read it is the effective gid
@@ -625,7 +633,7 @@ func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context,
 	if bound <= 0 {
 		bound = defaultPaneProbeBound
 	}
-	return context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: op, Bound: bound})
+	return paneuser.WithBoundOf(ctx, op, bound)
 }
 
 // selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
@@ -786,8 +794,11 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // names one overlay for several roles — the shape docs/kubernetes.md and the running-legion guide
 // write, where the implementer, the tester and the merger share one file — names that path as
 // many times as it has roles, and the answers, which are one per path, would then be fewer than
-// the paths asked about. Why an overlay could not be read is the helper's own words, which the
-// refusal quotes cut (paneuser.CutError). A helper that ended or was stopped before it answered
+// the paths asked about. The answers are the helper's, so a line that names a path the request
+// did not ask about, or a second line for one it did, is refused as a line that does not decode
+// is: what the probe reads is one answer for each path it asked about, and nothing else. Why an
+// overlay could not be read is the helper's own words, which the refusal quotes cut
+// (paneuser.CutError). A helper that ended or was stopped before it answered
 // (paneuser.Unanswered) proves nothing of either, and is an unansweredProbe.
 func (p paneUserProbe) keys(ctx context.Context) error {
 	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
@@ -810,6 +821,12 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		var answer paneuser.CanReadAnswer
 		if err := json.Unmarshal(line, &answer); err != nil {
 			return fmt.Errorf("read what the pane user %s answered of a file it was asked about: %w", p.account.Name, err)
+		}
+		switch _, again := answers[answer.Path]; {
+		case !seen[answer.Path]:
+			return fmt.Errorf("the pane user %s answered of %s, which it was not asked about", p.account.Name, paneuser.CutText(answer.Path))
+		case again:
+			return fmt.Errorf("the pane user %s answered of %s a second time, and the can-read op answers once for each file it is asked about", p.account.Name, answer.Path)
 		}
 		answers[answer.Path] = answer
 		return nil

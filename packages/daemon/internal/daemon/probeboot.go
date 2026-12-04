@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -50,7 +51,7 @@ func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *sl
 	if err != nil {
 		return bootprobe.ImageReport{}, err
 	}
-	checking, cancel := context.WithTimeout(ctx, bootTimeout)
+	checking, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	if err := boot.clusterCheck(checking); err != nil {
 		return bootprobe.ImageReport{}, err
