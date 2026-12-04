@@ -21,6 +21,7 @@ import type {
   Subscriber,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { COPIED_TEXT, copyFailedText } from "../../components/component-words";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -44,6 +45,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { DOC_OFFLINE_EMPTY } from "../doc/doc-words";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -612,6 +614,10 @@ const MOUNTS: readonly Mount[] = [
         <ConnectionDot
           connection="offline"
           pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
+        />
+        <ConnectionDot
+          connection="offline"
+          pending={{ count: 0, readOnly: false, rebuiltAt: undefined, stored: true }}
         />
       </>
     ),
@@ -1446,6 +1452,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Connecting to the document…",
       "The document could not load",
       "offline · 2 edits saved in this browser, not sent yet.",
+      `offline · ${DOC_OFFLINE_EMPTY}`,
     ],
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
@@ -2574,18 +2581,29 @@ test("inside NoTooltips no shared control sets a title", async () => {
 // control must be named by its own words or its label.
 test("inside NoTooltips every shared control keeps an accessible name", async () => {
   const roles = ["button", "link", "img", "status"] as const;
+  const copyFeedback = mountNamed("CopyButton, copied and refused");
   const unnamed: string[] = [];
   const read = new Map<string, number>(roles.map((role) => [role, 0]));
   for (const mount of EVERY_MOUNT) {
     await readDrawn(mount, "inside", (view, elements) => {
       const drawn = new Set(elements);
       const scope = within(view.baseElement);
+      // The copy announcements speak their contents, not a separate accessible name.
+      const announcements = new Set(mount === copyFeedback ? scope.getAllByRole("status") : []);
+      if (mount === copyFeedback) {
+        expect(Array.from(announcements, (status) => status.textContent)).toEqual([
+          COPIED_TEXT,
+          copyFailedText("CORE-1"),
+        ]);
+      }
       for (const role of roles) {
         const named = new Set(scope.queryAllByRole(role, { name: (name) => name.trim() !== "" }));
         for (const element of scope.queryAllByRole(role)) {
           if (!drawn.has(element)) continue;
           read.set(role, (read.get(role) ?? 0) + 1);
-          if (!named.has(element)) unnamed.push(`${mount.name}: ${role} ${element.outerHTML}`);
+          if (!named.has(element) && !announcements.has(element)) {
+            unnamed.push(`${mount.name}: ${role} ${element.outerHTML}`);
+          }
         }
       }
     });
@@ -2648,6 +2666,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         "Connecting to the document…",
         "The document could not load",
         "offline · 2 edits saved in this browser, not sent yet.",
+        `offline · ${DOC_OFFLINE_EMPTY}`,
       ]);
     }
   );
@@ -3161,6 +3180,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
         ["connected", "author-text"],
         ["The document could not load", "author-text"],
         ["2 edits saved in this browser, not sent yet.", "author-text"],
+        [DOC_OFFLINE_EMPTY, "author-text"],
       ]);
     }
   );

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { offlineNoticeText } from "../web/src/features/shell/shell-words";
 import {
   createAsk,
   createIssue,
@@ -25,6 +26,10 @@ import { asUser } from "./users";
 // only alice's browser needs to be real, since that is what proves the live update.
 const bob = { actor: { kind: "session" as const, id: "bob" }, as: "agent" as const };
 let renames = 0;
+const offlineNotice = new RegExp(
+  `^${offlineNoticeText(String.raw`\d{1,2}:\d{2}(?:\s*[AP]M)?`).replaceAll(".", "\\.")}$`,
+  "u"
+);
 
 // The reader's dwell on a conversation card before its read mark is written: `DWELL_MS`,
 // `web/src/features/shell/useDwell.ts`, which exports nothing a spec can import.
@@ -376,7 +381,9 @@ test("live: the stream recovers after the connection drops @pr", async ({ browse
   await page.goto("/");
   await expect(page.getByText("Nothing needs you")).toBeVisible();
   const socket = await socketOpened;
-  await expect(page.getByText("Reconnecting")).toHaveCount(0);
+  const pill = page.getByTestId("connection-pill");
+  await expect(pill).toHaveText("");
+  await expect(pill).toHaveClass(/\bsr-only\b/u);
 
   // D10: the pill must never move the reading surface. It has to render as an
   // overlay (not push content in flow), so the main heading's box stays put both
@@ -387,7 +394,8 @@ test("live: the stream recovers after the connection drops @pr", async ({ browse
   const closed = socket.waitForEvent("close");
   await alice.setOffline(true);
   await closed;
-  await expect(page.getByText("Reconnecting")).toBeVisible();
+  await expect(pill).toHaveText(offlineNotice);
+  await expect(pill).toBeVisible();
   expect(await heading.boundingBox()).toEqual(boundsBeforeOutage);
   await page.screenshot({ fullPage: true, path: testInfo.outputPath("reconnecting-pill.png") });
   const ask = await createAsk(
@@ -403,7 +411,8 @@ test("live: the stream recovers after the connection drops @pr", async ({ browse
 
   await alice.setOffline(false);
 
-  await expect(page.getByText("Reconnecting")).toHaveCount(0);
+  await expect(pill).toHaveText("");
+  await expect(pill).toHaveClass(/\bsr-only\b/u);
   const arrived = inboxRow(page, ask.id);
   await expect(arrived).toBeVisible();
   await expect(arrived.getByText("Missed while offline?")).toBeVisible();
@@ -699,6 +708,7 @@ test("live: the Reconnecting pill never covers the phone margin sheet toggle @ph
 
   await alice.setOffline(true);
   const pill = page.getByTestId("connection-pill");
+  await expect(pill).toHaveText(offlineNotice);
   await expect(pill).toBeVisible();
 
   // The waits above drew the toggle and the pill, and a drawn element has a box, so it is there.

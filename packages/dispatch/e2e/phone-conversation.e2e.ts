@@ -1,5 +1,10 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import {
+  BACK_ONLINE_PREFIX,
+  offlineNoticeText,
+  RECONNECTING_TEXT,
+} from "../web/src/features/shell/shell-words";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   createComment,
@@ -25,20 +30,24 @@ const session = {
   actor: { kind: "session" as const, id: "e2e-phone-conversation" },
   as: "agent" as const,
 };
+const offlineNotice = new RegExp(
+  `^${offlineNoticeText(String.raw`\d{1,2}:\d{2}(?:\s*[AP]M)?`).replaceAll(".", "\\.")}$`,
+  "u"
+);
 
 /** Every fact these rows poll for lands in milliseconds: Playwright's default 100/250/500/1000
  *  ladder would first see it a quarter-second late. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** Spends the live socket's reconnect delay - a draw the attempt count grows
- *  (`web/src/api/live-socket.ts`) - on the page's own clock, until the pill is gone. */
+/** Spends the live socket's reconnect delay on the page clock until the notice is empty. */
 async function reconnected(page: Page, pill: Locator): Promise<void> {
   await expect
     .poll(async () => {
       await page.clock.fastForward(RECONNECT_SPREAD_MS);
-      return pill.count();
+      return pill.textContent();
     }, PROBE)
-    .toBe(0);
+    .toBe("");
+  await expect(pill).toHaveClass(/\bsr-only\b/u);
 }
 
 /** Holds the page's clock still, so a dwell cannot be spent by the time a row's next step takes.
@@ -86,11 +95,8 @@ async function leaveThread(page: Page): Promise<void> {
   await expect(threadView(page)).toHaveCount(0);
 }
 
-/** The page's network, taken away and given back. While it is away every opening of the live
- *  socket is refused, as a real outage refuses it: Playwright's WebKit keeps a WebSocket's
- *  handshake on the network through `setOffline`, so without the refusal the page's next opening,
- *  which the backoff makes within the first attempt's spread, succeeds there while the page is
- *  offline and the pill leaves. Routed before the page loads, so every opening goes through it. */
+/** Takes the page offline and refuses each new live socket during the outage. Playwright's
+ *  WebKit otherwise lets the socket handshake reach Dispatch through `setOffline`. */
 async function pageNetwork(
   page: Page
 ): Promise<{ offline: () => Promise<void>; online: () => Promise<void> }> {
@@ -777,7 +783,7 @@ test("on a phone, the shell's status corner covers none of Jump to latest @phone
     // The outage draws the pill, and a pin pressed under it is kept and never answered, so the
     // indicator names it above the pill for as long as this row reads them.
     await network.offline();
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(offlineNotice);
     await page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
@@ -792,6 +798,8 @@ test("on a phone, the shell's status corner covers none of Jump to latest @phone
     await expectUncovered(pendingWrites, jump);
 
     await network.online();
+    await expect(pill).toContainText(BACK_ONLINE_PREFIX);
+    await page.keyboard.press("Shift");
     await reconnected(page, pill);
   } finally {
     await alice.close();
@@ -832,7 +840,7 @@ test("on a phone, Jump to latest covers none of the docked composer while the st
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByText("Older turn 14")).toBeVisible();
     const pill = page.getByTestId("connection-pill");
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(RECONNECTING_TEXT);
     const form = page.getByRole("form", { name: "Comment composer" });
     const jump = page.getByTestId("jump-to-latest");
 
@@ -857,11 +865,8 @@ test("on a phone, Jump to latest covers none of the docked composer while the st
   }
 });
 
-// The shell's connection pill floats at the foot of the screen, where a phone's docked composer
-// sits and grows upward with a refusal's row. While the page is offline the live socket is let go
-// and the pill reads `Reconnecting…`; it sits above the composer, on the narrowest phone and a
-// common one, so it covers neither Retry, nor Send, nor the line under Send, and it leaves once
-// the socket reopens. (The two-minute stuck state is the next row's.)
+// The offline notice sits above a docked composer that grows to show a refusal. It covers
+// neither Retry, Send nor the text below Send at either width. The notice clears on reconnect.
 test("on a phone, the connection pill covers none of the docked composer @phone", async ({
   browser,
 }) => {
@@ -884,7 +889,7 @@ test("on a phone, the connection pill covers none of the docked composer @phone"
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
 
     await network.offline();
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(offlineNotice);
     await expectUncovered(pill, form);
     await page.setViewportSize(phone);
     await expectUncovered(pill, form);
@@ -892,7 +897,8 @@ test("on a phone, the connection pill covers none of the docked composer @phone"
     await expectUncovered(pill, form);
 
     await network.online();
-    await expect(pill).toHaveCount(0);
+    await expect(pill).toHaveText("");
+    await expect(pill).toHaveClass(/\bsr-only\b/u);
   } finally {
     await alice.close();
   }
@@ -928,7 +934,7 @@ test("on a phone, the stuck live-updates pill covers none of the docked composer
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     refuse();
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(RECONNECTING_TEXT);
 
     await page.clock.fastForward(120_000);
     await expect(pill).toContainText("Live updates are not reaching this page");
@@ -980,7 +986,7 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
     refuse();
     await expect(threadForm.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await network.offline();
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(offlineNotice);
     await expectUncovered(pill, threadForm);
     await network.online();
     await reconnected(page, pill);
@@ -994,7 +1000,7 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
     await cardForm.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(cardForm.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await network.offline();
-    await expect(pill).toHaveText("Reconnecting…");
+    await expect(pill).toHaveText(offlineNotice);
     await expectUncovered(pill, cardForm);
     await page.setViewportSize(phone);
     await expectUncovered(pill, cardForm);

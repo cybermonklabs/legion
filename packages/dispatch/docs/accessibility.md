@@ -185,7 +185,7 @@ The Spec tab draws `CommentsTab`, `ThreadCard` and `MarginSheet` from `features/
 - [focus-after-answer] Answer an Inbox ask when another ask remains, at 1280 px or 1100 px — Focus moves to Question body and stays there when the next ask opens.
 - [focus-after-dismiss] Dismiss the selected Inbox thread with `e` at 1280 px — Focus falls to the page body. This fails WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes it.
 - [focus-after-snooze] Choose a snooze for the selected Inbox ask at 1280 px — Focus falls to the page body. This fails WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes it.
-- [focus-after-approval] Press Approve in the Inbox or on the Spec tab at 1280 px — In the Inbox, focus falls to the page body. This fails WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes the Inbox case. On the Spec tab, focus also falls to the page body, not to the approval chip that now says Approved v1.
+- [focus-after-approval] Press Approve in the Inbox or on the Spec tab at 1280 px — In the Inbox, focus falls to the page body. On the Spec tab, focus also falls to the page body, not to the approval chip that now says Approved v1. Both cases fail WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes both cases. [Pull request #6314](https://github.com/cybermonklabs/legion/pull/6314) changes how `ApprovalChip` passes focus.
 
 ## Offline write surfaces
 

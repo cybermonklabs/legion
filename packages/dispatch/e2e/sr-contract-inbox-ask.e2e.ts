@@ -93,13 +93,46 @@ const session = {
   actor: { ...sessionActor(), origin: { session_title: THREAD_SESSION.title, tmux: tmuxTarget } },
 };
 
-type Inspect = (state: string, ids: readonly string[]) => Promise<void>;
+const knownRegions = new Set(
+  Array.from(
+    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
+      /^- \[(sr-[\w-]+)\]/gm
+    ),
+    ([, id]) => id
+  )
+);
 type Role = "status" | "alert";
 
 const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { exact: true, name });
 const region = (page: Page, id: string) => page.locator(`[data-sr="${id}"]`);
 const reason = suppliedMessage(WRITE_REFUSED.error);
+
+async function sweepLiveRegions(page: Page, state: string, id: string): Promise<void> {
+  const regions = await page
+    .locator(':is([role="status"], [role="alert"], [aria-live], output)')
+    .evaluateAll((elements) =>
+      elements.map((element) => ({
+        id: element.getAttribute("data-sr"),
+        tag: element.tagName,
+        inArea:
+          element.closest(
+            `${location.pathname === "/" ? "#main-content, [data-anchored-panel], " : ""}[data-testid="inbox-drawer"]`
+          ) !== null,
+        text: element.textContent?.trim().slice(0, 80),
+      }))
+    );
+  expect(
+    regions.map((region) => region.id),
+    state
+  ).toContain(id);
+  expect(
+    regions.filter(
+      ({ id, inArea }) => (inArea || id !== null) && (id === null || !knownRegions.has(id))
+    ),
+    `${state}: undocumented live regions`
+  ).toEqual([]);
+}
 
 async function live(page: Page, id: string, role: Role) {
   const line = region(page, id);
@@ -108,23 +141,23 @@ async function live(page: Page, id: string, role: Role) {
   return line;
 }
 
-async function says(page: Page, id: string, text: string, role: Role, inspect?: Inspect) {
+async function says(page: Page, id: string, text: string, role: Role) {
   await expect(await live(page, id, role)).toHaveText(text);
-  await inspect?.(`${id}: ${text}`, [id]);
+  await sweepLiveRegions(page, `${id}: ${text}`, id);
 }
 
-async function loading(page: Page, id: string, label: string, inspect?: Inspect) {
+async function loading(page: Page, id: string, label: string) {
   await expect(await live(page, id, "status")).toHaveAttribute("aria-label", label);
-  await inspect?.(`${id}: ${label}`, [id]);
+  await sweepLiveRegions(page, `${id}: ${label}`, id);
 }
 
-async function alertWithRetry(page: Page, id: string, text: string, inspect?: Inspect) {
+async function alertWithRetry(page: Page, id: string, text: string) {
   const alert = await live(page, id, "alert");
   await expect(alert.locator("p")).toHaveText(text);
   const retry = button(alert, RETRY_TEXT);
   await expect(retry).toHaveText(RETRY_TEXT);
   await expect(retry).toBeEnabled();
-  await inspect?.(`${id}: ${text}`, [id]);
+  await sweepLiveRegions(page, `${id}: ${text}`, id);
   return retry;
 }
 
@@ -209,13 +242,13 @@ async function loseWrite(
   await page.unroute(pattern, lose);
 }
 
-async function inboxAndFilters(page: Page, inspect?: Inspect) {
+async function inboxAndFilters(page: Page) {
   const { ask } = await seedAsk("Filter by a local value");
   const held = await holdGet(page, /\/api\/v1\/inbox(?:\?|$)/u);
   try {
     await page.goto("/");
     await held.received;
-    await loading(page, "sr-inbox-loading", INBOX_LOADING_LABEL, inspect);
+    await loading(page, "sr-inbox-loading", INBOX_LOADING_LABEL);
   } finally {
     held.release();
   }
@@ -231,18 +264,22 @@ async function inboxAndFilters(page: Page, inspect?: Inspect) {
     await expect(panel.getByText(`No matching ${field}.`, { exact: true })).toBeVisible();
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await expect(region(page, "sr-inbox-field-filter-error")).toHaveCount(0);
-    await inspect?.(`local ${field} filter without a matching option`, ["sr-inbox-held"]);
+    await sweepLiveRegions(
+      page,
+      `local ${field} filter without a matching option`,
+      "sr-inbox-held"
+    );
   }
 
   await page.route("**/api/v1/users", (route) =>
     route.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status })
   );
   await openField(page, "assignee");
-  await says(page, "sr-inbox-assignee-filter-error", PEOPLE_LIST_FAILED, "alert", inspect);
+  await says(page, "sr-inbox-assignee-filter-error", PEOPLE_LIST_FAILED, "alert");
   await page.unroute("**/api/v1/users");
 }
 
-async function documentAndApproval(page: Page, inspect?: Inspect) {
+async function documentAndApproval(page: Page) {
   await page.clock.install();
   const issue = await seedIssue("Review an Inbox document");
   const artifact = await getArtifact(issue.primary_artifact_id);
@@ -266,7 +303,7 @@ async function documentAndApproval(page: Page, inspect?: Inspect) {
   try {
     await selectRow(page, replyRowId(root.id));
     await documentRead.received;
-    await loading(page, "sr-inbox-document-loading", openingText(document.name), inspect);
+    await loading(page, "sr-inbox-document-loading", openingText(document.name));
   } finally {
     documentRead.release();
   }
@@ -274,7 +311,7 @@ async function documentAndApproval(page: Page, inspect?: Inspect) {
   try {
     await selectRow(page, ask.id);
     await approvalRead.received;
-    await loading(page, "sr-inbox-approval-loading", openingText(artifact.name), inspect);
+    await loading(page, "sr-inbox-approval-loading", openingText(artifact.name));
   } finally {
     approvalRead.release();
   }
@@ -290,25 +327,24 @@ async function documentAndApproval(page: Page, inspect?: Inspect) {
     const answered = answerTo(page, "POST", path);
     await approve.click();
     expect((await answered).status()).toBe(refusal.status);
-    await says(page, id, text, "alert", inspect);
+    await says(page, id, text, "alert");
     await page.unroute(pattern);
   }
   await refusedPress(page, "POST", path, () => approve.click(), reasonlessRefusal);
-  await says(page, id, APPROVAL_REQUEST_WORDS.failed, "alert", inspect);
+  await says(page, id, APPROVAL_REQUEST_WORDS.failed, "alert");
   await loseWrite(page, "POST", path, () => approve.click());
-  await says(page, id, APPROVE_STOPPED_TEXT, "alert", inspect);
+  await says(page, id, APPROVE_STOPPED_TEXT, "alert");
 }
 
 /** Uses the real clipboard on success, and refuses both of the clipboard's APIs on failure. */
 async function copies(
   page: Page,
-  controls: readonly { copy: Locator; id: string; value: string; failed?: string }[],
-  inspect?: Inspect
+  controls: readonly { copy: Locator; id: string; value: string; failed?: string }[]
 ) {
   for (const { copy, id, value } of controls) {
     await expect(region(page, id)).toHaveCount(0);
     await copy.click();
-    await says(page, id, COPIED_TEXT, "status", inspect);
+    await says(page, id, COPIED_TEXT, "status");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   }
   await page.evaluate(() => {
@@ -318,11 +354,11 @@ async function copies(
   });
   for (const { copy, id, value, failed = copyFailedText(value) } of controls) {
     await copy.click();
-    await says(page, id, failed, "status", inspect);
+    await says(page, id, failed, "status");
   }
 }
 
-async function askCopies(page: Page, inspect?: Inspect) {
+async function askCopies(page: Page) {
   const { ask, issue } = await seedAsk("Copy an Inbox question");
   const questionRef = `dispatch://${issue.key}/ask/${ask.id}`;
   // This session's details match the labels already drawn on its copy buttons.
@@ -347,38 +383,34 @@ async function askCopies(page: Page, inspect?: Inspect) {
   await card
     .getByRole("button", { expanded: false, name: new RegExp(THREAD_SESSION.title) })
     .click();
-  await copies(
-    page,
-    [
-      {
-        copy: button(head, `Copy reference ${questionRef}`),
-        id: "sr-inbox-reading-ask-copy-reference",
-        value: questionRef,
-      },
-      {
-        copy: button(card, `Copy reference ${questionRef}`),
-        id: "sr-ask-copy-reference",
-        value: questionRef,
-      },
-      {
-        copy: button(card, `Copy ${ASK_CARD_WORDS.copy_id_what} ${THREAD_SESSION.session_id}`),
-        id: "sr-inbox-ask-copy-session-id",
-        value: THREAD_SESSION.session_id,
-      },
-      {
-        copy: button(card, `Copy ${ASK_CARD_WORDS.copy_title_what} ${THREAD_SESSION.title}`),
-        id: "sr-inbox-ask-copy-session-title",
-        value: THREAD_SESSION.title,
-      },
-      {
-        copy: button(card, `Copy ${ASK_CARD_WORDS.copy_tmux_what} ${tmuxTarget}`),
-        id: "sr-inbox-ask-copy-tmux-target",
-        value: tmuxTarget,
-        failed: COPY_FAILED_SELECT_TEXT,
-      },
-    ],
-    inspect
-  );
+  await copies(page, [
+    {
+      copy: button(head, `Copy reference ${questionRef}`),
+      id: "sr-inbox-reading-ask-copy-reference",
+      value: questionRef,
+    },
+    {
+      copy: button(card, `Copy reference ${questionRef}`),
+      id: "sr-ask-copy-reference",
+      value: questionRef,
+    },
+    {
+      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_id_what} ${THREAD_SESSION.session_id}`),
+      id: "sr-inbox-ask-copy-session-id",
+      value: THREAD_SESSION.session_id,
+    },
+    {
+      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_title_what} ${THREAD_SESSION.title}`),
+      id: "sr-inbox-ask-copy-session-title",
+      value: THREAD_SESSION.title,
+    },
+    {
+      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_tmux_what} ${tmuxTarget}`),
+      id: "sr-inbox-ask-copy-tmux-target",
+      value: tmuxTarget,
+      failed: COPY_FAILED_SELECT_TEXT,
+    },
+  ]);
 
   const shownCard = await askCard(page, sameLabels.id);
   await shownCard.getByRole("button", { expanded: false, name: shown.title, exact: true }).click();
@@ -387,11 +419,11 @@ async function askCopies(page: Page, inspect?: Inspect) {
     ["sr-inbox-ask-copy-session-title", `Copy ${ASK_CARD_WORDS.copy_title_what} ${shown.title}`],
   ] as const) {
     await button(shownCard, label).click();
-    await says(page, id, COPY_FAILED_SELECT_TEXT, "status", inspect);
+    await says(page, id, COPY_FAILED_SELECT_TEXT, "status");
   }
 }
 
-async function threadLoadingAndCopies(page: Page, inspect?: Inspect) {
+async function threadLoadingAndCopies(page: Page) {
   const issue = await seedIssue("Open a comment thread");
   await setLiveSessions([THREAD_SESSION]);
   const root = await seedCommentThread(issue.key, "Check the window.", "The window is open.");
@@ -408,7 +440,7 @@ async function threadLoadingAndCopies(page: Page, inspect?: Inspect) {
   try {
     await selectRow(page, agentRowId(agent));
     await messages.received;
-    await loading(page, "sr-inbox-thread-loading", CONVERSATION_LOADING_LABEL, inspect);
+    await loading(page, "sr-inbox-thread-loading", CONVERSATION_LOADING_LABEL);
   } finally {
     messages.release();
   }
@@ -416,30 +448,26 @@ async function threadLoadingAndCopies(page: Page, inspect?: Inspect) {
   try {
     await selectRow(page, replyRowId(root));
     await comments.received;
-    await loading(page, "sr-inbox-thread-loading", THREAD_LOADING_LABEL, inspect);
+    await loading(page, "sr-inbox-thread-loading", THREAD_LOADING_LABEL);
   } finally {
     comments.release();
   }
   await expect(inboxPane(page).getByText("The window is open.", { exact: true })).toBeVisible();
-  await copies(
-    page,
-    [
-      {
-        copy: button(inboxRow(page, replyRowId(root)), `Copy reference ${commentRef}`),
-        id: "sr-inbox-row-copy-reference",
-        value: commentRef,
-      },
-      {
-        copy: button(inboxPane(page), `Copy reference ${commentRef}`),
-        id: "sr-inbox-reading-thread-copy-reference",
-        value: commentRef,
-      },
-    ],
-    inspect
-  );
+  await copies(page, [
+    {
+      copy: button(inboxRow(page, replyRowId(root)), `Copy reference ${commentRef}`),
+      id: "sr-inbox-row-copy-reference",
+      value: commentRef,
+    },
+    {
+      copy: button(inboxPane(page), `Copy reference ${commentRef}`),
+      id: "sr-inbox-reading-thread-copy-reference",
+      value: commentRef,
+    },
+  ]);
 }
 
-async function fileUpload(page: Page, inspect?: Inspect) {
+async function fileUpload(page: Page) {
   const { ask, issue } = await seedAsk("Attach the rollout notes");
   const upload = await holdPosts(page, `**/api/v1/issues/${issue.key}/artifacts`);
   await page.goto("/");
@@ -448,7 +476,7 @@ async function fileUpload(page: Page, inspect?: Inspect) {
   try {
     await pasteFile(field, "window.txt", SPEC);
     await expect.poll(upload.posts).toBe(1);
-    await says(page, "sr-inbox-answer-file-uploading", FILE_UPLOADING_TEXT, "status", inspect);
+    await says(page, "sr-inbox-answer-file-uploading", FILE_UPLOADING_TEXT, "status");
   } finally {
     upload.release();
   }
@@ -456,13 +484,13 @@ async function fileUpload(page: Page, inspect?: Inspect) {
   await expect(region(page, "sr-inbox-answer-file-uploading")).toHaveCount(0);
 }
 
-async function subscriberReads(page: Page, inspect?: Inspect) {
+async function subscriberReads(page: Page) {
   const { ask, issue } = await seedAsk("Read the subscribers");
   await setListsState("refilling", { retryAfterSeconds: 1 });
   try {
     await page.goto("/");
     await askCard(page, ask.id);
-    await says(page, "sr-ask-agent-list-refilling", AGENT_LIST_REFILLING, "status", inspect);
+    await says(page, "sr-ask-agent-list-refilling", AGENT_LIST_REFILLING, "status");
     await expect(region(page, "sr-inbox-subscribers-error")).toHaveCount(0);
   } finally {
     await setListsState("ok");
@@ -476,11 +504,11 @@ async function subscriberReads(page: Page, inspect?: Inspect) {
   );
   await page.reload();
   await askCard(page, ask.id);
-  await alertWithRetry(page, "sr-inbox-subscribers-error", SUBSCRIBERS_FAILED, inspect);
+  await alertWithRetry(page, "sr-inbox-subscribers-error", SUBSCRIBERS_FAILED);
   await expect(region(page, "sr-ask-agent-list-refilling")).toHaveCount(0);
 }
 
-async function recipientWrites(page: Page, inspect?: Inspect) {
+async function recipientWrites(page: Page) {
   const { ask, issue } = await seedAsk("Remove recipients");
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
   await followAsk(ask.id, THREAD_SESSION.session_id, sessionActor());
@@ -517,19 +545,14 @@ async function recipientWrites(page: Page, inspect?: Inspect) {
     const response = answerTo(page, "DELETE", path);
     await button(page.getByRole("dialog", { name: act }), "Confirm").click();
     expect((await response).status()).toBe(WRITE_REFUSED.status);
-    const retry = await alertWithRetry(page, id, failed, inspect);
+    const retry = await alertWithRetry(page, id, failed);
     await removeRefusal();
     await loseWrite(page, "DELETE", path, () => retry.click());
-    await alertWithRetry(
-      page,
-      id,
-      `${notConfirmedText(what, "made")} ${NO_KEY_RETRY_TEXT}`,
-      inspect
-    );
+    await alertWithRetry(page, id, `${notConfirmedText(what, "made")} ${NO_KEY_RETRY_TEXT}`);
   }
 }
 
-async function referenceFailures(field: Locator, id: string, inspect?: Inspect) {
+async function referenceFailures(field: Locator, id: string) {
   const page = field.page();
   for (const [outcome, text] of [
     ["unreachable", REF_SEARCH_UNREACHABLE],
@@ -543,14 +566,14 @@ async function referenceFailures(field: Locator, id: string, inspect?: Inspect) 
         : request.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status })
     );
     await openFresh(field, `[[${query}`);
-    await says(page, id, text, "status", inspect);
+    await says(page, id, text, "status");
     await field.press("Escape");
     await expect(refPicker(page)).toHaveCount(0);
     await page.unroute(route);
   }
 }
 
-async function replyStates(page: Page, inspect?: Inspect) {
+async function replyStates(page: Page) {
   const issue = await seedIssue("Reply to an answered ask");
   const id = await seedAskThread(issue.key, "Open the window?", "Which window?");
   const read = await getAsk(id);
@@ -561,19 +584,15 @@ async function replyStates(page: Page, inspect?: Inspect) {
   const pane = inboxPane(page);
   const reply = pane.locator("li[data-reply]").filter({ hasText: "Which window?" });
   const ref = `dispatch://${issue.key}/comment/${read.replies?.[0]?.id}`;
-  await copies(
-    page,
-    [
-      {
-        copy: button(reply, `Copy reference ${ref}`),
-        id: "sr-inbox-ask-reply-copy-reference",
-        value: ref,
-      },
-    ],
-    inspect
-  );
+  await copies(page, [
+    {
+      copy: button(reply, `Copy reference ${ref}`),
+      id: "sr-inbox-ask-reply-copy-reference",
+      value: ref,
+    },
+  ]);
   const field = pane.getByLabel("Reply", { exact: true });
-  await referenceFailures(field, "sr-inbox-ask-reply-reference-search", inspect);
+  await referenceFailures(field, "sr-inbox-ask-reply-reference-search");
   const path = `/api/v1/issues/${issue.key}/comments`;
   (await refusePosts(page, `**${path}`))();
   await field.fill("The newest window.");
@@ -581,26 +600,25 @@ async function replyStates(page: Page, inspect?: Inspect) {
   await button(pane, "Reply").click();
   expect((await response).status()).toBe(WRITE_REFUSED.status);
   const refused = "sr-inbox-ask-reply-refused";
-  const retry = await alertWithRetry(page, refused, REPLY_FAILED, inspect);
+  const retry = await alertWithRetry(page, refused, REPLY_FAILED);
   await page.unroute(`**${path}`);
   const unconfirmed = notConfirmedText(ASK_REPLY_SUBJECT, "posted");
   await loseWrite(page, "POST", path, () => retry.click());
   const stoppedRetry = await alertWithRetry(
     page,
     refused,
-    `${unconfirmed} ${sameKeyRetryNote("posted")}`,
-    inspect
+    `${unconfirmed} ${sameKeyRetryNote("posted")}`
   );
   await loseWrite(
     page,
     "POST",
     path,
     () => stoppedRetry.click(),
-    () => alertWithRetry(page, refused, `${unconfirmed} ${expiredRetryNote("posted")}`, inspect)
+    () => alertWithRetry(page, refused, `${unconfirmed} ${expiredRetryNote("posted")}`)
   );
 }
 
-async function assignToMe(page: Page, inspect?: Inspect) {
+async function assignToMe(page: Page) {
   const { ask, issue } = await seedAsk("Take an unassigned question");
   expect(await patchIssue(issue.key, { assignee: null })).toMatchObject({ assignee: null });
 
@@ -622,12 +640,12 @@ async function assignToMe(page: Page, inspect?: Inspect) {
   const path = `/api/v1/issues/${issue.key}`;
   const id = "sr-inbox-assign-to-me-refused";
   await refusedPress(page, "PATCH", path, () => assign.click());
-  const retry = await alertWithRetry(page, id, reason, inspect);
+  const retry = await alertWithRetry(page, id, reason);
   await refusedPress(page, "PATCH", path, () => retry.click(), reasonlessRefusal);
-  await alertWithRetry(page, id, assignToMeFailed(issue.key), inspect);
+  await alertWithRetry(page, id, assignToMeFailed(issue.key));
 }
 
-async function askWrites(page: Page, inspect?: Inspect) {
+async function askWrites(page: Page) {
   const { ask, issue } = await seedAsk("Move this rollout question");
   await userHeaders("bob");
   await page.clock.install();
@@ -657,13 +675,13 @@ async function askWrites(page: Page, inspect?: Inspect) {
     },
   ]) {
     await refusedPress(page, method, path, press);
-    const retry = await alertWithRetry(page, id, reason, inspect);
+    const retry = await alertWithRetry(page, id, reason);
     await refusedPress(page, method, path, () => retry.click(), reasonlessRefusal);
-    await alertWithRetry(page, id, fallback, inspect);
+    await alertWithRetry(page, id, fallback);
   }
 
   const field = card.getByLabel("Your answer");
-  await referenceFailures(field, "sr-ask-answer-reference-search", inspect);
+  await referenceFailures(field, "sr-ask-answer-reference-search");
   const clarificationPath = `/api/v1/issues/${issue.key}/comments`;
   (await refusePosts(page, `**${clarificationPath}`))();
   await field.fill("Which window should we use?");
@@ -671,34 +689,28 @@ async function askWrites(page: Page, inspect?: Inspect) {
   await button(card, "Ask back").click();
   expect((await clarified).status()).toBe(WRITE_REFUSED.status);
   const clarification = "sr-ask-clarification-refused";
-  const retry = await alertWithRetry(
-    page,
-    clarification,
-    ASK_FORM_WORDS.clarification_failed,
-    inspect
-  );
+  const retry = await alertWithRetry(page, clarification, ASK_FORM_WORDS.clarification_failed);
   await page.unroute(`**${clarificationPath}`);
   const unconfirmed = notConfirmedText("your clarification", "sent");
   await loseWrite(page, "POST", clarificationPath, () => retry.click());
   const stoppedRetry = await alertWithRetry(
     page,
     clarification,
-    `${unconfirmed} ${sameKeyRetryNote("sent")}`,
-    inspect
+    `${unconfirmed} ${sameKeyRetryNote("sent")}`
   );
   await loseWrite(
     page,
     "POST",
     clarificationPath,
     () => stoppedRetry.click(),
-    () => alertWithRetry(page, clarification, `${unconfirmed} ${expiredRetryNote("sent")}`, inspect)
+    () => alertWithRetry(page, clarification, `${unconfirmed} ${expiredRetryNote("sent")}`)
   );
 
   const decline = ASK_DECLINE_WORDS.decline;
   await button(card, decline).click();
   const dialog = page.getByRole("dialog", { name: decline });
   const note = dialog.getByLabel(ASK_DECLINE_WORDS.note);
-  await referenceFailures(note, "sr-ask-decline-reference-search", inspect);
+  await referenceFailures(note, "sr-ask-decline-reference-search");
   const declinePath = `/api/v1/asks/${ask.id}/decline`;
   (await refusePosts(page, `**${declinePath}`))();
   await note.fill("I did not read the rollout notes.");
@@ -706,7 +718,7 @@ async function askWrites(page: Page, inspect?: Inspect) {
   await button(dialog, decline).click();
   expect((await declined).status()).toBe(WRITE_REFUSED.status);
   const refusal = "sr-ask-decline-refused";
-  await says(page, refusal, reason, "alert", inspect);
+  await says(page, refusal, reason, "alert");
   await page.unroute(`**${declinePath}`);
   await refusedPress(
     page,
@@ -715,19 +727,13 @@ async function askWrites(page: Page, inspect?: Inspect) {
     () => button(dialog, decline).click(),
     reasonlessRefusal
   );
-  await says(page, refusal, ASK_DECLINE_WORDS.failed, "alert", inspect);
+  await says(page, refusal, ASK_DECLINE_WORDS.failed, "alert");
   await loseWrite(page, "POST", declinePath, () => button(dialog, decline).click());
   const { what, done } = ASK_DECLINE_WORDS.stopped;
-  await says(
-    page,
-    refusal,
-    `${notConfirmedText(what, done)} ${ASK_DECLINE_WORDS.again}`,
-    "alert",
-    inspect
-  );
+  await says(page, refusal, `${notConfirmedText(what, done)} ${ASK_DECLINE_WORDS.again}`, "alert");
 }
 
-async function threadReadWrite(page: Page, inspect?: Inspect) {
+async function threadReadWrite(page: Page) {
   const issue = await seedIssue("Mark a thread read");
   const root = await seedCommentThread(issue.key, "Check the lease.", "The lease is active.");
   await page.clock.install();
@@ -740,14 +746,13 @@ async function threadReadWrite(page: Page, inspect?: Inspect) {
   await mark.click();
   expect((await marked).status()).toBe(WRITE_REFUSED.status);
   const id = "sr-inbox-thread-read-refused";
-  const retry = await alertWithRetry(page, id, reason, inspect);
+  const retry = await alertWithRetry(page, id, reason);
   await unroute();
   await loseWrite(page, "PUT", path, () => retry.click());
   await alertWithRetry(
     page,
     id,
-    `${notConfirmedText("this thread's read mark", "saved")} ${NO_KEY_RETRY_TEXT}`,
-    inspect
+    `${notConfirmedText("this thread's read mark", "saved")} ${NO_KEY_RETRY_TEXT}`
   );
 }
 
@@ -828,59 +833,4 @@ test("Ask card searches and refused writes [sr-inbox-snooze-refused] [sr-ask-han
 // SLOW(>=2s): Opens the Inbox drawer, refuses a mark and stops its retry.
 test("Inbox thread read-mark refusal [sr-inbox-thread-read-refused]", async ({ page }) => {
   await threadReadWrite(page);
-});
-
-// SLOW(>=2s): Replays each row's real page states and reads the live-region DOM in each one.
-test("Inbox & Ask card runtime DOM sweep", async ({ context }) => {
-  test.setTimeout(120_000);
-  const doc = readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8");
-  const known = new Set(Array.from(doc.matchAll(/^- \[(sr-[\w-]+)\]/gm), ([, id]) => id));
-  expect(known.size, "documented live regions").toBeGreaterThan(0);
-  for (const states of [
-    inboxAndFilters,
-    documentAndApproval,
-    askCopies,
-    threadLoadingAndCopies,
-    fileUpload,
-    subscriberReads,
-    recipientWrites,
-    replyStates,
-    assignToMe,
-    askWrites,
-    threadReadWrite,
-  ]) {
-    await test.step(states.name, async () => {
-      const page = await context.newPage();
-      try {
-        const inspect: Inspect = async (state, ids) => {
-          const regions = await page
-            .locator(':is([role="status"], [role="alert"], [aria-live], output)')
-            .evaluateAll((elements) =>
-              elements.map((element) => ({
-                id: element.getAttribute("data-sr"),
-                tag: element.tagName,
-                inArea:
-                  element.closest(
-                    `${location.pathname === "/" ? "#main-content, [data-anchored-panel], " : ""}[data-testid="inbox-drawer"]`
-                  ) !== null,
-                text: element.textContent?.trim().slice(0, 80),
-              }))
-            );
-          expect(
-            regions.map(({ id }) => id),
-            state
-          ).toEqual(expect.arrayContaining(ids));
-          expect(
-            regions.filter(
-              ({ id, inArea }) => (inArea || id !== null) && (id === null || !known.has(id))
-            ),
-            state
-          ).toEqual([]);
-        };
-        await states(page, inspect);
-      } finally {
-        await page.close();
-      }
-    });
-  }
 });

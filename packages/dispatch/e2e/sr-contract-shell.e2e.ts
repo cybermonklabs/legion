@@ -48,9 +48,42 @@ const UPDATE = "sr-shell-update";
 const RENDER_ERROR = "sr-shell-render-error";
 const CONNECTION = "sr-shell-connection";
 
-type Inspect = (state: string, ids: readonly string[], includeRoute?: boolean) => Promise<void>;
+const knownRegions = new Set(
+  Array.from(
+    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
+      /^- \[(sr-shell-[\w-]+)\]/gm
+    ),
+    ([, id]) => id
+  )
+);
 
 const region = (page: Page, id: string) => page.locator(`[data-sr="${id}"]`);
+
+async function sweepLiveRegions(
+  page: Page,
+  state: string,
+  ids: string[],
+  includeRoute = false
+): Promise<void> {
+  const regions = await page
+    .locator('#root :is([role="status"], [role="alert"], [aria-live], output)')
+    .evaluateAll(
+      (elements, includeRoute) =>
+        elements
+          // Routed content is not Shell unless the error boundary replaces it.
+          .filter((element) => includeRoute || element.closest("#main-content") === null)
+          .map((element) => ({ id: element.getAttribute("data-sr"), tag: element.tagName })),
+      includeRoute
+    );
+  expect(
+    regions.map(({ id }) => id),
+    state
+  ).toEqual(expect.arrayContaining(ids));
+  expect(
+    regions.filter(({ id }) => id === null || !knownRegions.has(id)),
+    `${state}: live regions missing a documented Shell id`
+  ).toEqual([]);
+}
 
 async function expectRegion(page: Page, id: string, role: "status" | "alert") {
   const live = region(page, id);
@@ -64,7 +97,7 @@ async function seedIssue() {
   return createIssue({ project: "SHELL", title: "Shell contract" });
 }
 
-async function connectionStates(page: Page, inspect?: Inspect) {
+async function connectionStates(page: Page) {
   const gate = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
   await page.route(WHOAMI, async (route) => {
@@ -85,23 +118,23 @@ async function connectionStates(page: Page, inspect?: Inspect) {
     ]) {
       await expect(await expectRegion(page, id, "status")).toHaveAttribute("aria-label", label);
     }
-    await inspect?.("sign-in read held", [LOADING_NAVIGATION, LOADING_DISPATCH]);
+    await sweepLiveRegions(page, "sign-in read held", [LOADING_NAVIGATION, LOADING_DISPATCH]);
   } finally {
     gate.resolve();
   }
 
   const failed = await expectRegion(page, CONNECTION_ERROR, "alert");
   await expect(failed).toHaveAccessibleName(CONNECTION_ERROR_HEADING);
-  await inspect?.("sign-in read failed", [CONNECTION_ERROR]);
+  await sweepLiveRegions(page, "sign-in read failed", [CONNECTION_ERROR]);
 
   await page.unroute(WHOAMI);
   await failed.getByRole("button", { exact: true, name: RETRY_TEXT }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   await expect(failed).toHaveCount(0);
-  await inspect?.("sign-in read recovered", [CONNECTION]);
+  await sweepLiveRegions(page, "sign-in read recovered", [CONNECTION]);
 }
 
-async function signOutStates(page: Page, inspect?: Inspect) {
+async function signOutStates(page: Page) {
   await page.clock.install();
   await openAgents(page);
   const allowRefusal = await refusePosts(page, `**${LOGOUT}`);
@@ -113,7 +146,7 @@ async function signOutStates(page: Page, inspect?: Inspect) {
   const retry = alert.getByRole("button", { exact: true, name: RETRY_TEXT });
   await expect(retry).toBeVisible();
   await expect(alert).toHaveText(`${SIGN_OUT_FAILED_TEXT} ${RETRY_TEXT}`);
-  await inspect?.("sign-out refused", [SIGN_OUT_ERROR]);
+  await sweepLiveRegions(page, "sign-out refused", [SIGN_OUT_ERROR]);
 
   await page.unroute(`**${LOGOUT}`);
   await page.route(`**${LOGOUT}`, (route) => route.abort());
@@ -126,18 +159,20 @@ async function signOutStates(page: Page, inspect?: Inspect) {
   await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
   const stop = pendingWrites(page).getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
   await expect(stop).toBeVisible();
-  await inspect?.("sign-out unconfirmed and still trying", ["sr-shell-pending-writes"]);
+  await sweepLiveRegions(page, "sign-out unconfirmed and still trying", [
+    "sr-shell-pending-writes",
+  ]);
   await stop.click();
   await expect(alert).toHaveText(
     `${notConfirmedText("the sign-out", "made")} ${SIGN_OUT_STOPPED_NEXT} ${RETRY_TEXT}`
   );
   await expect(alert).toHaveAttribute("role", "alert");
   await expect(alert).toBeVisible();
-  await inspect?.("sign-out unconfirmed and stopped", [SIGN_OUT_ERROR]);
+  await sweepLiveRegions(page, "sign-out unconfirmed and stopped", [SIGN_OUT_ERROR]);
   await page.unroute(`**${LOGOUT}`);
 }
 
-async function draftStates(page: Page, inspect?: Inspect) {
+async function draftStates(page: Page) {
   const issue = await seedIssue();
   const olderCount = Math.ceil(STORE_KEPT_UNITS / DRAFT_KEPT_UNITS);
   const [newer, ...older] = await Promise.all(
@@ -166,7 +201,7 @@ async function draftStates(page: Page, inspect?: Inspect) {
   const notice = region(page, DRAFTS_NOT_KEPT);
   const says = async (state: string, words: string) => {
     await expect(await expectRegion(page, DRAFTS_NOT_KEPT, "status")).toHaveText(words);
-    await inspect?.(state, [DRAFTS_NOT_KEPT]);
+    await sweepLiveRegions(page, state, [DRAFTS_NOT_KEPT]);
   };
 
   let field = await answer(newer.id);
@@ -189,10 +224,9 @@ async function draftStates(page: Page, inspect?: Inspect) {
   await says("draft too long", draftNotKeptTooLong(DRAFT_KEPT_UNITS));
   await field.fill("");
   await expect(notice).toHaveCount(0);
-  return issue.key;
 }
 
-async function chordState(page: Page, inspect?: Inspect) {
+async function chordState(page: Page) {
   await openAgents(page);
   const output = region(page, CHORD).and(page.locator("output"));
   await expect(output).toHaveCount(0);
@@ -200,12 +234,12 @@ async function chordState(page: Page, inspect?: Inspect) {
   await expect(output).toBeVisible();
   await expect(output.locator("kbd")).toHaveText(suppliedMessage("g"));
   await expect(output.locator("span:not([aria-hidden])")).toHaveText(CHORD_PENDING_SUFFIX);
-  await inspect?.("first chord key pressed", [CHORD]);
+  await sweepLiveRegions(page, "first chord key pressed", [CHORD]);
   await page.keyboard.press("a");
   await expect(output).toHaveCount(0);
 }
 
-async function updateState(page: Page, inspect?: Inspect) {
+async function updateState(page: Page) {
   const sockets = watchLiveSockets(page);
   await openAgents(page);
   await expect.poll(() => sockets.open.size).toBe(1);
@@ -220,7 +254,7 @@ async function updateState(page: Page, inspect?: Inspect) {
     await expect(banner.getByRole("button", { exact: true, name: RELOAD_TEXT })).toBeVisible();
     const dismiss = banner.getByRole("button", { exact: true, name: DISMISS_UPDATE_LABEL });
     await expect(dismiss).toHaveAttribute("aria-label", DISMISS_UPDATE_LABEL);
-    await inspect?.("retired build notice", [UPDATE]);
+    await sweepLiveRegions(page, "retired build notice", [UPDATE]);
     await dismiss.click();
     await expect(banner).toHaveCount(0);
   } finally {
@@ -228,7 +262,7 @@ async function updateState(page: Page, inspect?: Inspect) {
   }
 }
 
-async function renderErrorState(page: Page, key: string, inspect?: Inspect) {
+async function renderErrorState(page: Page, key: string) {
   await openAgents(page);
   const reason = "The issue page module could not start.";
   const issueChunk = /\/assets\/IssuePage-[^/]+\.js$/u;
@@ -246,7 +280,7 @@ async function renderErrorState(page: Page, key: string, inspect?: Inspect) {
   await expect(
     alert.getByRole("button", { exact: true, name: ERROR_BOUNDARY_RELOAD })
   ).toBeVisible();
-  await inspect?.("issue page render error", [RENDER_ERROR], true);
+  await sweepLiveRegions(page, "issue page render error", [RENDER_ERROR], true);
   await page.unroute(issueChunk);
 }
 
@@ -278,39 +312,4 @@ test("a page on a retired build [sr-shell-update]", async ({ page }) => {
 test("a route that cannot render [sr-shell-render-error]", async ({ page }) => {
   const issue = await seedIssue();
   await renderErrorState(page, issue.key);
-});
-
-// SLOW(>=2s): Replays the Shell states, including sign-in retries, five draft cards, and rotation.
-test("Shell runtime DOM sweep", async ({ page }) => {
-  const doc = readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8");
-  const known = new Set(Array.from(doc.matchAll(/^- \[(sr-shell-[\w-]+)\]/gm), ([, id]) => id));
-  expect(known.size, "documented Shell live regions").toBeGreaterThan(0);
-
-  const inspect: Inspect = async (state, ids, includeRoute = false) => {
-    const regions = await page
-      .locator('#root :is([role="status"], [role="alert"], [aria-live], output)')
-      .evaluateAll(
-        (elements, includeRoute) =>
-          elements
-            // Routed page content is not Shell. On a render error it is replaced by the boundary.
-            .filter((element) => includeRoute || element.closest("#main-content") === null)
-            .map((element) => ({ id: element.getAttribute("data-sr"), tag: element.tagName })),
-        includeRoute
-      );
-    expect(
-      regions.map(({ id }) => id),
-      state
-    ).toEqual(expect.arrayContaining(ids));
-    expect(
-      regions.filter(({ id }) => id === null || !known.has(id)),
-      `${state}: live regions missing a documented Shell id`
-    ).toEqual([]);
-  };
-
-  await connectionStates(page, inspect);
-  await signOutStates(page, inspect);
-  const key = await draftStates(page, inspect);
-  await chordState(page, inspect);
-  await renderErrorState(page, key, inspect);
-  await updateState(page, inspect);
 });
