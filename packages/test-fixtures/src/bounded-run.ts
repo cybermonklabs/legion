@@ -303,11 +303,11 @@ const entriesAtOnce = 16;
  *  on 2026-11-22: one synchronous pass took 0.8 s to 5.4 s at a load average of 1 800 to 2 000,
  *  and 5.7 s to 17.4 s at about 2 400, and a request from another process to a `Bun.serve` of the
  *  reading process took 2.2 s to 16.0 s, each about the pass it met. The passes of children that
- *  end close together ran one after another: in ten runs of the device-login row of
- *  `outside-edge.test.ts` by name, eight children at once, at a load of 1 270 to 2 560, the row's
- *  loop was held for 8.8 s to 41.8 s at a stretch, and in one run of the driver's three test
- *  files a stand-in's answer to the broker client's device authorization came after that client's
- *  own 15 s, so the case read UNKNOWN where its row wants FAIL. A turn of the loop every 32
+ *  end close together ran one after another: in ten runs of one device-login row by name,
+ *  eight children at once, at a load of 1 270 to 2 560, the row's loop was held for 8.8 s to
+ *  41.8 s at a stretch, and in one run of the driver's three test files a stand-in's answer to
+ *  the broker client's device authorization came after that client's own 15 s, so the case
+ *  read UNKNOWN where its row wants FAIL. A turn of the loop every 32
  *  entries brought the request to 1 ms to 362 ms; but at about 53 000 processes one synchronous
  *  read of a `/proc/<pid>/environ` took 1.5 s to 2.4 s by itself, and the loop was held 2.9 s to
  *  3.7 s at a stretch. A read that waits off the loop delays the kill alone.
@@ -626,9 +626,9 @@ const running = new Set<Running>();
  *  interrupted. The listeners below cover what a group signal does not. SIGINT and SIGTERM sent
  *  to this process's pid alone reach no other member of the group. A process that left the
  *  group, such as a Postgres that `pg_ctl` started, gets no group signal at all, while the token
- *  still finds it. `exit` runs when a script such as `bun e2e/tools/row-map.ts` ends or calls
- *  `process.exit`. A SIGKILL of this process runs nothing here, and then only the group reaches
- *  the children.
+ *  still finds it. `exit` runs when a script such as `bun packages/dispatch/e2e/tools/row-map.ts`
+ *  ends or calls `process.exit`. A SIGKILL of this process runs nothing here, and then only the
+ *  group reaches the children.
  *
  *  Under `bun test` these listeners hold per instance and reach less than that. Measured with
  *  bun 1.4.4: `bun test` runs no `exit` listener when it ends, with or without `--parallel`, and
@@ -653,8 +653,8 @@ for (const name of ["SIGINT", "SIGTERM"] as const) {
     // raising it again runs its default action, and this process dies by the signal it was sent.
     // When another listener is left, that listener decides how this process ends, and nothing is
     // raised: this listener runs first, since this module registers at import, and a second
-    // signal would reach that listener as a second signal. `e2e/harness-pool.ts` reads a second
-    // SIGTERM as "do not wait" and would skip the stop of its stacks.
+    // signal would reach that listener as a second signal. `packages/dispatch/e2e/harness-pool.ts`
+    // reads a second SIGTERM as "do not wait" and would skip the stop of its stacks.
     if (process.listenerCount(name) === 0) process.kill(process.pid, name);
   });
 }
@@ -674,18 +674,21 @@ interface Child {
  *  `TMPDIR` prints not at all, whatever it holds, a name taken away included. `named` prints
  *  every other name the caller gave. A caller writes these three only to give a child a home, a
  *  path or a temporary directory, never to tell two runs apart, so their names would say nothing
- *  of which run a line is. Not every caller writes all three: `harness-signin.test.ts` gives no
- *  `HOME`, and several callers give no `TMPDIR`. */
+ *  of which run a line is. Not every caller writes all three:
+ *  `packages/dispatch/e2e/__tests__/harness-signin.test.ts` gives no `HOME`, and several callers
+ *  give no `TMPDIR`. */
 const environmentFloor = new Set(["HOME", "PATH", "TMPDIR"]);
 
 /** The environment variables whose value `named` prints, as `NAME=value`: those whose value tells
  *  one run of a command from another. `DISPATCH_E2E_PROCESSES` and `DISPATCH_E2E_SIGNIN` choose
- *  the harness's mode, and are what tells apart the listings of `no-browser-rows.test.ts` and the
- *  imports and `run-server.sh` runs of `harness-signin.test.ts` and `round-robin-proxy.test.ts`;
- *  `TEST_PARALLEL_INDEX` chooses the stack a worker reads in `harness-stacks.test.ts`;
- *  `DISPATCH_E2E_SERVER_BIN`, the path of the server binary `run-server.sh` runs, is all that
- *  tells two of its runs in `round-robin-proxy.test.ts` apart; and `DISPATCH_E2E_CASE` is set by
- *  a caller whose runs of one command differ only in a variable whose value is not printed. It
+ *  the harness's mode and tell apart the listings of
+ *  `packages/dispatch/e2e/__tests__/no-browser-rows.test.ts` and the imports and `run-server.sh`
+ *  runs of `packages/dispatch/e2e/__tests__/harness-signin.test.ts` and
+ *  `packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts`. `TEST_PARALLEL_INDEX` chooses the
+ *  stack a worker reads in `packages/dispatch/e2e/__tests__/harness-stacks.test.ts`.
+ *  `DISPATCH_E2E_SERVER_BIN`, the path of the server binary `run-server.sh` runs, tells two of
+ *  the proxy test's runs apart all by itself. `DISPATCH_E2E_CASE` is set by a caller whose runs
+ *  of one command differ only in a variable whose value is not printed. It
  *  exists to label the run: the child never reads it. Such a caller gives each of its cases a
  *  value of its own, and a later caller with the same need sets this variable too, so this list
  *  does not grow for each caller. A variable joins this list only when its value tells two runs
@@ -702,11 +705,11 @@ const runTellingVariables: ReadonlySet<string> = new Set([
   "TEST_PARALLEL_INDEX",
 ]);
 
-/** A text with every line break written as an escape. `local-instance-support.test.ts` hands
- *  `bun -e` a script of several lines, and a cost line that carried those breaks would be four
- *  lines of a run's stderr rather than one. `named` escapes them only after `masked` has read
- *  the text: escaped first, a break before a `password` keyword would leave an `n` before the
- *  key, and the key would not count. */
+/** A text with every line break written as an escape.
+ *  `packages/dispatch/e2e/__tests__/local-instance-support.test.ts` hands `bun -e` a script of
+ *  several lines, and a cost line that carried those breaks would be four lines of a run's stderr
+ *  rather than one. `named` escapes them only after `masked` has read the text: escaped first, a
+ *  break before a `password` keyword would leave an `n` before the key, and the key would not count. */
 function oneLine(text: string): string {
   return text.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
 }
@@ -843,10 +846,10 @@ export function masked(text: string): string {
  *  `environmentFloor`, sorted by name, whatever this process's own value for a name is. Reading
  *  the value instead - keeping what differs from this process - would hide the one entry that
  *  tells two children apart: run from a shell that exports `DISPATCH_E2E_PROCESSES=2`, which
- *  this suite documents, the default listing of `no-browser-rows.test.ts` and its multiprocess
- *  listing would carry the same file, the same command and the same environment, and a bound
- *  failure could not say which of them hung. Four callers start the same default listing with
- *  the same floor and nothing else, so the file is what tells those four apart. */
+ *  this suite documents, the default and multiprocess listings of
+ *  `packages/dispatch/e2e/__tests__/no-browser-rows.test.ts` would carry the same file, command
+ *  and environment, and a bound failure could not say which of them hung. Four callers start
+ *  the same default listing with the same floor and nothing else, so the file tells them apart. */
 export function named({ argv, base = process.cwd(), env, from }: Child): string {
   const chosen =
     env === undefined
@@ -888,8 +891,9 @@ export interface BoundedOptions extends Child {
   readonly bound: { readonly name: string; readonly ms: number };
   /** The working directory, or undefined for this process's. */
   readonly cwd?: string;
-  /** Writes every cost line this child captured on to this process's stderr. One caller passes
-   *  it: the `row-map` generation, whose two listings are bounded children of its own. */
+  /** Writes every cost line this child captured on to this process's stderr.
+   *  `packages/dispatch/e2e/tools/row-map.ts` uses this for the generation step, whose two
+   *  listings are bounded children of its own. */
   readonly relaysLines?: boolean;
 }
 

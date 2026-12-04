@@ -353,6 +353,17 @@ async function nextFrame(relay: Relay, ms: number): Promise<RelayFrame | undefin
   return next === undefined || next.done ? undefined : next.value;
 }
 
+async function beforeDeadline<T>(
+  until: number,
+  wait: (remainingMs: number) => Promise<T | undefined>
+): Promise<T | undefined> {
+  // Check before reading: a queued frame can win a race against even a zero-ms timer.
+  const remainingMs = until - Date.now();
+  if (remainingMs <= 0) return undefined;
+  const result = await wait(remainingMs);
+  return Date.now() >= until ? undefined : result;
+}
+
 /** Asks the socket for `subject`, then for a subject it never carries, and reads the answers: the
  *  second refusal, which comes only once the first frame was handled, says whether the first
  *  was refused too. Both replies share one wait starting at the first send. */
@@ -366,10 +377,8 @@ export async function ask(
   send(relay, { op: "sub", sid: 2, subject: neverCarried });
   let first: string | undefined;
   for (;;) {
-    const remainingMs = until - Date.now();
-    if (remainingMs <= 0) break;
-    const frame = await nextFrame(relay, remainingMs);
-    if (frame === undefined || Date.now() >= until) break;
+    const frame = await beforeDeadline(until, (ms) => nextFrame(relay, ms));
+    if (frame === undefined) break;
     if (frame.op === "err" && frame.sid === 1) first = frame.code ?? "";
     if (frame.op === "err" && frame.sid === 2) {
       return first === undefined ? { granted: true } : { granted: false, code: first };
@@ -397,11 +406,8 @@ async function findMessage<T>(
   match: (frame: RelayFrame) => T | undefined
 ): Promise<T | undefined> {
   for (;;) {
-    // Check before reading: a queued frame can win a race against even a zero-ms timer.
-    const remainingMs = until - Date.now();
-    if (remainingMs <= 0) return undefined;
-    const frame = await nextFrame(relay, remainingMs);
-    if (frame === undefined || Date.now() >= until) return undefined;
+    const frame = await beforeDeadline(until, (ms) => nextFrame(relay, ms));
+    if (frame === undefined) return undefined;
     if (frame.op !== "msg") continue;
     receipt(relay, frame);
     const found = match(frame);
@@ -441,11 +447,10 @@ export async function githubEvent(
   let sockets = 0;
   let lastClosed: Relay["closed"] | undefined;
   while (Date.now() < until) {
-    if (lastClosed !== undefined) {
-      const remainingMs = until - Date.now();
-      if (remainingMs <= 0) break;
-      const closed = await within(lastClosed, remainingMs);
-      if (closed === undefined || Date.now() >= until) break;
+    const closing = lastClosed;
+    if (closing !== undefined) {
+      const closed = await beforeDeadline(until, (ms) => within(closing, ms));
+      if (closed === undefined) break;
       if (sockets >= maxSockets) {
         throw new Unreadable(`the relay socket closed ${sockets} times before the wait ended`);
       }
@@ -852,13 +857,7 @@ async function main(): Promise<void> {
       const relay = await openRelay(traded);
       if (!("socket" in relay))
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(
-        () => timer.resolve(undefined),
-        Math.max(0, expiresAt + graceMs - Date.now())
-      );
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
+      const closed = await within(relay.closed, Math.max(0, expiresAt + graceMs - Date.now()));
       print({
         traded_at: tradedAt,
         expires_at: expiresAt,
@@ -925,10 +924,7 @@ async function main(): Promise<void> {
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       }
       print({ opened_at: Date.now() });
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(() => timer.resolve(undefined), holdMs);
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
+      const closed = await within(relay.closed, holdMs);
       print({ closed_at: closed?.at ?? null, code: closed?.code ?? null });
       relay.socket.close(1000, "the probe is done");
       return;

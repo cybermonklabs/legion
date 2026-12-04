@@ -1255,10 +1255,9 @@ else
   if [ -z "$t5_problem" ] && [ -z "${OUTSIDE_OWNER_REMOVE_COMMAND:-}" ]; then
     owner_tty=${OUTSIDE_TTY:-/dev/tty}
     case $confirm_seconds in
-      *[!0-9]*) t5_problem="OUTSIDE_OWNER_CONFIRM_SECONDS must be a positive whole number up to 999999, not $confirm_seconds" ;;
-      *) [ "$confirm_seconds" -gt 0 ] 2>/dev/null && [ "$confirm_seconds" -le 999999 ] ||
-        t5_problem="OUTSIDE_OWNER_CONFIRM_SECONDS must be a positive whole number up to 999999, not $confirm_seconds" ;;
-    esac
+      *[!0-9]*) false ;;
+      *) [ "$confirm_seconds" -gt 0 ] 2>/dev/null && [ "$confirm_seconds" -le 999999 ] ;;
+    esac || t5_problem="OUTSIDE_OWNER_CONFIRM_SECONDS must be a positive whole number up to 999999, not $confirm_seconds"
     # Opened once, read-write, so a FIFO with no writer opens at once and the read below is the one
     # wait, bounded by confirm_seconds. A name that does not exist is refused, not made a file.
     [ -n "$t5_problem" ] || { [ -e "$owner_tty" ] && exec 8<>"$owner_tty"; } 2>/dev/null ||

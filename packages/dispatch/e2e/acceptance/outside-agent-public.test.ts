@@ -34,6 +34,15 @@ const scratch = temporaryDirectories("outside-agent-public", {
   root: memoryRoot({ need: 8 * 2 ** 20 }),
 });
 
+async function textIfPresent(path: string): Promise<string> {
+  try {
+    return await Bun.file(path).text();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
 interface PublicScenario {
   /** The answers of the trades the T5 window makes, in turn, the last one repeating: true for an
    *  answered trade, false for a refusal, null for an answer the leg cannot read. */
@@ -247,16 +256,14 @@ exit 0
     },
     from: import.meta.url,
   });
-  const count = Bun.file(join(legDir, "trades.count"));
-  const tradesMade = (await count.exists()) ? Number(await count.text()) : 0;
+  const tradesMade = Number(await textIfPresent(join(legDir, "trades.count")));
   if (scenario.shimFirst !== true) return { code, stdout, stderr, tradesMade };
-  const file = Bun.file(asked);
   return {
     code,
     stdout,
     stderr,
     tradesMade,
-    asked: (await file.exists()) ? await file.text() : "",
+    asked: await textIfPresent(asked),
   };
 }
 

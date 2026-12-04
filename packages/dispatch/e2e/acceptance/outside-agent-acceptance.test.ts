@@ -314,11 +314,7 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
  * bash child that sources outside-agent-lib.sh and outside-agent-peer.sh and runs only what the row
  * needs, with a stand-in `tmux` first on PATH: its `capture-pane` answers the fixtures in the
  * row's order and records each capture, and it records each `send-keys`. The fixtures are real
- * captures of the peer's pane, taken on 2026-12-04 at Oh My Pi 18.18.6 in tmux 3.5a with the
- * commands of peer-pane-captures.md, the scratch directory written as `<dir>`:
- * fixtures/peer-pane-before.txt at once after `send-keys -l` of the prompt, which holds no word of
- * it, and fixtures/peer-pane-after.txt 2 s later, which holds the whole prompt wrapped over three
- * lines of the input box. */
+ * captures of the peer's pane: see "Peer pane captures" in outside-agent-acceptance.md. */
 describe.skipIf(skipWithout("bash", "tr"))("the peer's prompt wait", () => {
   for (const { name, mode, before, trace } of [
     {
@@ -1478,16 +1474,12 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
     // the answer would record a removal before any was made, with no question on standard error.
     for (const [mode, name] of [
       [
-        "preflight",
-        "T5's preflight finds the owner's terminal and does not block on a FIFO with no writer",
-      ],
-      [
         "confirm",
         "T5 goes on to the removal's time when Enter is written to the FIFO within the confirmation bound, and the question went to standard error and was not read back as that Enter",
       ],
       [
         "timeout",
-        "with a FIFO that no one writes to, T5 reads UNKNOWN naming the owner's confirmation at the confirmation bound and records no removal",
+        "with a FIFO that no one writes to, T5's preflight finds the owner's terminal and does not block, then T5 reads UNKNOWN naming the owner's confirmation at the confirmation bound and records no removal",
       ],
     ] as const) {
       test.skipIf(skipWithout("mkfifo"))(
@@ -1504,7 +1496,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           const log = join(prepared.state, "terminal-stderr");
           const wrapper = [
             '"$1" "$OUTSIDE_TTY" || exit 70',
-            'if [ "$2" != confirm ]; then exec bash "$3" EXAMPLE; fi',
+            'if [ "$2" = timeout ]; then exec bash "$3" EXAMPLE; fi',
             'bash "$3" EXAMPLE 2>"$4" &',
             "pid=$!",
             "until=$((SECONDS + 45))",

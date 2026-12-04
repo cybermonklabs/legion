@@ -356,7 +356,7 @@ else
     fi
     if [ -z "${verdict_P2:-}" ]; then
       if [ -z "$exited" ]; then
-        row P2 "$want2" "code $code approved; dispatch login had not ended 300 s later" UNKNOWN
+        row P2 "$want2" "code $code approved; dispatch login had not ended $device_login_s s later" UNKNOWN
       elif [ "$exited" -ne 0 ]; then
         last=$(tr '\n' ' ' <"$work/p2.log")
         row P2 "$want2" "code $code approved; dispatch login exited $exited: ${last:0:300}" FAIL
@@ -461,7 +461,7 @@ if [ -z "$problem" ]; then
       '        name: outside-e2e scripted reply' '        reasoning: false' '        input: [text]' \
       '        contextWindow: 128000' '        maxTokens: 1024' >"$home/.omp/agent/models.yml"
   else
-    problem="the scripted model did not listen within 30 s: $(text_of "$work/model.log")"
+    problem="the scripted model did not listen within $model_port_s s: $(text_of "$work/model.log")"
   fi
 fi
 if [ -n "$problem" ]; then
@@ -585,7 +585,7 @@ EOF
   # The tailnet leg reads these from the row to find the peer's side of the same exchange.
   marks="nonce=$nonce ping_at=${ping_at:-none} reply_at=${reply_at:-none}"
   if [ -z "$ready" ]; then
-    row P4 "$want4" "the Oh My Pi TUI did not name its directory within 60 s" UNKNOWN
+    row P4 "$want4" "the Oh My Pi TUI did not name its directory within $pane_ready_s s" UNKNOWN
   elif [ "$served" = false ]; then
     row P4 "$want4" "the relay socket refused the probe's session its own relay subject" FAIL
   elif [ "$served" != true ]; then
@@ -597,13 +597,13 @@ EOF
   elif [ -z "$ping_sent" ]; then
     row P4 "$want4" "session $session_id registered; $send_problem; $marks" "$send_verdict"
   elif [ -z "$pong_lag" ]; then
-    row P4 "$want4" "session $session_id: no pong from $peer held within 240 s of the ping; $marks" FAIL
+    row P4 "$want4" "session $session_id: no pong from $peer held within $peer_message_s s of the ping; $marks" FAIL
   elif [ -z "$hello_lag" ]; then
-    row P4 "$want4" "session $session_id: pong held ${pong_lag} s after the peer sent it; no hello within 240 s; $marks" FAIL
+    row P4 "$want4" "session $session_id: pong held ${pong_lag} s after the peer sent it; no hello within $peer_message_s s; $marks" FAIL
   elif [ -z "$reply_sent" ]; then
     row P4 "$want4" "session $session_id: pong and hello held; $send_problem; $marks" "$send_verdict"
   elif [ -z "$done_lag" ]; then
-    row P4 "$want4" "session $session_id: pong and hello held; no done from $peer within 240 s of the reply; $marks" FAIL
+    row P4 "$want4" "session $session_id: pong and hello held; no done from $peer within $peer_message_s s of the reply; $marks" FAIL
   elif [ "$pong_lag" = unread ] || [ "$hello_lag" = unread ] || [ "$done_lag" = unread ]; then
     row P4 "$want4" "session $session_id: pong, hello and done held, and the transcript gave no send time for one of them (pong $pong_lag, hello $hello_lag, done $done_lag); $marks" UNKNOWN
   elif [ "$pong_lag" -gt 10 ] || [ "$hello_lag" -gt 10 ] || [ "$done_lag" -gt 10 ]; then
@@ -754,7 +754,7 @@ fi
 # What P8 holds the edge to: a traded token lasts at most 300 s, and a socket closes within 25 s
 # after its token's exp.
 readonly token_life_s=300 socket_close_s=25
-want8="a relay socket closes 4401 within 25 s after its token's exp, at most 300 s after the trade; the Oh My Pi session reopens and holds a message sent after that"
+want8="a relay socket closes 4401 within $socket_close_s s after its token's exp, at most $token_life_s s after the trade; the Oh My Pi session reopens and holds a message sent after that"
 problem=$(lacking OUTSIDE_LISTENER_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
@@ -762,7 +762,7 @@ if [ -n "$problem" ]; then
 elif ! passed P4; then
   row P8 "$want8" "not run: P4 did not pass, so there is no open session socket to watch" UNKNOWN
 else
-  say "P8: waiting for a token to expire (up to 300 s)"
+  say "P8: waiting for a token to expire (up to $token_life_s s)"
   # How long past the token's exp the probe watches the socket: past socket_close_s, so a close
   # that comes late is still read and judged. A bound, not a measurement.
   readonly expiry_watch_s=60
@@ -775,15 +775,15 @@ else
   code=$(json_field code "$closed")
   case $traded$expires in *[!0-9]* | '') unread="the expiry probe: ${closed:0:200}" ;; esac
   if [ -z "$unread" ]; then
-    if [ $((expires - traded)) -gt 301000 ]; then
-      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past 300 s"
+    if [ $((expires - traded)) -gt $(((token_life_s + 1) * 1000)) ]; then
+      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past $token_life_s s"
     elif [ "$code" = null ]; then
       wrong="the socket was still open $expiry_watch_s s after its token's exp"
     elif [ $((closed_at - expires)) -lt 0 ]; then
       # A close before the expiry (a dropped connection, a listener that restarted) shows nothing
       # of whether the edge closes a socket at the expiry, which is what this part reads.
       unread="the socket closed $code $(((expires - closed_at) / 1000)) s before its token's exp, so its close at the exp was not read"
-    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt 25000 ]; then
+    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt $((socket_close_s * 1000)) ]; then
       wrong="closed $code $(((closed_at - expires) / 1000)) s after the token's exp"
     fi
   fi
@@ -810,7 +810,7 @@ else
   elif [ "${sent_status#2}" = "$sent_status" ]; then
     wrong="${wrong:+$wrong; }the send after the reopen answered $sent_status"
   elif [ -z "$shown" ]; then
-    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within 10 s"
+    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within $reopen_delivery_s s"
   fi
   if [ -n "$wrong" ]; then
     row P8 "$want8" "$wrong${unread:+; $unread}" FAIL

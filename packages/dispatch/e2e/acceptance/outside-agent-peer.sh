@@ -175,10 +175,10 @@ peer_start() {
   # Each look at the session list starts a probe and asks the listener, so looks come 3 s apart
   # (a pace), and 30 s bounds a peer that never registers. Neither is a measurement.
   local peer_list_s=30 peer_list_every_s=3
-  # How long the pane may take to show the whole typed prompt before Enter. In the captures of
-  # peer-pane-captures.md (Oh My Pi 18.18.6, tmux 3.5a) it held no word 0.25 s after the keys and
-  # all of it from 0.5 s on; 10 s bounds a pane that never draws it. Enter is never sent before the
-  # prompt is drawn. A test sets peer_prompt_draw_s to make the bound short.
+  # How long the pane may take to show the whole typed prompt before Enter. See "Peer pane captures"
+  # in outside-agent-acceptance.md: the pane held no word 0.25 s after the keys and all of it from
+  # 0.5 s on. The 10 s bound stops a pane that never draws it. Enter is never sent before the prompt
+  # is drawn. A test sets peer_prompt_draw_s to make the bound short.
   local prompt_draw_s=${peer_prompt_draw_s:-10}
   [ -z "$peer_problem" ] || return 0
   if [ "$peer_kind" = omp ]; then

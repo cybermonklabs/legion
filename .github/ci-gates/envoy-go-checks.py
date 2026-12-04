@@ -1,6 +1,6 @@
 # Envoy's script tests, the merge-queue half of the old envoy-go-checks job
 # (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only),
-# and the kept Dispatch acceptance tests. Neither suite starts a go command.
+# and the Dispatch acceptance tests. Neither suite starts a go command.
 ACCEPTANCE_TYPECHECK = at(
     "envoy-go-checks",
     "Typecheck the kept acceptance drivers and their tests (bunx tsc --noEmit -p packages/dispatch/e2e/acceptance)",
@@ -28,7 +28,7 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     ("packages/dispatch/e2e/acceptance/**",
      f"{ACCEPTANCE_TYPECHECK} compiles the directory's TypeScript; the following steps run its tests and drivers: "
      + "; ".join(at("envoy-go-checks", step) for step in ACCEPTANCE_STEPS)),
-    (TEST_FIXTURES_SRC, f"{ACCEPTANCE_TYPECHECK} compiles the shared @legion/test-fixtures/* imports of the kept tests, "
+    (TEST_FIXTURES_SRC, f"{ACCEPTANCE_TYPECHECK} compiles the shared @legion/test-fixtures/* imports of the acceptance tests, "
                         "including bounds.ts's bounded-run and host-fixtures.ts's host-tools and refused-port "
                         "under packages/dispatch/e2e/acceptance"),
     (CONTRACTS_SRC, "`packages/dispatch/e2e/acceptance/outside-agent-probe.ts#EnvelopeSchema` imports @legion/contracts"),

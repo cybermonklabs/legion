@@ -12,7 +12,9 @@
 # look then skips the test of the fleet's commit and the wait for it.
 # It refuses WINDOW_START with FLEET_SINCE.
 #
-# MERGE_SHA is 40 hex digits, and omitting LOGGING_PROJECT exits 2.
+# MERGE_SHA is 40 hex digits.
+# This public repository names no such project, so the driver refuses to start without
+# LOGGING_PROJECT (exit 2).
 # No bearer is needed: /healthz is the only request it sends to Dispatch.
 # Times are UTC to the second (YYYY-MM-DDTHH:MM:SSZ).
 # gh and gcloud use their signed-in accounts.

@@ -155,9 +155,9 @@ const matchingEvent: RelayFrame = { op: "msg", subject: githubSubject };
 
 // The real loops reach a deadline in the same test process, without changing the CLI's bounds.
 const waitMs = 200;
-// A matching frame is available after the bound, so an old loop that drains past it fails the row.
+// A matching frame arrives after the bound, so a loop that reads past its deadline fails the row.
 const lateMs = 2 * waitMs;
-// Allow scheduling between close and reopen, but not a fixed pause like the old one-second wait.
+// Allow scheduling between the close and reopen, but no fixed pause.
 const reopenSlackMs = 75;
 
 function fakeRelay(frames: AsyncGenerator<RelayFrame>, close?: () => void) {

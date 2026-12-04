@@ -18,9 +18,8 @@ import {
 } from "@legion/test-fixtures/bounded-run";
 
 export const bounds = Object.freeze({
-  /** A short command such as a run that refuses an input. The short-command measurements topped
-   *  out at 11.95 s for `playwright test --help`; the other short children took 7.39 s or less,
-   *  including a shell driver's refusal at 3.59 s (dc68da15, 2026-11-15). */
+  /** The web harness's `short` bound (60 s). See the readings in the head comment of
+   *  `packages/dispatch/e2e/__tests__/bounded-subprocess.ts`. */
   short: 60_000,
   /** Against 175.0 s: the slowest of 30 runs, one after another, of `outside-edge-refusals.sh`
    *  against one stand-in edge of its tests, with their lists and probe bounds, on a dev box of

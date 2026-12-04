@@ -2,7 +2,9 @@
 # The shell drivers' one Dispatch request function, dispatch_request, and the two production
 # looks' common steps: input checks, the bearer and scratch directory, and the fleet and log reads.
 # Sourced, never run. A missing input or command stops a look with exit 2.
-# `read_bearer` unsets both credential variables after reading the bearer without printing it.
+# `require_env` and `read_bearer` call the caller's own `usage` when they refuse a missing input.
+# A file that sources this only for `dispatch_request`, like `outside-agent-lib.sh`, defines no
+# `usage` and calls neither function.
 
 # dispatch_request OUT URL [options]: write the answer's body to OUT, print the write-out format
 # on stdout (default %{http_code}, 000 if no answer came), and return curl's status.
@@ -16,7 +18,7 @@ dispatch_request() {
     printf 'dispatch_request: OUT and URL are required\n' >&2
     return 2
   fi
-  local out="$1" url="$2" credential='' origin='' write_out='%{http_code}' stderr=''
+  local out="$1" url="$2" credential='' origin='' origin_given='' write_out='%{http_code}' stderr=''
   local -a args=(-q -sS -g -o "$out")
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -43,7 +45,7 @@ dispatch_request() {
     esac
     case $1 in
       --bearer-file | --cookie-file) args+=(-H "@$2") ;;
-      --origin) origin=$2 ;;
+      --origin) origin=$2; origin_given=1 ;;
       --method) args+=(-X "$2") ;;
       --json-file) args+=(-H 'Content-Type: application/json' --data-binary "@$2") ;;
       --max-time) args+=(--max-time "$2") ;;
@@ -64,6 +66,12 @@ dispatch_request() {
         return 2
       fi
       args+=(-H "Origin: $origin")
+      ;;
+    *)
+      if [ -n "$origin_given" ]; then
+        printf 'dispatch_request: --origin goes with --cookie-file\n' >&2
+        return 2
+      fi
       ;;
   esac
   {

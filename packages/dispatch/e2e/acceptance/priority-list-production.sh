@@ -12,7 +12,9 @@
 # reads back that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets,
 # turns each test of a commit around and skips the three-hour wait.
 #
-# MERGE_SHA is 40 hex digits, and omitting LOGGING_PROJECT exits 2.
+# MERGE_SHA is 40 hex digits.
+# This public repository names no such project, so the driver refuses to start without
+# LOGGING_PROJECT (exit 2).
 # Times are UTC to the second (YYYY-MM-DDTHH:MM:SSZ).
 # gh and gcloud use their signed-in accounts.
 # From this directory, the first look is:

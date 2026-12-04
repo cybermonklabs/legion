@@ -936,15 +936,13 @@ else
   codex_stop main
   main_end=${main_problem:-Codex main ended}
 fi
-# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line): then the
-# receiver has up to 15 s more for the message. With no such line, nothing the receiver reads is
-# read, so it is stopped at once. The line is read once, here, and C5 judges this same read: a
-# line written after it, by a Codex that outlived codex_stop's 10 s, came once the receiver was
-# stopped, and C5 reads no line.
-main_sent=$(logged main sent)
-# The receiver's 15 s after the model's send: past C5's outbound_bound (10 s), so a message later
-# than C5 allows is still read and judged rather than missed. A bound, not a measurement.
+# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line). The
+# receiver has up to 15 s more, past C5's outbound_bound (10 s), so a late message is still read
+# and judged rather than missed. Without a `sent` line the receiver is stopped at once and its
+# reads are ignored. C5 judges this one read of the line: a line from Codex after this read, past
+# codex_stop's 10 s, came once the receiver was stopped, and C5 reads no line.
 readonly receive_after_send_s=15
+main_sent=$(logged main sent)
 if [ -n "$receiver_ready" ]; then
   child_exit=''
   [ -z "$main_sent" ] || await_child "$receive_pid" "$receive_after_send_s"

@@ -459,7 +459,7 @@ itself, whose tests import its sources by relative path.
 - A command sets one guard, its `--timeout`. A row or a hook sets no timeout of its own, neither a
   third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads
   the command's guard and not a row's. The exceptions are a row of `packages/dispatch/e2e/__tests__`
-  that states its limit through `bounded-subprocess.ts`'s `rowLimit`; a kept driver's test row
+  that states its limit through `bounded-subprocess.ts`'s `rowLimit`; a Dispatch acceptance test row
   that uses `rowGuard` from `packages/dispatch/e2e/acceptance/bounds.ts`; a row that needs more
   than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than
   Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the

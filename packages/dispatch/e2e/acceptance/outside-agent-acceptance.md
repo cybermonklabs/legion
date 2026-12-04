@@ -20,7 +20,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-pins.sh` | The tailnet leg's reads of the deployed pins and of the build Dispatch serves, for rows pins and pins-end. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `lib.test.ts` | The tests of `dispatch_request` against a stand-in Dispatch, including the credential headers, curl's arguments, and the answers the function passes back. |
-| `outside-agent-probe.test.ts` | The tests of `call` against a stand-in Dispatch, including the DPoP credential and the status and body the function passes back. |
+| `outside-agent-probe.test.ts` | The tests of `call` against a stand-in Dispatch, including the DPoP credential and the status and body the function passes back. The deadline rows hold `ask` to its bound when frames never answer it, `github-event` to reopening after a close within its wait and reporting no event at its deadline, and `receive` to reporting nothing received at its deadline while unrelated frames keep arriving. |
 | `outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
 | `outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P9, P10 and T5's agent part) hold against stand-ins. |
 | `outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
@@ -28,7 +28,24 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. |
 | `host-fixtures.ts` | The host fixtures the tests share: `closedPort`, a port the test process holds bound and never listening so no other process can take it; `fakeHost`, the stand-in hosts of the edge check's tests; and `bash`, `curl` and `verdict`. |
-| `bounds.ts` | The bounds of the kept tests' children, and `rowGuard`, which gives each row time for its bounded waits and its own work. |
+| `bounds.ts` | The bounds of the Dispatch acceptance tests' children, and `rowGuard`, which gives each row time for its bounded waits and its own work. |
+
+## Peer pane captures
+
+The fixtures `fixtures/peer-pane-before.txt` and `fixtures/peer-pane-after.txt` were captured with
+Oh My Pi 18.18.6 and tmux 3.5a, using one scratch directory `$d` from `mktemp -d`.
+The fixtures replace the scratch directory's path with `<dir>`.
+
+```sh
+env -i HOME="$d/home" PATH=/usr/bin:/bin TERM=xterm-256color OMP_SKIP_SETUP=1 tmux -S "$d/sock" new-session -d -s peer -x 220 -y 50 -c "$d" /opt/omp/bin/omp --no-extensions --no-skills --no-rules --no-context-files --no-tools --session-dir "$d/sessions" </dev/null
+# Wait until capture-pane shows the TUI.
+tmux -S "$d/sock" send-keys -t peer -l "$peer_prompt"   # The prompt in outside-agent-peer.sh.
+tmux -S "$d/sock" capture-pane -p -J -S -5000 -t peer    # At once, then every 0.25 s.
+```
+
+The before fixture, taken 0.25 s after `send-keys`, holds no word of the prompt.
+The after fixture was taken 2 s after `send-keys`; every capture from 0.5 s on holds the full
+prompt, wrapped over three input lines.
 
 ## What each leg prints
 
@@ -307,8 +324,6 @@ every one of its rows.
 | P9 | The deployment repository's TCP reach check named by `OUTSIDE_PATH_REACH` passes from the Dispatch edge origin. |
 | P10 | No live view of the outside session reaches Dispatch. A session's live view is its `agentstream` frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's own session id at the edge, a publish of `agentstream.<session>.frames` is refused 403 `topic_not_published`, an interest in `agentstream.>` 403 `topic_not_in_project`, and a relay-socket `sub` of `agentstream.<session>.>` `subject_not_granted`. Another answer reads FAIL; a 5xx or no readable answer reads UNKNOWN. It runs after P8, because its interest and its socket, made as that session, replace the session's own. |
 | T5-agent | After the first refused trade, every later trade is refused too, and the socket open at that refusal closes with the edge's own code, 4401 or 4403. A trade answered later reads FAIL; a later trade with no readable answer reads UNKNOWN, since whether it was refused is not read. With no socket open at the refusal (the removal came before one opened), or a close with another code, the socket part reads UNKNOWN. |
-
-The public leg runs the deployment repository's TCP reach check for P9 from the path `OUTSIDE_PATH_REACH` names.
 
 ## The Codex leg's rows
 

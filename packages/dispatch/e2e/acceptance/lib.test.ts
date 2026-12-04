@@ -1,10 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowGuard, runBounded } from "./bounds";
 import { bash, closedPort, curl } from "./host-fixtures";
+
+const directories = temporaryDirectories("dispatch-request");
+
+function read(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
 
 const accepted = { ok: true };
 const unauthenticated = { code: "UNAUTHENTICATED" };
@@ -66,44 +77,39 @@ dispatch_request "$@"
 `;
 
 async function send(url: string, options: readonly string[], files: Record<string, string> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "dispatch-request-"));
-  try {
-    for (const [name, content] of Object.entries(files)) {
-      writeFileSync(join(dir, name), content, { mode: 0o600 });
-    }
-    const argsFile = join(dir, "curl-argv");
-    const out = join(dir, "reply body");
-    const err = join(dir, "curl error");
-    const result = await runBounded({
-      argv: [
-        bash,
-        "-uc",
-        shell,
-        "dispatch-request-test",
-        join(import.meta.dir, "lib.sh"),
-        curl,
-        argsFile,
-        out,
-        url,
-        "--max-time",
-        "5",
-        "--no-proxy",
-        ...options,
-      ],
-      bound: "short",
-      cwd: dir,
-      from: import.meta.url,
-    });
-    const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
-    return {
-      ...result,
-      argv: read(argsFile).split("\0").slice(0, -1),
-      body: read(out),
-      curlError: read(err),
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const dir = directories();
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(dir, name), content, { mode: 0o600 });
   }
+  const argsFile = join(dir, "curl-argv");
+  const out = join(dir, "reply body");
+  const err = join(dir, "curl error");
+  const result = await runBounded({
+    argv: [
+      bash,
+      "-uc",
+      shell,
+      "dispatch-request-test",
+      join(import.meta.dir, "lib.sh"),
+      curl,
+      argsFile,
+      out,
+      url,
+      "--max-time",
+      "5",
+      "--no-proxy",
+      ...options,
+    ],
+    bound: "short",
+    cwd: dir,
+    from: import.meta.url,
+  });
+  return {
+    ...result,
+    argv: read(argsFile).split("\0").slice(0, -1),
+    body: read(out),
+    curlError: read(err),
+  };
 }
 
 describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request function", () => {
@@ -172,7 +178,7 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
   );
 
   test(
-    "refuses none or two credentials, exit 2; a cookie without Origin is also refused",
+    "refuses none or two credentials, a cookie without Origin, and Origin without a cookie; exits 2",
     () =>
       withDispatch({}, async (url, seen) => {
         const cases = [
@@ -188,15 +194,28 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
               "choose exactly one credential option (got --bearer-file and --cookie-file)",
           },
           { options: cookieArgs.slice(0, 2), diagnostic: "--cookie-file requires --origin" },
+          {
+            options: [...bearerArgs, "--origin", origin],
+            diagnostic: "--origin goes with --cookie-file",
+          },
+          {
+            options: ["--no-credential", "--origin", origin],
+            diagnostic: "--origin goes with --cookie-file",
+          },
         ];
-        for (const { options, diagnostic } of cases) {
-          const run = await send(url, options, { ...bearerFile(bearer), ...cookieFile(cookie) });
+        const results = await Promise.all(
+          cases.map(async ({ options, diagnostic }) => ({
+            run: await send(url, options, { ...bearerFile(bearer), ...cookieFile(cookie) }),
+            diagnostic,
+          }))
+        );
+        for (const { run, diagnostic } of results) {
           expect(run).toMatchObject({ code: 2, stdout: "", argv: [], body: "" });
           expect(run.stderr).toContain(diagnostic);
         }
         expect(seen).toEqual([]);
       }),
-    rowGuard("short", "short", "short", "short")
+    rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
   );
 
   test(
