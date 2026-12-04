@@ -29,6 +29,7 @@ import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerBoard, liveSockets, waitMs } from "../../__tests__/live-socket-harness";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -929,7 +930,7 @@ test("j/k/h/l rove real focus over cards, columns and rails", async () => {
   expect(within(region).getByRole("region", { name: "Icebox (collapsed)" })).toHaveFocus();
 });
 
-test("Enter and o open the focused card once, p focuses its priority select, Escape returns to the card and then out", async () => {
+test("Enter and o open the focused card once, p focuses its priority list's trigger, Escape returns to the card and then out", async () => {
   const user = userEvent.setup();
   board(keyboardIssues(), "?layout=board");
   const region = await boardRegion();
@@ -941,10 +942,15 @@ test("Enter and o open the focused card once, p focuses its priority select, Esc
   });
   act(() => alpha.focus());
   await user.keyboard("p");
-  const priority = within(alpha).getByRole("combobox", { name: "Priority of CORE-1" });
+  const priority = within(alpha).getByRole("button", { name: pickNamed("Priority of CORE-1") });
   expect(priority).toHaveFocus();
-  // Single letters never fire on an editable target: the Board's `j` moves to no other card.
+  // Single letters never fire on an editable target: on the closed trigger a letter is the
+  // list's, which opens with it in its text box, and the Board's `j` moves to no other card.
   await user.keyboard("j");
+  const search = screen.getByRole("combobox", { name: "Search priorities" });
+  expect(search).toHaveFocus();
+  expect(search).toHaveValue("j");
+  await user.keyboard("{Escape}");
   expect(priority).toHaveFocus();
   await user.keyboard("{Escape}");
   expect(alpha).toHaveFocus();
@@ -2847,7 +2853,7 @@ const priorityChild = () => issue("CORE-1", { ...inheritedP0, status: "todo" });
 
 const priorityCard = () => screen.getByRole("article", { name: "CORE-1 Work CORE-1" });
 const priorityPicker = () =>
-  within(priorityCard()).getByRole("combobox", { name: "Priority of CORE-1" });
+  within(priorityCard()).getByRole("button", { name: pickNamed("Priority of CORE-1") });
 
 /** The Board over `issues`, in lanes. */
 async function lanedBoard(issues: IssueSummary[]) {
@@ -2864,7 +2870,7 @@ test("picking P1 on an inherited P0 board card gives it its own P1 before the an
   const { user } = await lanedBoard([priorityChild()]);
   const card = await screen.findByRole("article", { name: "CORE-1 Work CORE-1" });
   const before = card.textContent;
-  await user.selectOptions(priorityPicker(), "1");
+  await pick(user, "Priority of CORE-1", "P1");
   await waitFor(() =>
     expect(patchIssue, "board pick PATCH").toHaveBeenCalledWith(
       "CORE-1",
@@ -2898,7 +2904,7 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
   ];
   const { user } = await lanedBoard(issues);
   await screen.findByRole("article", { name: "CORE-1 Work CORE-1" });
-  await user.selectOptions(priorityPicker(), "");
+  await pick(user, "Priority of CORE-1", "Unset");
   await waitFor(() =>
     expect(patchIssue, "board clear PATCH").toHaveBeenCalledWith(
       "CORE-1",
@@ -2985,7 +2991,7 @@ test("a refused board priority pick restores the inherited P0 and offers Retry",
   // refusal.
   board([priorityChild()], "?layout=board");
   await screen.findByRole("article", { name: "CORE-1 Work CORE-1" });
-  await user.selectOptions(priorityPicker(), "1");
+  await pick(user, "Priority of CORE-1", "P1");
   await waitFor(() =>
     expect(patchIssue, "refused board pick PATCH").toHaveBeenCalledWith(
       "CORE-1",

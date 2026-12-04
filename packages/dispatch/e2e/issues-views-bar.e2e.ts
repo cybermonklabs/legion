@@ -27,7 +27,7 @@ import {
   listIssuesWhere,
   patchIssue,
 } from "./api";
-import { control, controlRow } from "./filters";
+import { control, controlRow, listTrigger } from "./filters";
 import {
   ACME,
   BOARD_COLUMNS,
@@ -646,13 +646,11 @@ test("the Board of a view draws the table's rows in the view's sort, its status 
     expect(statusBoard.find((column) => column.id === "done")?.count).toBeNaN();
     for (const column of statusBoard.filter((one) => !one.rail))
       expect(column.title).toBe(statusWord(column.id));
-    // Every card with no priority shows the Priority tag: its priority select, `Priority of
-    // <key>` as main's #6030 draws it, picks no priority.
+    // Every card with no priority shows the Priority tag: its shared priority pick (`Priority of
+    // <key>`), unset, reads `Priority`.
     await expect(
-      page
-        .locator(`[data-board-card="${seed.unset}"]`)
-        .getByRole("combobox", { exact: true, name: `Priority of ${seed.unset}` })
-    ).toHaveValue("");
+      listTrigger(page.locator(`[data-board-card="${seed.unset}"]`), `Priority of ${seed.unset}`)
+    ).toHaveAccessibleName(`Priority of ${seed.unset} Priority`);
     await expect(page.locator(`[data-board-card="${seed.unset}"]`)).toContainText("Priority");
     for (const issue of open.filter((one) => one.priority === null))
       await expect(page.locator(`[data-board-card="${issue.key}"]`)).toContainText("Priority");

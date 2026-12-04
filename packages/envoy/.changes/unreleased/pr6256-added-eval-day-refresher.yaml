@@ -1,17 +1,21 @@
 kind: Added
 body: |-
   Dispatch keeps the eval registry's day rows current. Each server runs the eval day-row
-  refresher under its own `eval-days` lease, one more connection of each process (a serving
-  process now opens at most 125): it rewrites the days that each delivery change and issue event
-  names, walks every day of each eval from its first input day once per build and each new UTC day,
-  rebuilds the rows aside when a release changes their rules, rewrites them after a delivery
-  settings save, publishes a move of a project's default repository, and prunes the delivery
-  change log. A day whose read passes its bound costs that day alone. Every project holds its
-  `evals-md` document: a project's create seeds its evals and the document in its own transaction,
-  and the refresher's first pass seeds every project made before. The near-copy check of a new
-  issue leaves `evals-md` out of the term statistics it weighs words by. A repository rename
-  rewrites the eval rows' owner keys. `GET /api/v1/projects/{key}/evals/{slug}/items`, also at
-  `/api/v2`, answers the items an eval counted in `{items, total, limit, offset}`, and
-  `404 EVAL_NOT_FOUND` for an eval the project does not hold. Migration `20261117100020` adds the
-  index behind the refresher's read of a pull request's runs, and `20261120111107` makes a delivery
-  settings save that changes no value log no change.
+  refresher under its own `eval-days` lease, one more connection of each process: a serving
+  process now opens at most 125. So a deployment of `gcp:Dispatch` on the default Cloud SQL tier
+  (500 connections less 3 reserved) admits three app pods that hold connections at once, not four
+  as at 124; the replicas, a roll's surge pod and the pods still terminating all count, so set
+  `databaseTier` for them. The refresher rewrites the days that each delivery change and issue
+  event names, walks every day of each eval from its first input day once per build and each new
+  UTC day, rebuilds the rows aside when a release changes their rules, rewrites them after a
+  delivery settings save, publishes a move of a project's default repository, and prunes the
+  delivery change log. A day whose read passes its bound costs that day alone. Every project
+  holds its `evals-md` document: a project's create seeds its evals and the document in its own
+  transaction, and the refresher's first pass seeds every project made before. The near-copy
+  check of a new issue leaves `evals-md` out of the term statistics it weighs words by. A
+  repository rename rewrites the eval rows' owner keys.
+  `GET /api/v1/projects/{key}/evals/{slug}/items`, also at `/api/v2`, answers the items an eval
+  counted in `{items, total, limit, offset}`, and `404 EVAL_NOT_FOUND` for an eval the project does
+  not hold. Migration `20261117100020` adds the index behind the refresher's read of a pull
+  request's runs, and `20261120111107` makes a delivery settings save that changes no value log
+  no change.

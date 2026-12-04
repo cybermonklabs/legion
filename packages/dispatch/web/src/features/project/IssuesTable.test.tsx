@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import * as dndCore from "@dnd-kit/core";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -19,7 +20,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import { openList, optionNames } from "../../__tests__/list-picks";
+import { openList, optionNames, pickNamed } from "../../__tests__/list-picks";
 import { answerBoard, liveSockets, waitMs } from "../../__tests__/live-socket-harness";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -310,7 +311,7 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
     "Nobody holds it right now"
   );
   expect(within(row).getByTitle("Unread")).toBeDefined();
-  expect(within(row).getByRole("combobox", { name: "Priority of CORE-1" })).toBeDefined();
+  expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
 
 test("j and k focus table issues and o and Enter open the issue rather than its parent", async () => {
@@ -4012,7 +4013,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() =>
       expect(screen.queryByRole("checkbox", { name: `Select ${last}` })).toBeNull()
     );
-    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority of ${before}`);
+    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority`);
   });
 });
 
@@ -6962,6 +6963,9 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
 
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
+  // A query longer than the box ends in an ellipsis, so the whole query is the title's first
+  // line, and the box's cap its second.
+  expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()
   );
@@ -7341,7 +7345,7 @@ const priorityRows = [
 test("the List's Priority column shows the inherited level and links its source", async () => {
   table(priorityRows);
   const row = await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
-  const picker = within(row).getByRole("combobox", { name: "Priority of ACME-2" });
+  const picker = within(row).getByRole("button", { name: pickNamed("Priority of ACME-2") });
   const cell = picker.closest("td");
   expect(cell, "List Priority cell for ACME-2").toHaveTextContent("P0 · from ACME-1");
   if (cell === null) throw new Error("List Priority cell missing");
