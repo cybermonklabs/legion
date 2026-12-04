@@ -18,6 +18,7 @@
 import type { LegionBoardResponse as Board } from "../web/src/api/types";
 import { getLegionBoard } from "./api";
 import {
+  BOARD_COLUMNS,
   type BoardFrame,
   hoursWords,
   issuesTable,
@@ -51,41 +52,38 @@ const SECOND = `${WIDGETS}-26`;
 const OTHER_HOURS = 1.5;
 
 /** P's parts, the keys the board's `hours_by_phase` holds for it: one for each column of the
- *  board route from Design to Held. */
-const P_KEYS = [
-  "design",
-  "planning",
-  "implementing",
-  "testing",
-  "reviewing",
-  "step",
-  "accepting",
-  "retro",
-  "merging",
-  "awaiting_children",
-  "awaiting_person",
-  "held",
-];
+ *  board route from Design to Held (`BOARD_COLUMNS` but Queue). */
+const P_KEYS = BOARD_COLUMNS.map(([id]) => id).filter((id) => id !== "queue");
 
-/** Each phase's words and its fill, in the light scheme and in the dark one, as the Design's
- *  table lists them, Retro's from the architect's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7), in the board's order
- *  with Other last. */
+/** Each phase's fill, in the light scheme and in the dark one, as the Design's table lists them,
+ *  Retro's from the architect's correction
+ *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7). */
+const FILLS: Readonly<Record<string, readonly [string, string]>> = {
+  design: ["#E69F00", "#E69F00"],
+  planning: ["#56B4E9", "#56B4E9"],
+  implementing: ["#009E73", "#009E73"],
+  testing: ["#F0E442", "#F0E442"],
+  reviewing: ["#0072B2", "#0072B2"],
+  step: ["#117733", "#117733"],
+  accepting: ["#D55E00", "#D55E00"],
+  retro: ["#666666", "#666666"],
+  merging: ["#CC79A7", "#CC79A7"],
+  awaiting_children: ["#882255", "#882255"],
+  awaiting_person: ["#000000", "#FFFFFF"],
+  held: ["#999999", "#999999"],
+  other: ["#D9D9D9", "#D9D9D9"],
+};
+
+/** Each phase's id, its words and its fill in the light scheme and in the dark one, in the
+ *  board's order with Other last: P's parts' columns (`BOARD_COLUMNS`), then Other. A phase with
+ *  no fill in `FILLS` reads as no colour, which no drawn segment matches. */
 const PHASES: readonly (readonly [string, string, string, string])[] = [
-  ["design", "Design", "#E69F00", "#E69F00"],
-  ["planning", "Planning", "#56B4E9", "#56B4E9"],
-  ["implementing", "Implementing", "#009E73", "#009E73"],
-  ["testing", "Testing", "#F0E442", "#F0E442"],
-  ["reviewing", "Reviewing", "#0072B2", "#0072B2"],
-  ["step", "Deployment step", "#117733", "#117733"],
-  ["accepting", "Accepting", "#D55E00", "#D55E00"],
-  ["retro", "Retro", "#666666", "#666666"],
-  ["merging", "Merging", "#CC79A7", "#CC79A7"],
-  ["awaiting_children", "Waiting on children", "#882255", "#882255"],
-  ["awaiting_person", "Waiting on a person", "#000000", "#FFFFFF"],
-  ["held", "Held", "#999999", "#999999"],
-  ["other", "Other", "#D9D9D9", "#D9D9D9"],
-];
+  ...BOARD_COLUMNS.filter(([id]) => id !== "queue"),
+  ["other", "Other"] as const,
+].map(([id, words]) => {
+  const [light = "", dark = ""] = FILLS[id] ?? [];
+  return [id, words, light, dark] as const;
+});
 
 /** A `#RRGGBB` colour as the browser's computed `rgb(r, g, b)`. */
 function rgb(hex: string): string {
@@ -173,19 +171,8 @@ async function seedPhases(daemonUrl: string): Promise<string[]> {
   // children, and `design`, the timeline's name for `admitted` with a slot, in Design. P is no
   // root with children, so its Waiting on children hours are no root's wait on a working child,
   // which `issueParts` leaves out.
-  const walk = [
-    "design",
-    "planning",
-    "implementing",
-    "testing",
-    "reviewing",
-    "step",
-    "accepting",
-    "retro",
-    "merging",
-    "awaiting_children",
-    "held",
-  ];
+  // Every one of P's parts but Waiting on a person, which the ask's half hour gives it.
+  const walk = P_KEYS.filter((phase) => phase !== "awaiting_person");
   for (const [index, phase] of walk.entries()) observe(P, phase, `${24 - index * 2} hours`);
   observe(SECOND, "design", "9 hours");
   observe(SECOND, "planning", "5 hours");

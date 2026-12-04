@@ -23,11 +23,15 @@ import (
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
-// sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
+// listingStatements are the statement texts the issue listings send that these tests read: the
+// four of the listing's own order listIssues sends (issueSummaryQuery), the paged and the unpaged
+// one of Done's order, newest close first (issueListTextsBySort[issueSortClosedAtDescending],
+// which the Issues tab's Done reads a page of), and the four GET /api/v2/issues sends over the
+// filters of /api/v2 (listIssuesV2Query and the three beside it), which issueListingQuery writes
+// as it writes the others.
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
+	issueListTextsBySort[issueSortClosedAtDescending].paged, issueListTextsBySort[issueSortClosedAtDescending].unpaged,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
 }
 

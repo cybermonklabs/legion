@@ -323,7 +323,7 @@ export function IssueTableSelection({
   startNext,
 }: {
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
-   *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
+   *  bar's hand-off for the press that answers a dialog the bar opened (`IssueTableFrame`). */
   barRef: RefObject<HTMLElement | null>;
   /** Where the focus goes when the bar goes with it (`SelectionBar`), which the List names. */
   returnFocus: () => HTMLElement | null;

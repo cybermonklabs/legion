@@ -10,7 +10,7 @@ import type {
 } from "@tanstack/react-table";
 import { type ReactNode, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-import type { IssueSummary, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { StatusPill } from "../../components/Pill";
 import { rangeWords } from "../../components/RangeFilter";
@@ -63,6 +63,7 @@ import {
   type ColumnId,
   columnFilterSpec,
   columnSpec,
+  compareRanks,
   createdAt,
   createdBy,
   embeddedPhoneMin,
@@ -74,8 +75,9 @@ import {
   matchesFilters,
   phaseHoursTotal,
   phoneMin,
+  placeInOrder,
   waitingReasonWords,
-  workerName,
+  workerNames,
   workerStateWords,
   workHoursOf,
 } from "./issues-table-model";
@@ -137,13 +139,12 @@ const FILTER_FNS = {
   range: inRange,
 } as const satisfies Record<ColumnFilterSpec["kind"], FilterFnOption<Item>>;
 
-/** Where `value` stands in `order`, a value this build does not know after the known ones, or
- *  undefined with no value: a column of named states sorts in their order, its empty cells last
- *  (`emptyLast`). */
+/** Where `value` stands in `order` (`placeInOrder`), or undefined with no value: a column of
+ *  named states sorts in their order, its empty cells last (`emptyLast`). */
 function placeIn(order: readonly string[], value: string | null | undefined): number | undefined {
-  if (value === null || value === undefined || value === "") return undefined;
-  const index = order.indexOf(value);
-  return index === -1 ? order.length : index;
+  return value === null || value === undefined || value === ""
+    ? undefined
+    : placeInOrder(order, value);
 }
 
 /** How a column whose cells can be empty sorts: its sorting function, and no answer of TanStack's
@@ -277,10 +278,10 @@ function pageLongest(table: Table<Item>): number {
   return longest;
 }
 
-/** Who created the issue, by its row's label of the creator (`Item.author`). Where its table
- *  clamps (`clamp`), the cell takes two lines at most, and three for a session whose name holds a
- *  "·" (`MIDDLE_DOT`, "Legion architect · INFRA-3320"): the key after the dot names the issue its
- *  creator worked on, and the name draws each "·" on the line of the word before it
+/** Who created the issue `item`, by its row's label of the creator (`Item.author`). Where its
+ *  table clamps (`clamp`), the cell takes two lines at most, and three for a session whose name
+ *  holds a "·" (`MIDDLE_DOT`, "Legion architect · INFRA-3320"): the key after the dot names the
+ *  issue its creator worked on, and the name draws each "·" on the line of the word before it
  *  (`noBreakBeforeMiddleDot`), so a name whose dot ends the second line puts that key on a third
  *  line, which a clamp at two would cut with no tooltip to give it back. A person, a session whose
  *  name has no "·" and the unknown creator keep two. A server of the release before the one that
@@ -288,22 +289,14 @@ function pageLongest(table: Table<Item>): number {
  *  unknown one rather than reaching `AgentName` as undefined, which would throw and take the
  *  whole table with it. Without it, `IssuesTable.test.tsx`'s "a row a server sends without
  *  created_by or created_at renders, with no author and no time" fails in `AgentName`. */
-function Author({
-  author,
-  clamp,
-  issue,
-}: {
-  author: string;
-  clamp: boolean;
-  issue: IssueSummary;
-}): ReactNode {
-  const actor = createdBy(issue);
+function Author({ clamp, item }: { clamp: boolean; item: Item }): ReactNode {
+  const actor = createdBy(item.issue);
   if (actor === null) return <span className={textSecondaryOnCanvas}>Unknown</span>;
   if (!clamp) return <AgentName actor={actor} />;
   // Whole class names, which Tailwind reads as written. The row's label spells the name the cell
   // draws (`buildItems`, `AgentText.label`), all but the no-break space drawn before each "·".
   const lines =
-    actor.kind === "session" && author.includes(MIDDLE_DOT) ? "line-clamp-3" : "line-clamp-2";
+    actor.kind === "session" && item.author.includes(MIDDLE_DOT) ? "line-clamp-3" : "line-clamp-2";
   return (
     <span className={`${lines} break-words`}>
       <AgentName actor={actor} />
@@ -383,17 +376,22 @@ const renderings = ({
     accessorFn: (item) => item.place,
     sortDescFirst: false,
     sortUndefined: false,
-    // By the place, then the rows with no place by rank, which is the order Legion starts the
-    // issues it admits in: so a Queue card with no place follows the numbered ones.
-    sortingFn: (a, b) => {
+    // By the place, and the rows with no place after the numbered ones whichever way the column
+    // is sorted, among themselves by rank in either direction, which is the order Legion starts
+    // the issues it admits in: so a Queue card with no place follows the numbered ones. The table
+    // turns the answer round for a descending sort, so every answer but the places' own is
+    // turned round here first, as `emptyLast` turns its own.
+    sortingFn: (a, b, id) => {
       const left = a.original.place;
       const right = b.original.place;
       if (left !== undefined && right !== undefined) return left - right;
-      if (left !== undefined) return -1;
-      if (right !== undefined) return 1;
-      const rankA = a.original.issue.rank;
-      const rankB = b.original.issue.rank;
-      return rankA < rankB ? -1 : rankA > rankB ? 1 : 0;
+      const last =
+        left !== undefined
+          ? -1
+          : right !== undefined
+            ? 1
+            : compareRanks(a.original.issue.rank, b.original.issue.rank);
+      return descending(id) ? -last : last;
     },
     cell: ({ row }) => <QueuePlace place={row.original.place} queued={row.original.queued} />,
   },
@@ -518,7 +516,7 @@ const renderings = ({
     // A session's long name ends on its second line, as the title does, so the row stays as
     // tall as its title; one whose name holds a "·" ends on its third, so the key after the dot
     // is drawn whole (`Author`).
-    cell: ({ row }) => <Author author={row.original.author} clamp issue={row.original.issue} />,
+    cell: ({ row }) => <Author clamp item={row.original} />,
   },
   labels: {
     header: "Labels",
@@ -598,10 +596,7 @@ const renderings = ({
     sortDescFirst: false,
     cell: ({ row }) => (
       <span className={`text-xs ${textSecondaryOnCanvas}`}>
-        {[...(row.original.card?.card.roles ?? [])]
-          .sort((a, b) => (placeIn(ROLE_PICKS, a) ?? 0) - (placeIn(ROLE_PICKS, b) ?? 0))
-          .map(workerName)
-          .join(", ")}
+        {workerNames(row.original.card?.card.roles).join(", ")}
       </span>
     ),
   },
@@ -760,9 +755,7 @@ const embeddedRenderings = (
   author: {
     header: "Created by",
     accessorFn: (item) => item.author,
-    cell: ({ row }) => (
-      <Author author={row.original.author} clamp={false} issue={row.original.issue} />
-    ),
+    cell: ({ row }) => <Author clamp={false} item={row.original} />,
   },
 });
 

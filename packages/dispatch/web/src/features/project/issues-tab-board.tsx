@@ -101,6 +101,22 @@ export function IssuesTabBoard({
     search.trim() === "" || search === own.search
       ? []
       : [{ key: "search", label: `Search: ${search.trim()}`, remove: () => setSearch(own.search) }];
+  // The Board's columns, worked out again only when what they are drawn from changes, so a draw
+  // for anything else hands the Board the same columns and its lines stay (`IssueBoard`).
+  const showIcebox = toggles.showIcebox;
+  const columns = useMemo(
+    () =>
+      boardColumns({
+        by,
+        listsDone,
+        phaseFilterPicks: picksOf(filters, "legion_phase"),
+        phases,
+        rows,
+        showIcebox,
+        statusPicks: picksOf(filters, "status"),
+      }),
+    [by, listsDone, filters, phases, rows, showIcebox]
+  );
   const firstSort = sorting[0];
   return (
     <section aria-label={name} className="space-y-3 sm:pb-24">
@@ -146,15 +162,7 @@ export function IssuesTabBoard({
       {loaded ? (
         <IssueBoard
           by={by}
-          columns={boardColumns({
-            by,
-            listsDone,
-            phaseFilterPicks: picksOf(filters, "legion_phase"),
-            phases,
-            rows,
-            showIcebox: toggles.showIcebox,
-            statusPicks: picksOf(filters, "status"),
-          })}
+          columns={columns}
           lanes={toggles.lanes}
           project={project}
           rankRefusal={rankRefusal(

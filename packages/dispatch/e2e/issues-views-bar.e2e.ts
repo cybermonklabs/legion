@@ -30,6 +30,7 @@ import {
 import { control, controlRow } from "./filters";
 import {
   ACME,
+  BOARD_COLUMNS,
   boardAtRest,
   cardsOf,
   drawnColumns,
@@ -62,24 +63,9 @@ const STATUS_WORDS: readonly (readonly [string, string])[] = [
 const STATUS_ORDER = STATUS_WORDS.map(([status]) => status);
 const statusWord = (status: string) => STATUS_WORDS.find(([id]) => id === status)?.[1] ?? status;
 
-/** The board's thirteen columns at this head, in the order the route sends them, with their
- *  labels (`legion.Columns` in legion/board_rules.go, `legionBoardColumnLabels` in
- *  api/legion_board.go). */
-const LEGION_COLUMNS = [
-  "Queue",
-  "Design",
-  "Planning",
-  "Implementing",
-  "Testing",
-  "Reviewing",
-  "Deployment step",
-  "Accepting",
-  "Retro",
-  "Merging",
-  "Waiting on children",
-  "Waiting on a person",
-  "Held",
-];
+/** The labels of the board's thirteen columns at this head, in the order the route sends them
+ *  (`BOARD_COLUMNS`). */
+const LEGION_COLUMNS = BOARD_COLUMNS.map(([, label]) => label);
 
 /** How many of `issues` each status holds. */
 function byStatus(issues: readonly IssueSummary[]): Map<string, number> {

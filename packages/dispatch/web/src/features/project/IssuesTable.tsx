@@ -1,7 +1,7 @@
 import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { apiErrorMessage } from "../../api/client";
-import { legionDaemonQuery } from "../../api/queries";
+import { legionDaemonQuery, userStateQuery } from "../../api/queries";
 import type { LegionBoardResponse } from "../../api/types";
 import { ColumnsMenu } from "../../components/ColumnsMenu";
 import type { FilterChip } from "../../components/filter-chips";
@@ -150,12 +150,16 @@ interface IssuesTabPlace {
  * ones), in the table or the Board. It reads whether the project names a Legion daemon first,
  * and shows the loading state until that read answers; a failed read draws the project as one
  * with no daemon, with the error under the tabs, and a later failed read keeps the answer the
- * page drew. It runs the table's bulk actions and their recovery above the views, so a Start
- * next goes on across a change of view and ends only when the reader leaves the Issues tab or
- * the page, or closes the browser tab.
+ * page drew. The reader's read state, which every view waits for and whose read turns on nothing
+ * the daemon answers, is read beside it, under the key the view reads it by
+ * (`useIssueTableReads`). It runs the table's bulk actions and their recovery above the views, so
+ * a Start next goes on across a change of view and ends only when the reader leaves the Issues
+ * tab or the page, or closes the browser tab.
  */
 export function IssuesTable({ project }: { project: string }): ReactNode {
   const daemon = useQuery(legionDaemonQuery(project));
+  // The tab draws nothing of it itself, so its answers draw the tab again nowhere but in the view.
+  useQuery({ ...userStateQuery(), notifyOnChangeProps: [] });
   const params = useAddressParams();
   const here = usePageAddress();
   const update = useAddressUpdate();
@@ -466,7 +470,7 @@ function IssuesTabView({
       loading={reads.loading}
     >
       {reads.legionFailed ? (
-        reads.boardWaits && board.isError ? (
+        reads.boardFailed ? (
           <QueryError
             message="Could not read the Legion board, which this view needs."
             onRetry={() => void board.refetch()}

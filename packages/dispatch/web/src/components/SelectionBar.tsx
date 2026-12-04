@@ -42,7 +42,7 @@ export interface SelectionBarProps {
   /** The bar's own element, for a page that reads it: where the page's keymap puts the reader on
    *  it, Escape from a control inside the bar focuses the bar itself when the press has left no
    *  row to return to; the project List arms the bar's hand-off at it for the press that answers
-   *  a dialog the bar opened (`IssuesTable`). */
+   *  a dialog the bar opened (`IssueTableFrame`). */
   readonly barRef?: RefObject<HTMLElement | null>;
   /** What one press does to every selected row. */
   readonly children: ReactNode;
@@ -943,7 +943,7 @@ function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Elemen
  * press on the bar's own actions arms it at the bar's root (`armOnPress`), with the rows the page
  * names that are no rows by their markup (`rows`), and so do Escape from a control inside the bar
  * (`armOnBarKey`) and the project List's press that answers a dialog a bar action opened
- * (`IssuesTable`); a press on a row's mark arms it while the bar is drawn. A going with nothing
+ * (`IssueTableFrame`); a press on a row's mark arms it while the bar is drawn. A going with nothing
  * armed leaves the focus on the body and scrolls nothing.
  */
 export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactNode {
@@ -990,7 +990,7 @@ const BAR_LINE: Record<ControlSize, string> = {
  *  compact bar's top stands while it is drawn at the foot, from `sm` up - its whole height and the
  *  1rem under it - and is unset while it is not. The foot inset writes it from the bar's band
  *  (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room at its
- *  end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last rows
+ *  end, and never less than the 6rem it keeps with no bar (`IssueTableFrame`), so its last rows
  *  scroll clear of the bar whatever lines the bar wraps onto. */
 export const SELECTION_BAR_TOP_PROPERTY = "--selection-bar-top";
 

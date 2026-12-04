@@ -5375,6 +5375,37 @@ test("a view that filters by a fact waits for the facts, and a failed read of th
   expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
 });
 
+// A view that waits on the board and on the facts names the read it waits on that failed with no
+// answer. A board read that fails while the page holds the board's answer is a background one,
+// which the line under the tabs names, so with the facts' read failed too the view's alert is the
+// facts', and its Retry reads the facts again.
+test("a view that waits on the board and the facts names the facts' failure over a background board failure, and its Retry reads the facts", async () => {
+  const user = userEvent.setup();
+  const sockets = liveSockets(restores);
+  const items = answerItems(() =>
+    Promise.reject(
+      new ApiError(404, { code: "EVAL_NOT_FOUND", error: "No eval legion-work-time." })
+    )
+  );
+  table(VIEW_ROWS(), "?view=done&f.work_hours=over-7d", {}, {}, Promise.resolve(DAEMON));
+  await answerBoard(sockets, legionBoard());
+  expect(
+    await screen.findByText("Could not read the Legion columns, which this view needs.")
+  ).toBeDefined();
+  // The board's read fails after it answered: the page keeps the board it holds.
+  await answerBoard(sockets, { code: "UNAVAILABLE", message: "The board did not answer." });
+  expect(
+    await screen.findByText("Could not read the Legion board: The board did not answer.")
+  ).toBeDefined();
+  expect(screen.queryByText("Could not read the Legion board, which this view needs.")).toBeNull();
+  expect(
+    screen.getByText("Could not read the Legion columns, which this view needs.")
+  ).toBeDefined();
+  const read = items.mock.calls.length;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(items.mock.calls.length).toBeGreaterThan(read));
+});
+
 // A view with no facts filter draws its rows before the facts answer; a failed items read marks
 // each facts cell of a done row with the error mark, never the empty cell of no Legion work.
 test("a failed items read marks the done rows' facts cells and names the error under the tabs", async () => {

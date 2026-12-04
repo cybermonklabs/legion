@@ -19,6 +19,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -97,11 +98,11 @@ import {
   type MoveRules,
   planMove,
 } from "./board-model";
-import { asChanged, othersMoved, useBoardMoves } from "./board-moves";
+import { asChanged, type OnPlaced, othersMoved, useBoardMoves } from "./board-moves";
 import { IssueFlagChips, NarrowingList, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { formatPhaseTime, formatWorkTime, sinceMs } from "./issues-legion";
-import { type Item, MEASURE_METHODS, workerName, workHoursOf } from "./issues-table-model";
+import { type Item, MEASURE_METHODS, workerNames, workHoursOf } from "./issues-table-model";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
@@ -229,7 +230,7 @@ function LegionFacts({
   if (legion === undefined) return null;
   // Workers are the roles in a turn: a card whose issue has none running leaves the fact out
   // rather than say None, which every queued card would carry.
-  const roles = (legion.roles ?? []).map(workerName);
+  const roles = workerNames(legion.roles);
   const own = legion.blocked_by ?? [];
   const blockedBy = own.length > 0 ? own : (legion.waiting?.blocked_by ?? []);
   const waitingOn = legion.waiting_on;
@@ -451,9 +452,10 @@ const CardBody = memo(function CardBody({
  * One column: its title, its count and its cards. The whole column is its cell's drop target
  * (`cellId`), and every column stretches to the Board's height, so a card can be dropped anywhere
  * in a column's body - below its last card, or into an empty column whose header has scrolled out
- * of view on a phone - not only on the header.
+ * of view on a phone - not only on the header. Drawn again only when its cell or what it reads
+ * changes: the Board's lines keep their cells while its rows and columns stay (`IssueBoard`).
  */
-function BoardColumnView({
+const BoardColumnView = memo(function BoardColumnView({
   by,
   cell,
   userState,
@@ -512,7 +514,7 @@ function BoardColumnView({
       )}
     </section>
   );
-}
+});
 
 /**
  * A rail: a narrow column with its name and, but on the Done rail, its count, and no card. Icebox
@@ -521,7 +523,7 @@ function BoardColumnView({
  * dropped on the Done rail closes its issue. Like a column it is a `tabIndex={-1}` focus target
  * for the Board's `h`/`l` keys, and a card moved into it by `Shift+H/L` hands the focus to it.
  */
-function Rail({ cell }: { cell: BoardCell }): ReactNode {
+const Rail = memo(function Rail({ cell }: { cell: BoardCell }): ReactNode {
   const { isOver, setNodeRef } = useDroppable({ id: cellId(cell.column.id, cell.lane) });
   const title = cell.column.title;
   return (
@@ -550,7 +552,7 @@ function Rail({ cell }: { cell: BoardCell }): ReactNode {
       </div>
     </section>
   );
-}
+});
 
 /** One line of the Board's columns, in a box that scrolls sideways. While a card is in flight
  *  the box does not snap: dnd-kit scrolls the Board when the pointer nears an edge, and with
@@ -570,30 +572,27 @@ function Rail({ cell }: { cell: BoardCell }): ReactNode {
  *  focus by Tab and is scrolled into view. A rail draws no card. A lane that draws none keeps the
  *  browser's default, so a reader can still reach it and scroll it by keys: the Board's
  *  `j`/`k`/`h`/`l` keys rove within one lane and never into another. The Board with no lanes
- *  takes the stop away always (`lone`): a search that hides every card leaves no link there, and
- *  the Board's `h`/`l` keys still focus each column and scroll it into view. */
-function BoardLineView({
+ *  takes the stop away always: a search that hides every card leaves no link there, and the
+ *  Board's `h`/`l` keys still focus each column and scroll it into view. The line with no lane is
+ *  that one line (`board-scroll-container`), and a lane's is `board-lane-scroll-container`. */
+const BoardLineView = memo(function BoardLineView({
   by,
   dragging,
   line,
-  lone,
-  testId,
   userState,
 }: {
   by: BoardBy;
   dragging: boolean;
   line: BoardLine;
-  /** The Board's one line, with no lanes. */
-  lone: boolean;
-  testId: string;
   userState: UserState | undefined;
 }): ReactNode {
+  const lone = line.lane === undefined;
   const drawsCard = line.cells.some((cell) => !cell.column.rail && cell.items.length > 0);
   return (
     <div
       className={`relative overflow-x-auto pb-3 [overflow-anchor:none] ${dragging ? "" : "snap-x snap-mandatory"}`}
       data-layout-scroll="board"
-      data-testid={testId}
+      data-testid={lone ? "board-scroll-container" : "board-lane-scroll-container"}
       tabIndex={lone || drawsCard ? -1 : undefined}
     >
       <div className="flex w-max items-stretch gap-4 overflow-x-clip">
@@ -607,7 +606,7 @@ function BoardLineView({
       </div>
     </div>
   );
-}
+});
 
 /**
  * The control row above the Board: the view's search, the Filters panel with the Labels picker
@@ -783,10 +782,6 @@ interface MoveFollow {
   settled: boolean;
 }
 
-/** Where the rank puts a card in its cell once a move has placed it, or undefined where the view's
- *  sort does (`MovePlan`). */
-type MovePosition = Extract<MovePlan, { kind: "move" }>["position"];
-
 /**
  * Draws nothing. While the rule's question is open, `tookFocusFrom` holds the element the question
  * took the focus from as it opened, which the question gives the focus back to as it closes
@@ -811,9 +806,10 @@ function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element |
  * view's sort, so each column's cards are in that sort), in columns by status, or, in a project
  * with a Legion daemon, by Legion phase, as Group by picks (`boardColumns`), in one line or in a
  * lane for each priority. It draws no bar: each column carries its count. Its groups, top to
- * bottom: Refusal (a move the server refused, while there is one), then Board - the columns side
- * by side, or, with `lanes`, one lane per priority band, each its heading over its columns. Each
- * card wraps its own groups (`CardBody`). Which cards' labels the reader opened is the Board's
+ * bottom: Error (a move the server refused or that did not land, while there is one), Refusal (a
+ * move the Board's rules refuse, until the next move), then Board - the columns side by side, or,
+ * with `lanes`, one lane per priority band, each its heading over its columns. Each card wraps its
+ * own groups (`CardBody`). Which cards' labels the reader opened is the Board's
  * (`OpenedLabelsContext`), held for as long as the Board is mounted.
  *
  * A drop or a key move follows the Board's rules (`planMove`): by Status a move into another
@@ -871,7 +867,10 @@ export function IssueBoard({
     useSensor(MouseSensor, MOUSE_OPTIONS),
     useSensor(TouchSensor, TOUCH_OPTIONS)
   );
-  const lines = boardLines(rows, columns, by, lanes);
+  // The lines are worked out again only when the rows, the columns or the grouping change, so a
+  // draw of the Board for anything else - a drag's lift, a refusal - keeps every line and cell,
+  // and the views drawn from them (`BoardLineView`, `BoardColumnView`, `Rail`) draw nothing again.
+  const lines = useMemo(() => boardLines(rows, columns, by, lanes), [rows, columns, by, lanes]);
   const rules: MoveRules = { by, lanes, rankRefusal };
   // While a card is in flight the scroller must not snap (`BoardLineView`), so snapping is
   // switched off from lift to drop.
@@ -975,7 +974,7 @@ export function IssueBoard({
   const take = (
     plan: MovePlan | undefined,
     to: BoardPlace,
-    placed?: (position: MovePosition) => void
+    placed?: OnPlaced
   ): Promise<void> | undefined => {
     if (plan === undefined) return;
     if (plan.kind === "refused") {
@@ -1067,13 +1066,12 @@ export function IssueBoard({
     }
     if (pending.announce) {
       pending.announce = false;
-      const index = found?.index ?? -1;
       setAnnouncement(
         announceMove(
           pending.key,
           pending.column,
           columnTitle(columns, pending.column),
-          cell === undefined ? undefined : { at: index + 1, of: cell.items.length }
+          found === undefined ? undefined : { at: found.index + 1, of: found.cell.items.length }
         )
       );
     }
@@ -1449,8 +1447,6 @@ export function IssueBoard({
                         by={by}
                         dragging={dragging}
                         line={line}
-                        lone={false}
-                        testId="board-lane-scroll-container"
                         userState={userState}
                       />
                     </section>
@@ -1458,14 +1454,7 @@ export function IssueBoard({
                 })}
               </div>
             ) : lines[0] === undefined ? null : (
-              <BoardLineView
-                by={by}
-                dragging={dragging}
-                line={lines[0]}
-                lone
-                testId="board-scroll-container"
-                userState={userState}
-              />
+              <BoardLineView by={by} dragging={dragging} line={lines[0]} userState={userState} />
             )}
           </ViewportAnchor>
         </DndContext>

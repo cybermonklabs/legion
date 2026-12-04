@@ -698,8 +698,9 @@ export const priorityHistoryQuery = (id: string) =>
   });
 
 /** What every live-owned query shares (LEGION-690): the delivery timeline, measures and pipeline
- *  (`deliveryTimelineQuery`, `deliveryMeasuresQuery`, `deliveryPipelineQuery`) and the Legion
- *  board (`legionBoardQuery`). Its first load subscribes its view over the page's one live socket
+ *  (`deliveryTimelineQuery`, `deliveryMeasuresQuery`, `deliveryPipelineQuery`), the Legion board
+ *  (`legionBoardQuery`) and one issue's Legion state (`legionIssueQuery`, `api/legion-issue.ts`).
+ *  Its first load subscribes its view over the page's one live socket
  *  (`api/live-socket.ts`), which writes the snapshot and every later change into the cache, so
  *  nothing here reads again. `meta.live` keeps the event feed's refresh paths away from it
  *  (`api/query-refresh.ts`); `gcTime` 0 drops the subscription with the last observer. The

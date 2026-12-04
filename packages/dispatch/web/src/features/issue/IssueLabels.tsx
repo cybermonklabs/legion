@@ -162,8 +162,9 @@ export function IssueLabels({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
-  // The same list the project's issues table and IssueBoard load for this project, so opening
-  // the popover on a page that already has it fetches nothing.
+  // Every issue of the project (`projectIssuesQuery`, plain), whose labels the picker offers, read
+  // once the popover opens: a read of the picker's own, since the Issues tab reads the open issues
+  // alone, under another key.
   const issues = useQuery({ ...projectIssuesQuery(project), enabled: open });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   // Every label over 40 characters but the issue's own `repo:` label, another issue's long

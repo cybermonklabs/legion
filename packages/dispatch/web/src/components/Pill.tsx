@@ -65,11 +65,13 @@ export function pillToneClassName(tone: PillTone, onPage = false): string {
  *  The shape that wraps is `pillShapeClassName` for a pill that holds a value which must be read
  *  whole (a label, a claim's holder): it keeps `max-w-full`, wraps and breaks anywhere, and
  *  neither keeps its width nor holds its line. Every pill inside `NoTooltips` (the new issue
- *  page) is drawn so, and so is every claim (`ClaimChip`), whose age moves under its holder where
- *  the two do not fit on one line. On one line it is a pill, its corners the full radius; on more
- *  than one (`wrapped`, `usePillWrapped`) its corners are 8 px (`rounded-lg`), since the full
- *  radius of a box several lines tall draws an oval, which leaves the words of its first and last
- *  lines outside its fill. */
+ *  page) is drawn so, and so is a claim's pill (`ClaimChip`) while its holder and its age stand
+ *  in one box: the pill that holds its line, whose age moves under its holder where the two do
+ *  not fit on one line, and the pill that wraps until it splits. A claim stacked on a Board card,
+ *  and one split into its holder over its age, take the tone alone (`pillToneClassName`). On one
+ *  line it is a pill, its corners the full radius; on more than one (`wrapped`, `usePillWrapped`)
+ *  its corners are 8 px (`rounded-lg`), since the full radius of a box several lines tall draws
+ *  an oval, which leaves the words of its first and last lines outside its fill. */
 export function pillClassName(
   tone: PillTone,
   onPage = false,
@@ -82,19 +84,28 @@ export function pillClassName(
   return `${shape} ${pillToneClassName(tone, onPage)}`;
 }
 
+/** A computed length in pixels, and 0 where none is computed (happy-dom, which lays nothing out). */
+export function pixels(value: string): number {
+  return Number.parseFloat(value) || 0;
+}
+
 /** Whether `element`'s own words take more than one line, read off the drawn element: no CSS
- *  reads how many lines an element's words take, so its content box's height - its box's, less
- *  its padding and borders above and below - is read against one of its lines, and more than one
- *  and a half lines is more than one. Where nothing is laid out (happy-dom) it is one line. */
-export function takesMoreThanOneLine(element: HTMLElement): boolean {
+ *  reads how many lines an element's words take, so its content box's height - its box's
+ *  (`box`, read here where the caller has not read it), less its padding and borders above and
+ *  below - is read against one of its lines, and more than one and a half lines is more than
+ *  one. Where nothing is laid out (happy-dom) it is one line. */
+export function takesMoreThanOneLine(
+  element: HTMLElement,
+  box: DOMRect = element.getBoundingClientRect()
+): boolean {
   const style = getComputedStyle(element);
   const edges = [
     style.paddingTop,
     style.paddingBottom,
     style.borderTopWidth,
     style.borderBottomWidth,
-  ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
-  return element.getBoundingClientRect().height - edges > Number.parseFloat(style.lineHeight) * 1.5;
+  ].reduce((sum, value) => sum + pixels(value), 0);
+  return box.height - edges > Number.parseFloat(style.lineHeight) * 1.5;
 }
 
 /**

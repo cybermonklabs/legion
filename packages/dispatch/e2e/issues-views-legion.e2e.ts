@@ -36,6 +36,7 @@ import {
 } from "./api";
 import {
   ACME,
+  BOARD_COLUMNS,
   boardFacts,
   cardsOf,
   columnCount,
@@ -76,25 +77,6 @@ import { sql } from "./psql";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-
-/** The board's thirteen columns at this head, in the order the route sends them (`legion.Columns`
- *  in legion/board_rules.go), with their labels (`legionBoardColumnLabels` in
- *  api/legion_board.go). k2 holds the route to this list. */
-const BOARD_COLUMNS: readonly (readonly [string, string])[] = [
-  ["queue", "Queue"],
-  ["design", "Design"],
-  ["planning", "Planning"],
-  ["implementing", "Implementing"],
-  ["testing", "Testing"],
-  ["reviewing", "Reviewing"],
-  ["step", "Deployment step"],
-  ["accepting", "Accepting"],
-  ["retro", "Retro"],
-  ["merging", "Merging"],
-  ["awaiting_children", "Waiting on children"],
-  ["awaiting_person", "Waiting on a person"],
-  ["held", "Held"],
-];
 
 /** The headers of the columns the board route feeds, which a project with no daemon never draws. */
 const BOARD_FED_HEADERS = [

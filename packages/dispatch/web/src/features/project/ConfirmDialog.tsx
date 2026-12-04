@@ -34,7 +34,7 @@ export function ConfirmDialog({
   confirmLabel: string;
   onCancel: () => void;
   /** Runs on the reader's yes, given the confirm button they pressed: a caller can arm a hand-off
-   *  with it before the action runs (`IssuesTable`). */
+   *  with it before the action runs (`IssueTableFrame`). */
   onConfirm: (control: HTMLButtonElement) => void;
 }): ReactNode {
   const confirmRef = useRef<HTMLButtonElement>(null);

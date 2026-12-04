@@ -1,6 +1,7 @@
 import type { ColumnDef, ColumnFiltersState, VisibilityState } from "@tanstack/react-table";
 import { fold } from "../../components/MultiSelect";
 import type { LayoutColumns } from "../../components/table-layout";
+import { placeInOrder } from "../project/issues-table-model";
 
 /**
  * One column of a table on the priorities pages, as its page declares it: how wide it is, what
@@ -113,11 +114,7 @@ export function compareHeadings<Row>(
 ): number {
   const order = columns.get(id)?.order;
   if (order === undefined) return a.localeCompare(b, undefined, { numeric: true });
-  const place = (value: string) => {
-    const at = order.indexOf(value);
-    return at === -1 ? order.length : at;
-  };
-  return place(a) - place(b);
+  return placeInOrder(order, a) - placeInOrder(order, b);
 }
 
 /** The heading `row` files under in column `id`; the empty text where the column does not

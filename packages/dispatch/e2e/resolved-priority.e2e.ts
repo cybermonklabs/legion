@@ -183,8 +183,8 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
 
     // The issues table sorts the two inherited P0s with the two own ones, before the P1 root,
     // and the P2 middle's child with its middle, before the issue that has none. It is read
-    // before the board, since the project page keeps the reader's choice of Board for its
-    // Issues tab from then on (`project.issue-view`, `ProjectPage.tsx`).
+    // before the board, since the Issues tab keeps the reader's choice of Board for the view
+    // from then on (`useViewLayout`, `issues-views.ts`).
     await page.goto("/projects/CORE/issues?sort=priority,key");
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
     await expect

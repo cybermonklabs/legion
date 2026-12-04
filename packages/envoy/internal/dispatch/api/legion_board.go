@@ -3,7 +3,7 @@
 // what Dispatch recorded of its daemon (dispatch://INFRA-1077, dispatch://INFRA-3931), and the
 // body the `legion` live view kind sends (live_frames.go's legionBoardView). The project's Issues
 // tab of the web app draws it: its Legion columns, its Board by Legion phase and its (i) hint
-// read the routes and the live view.
+// read the live view (the web app's legionBoardQuery), and no page of it reads the routes.
 //
 // The answer is read from what Dispatch holds, never from the daemon: the Legion intake
 // (internal/dispatch/legion) records each value that moved, from the daemon's state events and

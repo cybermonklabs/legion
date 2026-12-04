@@ -111,18 +111,20 @@ export function useTabReads({
     ((readsOpen && issues.isError && issues.data === undefined) ||
       (!readsOpen && done !== undefined && doneRead.isError && doneRead.data === undefined) ||
       userState.isError);
+  // The board read failed with no answer to draw from, on a view that waits for it: a failed
+  // read of a board the page already holds is a background one, and the view draws on.
+  const boardFailed = boardWaits && board.isError && board.data === undefined;
   const legionFailed =
-    !loading &&
-    !failed &&
-    ((boardWaits && board.isError && board.data === undefined) ||
-      (factsWait && itemsStatus === "error"));
+    !loading && !failed && (boardFailed || (factsWait && itemsStatus === "error"));
   const loaded = !loading && !failed && !legionFailed;
   return {
     ...rows,
     statusPicks,
     readsOpen,
     done,
-    boardWaits,
+    /** Of the Legion reads the view waits for, the board's is the one that failed
+     *  (`legionFailed`), rather than the facts'. */
+    boardFailed,
     loading,
     failed,
     legionFailed,

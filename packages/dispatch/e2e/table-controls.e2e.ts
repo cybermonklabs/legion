@@ -2821,13 +2821,25 @@ test("clear brush window pressed with the Window control scrolled out of sight s
  *  reader marked ahead of every other issue of the queue, which that order lists last, on the
  *  second page: so the marked rows leave the page the reader sees and the rows below them move up
  *  into their place, as the epic's issues left the Epic filter's view under Take out of epic,
- *  which went with the epic tools (dispatch://INFRA-3221). The titles' numbers only name the
- *  rows. */
+ *  which went with the epic tools (dispatch://INFRA-3221). Each issue is created with its label
+ *  and then moved to Todo, a create giving Triage, ten at a time as the file's other seeds go.
+ *  The queue is the issues in rank order, which the server hands out one create at a time in the
+ *  project, and the rows read the queue as the page draws it: no row needs one issue at one
+ *  place, so the order the creates land in is the queue's, and the titles' numbers only name the
+ *  rows. Every row has a place, so `sort=-queue` lists them all in the queue's order reversed. */
 async function seedQueueTail(key: string, name: string): Promise<string> {
   await createProject({ key, name });
-  for (let index = 0; index < 60; index++) {
-    const issue = await createIssue({ project: key, title: `Queued row ${index}` });
-    await patchIssue(issue.key, { labels: ["legion"], status: "todo" });
+  for (let batch = 0; batch < 60; batch += 10) {
+    await Promise.all(
+      Array.from({ length: 10 }, async (_, offset) => {
+        const issue = await createIssue({
+          project: key,
+          title: `Queued row ${batch + offset}`,
+          labels: ["legion"],
+        });
+        await patchIssue(issue.key, { status: "todo" });
+      })
+    );
   }
   return `/projects/${key}/issues?sort=-queue`;
 }

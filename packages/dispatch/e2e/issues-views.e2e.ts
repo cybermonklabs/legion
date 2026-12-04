@@ -33,6 +33,7 @@ import { seedSessionGroupsFixture } from "./delivery-seed";
 import { control, controlRow, listTrigger } from "./filters";
 import {
   ACME,
+  BOARD_COLUMNS,
   type BoardParts,
   boardFacts,
   cardsOf,
@@ -128,20 +129,10 @@ const MOVABLE_HINT = `${SORT_HINT}; drag to move the column`;
 const CLAIM_SENTENCE =
   "A claim marks who is implementing this issue, so two agents never take the same work.";
 
-/** The phases Time per phase draws, in the board's order with Other last, with their words. */
+/** The phases Time per phase draws, in the board's order with Other last, with their words: the
+ *  board's columns but Queue (`BOARD_COLUMNS`), then Other. */
 const PHASE_WORDS: readonly (readonly [string, string])[] = [
-  ["design", "Design"],
-  ["planning", "Planning"],
-  ["implementing", "Implementing"],
-  ["testing", "Testing"],
-  ["reviewing", "Reviewing"],
-  ["step", "Deployment step"],
-  ["accepting", "Accepting"],
-  ["retro", "Retro"],
-  ["merging", "Merging"],
-  ["awaiting_children", "Waiting on children"],
-  ["awaiting_person", "Waiting on a person"],
-  ["held", "Held"],
+  ...BOARD_COLUMNS.filter(([id]) => id !== "queue"),
   ["other", "Other"],
 ];
 

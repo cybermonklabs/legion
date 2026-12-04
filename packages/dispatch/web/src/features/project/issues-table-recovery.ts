@@ -188,7 +188,13 @@ export function useTableRecovery(
     const outcome = writes.onOutcome((event) => {
       if (!owned.current.has(event.write.id)) return;
       const record = readTableAction(project);
-      if (record?.id === current.current?.id) {
+      // The store's record of the action in hand, drawn where it changed, another tab's write
+      // of it too; a record the store holds as this tab does, by the equality `fromAnotherTab`
+      // reads with, is not set again.
+      if (
+        record?.id === current.current?.id &&
+        JSON.stringify(record) !== JSON.stringify(current.current)
+      ) {
         current.current = record;
         setAction(record);
       }

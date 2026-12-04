@@ -1,11 +1,11 @@
 // What the rows of the Issues tab's views share (dispatch://INFRA-3221, Verification k2 to k10,
-// k12 to k14 and k19): ACME as the rows seed it, the live socket's board frames held, changed or
-// counted with `page.routeWebSocket`, the requests a page makes, the tabs, the rows, a column's
-// filter and the Board's columns as the page draws them, Open's Queue order, an issue's Legion
-// facts and the words the page writes a span or hours in, the lines of Time per phase's tooltip,
-// the lines a box draws, read off its characters, which `priorities.e2e.ts` reads a claim chip's
-// and its tooltip's by too, a saved view, and a whole-card drag on the Board, whose two waits
-// `board.e2e.ts` uses too.
+// k12 to k14 and k19): ACME as the rows seed it, the board route's columns, the live socket's
+// board frames held, changed or counted with `page.routeWebSocket`, the requests a page makes, the
+// tabs, the rows, a column's filter and the Board's columns as the page draws them, Open's Queue
+// order, an issue's Legion facts and the words the page writes a span or hours in, the lines of
+// Time per phase's tooltip, the lines a box draws, read off its characters, which
+// `priorities.e2e.ts` reads a claim chip's and its tooltip's by too, a saved view, and a
+// whole-card drag on the Board, whose two waits `board.e2e.ts` uses too.
 //
 // ACME is seeded with `seedLegionFixture`, its daemon named at a `startFakeLegionDaemon`, and
 // with `seedLegionMetricsCorpus`. The fake daemon answers 404 to every route, so every pass of
@@ -31,6 +31,26 @@ import { settledState } from "./settled";
 import { expect, type Locator, type Page, type WebSocketRoute } from "./test";
 
 export const ACME = LEGION_PROJECT;
+
+/** The board's thirteen columns at this head, in the order the route sends them (`legion.Columns`
+ *  in legion/board_rules.go), with their labels (`legionBoardColumnLabels` in
+ *  api/legion_board.go): every row of the views that reads the board's columns, or the phases
+ *  of Time per phase, reads them from here. k2 holds the route to this list. */
+export const BOARD_COLUMNS: readonly (readonly [string, string])[] = [
+  ["queue", "Queue"],
+  ["design", "Design"],
+  ["planning", "Planning"],
+  ["implementing", "Implementing"],
+  ["testing", "Testing"],
+  ["reviewing", "Reviewing"],
+  ["step", "Deployment step"],
+  ["accepting", "Accepting"],
+  ["retro", "Retro"],
+  ["merging", "Merging"],
+  ["awaiting_children", "Waiting on children"],
+  ["awaiting_person", "Waiting on a person"],
+  ["held", "Held"],
+];
 
 /** `cols=` with every column the table has. */
 export const EVERY_COL =

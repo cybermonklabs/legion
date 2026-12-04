@@ -2,6 +2,7 @@ import type { IssueStatus } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import type { IssuePriority, UpdateIssueInput } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
+import { NONE_PICK } from "./issues-filter-picks";
 import type { LegionPhaseColumn } from "./issues-legion";
 import type { Item } from "./issues-table-model";
 
@@ -48,7 +49,7 @@ export const IN_WORK_STATUSES: ReadonlySet<string> = new Set<IssueStatus>([
 
 /** A swimlane: one of the four priorities, or `null` for an issue with none. A card sits in the
  *  lane of the priority its issue works at, its own or the one it inherits (`issuePriority`). */
-export type PriorityLane = IssuePriority | null;
+type PriorityLane = IssuePriority | null;
 
 /** Lane order: P0 through P3, then issues with no priority. */
 export const priorityLanes: readonly PriorityLane[] = [0, 1, 2, 3, null];
@@ -64,10 +65,6 @@ export function laneKey(lane: PriorityLane): string {
 
 /** What the Board's columns are: the issues' statuses, or their Legion phases (Group by). */
 export type BoardBy = "status" | "legion_phase";
-
-/** The rail of the rows the daemon holds no card for, on a Board by Legion phase: the id the
- *  Legion phase filter gives its None pick (`NONE_PICK` in `issues-filter-picks.ts`). */
-const NONE_COLUMN = "none";
 
 /** The one column of a Board by Legion phase whose cards a reader may put in order. */
 const QUEUE_COLUMN = "queue";
@@ -94,8 +91,9 @@ export interface BoardColumn {
  *
  * By Legion phase there is one column for each of `phases`, the board's columns, in its order and
  * under its labels, empty ones included, so a column a newer server adds holds its cards too; then
- * the None rail of the rows that have no card. A Legion phase filter keeps only its picks, and the
- * None rail only where it picks None.
+ * the None rail of the rows that have no card, under the id the Legion phase filter gives its
+ * None pick (`NONE_PICK`). A Legion phase filter keeps only its picks, and the None rail only
+ * where it picks None.
  */
 export function boardColumns({
   by,
@@ -120,7 +118,7 @@ export function boardColumns({
       ...phases
         .filter((phase) => picked(phase.id))
         .map((phase) => ({ id: phase.id, rail: false, title: phase.title })),
-      ...(picked(NONE_COLUMN) ? [{ id: NONE_COLUMN, rail: true, title: "None" }] : []),
+      ...(picked(NONE_PICK) ? [{ id: NONE_PICK, rail: true, title: "None" }] : []),
     ];
   }
   const named = new Set<string>(
@@ -141,7 +139,7 @@ export function boardColumns({
 /** The column a row stands in on a Board of `by`: its status, or the board column its card is
  *  in, None with no card. */
 function columnOf(item: Item, by: BoardBy): string {
-  return by === "status" ? item.issue.status : (item.card?.column ?? NONE_COLUMN);
+  return by === "status" ? item.issue.status : (item.card?.column ?? NONE_PICK);
 }
 
 /** The title of the column `id` among `columns`, or the id where the Board draws no such column. */
@@ -202,11 +200,9 @@ export function boardLines(
   by: BoardBy,
   lanes: boolean
 ): BoardLine[] {
-  const placeOf = (column: string, lane: PriorityLane | undefined) =>
-    lane === undefined ? column : `${laneKey(lane)}|${column}`;
   const buckets = new Map<string, Item[]>();
   for (const item of rows) {
-    const key = placeOf(columnOf(item, by), lanes ? issuePriority(item.issue).level : undefined);
+    const key = cellId(columnOf(item, by), lanes ? issuePriority(item.issue).level : undefined);
     const bucket = buckets.get(key);
     if (bucket === undefined) buckets.set(key, [item]);
     else bucket.push(item);
@@ -217,7 +213,7 @@ export function boardLines(
     cells: columns.map((column) => ({
       column,
       lane,
-      items: buckets.get(placeOf(column.id, lane)) ?? [],
+      items: buckets.get(cellId(column.id, lane)) ?? [],
     })),
   }));
 }

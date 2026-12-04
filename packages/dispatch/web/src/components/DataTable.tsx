@@ -60,8 +60,8 @@ const NONE_UNLOADED: readonly string[] = [];
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
  *  line (`DataTableGroupRow`), and each notice the project List draws above its table
- *  (`IssuesTable`). A control a commit takes out of one that stays hands the focus on inside it;
- *  one that goes walks the focus back over the main content from where it stood
+ *  (`IssueTableFrame`). A control a commit takes out of one that stays hands the focus on inside
+ *  it; one that goes walks the focus back over the main content from where it stood
  *  (`walkBackInRegion`). Only those hand-offs read it: the row keys and `ViewportAnchor` walk the
  *  caller's row attribute, and the selection selects leaf rows alone, so none of them takes a
  *  heading line for a row. */
@@ -334,7 +334,6 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
-  //
   // A drawn line that changes height is the anchor's (`ViewportAnchor` below): a row another
   // reader changed is redrawn in a commit, which the anchor answers by moving the box. So the
   // virtualizer moves it only for a line it measures for the first time - one drawn as the
@@ -397,7 +396,8 @@ export function useDataTable<Row>({
   // reader's own move, which the anchor leaves alone, and so a scroll alone reads no layout.
   // Every other commit is anchored: rows another reader changed, and anything above the rows
   // that changed height while they stayed (a notice, a failed read's alert). The same rows are
-  // the same ids holding the same data, in the same order.
+  // the same ids holding the same data, in the same order, and the page the commit before drew,
+  // the same list, is those at once.
   const scroll = { offset: virtualizer.scrollOffset, scrolling: virtualizer.isScrolling };
   const drawn = useRef({ rows: pageRows, scroll });
   useLayoutEffect(() => {
@@ -409,11 +409,12 @@ export function useDataTable<Row>({
       last.scroll.offset !== scroll.offset || last.scroll.scrolling !== scroll.scrolling;
     return (
       scrolled &&
-      last.rows.length === pageRows.length &&
-      pageRows.every(
-        (row, index) =>
-          row.id === last.rows[index]?.id && row.original === last.rows[index]?.original
-      )
+      (last.rows === pageRows ||
+        (last.rows.length === pageRows.length &&
+          pageRows.every(
+            (row, index) =>
+              row.id === last.rows[index]?.id && row.original === last.rows[index]?.original
+          )))
     );
   };
 

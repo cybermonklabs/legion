@@ -634,6 +634,26 @@ test("a card draws its Legion fields and leaves out every one the board gives no
   expect(third.textContent).not.toContain("#");
 });
 
+// The card names its workers in the Workers column's order, the roles' own (`ROLE_PICKS`), as the
+// table's Workers cell does, whatever order the board sends them in: here the server's, by name.
+test("a card names its workers in the roles' order, as the table's Workers cell does", async () => {
+  const sockets = liveSockets(restores);
+  board([issue("CORE-1", { status: "in_progress" })], "?layout=board", DAEMON);
+  await answerBoard(
+    sockets,
+    legionBoard({ implementing: [legionCard("CORE-1", { roles: ["reviewer", "tester"] })] }, {})
+  );
+  const region = await boardRegion();
+  const roles = await waitFor(() => {
+    const fact = within(region)
+      .getByRole("article", { name: "CORE-1 Work CORE-1" })
+      .querySelector("[data-legion-fact=roles]");
+    expect(fact).not.toBeNull();
+    return fact;
+  });
+  expect(roles?.textContent).toBe("WorkersTester, Reviewer");
+});
+
 // Todo: Alpha, Bravo, Charlie; In progress: Delta - the keyboard rows' seed. No row is in the
 // Legion queue, so Open's sort, Queue, orders them by rank.
 const keyboardIssues = () => [
@@ -1975,7 +1995,7 @@ function outsideTheBoard(move: CheckedMove): { button: HTMLElement; unmount: () 
 // The Board draws no selection bar, so the bar's hand-off has no case here: its keyboard move has
 // a hand-off of its own, and two of its rules are of the bar's kind. The body counts as the place
 // the press left only where the press's own card went away, and a focus the reader put elsewhere
-// is theirs (`focusAfterMove`). Each is read here for each kind of act a reader makes while a
+// is theirs (`afterMove`). Each is read here for each kind of act a reader makes while a
 // checked keyboard move's dry run is out, each sent as an engine sends it.
 describe("the Board's hand-off after a checked keyboard move, for each kind of the reader's act", () => {
   /** Shift+L on CORE-1 of `parentIssues`, whose open child sends the move to the rule's dry run

@@ -391,6 +391,23 @@ test("Queue sorts by Place, then the rows with no Place by rank, the Queue card 
   expect(listed()).toEqual(["CORE-2", "CORE-1", "CORE-3", "CORE-4", "CORE-5", "CORE-6", "CORE-7"]);
 });
 
+// Sorted from its end, Queue still lists the rows with no Place last, as every column that can
+// have no value does (`emptyLast`), and among them by rank, the Queue card with no Place first.
+test("Queue sorted descending lists the Places from the last, then the rows with no Place by rank", async () => {
+  draw({ items: rows(), layout: showing("queue"), sorting: [{ id: "queue", desc: true }] });
+  await screen.findByRole("table", { name: "Issues" });
+  expect(listed()).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6", "CORE-7"]);
+});
+
+// The Workers cell names a card's roles in the roles' order (`ROLE_PICKS`), as the Board's card
+// does, whatever order the board sends them in: here the server's, by name.
+test("Workers names a card's roles in the roles' order, as the Board's card does", async () => {
+  const named = board({ implementing: [card("CORE-5", { roles: ["reviewer", "tester"] })] }, {});
+  draw({ items: rows({ legion: { ...READS, board: named } }), layout: showing("roles") });
+  await screen.findByRole("table", { name: "Issues" });
+  expect(cellsOf("CORE-5")).toEqual(["Tester, Reviewer"]);
+});
+
 test("Legion phase sorts in the board's order, the rows with no card last either way", async () => {
   draw({
     items: rows(),

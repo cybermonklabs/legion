@@ -86,7 +86,7 @@ type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
  *  move that ends with its card not placed - kept, cancelled, refused before it was placed, or
  *  none once planned again after the dry run - does not tell it. A keyboard move says then where
  *  the card landed. */
-type OnPlaced = (position: TakenMove["position"]) => void;
+export type OnPlaced = (position: TakenMove["position"]) => void;
 
 /** Told the text of a refusal by the Board's rules, where a move planned again before it placed
  *  its card or wrote anything is refused: at once, or after the rule's dry run. The move then

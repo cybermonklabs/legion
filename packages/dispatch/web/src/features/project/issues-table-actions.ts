@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ApiError, api, issuePatchRequest, type WriteRequest } from "../../api/client";
+import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
@@ -38,9 +38,9 @@ interface Confirmation {
   confirmLabel: string;
   run: () => void;
   /** Which press opened the question, where the List's confirm of it arms a hand-off there too
-   *  (`IssuesTable`), so the going of what the action takes away is the reader's doing. `"bar"`:
-   *  a press on the selection bar's own Start next over a selection it asks about first, whose
-   *  confirm arms the bar's hand-off at the bar's root. */
+   *  (`IssueTableFrame`), so the going of what the action takes away is the reader's doing.
+   *  `"bar"`: a press on the selection bar's own Start next over a selection it asks about
+   *  first, whose confirm arms the bar's hand-off at the bar's root. */
   origin?: "bar";
 }
 
@@ -139,35 +139,27 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
   // while its action writes, however many writes it makes.
   const actionPress = useRef<WritePress>(null);
 
-  const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
-    actionWriteBegins(actionPress.current);
-    const answer = writes.run({
-      kind: plainWrite,
-      detail: null,
-      key,
-      label,
-      presentation: "indicator",
-      request: value,
-      target: `issue:${issue}`,
-    });
-    // Every write is watched, so a refusal names its issue.
-    recovery.watch(key, issue);
-    return answer;
-  };
   /** Sends one step's patch under the write key the step was given: the action recorded every
-   *  key in one storage write before the first send, rather than one write per issue. A refusal
-   *  throws the text that names the change not saved, and ends the issue's name as leaving
-   *  (`release`): the write leaves its issue where it is. A change the reader stopped in Pending
-   *  changes may have been saved, so it is said apart from a refused one, in the words of a
-   *  stopped write; the error's own are a composer's. */
+   *  key in one storage write before the first send, rather than one write per issue. Every
+   *  write is watched, so a refusal names its issue. A refusal throws the text that names the
+   *  change not saved, and ends the issue's name as leaving (`release`): the write leaves its
+   *  issue where it is. A change the reader stopped in Pending changes may have been saved, so it
+   *  is said apart from a refused one, in the words of a stopped write; the error's own are a
+   *  composer's. */
   const apply = async ({ key, input, write }: Patch) => {
     try {
-      const answer = await request(
-        issuePatchRequest(key, input),
-        `Update ${key} from the issues table`,
-        key,
-        write
-      );
+      actionWriteBegins(actionPress.current);
+      const sent = writes.run({
+        kind: plainWrite,
+        detail: null,
+        key: write,
+        label: `Update ${key} from the issues table`,
+        presentation: "indicator",
+        request: issuePatchRequest(key, input),
+        target: `issue:${key}`,
+      });
+      recovery.watch(write, key);
+      const answer = await sent;
       if (answer !== null) mergeIssue(client, answer);
       setMoved((current) => new Set([...current, key]));
     } catch (error) {
@@ -278,14 +270,6 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
     const key = keys[0] ?? "";
     return `${key} “${items.find((item) => item.issue.key === key)?.issue.title ?? key}”`;
   };
-  /** Whether a bulk action may begin. Where it may not, the notice says why: another tab's move
-   *  or this tab's own interrupted action is still in the store (`useTableRecovery`). */
-  const canBegin = () => {
-    const refused = recovery.refusal();
-    if (refused === undefined) return true;
-    setNotice({ kind: "error", text: refused });
-    return false;
-  };
   /** The rank writes of a start-next action, sent in order, stopping the moment the action is
    *  no longer the one in hand: the part of the page that runs it went (the reader left its page
    *  or its Issues tab, or closed the browser tab), or, in a browser with no lock manager,
@@ -358,15 +342,21 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
     );
   };
   /**
-   * Starts `keys` next, of `rows`, what the table lists at the press. Start next keeps its own
-   * set, the Todo issues labelled `legion` in rank order, and each issue of that set among `keys`
-   * moves ahead of the others (`startNextWrites`). A selection with none of the set is refused
-   * with a text that names the set. The reader is asked first where some selected issues are
-   * outside the set, with how many stay where they are, and where the selection holds rows off
-   * the page (`confirmFirst`: `Select all N matching`), since each issue is one write.
+   * Starts `keys` next, of `rows`, what the table lists at the press. A bulk action may not begin
+   * while another tab's move or this tab's own interrupted action is still in the store
+   * (`useTableRecovery`), and the notice says why. Start next keeps its own set, the Todo issues
+   * labelled `legion` in rank order, and each issue of that set among `keys` moves ahead of the
+   * others (`startNextWrites`). A selection with none of the set is refused with a text that
+   * names the set. The reader is asked first where some selected issues are outside the set, with
+   * how many stay where they are, and where the selection holds rows off the page
+   * (`confirmFirst`: `Select all N matching`), since each issue is one write.
    */
   const startNext = (keys: readonly string[], rows: ActionRows, confirmFirst = false) => {
-    if (!canBegin()) return;
+    const refused = recovery.refusal();
+    if (refused !== undefined) {
+      setNotice({ kind: "error", text: refused });
+      return;
+    }
     const queued = queuedInOrder(rows.items, keys);
     if (!queued.length) {
       setNotice({ kind: "error", text: "Start next moves only Todo issues labelled legion." });

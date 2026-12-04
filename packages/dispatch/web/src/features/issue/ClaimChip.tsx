@@ -7,6 +7,7 @@ import type { IssueClaim } from "../../api/types";
 import {
   pillClassName,
   pillToneClassName,
+  pixels,
   takesMoreThanOneLine,
   usePillWrapped,
 } from "../../components/Pill";
@@ -205,11 +206,6 @@ function roomFor(pill: HTMLElement): number {
   return host.clientWidth - pixels(style.paddingLeft) - pixels(style.paddingRight);
 }
 
-/** A computed length in pixels, and 0 where none is computed (happy-dom, which lays nothing out). */
-function pixels(value: string): number {
-  return Number.parseFloat(value) || 0;
-}
-
 /** The room the separator takes between the holder and the age on one line: its two 4 px gaps
  *  and its dot, with the rest spare for the dot's width in any font and for rounding. */
 const SEPARATOR_ROOM_PX = 24;
@@ -267,8 +263,10 @@ function useClaimLines(
         pixels(style.borderRightWidth);
       let width = SEPARATOR_ROOM_PX + edges;
       for (const part of [holder.current, state.current]) {
-        if (part === null || takesMoreThanOneLine(part)) return;
-        width += part.getBoundingClientRect().width;
+        if (part === null) return;
+        const box = part.getBoundingClientRect();
+        if (takesMoreThanOneLine(part, box)) return;
+        width += box.width;
       }
       if (width <= room) setSplit(false);
     };
@@ -337,17 +335,14 @@ function HeldClaimChip({
   // A session claim the registry could not judge says so, rather than pass for a held one.
   const unchecked = claim.actor.kind === "session" && registry.isError;
   // Whether the pill that wraps draws its age and state under its holder, read afresh on one line
-  // whenever what it draws changes: the holder, the claim's moment and the holder's state.
-  const drawn = [
-    text.label(claim.actor),
-    claim.at,
-    holding,
-    takeable,
-    unchecked,
-    heardAt,
-    takeableAt,
-  ];
-  const lines = useClaimLines(wrapsPill, drawn.join("\n"));
+  // whenever what it draws changes: the holder, the claim's moment and the holder's state. No
+  // other form reads its lines, so it hands the hook no change to read.
+  const drawn = wrapsPill
+    ? [text.label(claim.actor), claim.at, holding, takeable, unchecked, heardAt, takeableAt].join(
+        "\n"
+      )
+    : "";
+  const lines = useClaimLines(wrapsPill, drawn);
   // What the chip's tooltip says, built only where a tooltip is drawn: who holds the claim,
   // named whole, and since when, then what a claim is and whether its session still runs. The
   // sentence is drawn as `AgentName` draws a name (`noBreakBeforeMiddleDot`), so no line of the
@@ -469,7 +464,8 @@ function HeldClaimChip({
   // keyboard focus. Inside `NoTooltips` the chip draws what the tooltip says and takes no focus.
   const focusRing = tooltips ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
   // The element the tooltip hangs off, which is the chip's root: the pill that holds its line
-  // reads its corners off it (`usePillWrapped`), every other form its lines (`useClaimLines`).
+  // reads its corners off it (`usePillWrapped`), and the pill that wraps its lines
+  // (`useClaimLines`).
   const anchor = holdsLine ? pill.ref : lines.ref;
   // The tooltip's content is built only while it is open: it is drawn nowhere else.
   const help =

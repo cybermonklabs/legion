@@ -323,6 +323,14 @@ export const waitingReasonWords = wordsOf({
 export const workerName = (role: string): string =>
   role === NONE_PICK ? NONE_WORD : `${role.slice(0, 1).toUpperCase()}${role.slice(1)}`;
 
+/** The roles at work on a card, in `ROLE_PICKS`' order, each named as the Workers column names
+ *  it (`workerName`): the one order the table's Workers cell and the Board's card draw. */
+export function workerNames(roles: readonly string[] | null | undefined): string[] {
+  return [...(roles ?? [])]
+    .sort((a, b) => placeInOrder(ROLE_PICKS, a) - placeInOrder(ROLE_PICKS, b))
+    .map(workerName);
+}
+
 /**
  * The Legion phase filter over `phases`, the board's columns: the board column a row's card is
  * in, None with no card, every phase offered in the board's order under its title whatever the
@@ -398,6 +406,16 @@ export const createdAt = (issue: CreatedMembers): string | undefined => issue.cr
  *  and without this, `IssuesTable.test.tsx`'s "a row a server sends without created_by or
  *  created_at renders, with no author and no time" fails in `AgentName`. */
 export const createdBy = (issue: CreatedMembers): Actor | null => issue.created_by ?? null;
+/** Where `value` stands in `order`, a value `order` does not hold after every one it does: a
+ *  column's named values sort and group in their order, and one a newer server sends after them. */
+export function placeInOrder(order: readonly string[], value: string): number {
+  const index = order.indexOf(value);
+  return index === -1 ? order.length : index;
+}
+
+/** Two ranks in their order. Rank's alphabet is byte-ordered, not locale-ordered. */
+export const compareRanks = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /** Orders two issues by when they were created, keeping one a server of the release before
  *  `created_at` sent without a time after every issue that carries one, rather than handing an
  *  absent value to `compareTimestamps`, which throws on anything it cannot parse. Without it,
@@ -952,13 +970,11 @@ export const defaultView: View = {
   pageSize: 50,
   selection: null,
 };
-const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
-  (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 /** A Todo issue labelled `legion`: the set Start next moves, and the one the Queue column numbers
  *  in a project with no Legion daemon. The server matches a label on `lower(label)`, so the
  *  table does too: an issue labelled `Legion` is one. */
 export const isQueued = (issue: Pick<IssueSummary, "status" | "labels">) =>
-  issue.status === "todo" && hasLabel(issue, "legion");
+  issue.status === "todo" && (issue.labels ?? []).some((value) => value.toLowerCase() === "legion");
 
 /** Every card of the board by its issue, with the column it is in. A card whose issue is not in
  *  the listing names no row. */
@@ -1006,19 +1022,14 @@ export function buildItems(
   isFree: (issue: IssueSummary) => boolean = (issue) => issue.claim === null,
   { legion, nowMs = Date.now(), viewer }: ItemContext = {}
 ): Item[] {
-  // Rank's alphabet is byte-ordered, not locale-ordered. Two issues of one rank break the tie
-  // by `compareCreated`, not `compareTimestamps`: a server of the release before the one that
-  // added `created_at` sends none, and that absent time would throw there, which is what
-  // `IssuesTable.test.tsx`'s "the Legion queue puts an issue with no created_at after one of
-  // the same rank that has one" shows.
+  // Two issues of one rank (`compareRanks`) break the tie by `compareCreated`, not
+  // `compareTimestamps`: a server of the release before the one that added `created_at` sends
+  // none, and that absent time would throw there, which is what `IssuesTable.test.tsx`'s "the
+  // Legion queue puts an issue with no created_at after one of the same rank that has one" shows.
   const queue = issues
     .filter((issue) => isQueued(issue))
-    .sort((a, b) =>
-      a.rank < b.rank
-        ? -1
-        : a.rank > b.rank
-          ? 1
-          : compareCreated(a, b) || a.key.localeCompare(b.key)
+    .sort(
+      (a, b) => compareRanks(a.rank, b.rank) || compareCreated(a, b) || a.key.localeCompare(b.key)
     );
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   const cards = legion === undefined ? NO_CARDS : cardsByKey(legion.board);
@@ -1075,8 +1086,8 @@ function withinOneEdit(a: string, b: string): boolean {
   return edits + a.length - i + b.length - j <= 1;
 }
 export function matchesSearch(item: Item, query: string): boolean {
-  // Nothing typed matches everything, and the facet counts ask on every render, so this
-  // answers before any work is done.
+  // Nothing typed matches everything, and a column's facet counts ask of every row each time
+  // they are counted (`openFacets`), so this answers before any work is done.
   if (query.trim() === "") return true;
   let words: string[] | undefined;
   const searchWords = () => {
@@ -1144,11 +1155,7 @@ export function compareGroups(
     const empty = Number(EMPTY_GROUPS.includes(a)) - Number(EMPTY_GROUPS.includes(b));
     return empty !== 0 ? empty : a.localeCompare(b, undefined, { numeric: true });
   }
-  const place = (value: string) => {
-    const index = order.indexOf(value);
-    return index === -1 ? order.length : index;
-  };
-  return place(a) - place(b);
+  return placeInOrder(order, a) - placeInOrder(order, b);
 }
 /** The heading `item` groups under in column `id`, which is what `compareGroups` orders. */
 export function groupValue(id: string, item: Item): string {
@@ -1303,7 +1310,7 @@ export function readUrl(params: URLSearchParams, stateKey?: string): View {
 }
 /** Whether a status pick is exactly the set the table opens with: no narrowing of the reader's,
  *  which a link leaves out and **Clear filters** goes back to. */
-export function isDefaultStatus(value: unknown): boolean {
+function isDefaultStatus(value: unknown): boolean {
   const picked = Array.isArray(value) ? value.map(String) : [];
   const fallback = (defaultView.filters[0]?.value ?? []) as string[];
   return sameSet(fallback, picked);
