@@ -9,7 +9,8 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
-import { jump, settle } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, settle } from "../../__tests__/fake-clock";
+import { type ReceivedRequest, received, serve, serveHeld } from "../../__tests__/fake-server";
 import {
   dwellOn,
   type IntersectionControl,
@@ -18,11 +19,11 @@ import {
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
-import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
+import { answerIssueStates } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
-import type { WriteBounds } from "../../api/client";
 import { ApiError, api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import type {
@@ -291,6 +292,41 @@ function stubScrollIntoView() {
   return spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
 }
 
+/** One page of `items` as a list route answers the page `query` asks for: from its `offset`, at
+ *  most its `limit` (the route's default of 50 where it names none), with the whole list's
+ *  count. */
+function pageOf<T>(
+  items: readonly T[] = [],
+  query: { readonly limit?: string | string[]; readonly offset?: string | string[] } = {}
+): { items: T[]; limit: number; offset: number; total: number } {
+  const limit = Number(query.limit ?? emptyPage.limit);
+  const offset = Number(query.offset ?? 0);
+  return { items: items.slice(offset, offset + limit), limit, offset, total: items.length };
+}
+
+/** The Conversation's reads that `stubLists` answers through spies, answered by the fake server
+ *  instead: the issue's asks, comments, messages and handoffs (as summaries), and the registry.
+ *  Its event log holds no event, so the unread boundary and the issue's head are empty: a row
+ *  that reads either is not built on this. The returned `lists` is live: a test that changes it
+ *  changes what the next read answers. */
+function serveLists(initial: Omit<Lists, "head" | "unread"> = {}): {
+  lists: Omit<Lists, "head" | "unread">;
+} {
+  const lists = { ...initial };
+  serve("get", "/api/v2/issues/{key}/asks", ({ query }) => pageOf(lists.asks, query));
+  serve("get", "/api/v2/issues/{key}/comments", ({ query }) => pageOf(lists.comments, query));
+  serve("get", "/api/v2/issues/{key}/messages", ({ query }) => pageOf(lists.messages, query));
+  serve("get", "/api/v2/issues/{key}/handoffs", ({ query }) =>
+    pageOf(
+      lists.handoffs?.map(({ body: _body, ...summary }) => summary),
+      query
+    )
+  );
+  serve("get", "/api/v2/agents", ({ query }) => pageOf(lists.agents, query));
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  return { lists };
+}
+
 afterEach(() => {
   jest.useRealTimers();
 });
@@ -463,7 +499,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
 });
 
 test("a scroll event measures the reader position in O(1) rect reads", async () => {
-  const stub = stubLists({
+  serveLists({
     messages: Array.from({ length: 250 }, (_, index) =>
       thread(
         message(`message-${index}`, {
@@ -494,6 +530,8 @@ test("a scroll event measures the reader position in O(1) rect reads", async () 
   try {
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
     await screen.findByText("Message 0");
+    const turns = screen.getByRole("list", { name: "Conversation turns" });
+    const readerAt = window.scrollY;
 
     rectSpy.mockClear();
     // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
@@ -502,15 +540,20 @@ test("a scroll event measures the reader position in O(1) rect reads", async () 
       window.dispatchEvent(new Event("scroll"));
     });
 
+    // The reader stays where they were: the page scrolls nowhere, every card stays listed, and
+    // no Jump to latest is offered.
+    expect(window.scrollY).toBe(readerAt);
+    expect(turns.querySelectorAll("[data-turn]")).toHaveLength(250);
+    expect(screen.queryByRole("button", { name: /^Jump to latest/ })).not.toBeInTheDocument();
     // ViewportAnchor measures only in the commit phase, immediately before a content reflow; a
     // scroll alone must do no layout reads. This guards both against O(n) scans over every card
-    // and unnecessary per-scroll layout work.
+    // and unnecessary per-scroll layout work. The page draws no count of its layout reads, so
+    // this one stays the spy's.
     expect(rectSpy.mock.calls.length).toBe(0);
   } finally {
     unmount?.();
     rectSpy.mockRestore();
     elementFromPointSpy.mockRestore();
-    stub.restore();
   }
 });
 
@@ -2354,32 +2397,17 @@ test("a comment-delivery retry to a role target checks the role's current live h
 });
 
 test("a comment-delivery retry guards a same-tick double click to exactly one attempt", async () => {
-  const stub = stubLists({
+  const failed = mentionAttempt({ error: "no live session worker" });
+  const sent = mentionAttempt({ attempt: 2, error: null, state: "sent" });
+  const { lists } = serveLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
-    comments: [
-      comment("comment-1", {
-        body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
-      }),
-    ],
+    comments: [comment("comment-1", { body: "@Worker take a look", deliveries: [failed] })],
   });
+  // The first attempt is held until both clicks are in. Any attempt after it is answered too, so
+  // a second one is a second request received, not one nothing answers.
+  const first = serveHeld("post", "/api/v2/comments/{id}/deliveries");
+  serve("post", "/api/v2/comments/{id}/deliveries", sent);
   const queryClient = newQueryClient();
-  let sends = 0;
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
-    async (id, target, delivery) => {
-      sends += 1;
-      await promise;
-      return mentionAttempt({
-        attempt: 2,
-        comment_id: id,
-        delivery,
-        error: null,
-        state: "sent",
-        target: target ?? "session:worker-session",
-      });
-    }
-  );
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
@@ -2389,12 +2417,33 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
     // form for this: each `await user.click` lets React re-render between the two presses.
     fireEvent.click(retry);
     fireEvent.click(retry);
-    resolve();
-    await waitFor(() => expect(sends).toBe(1));
+    // The press's write starts on a later turn, which sets the hook's state: inside `act`.
+    await act(() => first.arrived());
+    // The comment as Dispatch holds it once the attempt has settled, which the card reads again.
+    lists.comments = [
+      comment("comment-1", { body: "@Worker take a look", deliveries: [failed, sent] }),
+    ];
+    first.release(sent);
+    const deliveries = screen.getByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(
+        within(deliveries)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual([
+        expect.stringMatching(/^Worker · failed · no live session worker\b/),
+        "Worker · sent",
+      ])
+    );
+    expect(received({ method: "post", route: "/api/v2/comments/{id}/deliveries" })).toEqual([
+      expect.objectContaining({
+        body: { delivery: "steer", target: "session:worker-session" },
+        idempotencyKey: expect.any(String),
+        params: { id: "comment-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
-    createCommentDelivery.mockRestore();
-    stub.restore();
   }
 });
 
@@ -2482,6 +2531,100 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   } finally {
     view.unmount();
     stub.restore();
+  }
+});
+
+/**
+ * CORE-1's Conversation over one targeted message to Planner's session, whose one attempt, in
+ * `mode`, failed inside the duplicate window, the session taking every mode. Dispatch answers
+ * each new attempt as sent in the mode it was asked for, and the issue's next read of its
+ * messages holds it after the ones before.
+ */
+function renderFailedTargetedMessage(mode: "aside" | "steer") {
+  const { lists } = serveLists({
+    agents: [agent("s1", "Planner", ["aside", "btw", "steer"])],
+    messages: [
+      thread(
+        message("message-1", {
+          body: "Please rebase",
+          deliveries: [attempt({ delivery: mode, error: "no live session s1", state: "failed" })],
+          target: "session:s1",
+        })
+      ),
+    ],
+  });
+  serve("post", "/api/v2/messages/{id}/deliveries", ({ body, params }) => {
+    const root = lists.messages?.find((each) => each.id === params.id);
+    const made = attempt({
+      attempt: (root?.deliveries?.length ?? 0) + 1,
+      delivery: body.delivery,
+      message_id: params.id,
+      state: "sent",
+    });
+    lists.messages = (lists.messages ?? []).map((each) =>
+      each.id === params.id ? { ...each, deliveries: [...(each.deliveries ?? []), made] } : each
+    );
+    return made;
+  });
+  return render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+}
+
+/** Each attempt of `message-1` Dispatch received, by the mode it asked for. */
+function deliveriesAsked(): ReceivedRequest[] {
+  return received({ method: "post", route: "/api/v2/messages/{id}/deliveries" });
+}
+
+// LEGION-271, acceptance 7. The retry row offered only BTW and steer, so retrying an aside
+// attempt was always a mode change - a different idempotency key, a second delivery - offered
+// under a headline promising the retry was safe. Retry re-sends in the attempt's own mode: the
+// page that holds the card sends that mode to Dispatch, and the card shows the attempt it made.
+test("a targeted message's retried aside attempt is sent to Dispatch as an aside, and the card shows the aside it made", async () => {
+  const user = userEvent.setup();
+  const view = renderFailedTargetedMessage("aside");
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    const card = await screen.findByText(wholeText("Sent to Planner (Aside)"));
+    expect(card.closest('[data-turn="message:message-1"]')).toHaveTextContent(
+      "Attempt 1: Failed: no live session s1"
+    );
+    expect(deliveriesAsked()).toEqual([
+      expect.objectContaining({
+        body: { delivery: "aside" },
+        idempotencyKey: expect.any(String),
+        params: { id: "message-1" },
+      }),
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A steer attempt's Retry is a steer, and the mode change beside it stays offered once the retry
+// landed: pressing it makes a BTW attempt, a new delivery under a key of its own.
+test("a targeted message's retried steer attempt is sent to Dispatch as a steer, and its mode change stays offered", async () => {
+  const user = userEvent.setup();
+  const view = renderFailedTargetedMessage("steer");
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    const card = (await screen.findByText(wholeText("Sent to Planner (Send)"))).closest(
+      '[data-turn="message:message-1"]'
+    );
+    await user.click(screen.getByRole("button", { name: "Use BTW instead" }));
+    // A BTW waits on its answer, and its headline says so, with the moment it was asked.
+    await waitFor(() => expect(card).toHaveTextContent(/Asking Planner \(BTW\) ·/));
+    expect(card).toHaveTextContent("Attempt 2: Sent to Planner (Send)");
+    const [retried, instead] = deliveriesAsked();
+    expect(deliveriesAsked()).toEqual([
+      expect.objectContaining({ body: { delivery: "steer" }, params: { id: "message-1" } }),
+      expect.objectContaining({ body: { delivery: "btw" }, params: { id: "message-1" } }),
+    ]);
+    expect(retried?.idempotencyKey).toEqual(expect.any(String));
+    expect(instead?.idempotencyKey).toEqual(expect.any(String));
+    expect(instead?.idempotencyKey).not.toBe(retried?.idempotencyKey);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -2587,39 +2730,59 @@ test("Conversation restores edit controls and the draft when its owner save reje
 
 interface ThreadsPage {
   readonly cleanup: () => void;
-  readonly mark: Mock<
-    (id: string, body: { read_through: string }, bounds: WriteBounds) => Promise<unknown>
-  >;
+  /** Waits until Dispatch has received `count` thread read marks and every write and read they
+   *  started has settled, and hands back the thread read marks received. */
+  readonly threadMarks: (count: number) => Promise<ReceivedRequest[]>;
   readonly turn: (id: string) => HTMLElement;
   readonly viewport: IntersectionControl;
 }
 
 /**
  * Renders the Conversation on `lists` with `unread` thread ids unread for alice, the screen in
- * the test's hands, and every write it can make stubbed. `focusItemId` is the item a deep link
- * names.
+ * the test's hands, and every read and write it makes answered by the fake server. `focusItemId`
+ * is the item a deep link names.
  */
 function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: string): ThreadsPage {
   const viewport = installIntersectionObserver();
-  const stub = stubLists(lists);
-  const putIssueState = answerIssueStates().mockImplementation(async () => issueState());
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  serveLists(lists);
+  // The issue's watermark and each thread's read mark, as Dispatch answers a write of either.
+  serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+    params.kind === "issue"
+      ? issueState()
+      : markOf(
+          "thread",
+          params.id,
+          "read_through" in body && typeof body.read_through === "string"
+            ? { read_through: body.read_through }
+            : {}
+        )
+  );
   const scrollIntoView = stubScrollIntoView();
   const queryClient = newQueryClient();
   seedUnread(queryClient, { issue: "CORE-1" }, unread);
   const view = render(
     tab({ "CORE-1": issueState() }, true, queryClient, false, new Map(), focusItemId)
   );
+  const threadMarks = () =>
+    received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).filter(
+      ({ params }) => params.kind === "thread"
+    );
   return {
     cleanup: () => {
       view.unmount();
-      putIssueState.mockRestore();
-      mark.mockRestore();
-      stub.restore();
       scrollIntoView.mockRestore();
       viewport.restore();
     },
-    mark,
+    threadMarks: async (count) => {
+      await onRealTurns(
+        () =>
+          threadMarks().length >= count &&
+          writesOf(queryClient).rows().length === 0 &&
+          queryClient.isFetching() === 0,
+        `${count} thread read marks received, and the page settled`
+      );
+      return threadMarks();
+    },
     turn: (id) => {
       const element = view.container.querySelector<HTMLElement>(`[data-turn="${id}"]`);
       if (element === null) throw new Error(`expected the ${id} turn`);
@@ -2627,6 +2790,22 @@ function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: st
     },
     viewport,
   };
+}
+
+/** A thread's read mark as Dispatch receives it: through `readThrough`, under a key of its own. */
+function threadMark(id: string, readThrough: string) {
+  return expect.objectContaining({
+    body: { read_through: readThrough },
+    idempotencyKey: expect.any(String),
+    method: "PATCH",
+    params: { id, kind: "thread" },
+  });
+}
+
+/** The reads of the viewer's unread threads Dispatch received: a landed read mark reads the set
+ *  again, which the tests seed rather than read. */
+function unreadSetReads(): ReceivedRequest[] {
+  return received({ method: "get", route: "/api/v2/me/threads" });
 }
 
 /** The shared dwell with the fake clock it moves: this file's tests leave installing the clock to
@@ -2664,9 +2843,9 @@ test("landing on a message thread shows its replies and marks the thread read th
     const newest = page.turn("message:message-2");
     expect(page.viewport.observed()).toContain(newest);
     await dwellOnFakeClock(page.viewport, newest);
-    expect(page.mark.mock.calls).toEqual([
-      ["message-1", { read_through: "2026-09-09T00:05:00.25Z" }, keyedAttempt],
-    ]);
+    expect(await page.threadMarks(1)).toEqual([threadMark("message-1", "2026-09-09T00:05:00.25Z")]);
+    expect(unreadSetReads()).toHaveLength(1);
+    expect(screen.getByText("Session reply message-2")).toBeInTheDocument();
   } finally {
     page.cleanup();
   }
@@ -2685,9 +2864,8 @@ test("a message thread taller than the screen is marked read from its newest rep
     await screen.findByText("Session reply message-3");
     act(() => page.viewport.show(page.turn("message:message-1"), { height: 3_000, visible: 300 }));
     await dwellOnFakeClock(page.viewport, page.turn("message:message-3"));
-    expect(page.mark.mock.calls).toEqual([
-      ["message-1", { read_through: "2026-09-09T00:06:00Z" }, keyedAttempt],
-    ]);
+    expect(await page.threadMarks(1)).toEqual([threadMark("message-1", "2026-09-09T00:06:00Z")]);
+    expect(unreadSetReads()).toHaveLength(1);
     // The older reply is not what the mark watches.
     expect(page.viewport.observed()).not.toContain(page.turn("message:message-2"));
   } finally {
@@ -2708,9 +2886,11 @@ test("a targeted message's thread is marked read once its newest reply is on scr
   try {
     await screen.findByText("Session reply message-2");
     await dwellOnFakeClock(page.viewport, page.turn("message:message-2"));
-    expect(page.mark.mock.calls).toEqual([
-      ["message-1", { read_through: "2026-09-09T00:07:00Z" }, keyedAttempt],
-    ]);
+    expect(await page.threadMarks(1)).toEqual([threadMark("message-1", "2026-09-09T00:07:00Z")]);
+    expect(unreadSetReads()).toHaveLength(1);
+    expect(
+      within(page.turn("message:message-1")).getByText("Session reply message-2")
+    ).toBeInTheDocument();
   } finally {
     page.cleanup();
   }
@@ -2747,9 +2927,9 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
     await dwellOnFakeClock(page.viewport, replyItem);
-    expect(page.mark.mock.calls).toEqual([
-      ["root-comment", { read_through: reply.created_at }, keyedAttempt],
-    ]);
+    expect(await page.threadMarks(1)).toEqual([threadMark("root-comment", reply.created_at)]);
+    expect(unreadSetReads()).toHaveLength(1);
+    expect(replyItem).toHaveTextContent("Reply comment");
   } finally {
     page.cleanup();
   }
@@ -2789,9 +2969,9 @@ test("on a phone, landing on a comment opens its thread dialog and reading it ma
     const replyItem = within(dialog).getByText("Reply comment").closest("li");
     if (replyItem === null) throw new Error("expected the reply's item");
     await dwellOnFakeClock(page.viewport, replyItem);
-    expect(page.mark.mock.calls).toEqual([
-      ["root-comment", { read_through: reply.created_at }, keyedAttempt],
-    ]);
+    expect(await page.threadMarks(1)).toEqual([threadMark("root-comment", reply.created_at)]);
+    expect(unreadSetReads()).toHaveLength(1);
+    expect(within(dialog).getByText("Reply comment")).toBeInTheDocument();
   } finally {
     page.cleanup();
     restoreViewport();

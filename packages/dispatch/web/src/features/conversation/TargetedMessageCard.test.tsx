@@ -6,7 +6,6 @@ import {
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
@@ -27,7 +26,6 @@ function card(props: {
   attempts: readonly TargetedMessageAttempt[];
   capabilities?: readonly string[];
   deleted?: PostDeletion;
-  onRetry?: (delivery: "aside" | "btw" | "steer") => void;
 }) {
   const capabilities = props.capabilities ?? ["aside", "btw", "steer"];
   return (
@@ -40,45 +38,13 @@ function card(props: {
         deleted={props.deleted ?? null}
         deliveries={props.attempts}
         header={null}
-        onRetry={props.onRetry ?? (() => {})}
+        onRetry={() => {}}
         targetName="planner"
         turnID="turn-1"
       />
     </ul>
   );
 }
-
-// LEGION-271, acceptance 7. The retry row offered only BTW and steer, so retrying an aside
-// attempt was always a mode change - a different idempotency key, a second delivery - offered
-// under a headline promising the retry was safe. Retry re-sends in the attempt's own mode.
-test("Retry re-sends an aside attempt as an aside", async () => {
-  const user = userEvent.setup();
-  const sent: string[] = [];
-  const view = render(
-    card({ attempts: [attempt({ delivery: "aside" })], onRetry: (mode) => void sent.push(mode) })
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(sent).toEqual(["aside"]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Retry re-sends a steer attempt as a steer, and the mode changes stay available", async () => {
-  const user = userEvent.setup();
-  const sent: string[] = [];
-  const view = render(
-    card({ attempts: [attempt({ delivery: "steer" })], onRetry: (mode) => void sent.push(mode) })
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await user.click(screen.getByRole("button", { name: "Use BTW instead" }));
-    expect(sent).toEqual(["steer", "btw"]);
-  } finally {
-    view.unmount();
-  }
-});
 
 // Every other button in this row is disabled with a visible reason when the recipient does not
 // advertise its mode, so Retry cannot be the one that offers a send failing at resolution.

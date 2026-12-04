@@ -1,6 +1,8 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
-import { ApiError, api } from "../../api/client";
+import { postedComment } from "../../__tests__/fake-answers/comments";
+import { received, serve } from "../../__tests__/fake-server";
+import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { requestFor, type SentRequest, sendAttempt } from "./send-request";
@@ -90,51 +92,60 @@ test("a comment's Retry after Dispatch's refusal is the request the composer sho
 // words alone: the server finds the words and anchors the comment to the block that holds them,
 // so the request names no occurrence and no mark.
 test("a comment on a statement is sent with its quote and no occurrence", async () => {
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  try {
-    const quote = "The box stays at the foot of the screen while the outline scrolls.";
-    const sent: SentRequest = {
-      ...refused,
-      draft: { body: "Even on a phone?", replacement: "" },
-      owner: { issueKey: "CORE-1", kind: "issue" },
-      pickedDelivery: undefined,
-      statement: { artifact: "core-1-spec", quote, row: "core-1-spec#b-r1" },
-    };
-    const bounds = { key: sent.sendKey };
-    await sendAttempt(sent)(bounds);
+  serve("post", "/api/v2/issues/{key}/comments", postedComment());
+  const quote = "The box stays at the foot of the screen while the outline scrolls.";
+  const sent: SentRequest = {
+    ...refused,
+    draft: { body: "Even on a phone?", replacement: "" },
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+    statement: { artifact: "core-1-spec", quote, row: "core-1-spec#b-r1" },
+  };
+  await sendAttempt(sent)({ key: sent.sendKey });
 
-    expect(createComment.mock.calls).toStrictEqual([
-      ["CORE-1", { anchor: { artifact: "core-1-spec", quote }, body: "Even on a phone?" }, bounds],
-    ]);
-  } finally {
-    createComment.mockRestore();
-  }
+  expect(received()).toEqual([
+    expect.objectContaining({
+      body: { anchor: { artifact: "core-1-spec", quote }, body: "Even on a phone?" },
+      idempotencyKey: "send-1",
+      method: "POST",
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/comments",
+    }),
+  ]);
 });
 
 // A reply under an ask is a comment that names the ask by `ask_id`, the field Dispatch reads for
 // it, and carries no `reply_to`, which Dispatch reads as a comment's id alone. A reply to a
 // comment still names that comment by `reply_to`.
 test("a reply under an ask names the ask by ask_id and no reply_to, and a reply to a comment names reply_to", async () => {
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  try {
-    const reply = (parentKind: "ask" | "comment"): SentRequest => ({
-      ...refused,
-      owner: { issueKey: "CORE-1", kind: "issue" },
-      pickedDelivery: undefined,
-      replyTo: {
-        actor: { id: "alice", kind: "user" },
-        excerpt: "",
-        id: `${parentKind}-1`,
-        parentKind,
-      },
-    });
-    await sendAttempt(reply("ask"))({ key: "send-ask" });
-    await sendAttempt(reply("comment"))({ key: "send-comment" });
-    expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toStrictEqual([
-      ["CORE-1", { ask_id: "ask-1", body: "Status please" }],
-      ["CORE-1", { body: "Status please", reply_to: "comment-1" }],
-    ]);
-  } finally {
-    createComment.mockRestore();
-  }
+  serve("post", "/api/v2/issues/{key}/comments", postedComment());
+  const reply = (parentKind: "ask" | "comment"): SentRequest => ({
+    ...refused,
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+    replyTo: {
+      actor: { id: "alice", kind: "user" },
+      excerpt: "",
+      id: `${parentKind}-1`,
+      parentKind,
+    },
+  });
+  await sendAttempt(reply("ask"))({ key: "send-ask" });
+  await sendAttempt(reply("comment"))({ key: "send-comment" });
+  expect(received()).toEqual([
+    expect.objectContaining({
+      body: { ask_id: "ask-1", body: "Status please" },
+      idempotencyKey: "send-ask",
+      method: "POST",
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/comments",
+    }),
+    expect.objectContaining({
+      body: { body: "Status please", reply_to: "comment-1" },
+      idempotencyKey: "send-comment",
+      method: "POST",
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/comments",
+    }),
+  ]);
 });
