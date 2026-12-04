@@ -283,7 +283,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
 
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	prompt := r.imp.takeTask("\nphase: " + string(phase.Retro))
+	prompt := r.imp.takePhaseTask(phase.Retro)
 	r.note("read back: the implementer was launched, registered and prompted its retro task (%s)", firstLine(prompt.Message))
 	r.published(r.key)
 	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
@@ -359,7 +359,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	}
 	r.note("read back: one checks-red notice on the architect's role topic, naming %s, the %s asked, why %s", red[0].Phase, red[0].Asked, red[0].Why)
 
-	task := r.merger.takeTask("\nphase: " + string(phase.Merging))
+	task := r.merger.takePhaseTask(phase.Merging)
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
 	time.Sleep(liveSettle)

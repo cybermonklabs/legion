@@ -9,7 +9,7 @@ package daemon
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 const (
@@ -63,7 +65,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.arch.endTurn()
 		r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
-		r.imp.takeTask("Phase: retro")
+		r.imp.takePhaseTask(phase.Retro)
 		r.note("read back: the architect signed off and the implementer took its retro task")
 	}
 
@@ -77,14 +79,14 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.imp.endTurn()
 		r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 		tester := r.claimant(claim.RoleTester, "ses_tester")
-		tester.takeTask("Phase: testing")
+		tester.takePhaseTask(phase.Testing)
 		if status, failure := tester.complete("tested", afterReviewHead, "pass", tester.handoff("test")); status != http.StatusOK {
 			t.Fatalf("tester's completion = %d %+v, want 200", status, failure)
 		}
 		tester.endTurn()
 		r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
 		reviewer = r.claimant(claim.RoleReviewer, "ses_reviewer")
-		reviewer.takeTask("Phase: reviewing")
+		reviewer.takePhaseTask(phase.Reviewing)
 		r.published(r.key)
 		r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
 		r.note("read back: %s is reviewing at %s; the reviewer's registered connection is working", r.key, afterReviewHead)
@@ -160,14 +162,23 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if landing == phase.Accepting {
 			r.publishSettlementOf(r.number, afterMergeHead, 1, []string{conflictRequiredCheck}, nil)
 			told := r.awaitHeard(claim.RoleArchitect, 1, testwait.Remaining(t))
+			wantPR := texts.PullRequestRef(liveRepo, r.number)
+			wantSummary := noticeSummary(texts.CISettled, r.key)
 			var settlement string
 			for _, message := range told {
-				if strings.Contains(message.Message, fmt.Sprintf("Pull request #%d:", r.number)) && strings.Contains(message.Message, afterMergeHead) {
-					settlement = message.Message
+				if message.Message != wantSummary {
+					continue
+				}
+				var settled texts.CISettledRecord
+				if err := json.Unmarshal([]byte(message.Payload), &settled); err != nil {
+					t.Fatalf("decode the architect's ci-settled message %q: %v", message.Payload, err)
+				}
+				if settled.Kind == texts.CISettled && settled.PullRequest == wantPR && settled.Head == afterMergeHead {
+					settlement = message.Message + ": " + message.Payload
 				}
 			}
 			if settlement == "" {
-				t.Fatalf("the architect took %+v, want the settlement naming merged head %s", told, afterMergeHead)
+				t.Fatalf("the architect took %+v, want %q naming pull_request %s and merged head %s", told, wantSummary, wantPR, afterMergeHead)
 			}
 			r.note("read back: the architect's role topic took the settlement at the merged head — %s", settlement)
 			signOff()
@@ -180,10 +191,19 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.imp.endTurn()
 		r.waitFor("the issue in merging", func(got api.Issue) bool { return got.Phase == phase.Merging })
 		r.merger = r.claimant(claim.RoleMerger, "ses_merger")
-		task := r.merger.takeTask("Phase: merging")
-		_, mergeTask, namesHead := strings.Cut(task.Message, " Head "+afterMergeHead+" is a merge of ")
-		if !namesHead || !strings.Contains(mergeTask, "merge head "+afterMergeHead+" once the checks that the repository requires pass") || strings.Contains(mergeTask, "approval") {
-			t.Fatalf("the merger's task = %q, want merged head %s and no approval wait", task.Message, afterMergeHead)
+		task := r.merger.takePhaseTask(phase.Merging)
+		fieldsEnd, blocks := texts.FirstRecord(task.Message)
+		fields := testfield.Fields(task.Message[:fieldsEnd])
+		wantPR := texts.PullRequestRef(liveRepo, r.number)
+		if fields["kind"] != string(texts.PhaseAssignment) || fields["issue"] != r.key ||
+			fields["phase"] != string(phase.Merging) || fields["branch"] != claim.IssueBranch(r.key) ||
+			fields["handoff_commit"] != afterMergeHead || fields["pull_request"] != wantPR ||
+			fields["merged_forward"] != conflictBase || fields["landed"] != afterMergeHead ||
+			fields["reviewed_head"] != "" || fields["review_id"] != "" ||
+			fields["stuck_round"] != "" || fields["ends_round"] != "" || fields["set_aside"] != "" ||
+			len(blocks) != 0 || fieldsEnd != len(task.Message) {
+			t.Fatalf("the merger's task = %q (fields %v), want a %s record for %s on %s with merged_forward %s, landed %s, handoff_commit %s, no review/approval-wait fields (reviewed_head, review_id, stuck_round, ends_round, set_aside), and no trailing text or blocks",
+				task.Message, fields, texts.PhaseAssignment, r.key, wantPR, conflictBase, afterMergeHead, afterMergeHead)
 		}
 		r.note("read back: after retro, the merger's start task names the merged head with no approval wait — %s", task.Message)
 		r.published(r.key)

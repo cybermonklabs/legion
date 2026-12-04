@@ -942,7 +942,14 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
 	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
 	time.Sleep(time.Second)
-	implementing := imp.takeTask("Phase: implementing")
+	want := "\nphase: " + string(phase.Implementing)
+	if f.r.base {
+		want = "Phase: " + string(phase.Implementing)
+	}
+	implementing := imp.takeTask(want)
+	if !isLookIDPhaseTask(implementing.Message, phase.Implementing, f.r.base) {
+		t.Fatalf("the implementer was prompted %q, want its %s phase task (base=%t)", firstLine(implementing.Message), phase.Implementing, f.r.base)
+	}
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
@@ -956,7 +963,7 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	f.waitFor("the child in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	tester := f.agent(f.register(claim.RoleTester, "ses_tester"))
 	tester.ready()
-	testing := tester.prompt("the tester's testing task", "Phase: testing")
+	testing := tester.phasePrompt("the tester's testing task", phase.Testing)
 	tester.ack(testing)
 	tester.begin(testing.ID)
 	f.r.note("%s: %s reached testing; its tester was launched, registered and prompted its testing task (%s), and works it",
@@ -1139,6 +1146,43 @@ func (a *lookIDAgent) prompt(what, want string) shimwire.Prompt {
 	}
 	if !strings.Contains(prompt.Message, want) {
 		t.Fatalf("the %s was prompted %q, want %s, saying %q", a.role, firstLine(prompt.Message), what, want)
+	}
+	return prompt
+}
+
+// isLookIDPhaseTask says whether text is a phase task of p: at the head (!base), a prompt whose
+// first record opens with `kind: phase-assignment` or `kind: phase-resume` and carries the line
+// `phase: <p>` before any block or blank line; under PRODUCTION_CHECK_LOOK_ID_BASE=1 (base), the
+// base daemon's `Phase: <p>` sentence. This file spells the record's words itself rather than
+// importing internal/texts or calling live_issue_proof_test.go's shared helper because
+// scripts/e2e/production-check-look-id.sh --base-commit lays this one file over the base commit,
+// which has neither (lines 101-105).
+func isLookIDPhaseTask(text string, p phase.Phase, base bool) bool {
+	if base {
+		return strings.Contains(text, "Phase: "+string(p))
+	}
+	fields := text
+	if blank := strings.Index(fields, "\n\n"); blank >= 0 {
+		fields = fields[:blank]
+	}
+	if block := strings.Index(fields, "\n<"); block >= 0 {
+		fields = fields[:block]
+	}
+	lines := strings.Split(fields, "\n")
+	if len(lines) == 0 || (lines[0] != "kind: phase-assignment" && lines[0] != "kind: phase-resume") {
+		return false
+	}
+	return slices.Contains(lines, "phase: "+string(p))
+}
+
+// phasePrompt waits for the next prompt handed to the step and checks that it is a phase task of p
+// (isLookIDPhaseTask).
+func (a *lookIDAgent) phasePrompt(what string, p phase.Phase) shimwire.Prompt {
+	t := a.f.t
+	t.Helper()
+	prompt := a.prompt(what, "")
+	if !isLookIDPhaseTask(prompt.Message, p, a.f.r.base) {
+		t.Fatalf("the %s was prompted %q, want %s (phase %s, base=%t)", a.role, firstLine(prompt.Message), what, p, a.f.r.base)
 	}
 	return prompt
 }
@@ -2791,7 +2835,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	}
 	imp.finish()
 	f.waitFor("the child's new run in testing", func(got api.Issue) bool { return got.Phase == phase.Testing && got.Generation > 1 })
-	testing := tester.prompt("the new run's testing task", "Phase: testing")
+	testing := tester.phasePrompt("the new run's testing task", phase.Testing)
 	if launched := f.launches(claim.RoleTester); launched != testerLaunches {
 		f.t.Fatalf("the tester was launched %d times since look 1, want its testing task in the session it worked look 1 in", launched-testerLaunches)
 	}

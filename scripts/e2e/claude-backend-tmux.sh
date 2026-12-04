@@ -1004,14 +1004,17 @@ background_pair_started() {
 # daemon's own task and is not one.
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
 # phase_task_reached OFFSET: past OFFSET bytes the transcript holds the daemon's task of an
-# implementing step, the user entry that opens with `Working copy: ` and names
-# `Phase: implementing.`: the task that starts the implementer's second step, which the run's
-# instructions.md has it answer with one line and no tool.
+# implementing step, a user entry whose text carries a `kind: phase-assignment` or
+# `kind: phase-resume` record with a `phase: implementing` line: the task that starts the
+# implementer's second step, which the run's instructions.md has it answer with one line and no
+# tool.
 phase_task_reached() {
   transcript_since "$1" | jq -R -s -e '
     any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
-      | if type == "string" then . else [.[]? | select(.type == "text") | .text] | join("\n") end;
-      startswith("Working copy: ") and contains("Phase: implementing."))' >/dev/null
+      | (if type == "string" then [.] elif type == "array" then [.[]? | select(.type == "text") | .text] else [] end)[]
+      | split("\n\n")[0] | split("\n<")[0] | split("\n");
+      (.[0] == "kind: phase-assignment" or .[0] == "kind: phase-resume")
+      and any(.[]; . == "phase: implementing"))' >/dev/null
 }
 # implementer_at_rest: the implementer's claim is idle and holds no task, so the turn the daemon's
 # last task started has ended: a claim holds its task (`pending` in `legion claims list`) until that

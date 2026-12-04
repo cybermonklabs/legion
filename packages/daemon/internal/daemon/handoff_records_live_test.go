@@ -1084,6 +1084,28 @@ func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
 	}
 }
 
+// awaitPhasePrompt is awaitPrompt for a phase task of p: it holds the prompt to a first record of
+// kind phase-assignment or phase-resume carrying phaseTaskLine(c.r.t, p) (isPhaseTask), plus each
+// additional substring in want.
+func (c *handoffClaimant) awaitPhasePrompt(p phase.Phase, want ...string) shimwire.Prompt {
+	c.r.t.Helper()
+	phaseLine := phaseTaskLine(c.r.t, p)
+	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	deadline := time.After(bound)
+	for {
+		select {
+		case prompt := <-c.prompts:
+			if isPhaseTask(prompt.Message, phaseLine) && holdsAll(prompt.Message, want) {
+				return prompt
+			}
+			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
+		case <-deadline:
+			c.r.t.Fatalf("%s was prompted with no %s phase task holding %q within %s", c.token, p, want, bound)
+			return shimwire.Prompt{}
+		}
+	}
+}
+
 // holdsAll says whether text holds each of parts.
 func holdsAll(text string, parts []string) bool {
 	for _, part := range parts {

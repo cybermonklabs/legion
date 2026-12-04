@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -416,6 +419,21 @@ func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	return prompt
 }
 
+// takePhaseTask is takeTask for a phase worker's start or resume task of p: it holds the prompt to
+// a first record of kind phase-assignment or phase-resume carrying phaseTaskLine(t, p)
+// (isPhaseTask), rather than matching a bare substring that a pod-wake or design-news record can
+// also hold.
+func (c *liveClaimant) takePhaseTask(p phase.Phase) shimwire.Prompt {
+	t := c.p.t
+	t.Helper()
+	want := phaseTaskLine(t, p)
+	prompt := c.takeTask(want)
+	if !isPhaseTask(prompt.Message, want) {
+		t.Fatalf("the %s was prompted %q, want a phase task (%s or %s) carrying %q", c.role, prompt.Message, texts.PhaseAssignment, texts.PhaseResume, want)
+	}
+	return prompt
+}
+
 // startTurn is the agent beginning a turn, on the prompt id when the daemon sent one and on
 // nothing when the turn is its own. It returns once the daemon has recorded the claim working.
 func (c *liveClaimant) startTurn(prompt string) {
@@ -616,6 +634,85 @@ func firstLine(task string) string {
 		line = line[:120] + "…"
 	}
 	return line
+}
+
+// recordFieldKey returns the JSON field key of fieldName on record type T, read from its struct
+// tag by reflection. It fails t when T has no such field or the field carries no JSON key.
+func recordFieldKey[T any](t testing.TB, fieldName string) string {
+	t.Helper()
+	rt := reflect.TypeFor[T]()
+	if rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	field, ok := rt.FieldByName(fieldName)
+	if !ok {
+		t.Fatalf("%s has no %s field", rt, fieldName)
+	}
+	tag, tagged := field.Tag.Lookup("json")
+	key, _, _ := strings.Cut(tag, ",")
+	if !tagged || key == "" || key == "-" {
+		t.Fatalf("%s.%s has no json key (%q)", rt, fieldName, tag)
+	}
+	return key
+}
+
+// phaseTaskLine renders a texts.PhaseAssignmentRecord for p through texts.Render and returns the
+// rendered line for its Phase field, whose JSON key is read from the struct tag by reflection. It
+// fails t when the record has no such field or the render writes no line for it.
+func phaseTaskLine(t testing.TB, p phase.Phase) string {
+	t.Helper()
+	key := recordFieldKey[texts.PhaseAssignmentRecord](t, "Phase")
+	rendered, err := texts.Render(texts.PhaseAssignmentRecord{
+		TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment},
+		Phase:    p,
+	})
+	if err != nil {
+		t.Fatalf("render phase assignment for %s: %v", p, err)
+	}
+	prefix := key + ": "
+	for line := range strings.SplitSeq(rendered, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	t.Fatalf("rendered PhaseAssignmentRecord for %s wrote no %q line:\n%s", p, key, rendered)
+	return ""
+}
+
+// isPhaseTask says whether text's first record (texts.FirstRecord, its fields) is of kind
+// texts.PhaseAssignment or texts.PhaseResume and carries phaseLine (phaseTaskLine). Any leading
+// `<system-reminder>...</system-reminder>` wrapper a harness puts ahead of a user text block is
+// stepped past before reading the first record.
+func isPhaseTask(text, phaseLine string) bool {
+	for {
+		trimmed := strings.TrimLeft(text, "\n")
+		if !strings.HasPrefix(trimmed, "<system-reminder>") {
+			text = trimmed
+			break
+		}
+		_, after, ok := strings.Cut(trimmed, "</system-reminder>")
+		if !ok {
+			return false
+		}
+		text = after
+	}
+	fieldsEnd, _ := texts.FirstRecord(text)
+	lines := strings.Split(text[:fieldsEnd], "\n")
+	if len(lines) == 0 {
+		return false
+	}
+	if lines[0] != "kind: "+string(texts.PhaseAssignment) && lines[0] != "kind: "+string(texts.PhaseResume) {
+		return false
+	}
+	return slices.Contains(lines, phaseLine)
+}
+
+// phaseTaskMatcher builds a predicate matching a phase task of p (isPhaseTask with phaseTaskLine),
+// resolving the rendered line eagerly on the test goroutine so a missing field fails t immediately.
+func phaseTaskMatcher(t testing.TB, p phase.Phase) func(string) bool {
+	t.Helper()
+	want := phaseTaskLine(t, p)
+	return func(text string) bool { return isPhaseTask(text, want) }
 }
 
 // liveBatchQuery reads req, a POST to the GraphQL endpoint, as a batch's query of pull requests by

@@ -74,6 +74,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +89,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // convergeBase is the pull request's base branch, the repository's default.
@@ -102,7 +104,7 @@ const (
 )
 
 // The reasons the two backward moves of the proof give, each of which the move posts on the issue
-// and composes into the task of the implementer's entry it raises (workflow's task, `Reason:`).
+// and composes into the task of the implementer's entry it raises (workflow's task, reason block).
 const (
 	convergeTesterReason   = "the tests show a fault in the code; back to implementing"
 	convergeReviewerReason = "the review finds a fault in the code; back to implementing"
@@ -704,8 +706,11 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		t.Fatalf("the implementer was sent delivery %s, of row %d, at or below the deleted row %s%d, want a row the sweep wrote after the delete",
 			task.DeliveryID, row, outboxDeliveryPrefix, deleted.id)
 	}
-	if !strings.Contains(task.Message, "Reason: "+convergeReviewerReason) {
-		t.Fatalf("the implementer was sent %q, want the task entry %d names, which the reviewer's move back wrote", task.Message, deleted.entry)
+	reasonBlock := recordFieldKey[texts.PhaseAssignmentRecord](t, "Reason")
+	_, blocks := texts.FirstRecord(task.Message)
+	if !slices.ContainsFunc(blocks, func(b texts.Span) bool { return b.Name() == reasonBlock && b.Words == convergeReviewerReason }) {
+		t.Fatalf("the implementer was sent %q, want a %s block holding %q, the reason the reviewer's move back wrote for entry %d",
+			task.Message, reasonBlock, convergeReviewerReason, deleted.entry)
 	}
 	testwait.Eventually(t, "the implementer given the entry its phases row names", func() bool {
 		phaseEntry, givenEntry = r.entries()

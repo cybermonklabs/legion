@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // reviewRangeLive is one run of the proof: the handoff records rig booted over the real Dispatch,
@@ -230,10 +231,10 @@ func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 // the reviewing task naming the tester's handoff of round 1, and keeps it as issue's task.
 func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester = r.claimant(claim.RoleTester, issue.key, "ses_"+issue.name+"_tester")
-	issue.tester.awaitPrompt("kind: phase-resume", "\nphase: testing")
+	issue.tester.awaitPhasePrompt(phase.Testing, "kind: "+string(texts.PhaseResume))
 	test := r.pass(issue, 1)
 	issue.reviewer = r.claimant(claim.RoleReviewer, issue.key, "ses_"+issue.name+"_reviewer")
-	issue.task = issue.reviewer.awaitPrompt("\nphase: reviewing", handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine(issue.key, "test", test.version)).Message
 	r.note("round 1: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }
@@ -280,7 +281,7 @@ func (r *reviewRangeLive) entryNamedIn(task string) int64 {
 func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
-	implementer.awaitPrompt("\nphase: implementing")
+	implementer.awaitPhasePrompt(phase.Implementing)
 	r.pulls.head(issue.key, issue.second)
 	r.publishPushOf(issue.key, issue.first, issue.second)
 	r.publishSynchronizeOf(issue.number, issue.key, issue.second, "main", "the pull request of "+issue.key, time.Now())
@@ -296,11 +297,11 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	implementer.endTurn()
 	r.waitPhase(issue.key, phase.Testing)
 	r.note("the implementer completed at %s naming %s; read back: %s is in testing", issue.second, implement.line, issue.key)
-	issue.tester.awaitPrompt("\nphase: testing", handoffLine(issue.key, "implement", implement.version))
+	issue.tester.awaitPhasePrompt(phase.Testing, handoffLine(issue.key, "implement", implement.version))
 	test := r.pass(issue, 2)
 	issue.reviewer = r.relaunchClaimant(issue.reviewer)
 	r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
-	issue.task = issue.reviewer.awaitPrompt("\nphase: reviewing", handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine(issue.key, "test", test.version)).Message
 	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }

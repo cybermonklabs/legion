@@ -93,6 +93,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -270,11 +271,11 @@ func newLateCompletionLive(t *testing.T) *lateCompletionLive {
 	// moment the pane reports ready. The implementer's is held until step 1 has written the record
 	// it reads; the tester's until step 3 has; the reviewer's until step 5's approval has moved the
 	// issue to accepting.
-	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("phase: "+string(phase.Implementing),
+	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].armPhase(t, phase.Implementing,
 		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement record names, pushed to the branch."}, true)
-	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("phase: "+string(phase.Testing),
+	r.testerCall = r.panes[r.token(claim.RoleTester)].armPhase(t, phase.Testing,
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
-	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].arm("phase: "+string(phase.Reviewing),
+	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].armPhase(t, phase.Reviewing,
 		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review record names and approved it."}, true)
 
 	r.seed()
@@ -377,8 +378,8 @@ func (r *lateCompletionLive) overrides() overrides {
 // GitHub would merge (mergeable and clean, so the approval of step 5 moves the issue on rather
 // than waiting for GitHub's answer), holding its tree's admission slot with its lifecycle open,
 // and its implementer's claim mid-launch, which this boot relaunches. The claim holds the task its
-// phase's start left pending, written as the daemon writes a phase's task line, which is what
-// admission's repair of a slotted worker passes over. Every pane's role prompt is an operator's
+// phase's start left pending, rendered as the daemon writes a phase-assignment record, which is
+// what admission's repair of a slotted worker passes over. Every pane's role prompt is an operator's
 // short prompt file (writePrompt): nothing here reads a prompt.
 func (r *lateCompletionLive) seed() {
 	t := r.t
@@ -415,7 +416,16 @@ func (r *lateCompletionLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
-	task := fmt.Sprintf("Continue %s. Issue: %s. Phase: implementing. Pull request: #%d.", listed.Title, r.key, r.number)
+	task, err := texts.Render(texts.PhaseAssignmentRecord{
+		TaskHead:    texts.TaskHead{Kind: texts.PhaseAssignment, Issue: r.key},
+		Title:       listed.Title,
+		Phase:       phase.Implementing,
+		Standing:    texts.Standing{Branch: claim.IssueBranch(r.key)},
+		PullRequest: texts.PullRequestRef(liveRepo, r.number),
+	})
+	if err != nil {
+		t.Fatalf("render the implementer's seeded task: %v", err)
+	}
 	if err := r.st.PutDelivery(ctx, implementer, supervise.Delivery{
 		ID: "seeded-start-" + randomSuffix(t), Task: task, Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
 	}); err != nil {
@@ -895,6 +905,7 @@ type completionStandin struct {
 type paneCall struct {
 	pane   *completionStandin
 	marker string
+	match  func(string) bool
 	input  map[string]any
 	id     string
 	tool   string
@@ -938,6 +949,18 @@ func (s *completionStandin) arm(marker string, input map[string]any, held bool) 
 		call.held, call.release = hold, func() { once.Do(func() { close(hold) }) }
 	}
 	s.armed = append(s.armed, call)
+	return call
+}
+
+// armPhase is arm for a phase task of p: it matches a turn carrying a text block whose first record
+// is a phase-assignment or phase-resume carrying phaseTaskLine(t, p) (isPhaseTask).
+func (s *completionStandin) armPhase(t testing.TB, p phase.Phase, input map[string]any, held bool) *paneCall {
+	t.Helper()
+	want := phaseTaskLine(t, p)
+	call := s.arm(want, input, held)
+	s.mu.Lock()
+	call.match = func(text string) bool { return isPhaseTask(text, want) }
+	s.mu.Unlock()
 	return call
 }
 
@@ -1076,7 +1099,18 @@ func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, call := range s.armed {
-		if strings.Contains(text, call.marker) {
+		matched := false
+		if call.match != nil {
+			for _, block := range turn {
+				if block.Type == "text" && call.match(block.Text) {
+					matched = true
+					break
+				}
+			}
+		} else {
+			matched = strings.Contains(text, call.marker)
+		}
+		if matched {
 			s.armed = slices.Delete(s.armed, i, i+1)
 			s.made = append(s.made, call)
 			call.task, call.tool = text, request.Tools[at].Name
