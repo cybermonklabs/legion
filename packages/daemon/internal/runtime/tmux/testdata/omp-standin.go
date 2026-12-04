@@ -57,6 +57,10 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "--help" {
+		fmt.Fprintln(os.Stdout, "      --resume-in-cwd  Resume in the current working directory")
+		return nil
+	}
 	report := Report{Pid: os.Getpid(), Argv: os.Args}
 	resume := ""
 	for i := 1; i < len(os.Args); i++ {

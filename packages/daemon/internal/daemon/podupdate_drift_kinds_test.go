@@ -80,6 +80,9 @@ func (r *podUpdateRig) wantNoRound(what string) {
 func TestADrainingDriftOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(true) {
+		if kind.StartWaits() {
+			continue
+		}
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

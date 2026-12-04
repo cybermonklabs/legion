@@ -1514,40 +1514,18 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
-// which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
-// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
-// under the state directory under tmux; for the reviewer, its own clone of the issue
-// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
-// issue's volume and the state directory on the daemon's host, since the reviewer works there and
-// no other role does. It is asked for the issue key, the repository it is handed and the role: at
-// a composing the repository the issue's record holds and the phase's worker
-// (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role but the reviewer gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), and the
-// reviewer that name's directory beside its own clone of the issue (workspace.ReviewLocation). A
-// record that holds no repository, or one that does not parse, is not asked of the runtime: no
-// launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the
-// branch alone. The runtime answers the zero Repository as its
-// launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox
-// runtime refuses it (workspace.Location). A repository the runtime refuses names no directory,
-// and the task names the branch alone.
+// engineWorkspaceDir locates the issue's working copy or a task's sibling working copy in the
+// configured runtime. Every issue task uses that existing workspace. A runtime that refuses the
+// repository supplies no directory.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
-	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		root, place = sandbox.TreeRoot, sandbox.WorkspaceDir
+		place = sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository, role claim.Role) string {
+	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() {
-			dir, err = workspace.ReviewLocation(root, repo, key)
-		}
 		if err != nil {
 			return ""
 		}
@@ -2129,7 +2107,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2137,7 +2115,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2472,15 +2450,14 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings the
-// one there to head, the head the launch gives the reviewer, at every reviewer launch
-// (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
-// the shared clone it is made from.
-func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
+// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
+// provision of the shared clone, as ensureWorkspace does.
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
-		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
+		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns

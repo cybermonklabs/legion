@@ -125,7 +125,7 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 		Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 	}}}}
 	line := bootprobe.RoleOverlaysRefusedLine("tester", "/etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory")
-	outcome := r.judge("legion-probe", "sha256:00", pod, line+"\n", nil, 5)
+	outcome := r.judge("legion-probe", "sha256:00", pod, line+"\n", nil, 5, false)
 	want := "the probe pod legion-probe refused role tester's Oh My Pi overlays: /etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory; " +
 		"the probe pod mounts runtime.kubernetes.pod's volumes as every pod does, so the tester's Oh My Pi would not start: add the file to the ConfigMap its mount serves, or correct role_config_files.tester — log tail: " + line + "\n"
 	if outcome.Refusal == nil || outcome.Refusal.Error() != want {

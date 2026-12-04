@@ -1,26 +1,20 @@
 #!/bin/sh
-# The git first on a pod's PATH, /opt/legion/bin/git (worker.Dockerfile). It changes two commands,
-# a commit and a push, and, for the reviewer alone, every command; it runs every other one
-# unchanged: the real git, /usr/bin/git, gets "$@" as it came.
+# The Git wrapper first on a pod's PATH, /opt/legion/bin/git (worker.Dockerfile).
+# It handles commits, pushes and reviewer read commands. Other commands go to /usr/bin/git unchanged.
 #
 # A reviewer's command (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
 # `-c core.fsmonitor=false -c core.hooksPath=/dev/null` immediately before the subcommand, and a
 # diff, log, show, format-patch, whatchanged, blame, annotate or bare reflog also with
 # `--no-ext-diff --no-textconv` immediately after it, and a reflog show after its word show, so no
-# fsmonitor command, hook, diff driver command or text conversion that a configuration names runs
-# under the reviewer's claim: not one its own clone's configuration names, nor one a repository the
-# head commits carries, which every git run below that directory reads as its own
-# (packages/daemon/internal/workspace/reviewgit.go says what each setting is for). A reflog's
-# list, exists, expire and delete take neither flag. A command of any subcommand that names
+# fsmonitor command, hook, diff driver command or text conversion runs through those paths.
+# The reviewer reads evidence with `legion review-read`, not this wrapper.
+# packages/daemon/internal/workspace/reviewgit.go describes the settings.
+# A reflog's list, exists, expire and delete take neither flag. A command of any subcommand that names
 # --ext-diff or --textconv itself, before a `--`, is refused, since it would take the two flags back
 # or run the conversion itself; so is a range-diff, whose inner log runs a text conversion those
-# flags do not reach, and a format-patch that names --range-diff. The reviewer's branch below is
-# reviewerGitRules of that file, two spaces in,
-# and the global options its scan reads are reviewGitGlobalOptions there: the tmux runtime's shim
-# is written from the same text, and a test (TestTheImagesGitWrapperCarriesTheReviewersRule) holds
-# this file to it. The runtime sets the same two settings, and no global or system configuration,
-# in the reviewer's environment (gitConfigEnvFor,
-# packages/daemon/internal/runtime/sandbox/manifest.go), which every other git it runs reads too.
+# flags do not reach, and a format-patch that names --range-diff.
+# The reviewer environment also sets the two Git settings and disables global and system Git
+# configuration for every Git command it runs (gitConfigEnvFor in the sandbox runtime).
 #
 # A commit goes to `legion git --real /usr/bin/git` (packages/daemon/cmd/legion/git.go), which
 # adds the commit's Omp-Session and Legion-Role trailers and then runs the real git. It adds each
@@ -157,10 +151,9 @@ if [ "$push" -eq 0 ] && { [ -z "$sub" ] || [ "${LEGION_ROLE:-}" != reviewer ]; }
   exec "$real" "$@"
 fi
 
-# A reviewer's command: reviewerGitRules of packages/daemon/internal/workspace/reviewgit.go, two
-# spaces in. Only the ahead words in front of the subcommand are rebuilt, each quoted for the eval
-# at its end, which then hands the rest of the list on as it came ("$@"), so the cost does not grow
-# with the square of the argument count either.
+# Apply the reviewer's Git settings and diff rules. Quote only the global options before the
+# subcommand, then pass the remaining arguments unchanged.
+# The tmux wrapper applies the same policy in internal/workspace/reviewgit.go.
 if [ "$push" -eq 0 ]; then
   front=
   while [ "$ahead" -gt 0 ]; do

@@ -891,14 +891,11 @@ func (k Known) Validate() error {
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
-// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
-// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
-// head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
+// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the recorded pull request
+// endpoints a reviewer receives for this launch. Both runtimes supply them to the verified
+// reader in the existing issue workspace without moving its checkout. They are empty for other
+// roles. When the recorded head moves, the reviewer starts again on its session at the new
+// head (supervise's ReviewHeadMoved). Model is the
 // model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
 // no model named to Claude Code.
@@ -924,6 +921,7 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	ReviewBase        string
 	Model             string
 }
 

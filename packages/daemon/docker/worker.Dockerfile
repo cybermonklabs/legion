@@ -154,7 +154,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261201-121057 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261203-024609 pin, jj's at its
 # 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -164,7 +164,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
+ARG OMP_SHA256=4d832a31ab91d46a0eddf879d7b0754fd146957f3493e7365a7b059e33497350
 ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -2138,9 +2138,10 @@ ARG GH_STACK_TOOL
 # one `probe-image: capability <name>: <status> (<detail>)` line per row, then
 # `probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered
 # agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version>
-# omp-session-id=<taken|absent|unread> daemon-api-version=<N>` — `on` here is
-# Oh My Pi's own default for retry.modelFallback, since the build runs under no operator overlay; a
-# probe pod reads the operator's value — and a build whose image lacks a capability fails here, the
+# omp-session-id=<taken|absent|unread> omp-resume-in-cwd=<taken|absent|unread>
+# daemon-api-version=<N>` — the two flag marks come from one `omp --help`; `on` is Oh My Pi's
+# own default for retry.modelFallback because the build runs under no operator overlay; a probe
+# pod reads the operator's value — and a build whose image lacks a capability fails here, the
 # probe naming every failure. The daemon's probe Sandbox runs it again at every boot with its own
 # contract, on the pod baseline and under the operator's pod, resolving every agent's model, and
 # refuses an agent-models=skipped result, before any claim runs on the image

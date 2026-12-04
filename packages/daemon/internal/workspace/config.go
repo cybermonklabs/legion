@@ -81,6 +81,10 @@ type Command struct {
 	Dir     string
 	Stdin   string
 	Timeout time.Duration
+	// stdoutLimit is the private output bound of a caller that reads command output as bytes. A
+	// positive bound stops the process group when its stdout would exceed the bound; that caller
+	// takes Result.stdout so the runner need not copy the bounded output through a string.
+	stdoutLimit int64
 	// Clone is the shared clone whose workspace Dir is, for a jj command run in a workspace's own
 	// directory (RunCheckedIn, which also names Dir with -R): the runner refuses one whose `.jj`
 	// is missing or not a real directory, or whose `.jj/repo` names any other repository
@@ -103,6 +107,30 @@ type Result struct {
 	Stderr   string
 	ExitCode int
 	TimedOut bool
+	// stdout is only the bounded private output Command.stdoutLimit asked the runner to retain.
+	// It leaves Stdout untouched for all ordinary command callers.
+	stdout []byte
+}
+
+var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
+
+// boundedStdout stops the command when accepting a write would pass limit. It retains no bytes
+// beyond limit, and the caller discards its retained prefix when tooLarge is true.
+type boundedStdout struct {
+	// Keep the buffer private so io.Copy cannot bypass Write through Buffer.ReadFrom.
+	buffer   bytes.Buffer
+	limit    int64
+	cancel   context.CancelFunc
+	tooLarge bool
+}
+
+func (b *boundedStdout) Write(p []byte) (int, error) {
+	if int64(len(p)) > b.limit-int64(b.buffer.Len()) {
+		b.tooLarge = true
+		b.cancel()
+		return 0, errCommandStdoutTooLarge
+	}
+	return b.buffer.Write(p)
 }
 
 // Runner is injected so provisioning's exact argv, environment, directory, and timeout are
@@ -264,10 +292,8 @@ func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]strin
 }
 
 // NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
-// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
-// jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
-// enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
-// power over the mounts that cover what no role may read.
+// process attributes. Role launch uses it to prepare the review commits as the role's
+// unprivileged user, without permission to change role-init's mounts.
 func NewRunnerEntering(timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
 	return execRunner{timeout: timeout, tools: tools, enter: enter}
 }
@@ -288,8 +314,8 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if !filepath.IsAbs(command.Dir) {
 		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
 	}
-	bounded, cancel := context.WithTimeout(ctx, command.Timeout)
-	defer cancel()
+	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
+	defer cancelDeadline()
 
 	executable, ok := r.tools[command.Argv[0]]
 	if !ok {
@@ -358,13 +384,27 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		r.enter(child.SysProcAttr)
 	}
 	var stdout, stderr bytes.Buffer
-	child.Stdout = &stdout
+	var limited *boundedStdout
+	if command.stdoutLimit > 0 {
+		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
+		child.Stdout = limited
+	} else {
+		child.Stdout = &stdout
+	}
 	child.Stderr = &stderr
 	err = child.Run()
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	result := Result{Stderr: stderr.String()}
+	if limited != nil {
+		if limited.tooLarge {
+			return result, errCommandStdoutTooLarge
+		}
+		result.stdout = limited.buffer.Bytes()
+	} else {
+		result.Stdout = stdout.String()
+	}
 	// TimedOut is read before the run's own error is propagated, not after: exec reports a command
 	// whose Cancel succeeded and which then exited cleanly as the context's error (watchCtx), and
 	// procgroup.Err passes context.DeadlineExceeded through, so a git that handles its SIGTERM,
@@ -1106,9 +1146,7 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
 // own configuration (configurePackWindows), for the shared public leak check's git; the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig); and the GIT_CONFIG
-// pairs of the reviewer's own clone's provisioning (reviewProvisionEnv), whose git reads no system
-// file either, and whose fetch from origin takes isolatedGit (fetchFromOrigin).
+// isolatedGit command prefix and the verified review reader; neither reads the system file.
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
 // --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
 // this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads

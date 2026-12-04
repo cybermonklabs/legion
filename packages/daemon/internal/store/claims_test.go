@@ -546,9 +546,8 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
-// (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
-// process runs reads them back, and with them where the reviewer's own clone stands, so the
-// reviewer's next task goes to the process it found when the head has not moved. A claim written
+// (ReviewLaunchGeneration) survive a daemon restart. An unchanged recorded head can continue in
+// the process the daemon found. A claim written
 // with no reviewer's launch reads back with neither, "" at generation 0.
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()

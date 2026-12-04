@@ -31,6 +31,24 @@ func On(searchPath, name string) (string, bool) {
 	return "", false
 }
 
+// CompiledOn returns the first compiled executable named name on an absolute PATH entry.
+func CompiledOn(searchPath, name string) string {
+	for _, dir := range filepath.SplitList(searchPath) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if _, compiled, err := Kind(path); err == nil && compiled {
+			return path
+		}
+	}
+	return ""
+}
+
 // Found is one executable that Others found: the index of its entry in the PATH string, the path to
 // it (that entry, a slash and the name), and what os.Stat says of it.
 type Found struct {

@@ -3057,8 +3057,8 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the implementer, or in merging the merger) to merge
-// the base forward in the issue workspace, the one workspace every role of the issue but the
-// reviewer shares, as the worker skill's conflicts reference says, and to push the issue branch,
+// the base forward in the issue workspace every role of the issue shares, as the worker skill's
+// conflicts reference says, and to push the issue branch,
 // with no handoff and no completion for the merge. In implementing it also says that the
 // implementer's own assignment and its completion stand: the act starts no phase entry there. To
 // the merger it also says that the merge is its own to resolve (cybermonklabs/legion#4979) and
@@ -3070,17 +3070,20 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // writing the workspace now (the merger also: not to merge the pull request or put it in the merge
 // queue), not to complete its phase at the old head but at the new head the daemon names, to keep
 // its session and its turn's jobs, that it is told the new head when it lands, and that a result
-// it recorded at the old head stays a result of the old head. The reviewer shares no workspace: its
-// $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and the daemon
-// starts it again in a clone at the new head before it tells it that head (supervise's
-// ReviewHeadHolds), so its hold says so, and tells it to stop its review rather than its writes.
-// That relaunch keeps its session and ends its process and the jobs of its turn, so its hold says
-// that instead of telling it to keep those jobs.
+// it recorded at the old head stays a result of the old head. The reviewer writes nothing to the
+// workspace, and its process reads only the head its launch gave it: the daemon starts that
+// process again at the record's head, on its session, before it tells the reviewer that head
+// (supervise's ReviewHeadHolds). So the reviewer's hold says so and tells it to stop its review
+// rather than its writes, and says that the relaunch keeps its session and ends its process and the
+// jobs of its turn, instead of telling it to keep those jobs.
 //
 // The landed names both heads and how to read what changed (readMerge): for a merge of the base,
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
 // the merge's first parent for the files the base brought in, and for any other new head `git
-// diff` from the old head to the new. Then the worker goes on at the new head. To the merger in
+// diff` from the old head to the new; for the reviewer, the verified reader's diff since the old
+// head and its diff of the whole pull request at the new head, which the process it reaches reads,
+// since the daemon publishes a reviewer's landed only to a process launched at the record's head
+// (internal/daemon's deliverHeld). Then the worker goes on at the new head. To the merger in
 // merging it also says to merge the pull request or put it in the merge queue at the new head once
 // the checks the repository requires pass, with no new review, and the
 // merger's task says the same (workflow's task).
@@ -3110,7 +3113,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace."+
+			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
 			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base), p.Base, own)
@@ -3121,9 +3124,8 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		case claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case claim.RoleReviewer:
-			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace."+
-				" Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it."+
-				" Before the daemon tells you the new head, it starts your process again in a clone at that head.", p.Base)
+			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the shared issue workspace."+
+				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
 			stop = " Stop your review now."
 			keep = " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn."
 		}
@@ -3178,8 +3180,13 @@ func (p MergeForwardMessage) tells() claim.Role {
 // changed (Message): for a merge of the base, `git show --remerge-diff` for how the merge resolved
 // the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
 // for the files the base brought in; for any other new head, `git diff` from the old head to the
-// new, whose diff holds the base's own changes too.
+// new, whose diff holds the base's own changes too. The reviewer reads neither: its process reads
+// only the commit its launch gave it, so it reads with `legion review-read diff`, from the old
+// head and over the whole pull request, which shows the merge's resolution against the base.
 func (p MergeForwardMessage) readMerge() string {
+	if p.Role == claim.RoleReviewer || p.Step == MergeForwardReview {
+		return fmt.Sprintf("run `legion review-read diff %s` after the relaunch at %s, and read the full pull request with `legion review-read diff` to check the merge resolution.", p.Head, p.Landed)
+	}
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)

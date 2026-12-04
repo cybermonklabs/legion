@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -648,6 +649,36 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 	}
 	if reflect.DeepEqual(probe.Resources, opts.Resources.Controller) {
 		t.Errorf("the image probe carries the controller's reservation %+v; it must carry its own", opts.Resources.Controller)
+	}
+}
+
+// An image needs --resume-in-cwd only when this deployment launches its reviewer through OMP.
+// A deployment with a Claude Code reviewer may keep serving another role from an older image.
+func TestImageProbeRequiresResumeInCWDOnlyForAnOMPReviewer(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name     string
+		backends map[claim.Role]runtime.Backend
+		want     bool
+	}{
+		{"the default OMP reviewer", nil, true},
+		{"an explicit OMP reviewer beside Claude workers", map[claim.Role]runtime.Backend{
+			claim.RoleImplementer: runtime.BackendClaude,
+			claim.RoleReviewer:    runtime.BackendOmp,
+		}, true},
+		{"a Claude Code reviewer", map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.WorkerBackends = testCase.backends
+			probe, err := imageProbe(cfg, promptrefs.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe.RequireResumeInCWD != testCase.want {
+				t.Errorf("imageProbe RequireResumeInCWD = %t, want %t", probe.RequireResumeInCWD, testCase.want)
+			}
+		})
 	}
 }
 

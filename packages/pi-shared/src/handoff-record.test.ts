@@ -773,23 +773,7 @@ test("a failing jj surfaces its command and stderr", async () => {
   );
 });
 
-// The head `ready_for_update` reports: the issue branch at the remote, read with the pane's jj.
-test("the branch head is the issue bookmark at origin, and empty when the remote has no such branch", async () => {
-  const calls: string[][] = [];
-  const answer = async (head: string) => {
-    const jj: JjRunner = async (args, cwd) => {
-      expect(cwd).toBe(env.LEGION_WORKSPACE);
-      calls.push([...args]);
-      return head;
-    };
-    return findPushedBranchHead({ env, jj });
-  };
-  await expect(answer(TIP)).resolves.toBe(TIP);
-  expect(calls).toEqual([["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"]]);
-  // A planner step that runs before the branch's first push: no branch at the remote, and no error.
-  await expect(answer("")).resolves.toBe("");
-
-  // The issue key names the branch, and a worker sets its own environment.
+test("the branch head requires a valid issue key and workspace", async () => {
   await expect(
     findPushedBranchHead({ env: { ...env, LEGION_ISSUE: "../x" }, jj: async () => TIP })
   ).rejects.toThrow(new Error('LEGION_ISSUE "../x" is not a Dispatch issue key like LEGION-1'));
@@ -1053,6 +1037,7 @@ test.skipIf(withoutJj)(
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe("");
 
     // Pushed: the head the record names, the commit the workspace stands on, is reported with the
     // record.
@@ -1063,6 +1048,26 @@ test.skipIf(withoutJj)(
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
     });
+
+    // Reading the remote head must not snapshot another role's unsaved work.
+    const workspaceHead = () =>
+      jj(
+        workspace,
+        childEnv,
+        "log",
+        "--ignore-working-copy",
+        "-r",
+        "@",
+        "--no-graph",
+        "-T",
+        "commit_id"
+      );
+    const before = await workspaceHead();
+    const pendingEdit = path.join(workspace, "pending-edit.txt");
+    await writeFile(pendingEdit, "an unsnapshotted change\n");
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe(change);
+    expect(await workspaceHead()).toBe(before);
+    await rm(pendingEdit);
 
     // A head this repository has never seen is the rewrite's refusal, not a jj error about a
     // revision: jj is asked about the commit the workspace stands on, never about the record's

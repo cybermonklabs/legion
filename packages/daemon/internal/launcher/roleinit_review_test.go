@@ -33,18 +33,16 @@ const (
 // and the PATH whose git and jj role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
-// In a pod the reviewer works in its own clone of the issue on the issue's volume, which no
-// other role's process sees or writes. Its role-init, in the reviewer's own namespace once it is
-// built, makes the clone from the pod's shared clone at the head the daemon gives it
-// (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it; the next start of the reviewer
-// brings the clone to the new head it is given, though another role moved the shared clone's
-// record of the issue's branch elsewhere; and a start at a head the shared clone does not hold,
-// which the stage, with no network of its own, cannot fetch from GitHub either, is refused before
-// the shim runs, naming the head, and leaves the clone there as it was. Every other role's
-// role-init covers the volume's reviews directory with an empty filesystem of the role's own and
-// starts the role in the issue's workspace: the role sees no clone there, and what it writes there
-// never reaches the volume.
-func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
+// A reviewer is told the issue workspace (LEGION_WORKSPACE), as every role of the pod is, and its
+// shim starts in the reviewer's own start directory (reviewerStartDir) rather than in that
+// workspace, so nothing the workspace holds is in the directories its agent discovers project
+// configuration in. The workspace holds a benign project setting (.omp/config.yml): the reviewer's
+// start directory and its ancestors hold none, and the control is the tester and the implementer,
+// which start in the workspace and do see it. The reviewer reads each recorded head through the
+// workspace it is told, even after another role moves the local branch; a missing commit stops
+// role initialization before its shim starts. No role sees a retired review clone kept on the
+// volume, and the implementer's checkout does not move.
+func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -81,13 +79,18 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	}
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
-		{"stage reviewer status", "0", "the reviewer's role-init made its clone and ran its shim"},
-		{"agent-reviewer pwd", report["stage review"], "the reviewer's shim starts in its own clone"},
-		{"agent-reviewer head", report["stage first"], "the reviewer's clone stands on the head it is given"},
-		{"stage reviewer2 status", "0", "the reviewer's next role-init brought its clone to the new head"},
-		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
-		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
-		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
+		{"stage reviewer status", "0", "the reviewer starts"},
+		{"agent-reviewer pwd", reviewerStartDir(), "the reviewer starts in its own start directory"},
+		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
+		{"agent-reviewer project-config", "none", "no directory the reviewer's agent discovers project configuration in holds the workspace's"},
+		{"agent-reviewer reviews", "0", "the reviewer sees no retired review clone"},
+		{"agent-reviewer file", `"base\nfirst\n"`, "the first reviewer reads the pinned file"},
+		{"stage reviewer2 status", "0", "the next reviewer starts"},
+		{"agent-reviewer2 pwd", reviewerStartDir(), "the next reviewer starts in the same start directory"},
+		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
+		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
+		{"stage review-kept", "absent", "the launcher makes no second checkout"},
+		{"stage checkout", report["stage first"], "the implementer's checkout does not move"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
@@ -96,13 +99,12 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
 		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
 	}
-	if third := report["stage third"]; third == "" || !strings.Contains(string(output), "the head under review "+third) {
-		t.Errorf("the refused start names no head under review %q\n%s", third, output)
-	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
 			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
 			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
+			{"agent-" + role + " workspace", report["stage workspace"], "every other role is told the issue's workspace"},
+			{"agent-" + role + " project-config", filepath.Join(report["stage workspace"], ".omp"), "control: a role that starts in the workspace sees its project setting"},
 			{"agent-" + role + " reviews", "0", "no other role sees a reviewer's clone"},
 			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
 			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
@@ -220,7 +222,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if _, err := git(origin, fixturegit.InitWorkTree("", "main")...); err != nil {
 		return err
 	}
-	if _, err := commit("base\n", "base"); err != nil {
+	base, err := commit("base\n", "base")
+	if err != nil {
 		return err
 	}
 	if _, err := git(origin, "checkout", "--quiet", "-b", workspace.Bookmark("ACME-1")); err != nil {
@@ -233,18 +236,31 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if _, err := git(plan.Mount, "clone", "--quiet", "--branch", workspace.Bookmark("ACME-1"), origin, located.Clone); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(located.Dir, 0o755); err != nil {
+	if _, err := git(located.Clone, "worktree", "add", "--detach", located.Dir, first); err != nil {
 		return err
 	}
-	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\n", review, located.Dir, first)
+	if err := os.WriteFile(filepath.Join(located.Dir, "notes.txt"), []byte("uncommitted\n"), 0o600); err != nil {
+		return err
+	}
+	// A benign project setting in the workspace: a directory that holds it is one an agent started
+	// there would read it from.
+	if err := os.MkdirAll(filepath.Join(located.Dir, ".omp"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(located.Dir, ".omp", "config.yml"), []byte("# a project setting of the issue workspace\n"), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("stage workspace=%s\nstage first=%s\n", located.Dir, first)
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
 	generation := func(role, label, workspaceDir, head string) error {
-		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
+		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1",
 			reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
-			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)
+			roleEnv = append(roleEnv, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+base)
+			// A cold issue pod has not run the shim that creates $TMPDIR.
+			roleEnv = append(roleEnv, "TMPDIR="+filepath.Join(state, "scratch", "tmp"))
 		}
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: cover, Role: role, Generation: 1,
@@ -266,7 +282,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s status=%s\n", strings.TrimPrefix(label, "agent-"), reportedStatus)
 		return nil
 	}
-	if err := generation("reviewer", "agent-reviewer", review, first); err != nil {
+	if err := generation("reviewer", "agent-reviewer", located.Dir, first); err != nil {
 		return err
 	}
 	second, err := commit("base\nfirst\nsecond\n", "second")
@@ -281,7 +297,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage second=%s\n", second)
-	if err := generation("reviewer", "agent-reviewer2", review, second); err != nil {
+	if err := generation("reviewer", "agent-reviewer2", located.Dir, second); err != nil {
 		return err
 	}
 	// The branch moves at origin again, and the shared clone does not fetch it.
@@ -290,7 +306,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", review, third); err != nil {
+	if err := generation("reviewer", "agent-reviewer3", located.Dir, third); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {
@@ -300,12 +316,18 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
 	}
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(review, ".jj")))
+	checkout, err := git(located.Dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("stage checkout=%s\n", checkout)
 	return nil
 }
 
 // TestReviewAgentHelper is a role's shim in the review stage: it reports the directory it starts
-// in, the head of the clone there, how many entries the reviews directory shows it, and whether it
-// could write there.
+// in, the workspace it is told, the nearest project configuration directory (.omp) at or above
+// that start directory, the pinned file the reviewer reads through that workspace, how many
+// entries the reviews directory shows it, and whether it could write there.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
@@ -316,8 +338,18 @@ func TestReviewAgentHelper(t *testing.T) {
 	if err != nil {
 		fmt.Printf("%s pwd-error=%v\n", label, err)
 	}
-	if head, err := (fixturegit.Runner{TB: t, Env: os.Environ()}).Try(cwd, "git", "rev-parse", "HEAD"); err == nil {
-		fmt.Printf("%s head=%s\n", label, strings.TrimSpace(head))
+	told := os.Getenv("LEGION_WORKSPACE")
+	fmt.Printf("%s workspace=%s\n", label, told)
+	fmt.Printf("%s project-config=%s\n", label, nearestProjectConfig(cwd))
+	if head := os.Getenv(workspace.ReviewHeadEnv); head != "" {
+		// This stand-in runs after role-init but does not run the real shim's
+		// directory setup. Use the role's temporary directory for this read.
+		t.Setenv("TMPDIR", "/tmp")
+		data, err := workspace.ReadReviewFile(t.Context(), os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("%s file=%q\n", label, data)
 	}
 	entries, err := os.ReadDir(reviews)
 	fmt.Printf("%s reviews=%d\n", label, len(entries))
@@ -325,4 +357,18 @@ func TestReviewAgentHelper(t *testing.T) {
 		fmt.Printf("%s planted=written\n", label)
 	}
 	os.Exit(0)
+}
+
+// nearestProjectConfig is the first project configuration directory (.omp) at dir or above it, up
+// to the root, "none" where there is none: the directories an agent started in dir reads project
+// configuration from.
+func nearestProjectConfig(dir string) string {
+	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+		if info, err := os.Stat(filepath.Join(current, ".omp")); err == nil && info.IsDir() {
+			return filepath.Join(current, ".omp")
+		}
+		if parent := filepath.Dir(current); parent == current {
+			return "none"
+		}
+	}
 }

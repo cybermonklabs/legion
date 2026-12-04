@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // ompOnly is an omp-only daemon's launchers: Oh My Pi on the invocation given, no prefix.
@@ -43,6 +45,54 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
+	}
+}
+
+// A resumed reviewer is checked against its configured invocation before a pane opens. The help
+// endpoint is the capability boundary: the old and current fork revisions share version text, but
+// only the current one advertises --resume-in-cwd. A non-reviewer resume and a fresh reviewer do
+// not need the capability and remain valid against the old endpoint.
+func TestOmpLauncherChecksResumeInCWDOnlyForAResumedReviewer(t *testing.T) {
+	endpoint := func(t *testing.T, supported bool) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "omp")
+		help := "FLAGS\n"
+		if supported {
+			help += "      --resume-in-cwd  Resume in the current working directory\n"
+		}
+		script := "#!/bin/sh\ncase \"$*\" in\n--help) printf '%s' '" + help + "' ;;\n*) echo \"unexpected: $*\" >&2; exit 64 ;;\nesac\n"
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, testCase := range []struct {
+		name      string
+		role      claim.Role
+		resume    string
+		supported bool
+		want      string
+	}{
+		{"a supported reviewer resume", claim.RoleReviewer, "/state/sessions/review.jsonl", true, ""},
+		{"an unsupported reviewer resume", claim.RoleReviewer, "/state/sessions/review.jsonl", false, "does not advertise --resume-in-cwd"},
+		{"a non-reviewer resume on the old endpoint", claim.RoleTester, "/state/sessions/test.jsonl", false, ""},
+		{"a fresh reviewer on the old endpoint", claim.RoleReviewer, "", false, ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			checker, ok := NewOmpLauncher(nil, shellprefix.Word(endpoint(t, testCase.supported))).(reviewerResumeChecker)
+			if !ok {
+				t.Fatal("NewOmpLauncher does not expose a reviewer resume check")
+			}
+			err := checker.checkReviewerResume(context.Background(), runtime.SpawnSpec{Role: testCase.role, ResumeSessionFile: testCase.resume},
+				map[string]string{"PATH": os.Getenv("PATH")}, t.TempDir())
+			if testCase.want == "" {
+				if err != nil {
+					t.Fatalf("checkReviewerResume = %v, want a pass", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("checkReviewerResume = %v, want a refusal naming %q", err, testCase.want)
+			}
+		})
 	}
 }
 

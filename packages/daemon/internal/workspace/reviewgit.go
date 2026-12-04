@@ -14,20 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// A reviewer's git runs no program its repository or another role supplies: no diff
-// driver's command or text conversion, no hook and no fsmonitor command. Each of those is a
-// program a git configuration names, and a head reaches one in two ways. A repository the head
-// commits below its root (a directory holding HEAD, objects/ and refs/, which git takes for a
-// repository of its own) carries a configuration, attributes and hooks that every git run below
-// that directory reads as its own. And a run of another role — the implementer's or the
-// tester's, of the head's own code — writes the shared clone's configuration and hooks and the
-// configuration files the roles of a machine share. The head's .gitattributes alone runs
-// nothing: it names a driver, whose program only a configuration can name.
-//
-// So the reviewer's git reads its own clone, which no other role works in (ProvisionReviewClone),
-// no global or system configuration (GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1), and
-// core.fsmonitor off and core.hooksPath at /dev/null after every file, through GIT_CONFIG_COUNT
-// (ReviewGitEnv) and, for the git the reviewer runs itself, as `-c` before the subcommand, after
+// Review evidence comes from the verified `legion review-read` commands. This configuration
+// constrains the reviewer's other Git commands. It does not make them a source of review evidence.
+// ReviewGitEnv disables global and system configuration (GIT_CONFIG_GLOBAL=/dev/null,
+// GIT_CONFIG_NOSYSTEM=1). GIT_CONFIG_COUNT sets core.fsmonitor and core.hooksPath after the files.
+// The wrapper also sets them with `-c` before the subcommand, after
 // the caller's own: git takes the last `-c` of a name. /dev/null is the hooks directory the rest of
 // the daemon pins (pinnedGitConfig): no hook is ever found under it, and no role can put one
 // there. A diff, a log, a show, a format-patch, a whatchanged, a blame, an annotate and a reflog's
@@ -47,9 +38,7 @@ import (
 // format-patch that names --range-diff: the inner log of each takes no flag of its caller's (git
 // 2.47.3 runs the conversion with both flags given). On the tmux runtime this is the shim
 // InstallReviewGit writes, first on the reviewer's PATH; in a pod the image's git wrapper
-// (packages/daemon/docker/git), first on every role's PATH, for LEGION_ROLE=reviewer. Both carry
-// the one rule this file writes (reviewGitGlobalOptions, reviewerGitRules), which a test holds the
-// wrapper to.
+// (packages/daemon/docker/git), first on every role's PATH, applies the settings to the reviewer.
 //
 // What this leaves open: a git alias, which only a configuration defines and which neither the
 // shim nor the wrapper reads, and a program git runs for some other setting (a filter, a pager,
@@ -63,28 +52,19 @@ import (
 // (reviewerGitRules).
 var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate"}
 
-// reviewGitGlobalOptions are the lines of the reviewer's git's scan for its subcommand that read
-// git's own global options: those whose value is the next word (value=1), and the words that end
-// git's options before any subcommand (break). The image's git wrapper holds them word for word.
+// reviewGitGlobalOptions identifies global options that consume the next word or end option parsing.
 const reviewGitGlobalOptions = `      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --shallow-file) value=1 ;;
       --help | -h | --version | -v | --html-path | --man-path | --info-path) break ;;
       --exec-path=*) ;;
       --exec-path*) break ;;
 `
 
-// reviewerGitRules is the reviewer's git's rule once its scan found the subcommand, sub, and the
-// ahead words in front of it, with each line after indent: only those words are rebuilt, each
-// quoted for the eval at the end, which hands the rest of the list on as it came, so its cost does
-// not grow with the square of the argument count; a command of reviewDiffCommands runs with
-// --no-ext-diff and --no-textconv after its subcommand, and a reflog's show after its word show, a
-// bare reflog after reflog and its list, exists, expire and delete with neither; a command of any
-// subcommand that names --ext-diff or --textconv before a `--` is refused, and so are a range-diff
-// and a format-patch that names --range-diff; and the command runs with `-c core.fsmonitor=false
-// -c core.hooksPath=/dev/null` before its subcommand. The tmux shim runs it at the top level
-// (reviewGitScript), and the image's git wrapper inside its reviewer's branch, two spaces in; a
-// test holds the wrapper to it.
-func reviewerGitRules(indent string) string {
-	rules := `front=
+// reviewerGitRules applies the reviewer's Git policy after the wrapper finds the subcommand.
+// It quotes only the words before the subcommand and passes later words unchanged. Diff reads
+// disable external diff and text conversion, and requests for them or for range-diff are refused.
+// The tmux shim runs these rules at the top level. The image wrapper applies them to reviewer commands.
+func reviewerGitRules() string {
+	return `front=
 while [ "$ahead" -gt 0 ]; do
   word=$1
   shift
@@ -142,14 +122,6 @@ done
 eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$verb $flags"' "$@"'
 exec "$real" "$@"
 `
-	var indented strings.Builder
-	for _, line := range strings.SplitAfter(rules, "\n") {
-		if line != "" && line != "\n" {
-			indented.WriteString(indent)
-		}
-		indented.WriteString(line)
-	}
-	return indented.String()
 }
 
 // ReviewGitConfig is the configuration a reviewer's git reads after every file: the fsmonitor
@@ -267,5 +239,5 @@ if [ -z "$sub" ]; then
   exec "$real" "$@"
 fi
 
-` + reviewerGitRules("")
+` + reviewerGitRules()
 }

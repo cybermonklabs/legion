@@ -413,7 +413,7 @@ func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 				t.Fatalf("Fetch = %v, want %q", err, tc.want)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("Fetch ran %q before refusing", calls)
+				t.Errorf("Fetch ran %+v before refusing", calls)
 			}
 			if entries, err := os.ReadDir(req.Root); err != nil || len(entries) != 0 {
 				t.Errorf("Fetch left %v (%v) on the cache's volume before refusing", entries, err)
@@ -1312,7 +1312,7 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
 			if calls := run.Calls()[before:]; len(calls) == 0 || !commandWith(calls[0].Argv, "git", "init", "--bare") {
-				t.Errorf("the Fetch after the plant ran %q, want its first git the init of a fresh cache, and none in the planted one", calls)
+				t.Errorf("the Fetch after the plant ran %+v, want its first git the init of a fresh cache, and none in the planted one", calls)
 			}
 			if kept != "" {
 				if _, err := os.Lstat(kept); err != nil {
@@ -2132,7 +2132,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 				t.Errorf("StreamCache = %v, want a failure outside the volume (ErrOutsideVolume)", err)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("StreamCache ran %q, want nothing run", calls)
+				t.Errorf("StreamCache ran %+v, want nothing run", calls)
 			}
 			if _, err := os.Lstat(gitDir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("StreamCache made %s (%v), want nothing written", gitDir, err)

@@ -441,8 +441,13 @@ type sentences struct{ abandoned, ended bool }
 // delivery the release before this one stored, whose text can end with words of the same shape
 // that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
 // keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task, and
-// is sent as it is.
+// apart, since two such texts can be the same word for word. The relaunch's record is no task,
+// and gets no such sentences.
+//
+// Each prompt to a reviewer names the head its process reads (Claim.ReviewLaunchHead, the one
+// commit `legion review-read` reads), where that is a full commit ID: a task names it just before
+// its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
+// sentence, so the process a head move started knows the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -453,8 +458,18 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
-		text += reviewround.Sentences("", 0)
+	if c.Role == claim.RoleReviewer {
+		if !relaunch && !d.RoundNamed {
+			text += reviewround.Sentences("", 0)
+		}
+		switch recorded := "\n\nRecorded review head: " + c.ReviewLaunchHead + "."; {
+		case !reviewround.IsHead(c.ReviewLaunchHead):
+		case relaunch:
+			text += recorded
+		default:
+			body, footer, _ := reviewround.Split(text)
+			text = body + recorded + footer
+		}
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -1019,16 +1034,15 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
 	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
 	// handed its task in the pod that replaces it, once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, *p) != nil {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched at another head than the one its
-	// record holds now: its clone stands where that launch made it, and a reviewer would read the
-	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
-	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
-	// the process that replacement starts once it is ready. A record that does not answer holds the
-	// task too, and the next decision asks again.
-	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+	// record holds now: that process reads only the head its launch gave it (reviewHeadHolds). The
+	// task waits, unsent and charged nothing, while the process is replaced at the record's head,
+	// and goes to the process that replacement starts once it is ready. A record that does not
+	// answer holds the task too, and the next decision asks again.
+	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	} else if !holds {
@@ -1343,7 +1357,8 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // (unsentNews), a production check look task no prompt of its own carried to an
 // acknowledgement (unacknowledgedLook), or an adopting phase task no prompt carried to an acknowledgement.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
+	review := m.claim.Role == claim.RoleReviewer && d.Phase != ""
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || ((m.adopts(d) || review) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2227,10 +2242,10 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 // controller's start — because the role is not about to commit for a phase, and the working copy
 // is the issue's rather than this claim's: an adoption made for a prompt that writes no phase
 // commit only takes the workspace from whichever role is working in it (dispatch://INFRA-714). A
-// daemon with no GitHub Apps (Deps.Identity nil) adopts nothing at all, and neither does the
-// project's controller, which works no checkout.
+// daemon with no GitHub Apps adopts nothing. The controller has no checkout,
+// and the reviewer reads evidence without changing the issue's workspace.
 func (m *Machine) adopts(d Delivery) bool {
-	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
+	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && m.claim.Role != claim.RoleReviewer && d.Phase != ""
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose

@@ -1332,34 +1332,30 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
-the head, a clone of the issue's repository that is the reviewer's own, at
-`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
-(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
-issue's shared clone over that clone's `file://` URL:
-`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
-with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
-copies each object it reads through `upload-pack` and checks it against its name, so the review
-clone shares no object file with the shared clone, which every other role writes; a clone from a
-plain path would hard-link the object files and ignore `--filter`. The review clone holds the
-shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
-shared clone at the first read. The head is the head of the issue's pull request that the daemon
-records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
-with the implement App's read token, and never through the shared clone's configuration. Where the
-daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
-or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
-in the clone is not that head. Every git command the reviewer runs reads no global or system
-configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
-show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
---no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
-`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
-`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+The reviewer starts outside the issue workspace so its agent does not load project startup files.
+A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
+This flag keeps the launch directory instead of the directory from the saved session. A Kubernetes
+deployment whose reviewer backend is Oh My Pi accepts only a worker probe reporting `omp-resume-in-cwd=taken`.
+`LEGION_WORKSPACE` points to the existing workspace. The reader uses its object store without making another clone or moving the checkout.
+The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
+Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
+The fetch does not change shared refs, the index or the working tree.
+On tmux, preparation and verified reads use the same compiled Git executable.
+If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
+If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
 
-A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
-the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
-reads the pull request's head again. Where that head is not the one the pane's launch was given,
-the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
-brings the clone to the head as above. The claim's row keeps the head each launch was given
+The reviewer uses `legion review-read file <path>` and `legion review-read diff` for evidence.
+The commands verify the Git objects they read.
+They do not load workspace Git configuration or run its programs.
+The working copy provides context only.
+A failed verified read reports its reason and does not fall back to the working copy.
+The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
+
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
+If the head moved, the daemon starts a new process in the same session before sending the message.
+The daemon also compares the head when a reviewer's own turn ends.
+A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
+The claim's row keeps the head each launch was given
 (`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose
 row records no head, is started again at its next task. The task or message goes to the new pane
@@ -1370,8 +1366,8 @@ line, until the record holds another head.
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above, and the reviewer's
-own clone of it. Whatever that pane never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace.
+Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

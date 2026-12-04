@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
@@ -55,6 +56,85 @@ func withPromptFile(t *testing.T, argv []string, text string) []string {
 	argv = slices.Clone(argv)
 	argv[at+1] = path
 	return argv
+}
+
+// Reviewer resumes keep the launch directory. The same recorded session resumed as another role
+// follows its saved directory, and a fresh reviewer starts in its launch directory. Each outcome
+// is observed from the pinned Oh My Pi process rather than its assembled argv.
+func TestOnlyAResumedSandboxReviewerKeepsItsLaunchDirectory(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	dir := t.TempDir()
+	home, recorded, launchDir := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
+	for _, path := range []string{recorded, launchDir} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPProfile(t, home,
+		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
+			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
+		"modelRoles:\n  default: operator/resume-test\n")
+	session := filepath.Join(dir, "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
+	header := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"11111111-2222-4333-8444-555555555555\",\"timestamp\":\"2000-01-01T00:00:00.000Z\",\"cwd\":%q}\n", recorded)
+	if err := os.WriteFile(session, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(t *testing.T, role claim.Role, resume bool) string {
+		t.Helper()
+		spec := runtime.SpawnSpec{Role: role}
+		if resume {
+			spec.ResumeSessionFile = session
+		}
+		argv := withPromptFile(t, launch{spec: spec}.agentArgv([]string{omp}), "Review the fixture.\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir, cmd.Env = launchDir, testbin.OMPEnviron(home)
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer in.Close()
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+		if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(out)
+		for lines.Scan() {
+			if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
+				cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cwd
+			}
+		}
+		t.Fatalf("Oh My Pi did not answer get_state: %v", lines.Err())
+		return ""
+	}
+
+	if got := run(t, claim.RoleTester, true); got != recorded {
+		t.Fatalf("resumed tester cwd = %q, want the saved directory %s", got, recorded)
+	}
+	if got := run(t, claim.RoleReviewer, true); got != launchDir {
+		t.Errorf("resumed reviewer cwd = %q, want the launch directory %s", got, launchDir)
+	}
+	if got := run(t, claim.RoleReviewer, false); got != launchDir {
+		t.Errorf("fresh reviewer cwd = %q, want the launch directory %s", got, launchDir)
+	}
 }
 
 // requestSystem is the system text of one anthropic-messages request body: its `system` member,

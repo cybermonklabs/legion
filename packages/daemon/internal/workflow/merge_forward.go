@@ -1061,6 +1061,13 @@ func (f mergedForwardFence) Message() string {
 	case f.Own != "":
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
+	case f.Role == claim.RoleReviewer:
+		since := ""
+		if f.Replaced != "" {
+			since = fmt.Sprintf(" and `legion review-read diff %s`", f.Replaced)
+		}
+		next = fmt.Sprintf("Pull request #%d stands at head %s. Your process reads only the head in `LEGION_REVIEW_HEAD`. Where that is not head %s, end this turn with no review: the daemon then starts your process again at head %s. At head %s, check the full pull request and the merge with `legion review-read diff`%s, then %s; this completion changed nothing",
+			f.Number, f.Head, f.Head, f.Head, f.Head, since, again)
 	default:
 		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Landed, f.Head, again)

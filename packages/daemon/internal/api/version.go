@@ -9,9 +9,7 @@ package api
 // can still hold the opening. A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
 //
-// It is the number this build gives the entry of the reviewer's own clone
-// (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
-// clone, so a reviewer starts only in a pod at or above that entry.
+// The floor is the number of the reviewer-own-clone entry.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record

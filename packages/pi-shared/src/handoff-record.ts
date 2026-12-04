@@ -262,7 +262,10 @@ export async function findPushedBranchHead(input: {
   const purpose = "ready_for_update cannot find the branch head to report";
   const workspace = requiredVariable(env, "LEGION_WORKSPACE", purpose);
   const { bookmark } = issueBranch(env, purpose);
-  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
+  return jj(
+    ["log", "--ignore-working-copy", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"],
+    workspace
+  );
 }
 
 /**

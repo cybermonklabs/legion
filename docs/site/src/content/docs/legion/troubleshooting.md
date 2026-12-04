@@ -206,6 +206,12 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
     one, and a `legion` from this daemon's release or a later one, or unset `exchange_audience`.
     The Oh My Pi that this release's `.omp-pin` names is that release or a later one, so an image
     built on that pin passes.
+  - `… does not take --resume-in-cwd (omp-resume-in-cwd=absent …)`, `… could not read whether
+    its Oh My Pi … takes --resume-in-cwd …` or `… legion CLI predates the omp-resume-in-cwd mark
+    …`: `worker_backends.reviewer` is `omp`, so a reviewer resume would leave its isolated launch
+    directory for the saved session directory. Use a worker image with Oh My Pi
+    `v18.18.6-sami.20261203-024609` or later and a `legion` from this daemon's release or later,
+    or set `worker_backends.reviewer` to `claude`.
   - `… refused role <role>'s Oh My Pi overlays: <file> cannot be read: …` (or `Oh My Pi refuses
     <file>: error: …`, quoting Oh My Pi's own error): a file `role_config_files` names for that
     role is not in the mount you gave it, or Oh My Pi cannot parse it. Add the key to the ConfigMap
