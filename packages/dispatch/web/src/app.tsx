@@ -18,6 +18,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { floatingPillClassName, pillShapeClassName } from "./components/Pill";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -1033,7 +1034,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // count adds up has answered (`useInboxCount`) the control is drawn without a number.
   const counted = inboxCount !== undefined && inboxCount !== 0;
   const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
-  const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+  const inboxBadgeClass = `${pillShapeClassName} ${
     counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
   }`;
 
@@ -1067,7 +1068,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           {connection === "stuck" ? (
             <p
               aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+              className={`${floatingPillClassName} flex items-center gap-2 border font-medium ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
               data-testid="connection-pill"
             >
               Live updates are not reaching this page
@@ -1078,7 +1079,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"
-              className={`rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
+              className={`${floatingPillClassName} border font-medium ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
               data-testid="connection-pill"
             >
               Reconnecting…
@@ -1106,7 +1107,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <>
                     <button
                       aria-label="Peek at the inbox without leaving this page"
-                      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
+                      className={`${pillShapeClassName} ${railHoverBg}`}
                       onClick={() => setInboxDrawerOpen(true)}
                       type="button"
                     >
@@ -1119,7 +1120,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 )}
                 {unreadReplies === 0 ? null : (
                   <Link
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                    className={`${pillShapeClassName} ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
                     to="/agents"
                   >
                     {unreadRepliesLabel(unreadReplies)}

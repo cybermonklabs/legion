@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { pageHairBorder, pageInkBorder, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -41,7 +42,7 @@ export function PhaseTrack({
             return (
               <li
                 aria-current={marked ? "step" : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
+                className={`${pillShapeClassName} gap-1.5 border ${
                   marked
                     ? `${pageInkBorder} font-semibold ${pageInkText}`
                     : `${pageHairBorder} ${pageMutedText}`

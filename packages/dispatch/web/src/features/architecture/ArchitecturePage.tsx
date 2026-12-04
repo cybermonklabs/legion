@@ -11,6 +11,7 @@ import type {
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { pillShapeClassName, pillWrapShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { addressPath } from "../../lib/page-address";
@@ -684,16 +685,12 @@ function ComponentRow({
               </div>
             </div>
             {tone === "external" ? (
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-              >
+              <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-              >
+              <span className={`${pillWrapShapeClassName()} ${badgeHigh.bg} ${badgeHigh.text}`}>
                 contains components with no tracked work
               </span>
             ) : null}

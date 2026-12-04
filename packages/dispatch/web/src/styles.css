@@ -882,12 +882,17 @@ html:has([data-issue-page])
   color: #62748e; /* slate-500 */
 }
 
+/* The kind badge is a pill, in the one-line shape every pill of the app draws: its padding, size,
+   weight and line height are `pillShapeClassName`'s (`components/Pill.tsx`), written out here.
+   It takes the values rather than the class because the editor's own drawing of a typed block
+   (`features/doc/typed-block-drawing.ts`) draws it, and ProseMirror reads a class written into
+   editor DOM as an edit (`packages/dispatch/AGENTS.md`). */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
   border-radius: 9999px;
-  padding: 0 0.5rem;
+  padding: 0.25rem 0.5rem;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25rem;
+  line-height: 1rem;
   background-color: #f1f5f9; /* slate-100 */
   color: #45556c; /* slate-600 */
 }

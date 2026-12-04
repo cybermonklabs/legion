@@ -1,6 +1,11 @@
 import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import {
+  pillClassName,
+  pillCompactShapeClassName,
+  pillShapeClassName,
+} from "../../components/Pill";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -98,7 +103,7 @@ export interface AskHeaderProps {
   trailing?: ReactNode;
 }
 
-const PILL_CLASS = "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
+const PILL_CLASS = `${pillShapeClassName} tracking-wide uppercase`;
 
 /** The urgency notch's text colour, matching the urgency badge of the same level. */
 const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
@@ -397,10 +402,10 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  row from a zero basis and wraps in itself, so where even those three and the copy control do
  *  not fit on one line (under about 290 px of header) the label takes a second line of the group
  *  and the copy control stays at the end of the first, rather than wrapping to a line of its
- *  own. The words of a line stand on one baseline, the urgency's 10 px, `Decision`'s and who
- *  asked's 14 px and the label's 12 px alike (`items-baseline`), and the words together are
- *  centred on the copy control beside them: centred one by one, words of three sizes would
- *  stand up to 2 px apart. */
+ *  own. The words of a line stand on one baseline, the urgency's and the label's 12 px and
+ *  `Decision`'s and who asked's 14 px alike (`items-baseline`), and the words together are
+ *  centred on the copy control beside them: centred one by one, words of two sizes would not
+ *  share a baseline. */
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
   // A failed copy's words take the header's last row, under "Answered by" too.
@@ -421,7 +426,11 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
             {leading}
             {facts.stateLabel === null ? null : (
               <span
-                className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
+                className={
+                  tooltips
+                    ? `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`
+                    : pillClassName("label", true)
+                }
                 {...facts.stateLabel.attributes}
               >
                 {facts.stateLabel.words}
@@ -808,7 +817,7 @@ function CardAskHeader({
               <>
                 {dot}
                 <span
-                  className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
+                  className={`${pillCompactShapeClassName} ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
                   {...label.attributes}
                 >
                   {label.words}
@@ -870,10 +879,7 @@ function RecordAskHeader({
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
         <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5">
           {facts.stateLabel === null ? null : (
-            <span
-              className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
-              {...facts.stateLabel.attributes}
-            >
+            <span className={`${pillShapeClassName} ${labelTone}`} {...facts.stateLabel.attributes}>
               {facts.stateLabel.words}
             </span>
           )}
