@@ -142,7 +142,9 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
     const refusal = await deciding;
     expect(refusal.status()).toBe(403);
     expect(await refusal.json()).toMatchObject({ code: "NOT_APPROVER" });
-    await expect(page.getByText("bob may not decide this request")).toBeVisible();
+    await expect(
+      page.getByText("you may not decide or manage this credential record")
+    ).toBeVisible();
   } finally {
     await bob.close();
   }

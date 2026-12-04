@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -66,7 +67,7 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 		// A request its client closed while the store wrote is no fault of the store's: its line
 		// says 499 and logs no ERROR line (accesslog.ClosedByClient), and it is answered as any other.
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
+			slog.Error("dispatch: store an uploaded file", append([]any{"sha256", sha, "size", len(input.content)}, apirefusal.LogFields(err)...)...)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
 		return false
@@ -215,13 +216,13 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		if errors.Is(err, files.ErrNotFound) {
 			// The row names an object the bucket does not hold: not an outage a retry mends, a
 			// restore from the bucket's versioning.
-			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: a file version's object is missing from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
 		// A request its client closed while the store opened the object, as putUploadedFile's.
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: read a file version from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return

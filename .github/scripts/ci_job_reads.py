@@ -1830,6 +1830,7 @@ LINT_PACKAGES = [
     "internal/lint/decisionblock",
     "internal/lint/deletedwriters",
     "internal/lint/errorbody",
+    "internal/lint/errortext",
     "internal/lint/evalsimports",
     "internal/lint/eventinsert",
     "internal/lint/expectsreply",

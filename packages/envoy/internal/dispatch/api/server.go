@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1300,7 +1300,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// The route's own handler is the innermost layer: it runs in its handler scope, which holds its
+	// refusals to the codes its row declares (apiRoute.refusalPolicy), and just inside the layer
+	// that answers a store it did not find, so that answer is a layer's write (answerStoreMissing).
+	// Both sit inside the upload's spool and the keyed layer, so a 503 for a missing store releases
+	// the key a keyed write claimed, as any 5xx does.
+	handler := answerStoreMissing(route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2758,46 +2763,59 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-// errorBody is the body of every refusal writeError answers, on every route.
-type errorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
+// writeJSONCreatedOrOK writes body as the JSON response of a write that made what it answers
+// (created: 201) or answered what already stood (200). Each status is a constant at its call, as
+// the errorbody analyzer requires of a success: a status read from a variable is the shared
+// refusal writer's.
+func writeJSONCreatedOrOK(w http.ResponseWriter, created bool, body any) {
+	if created {
+		WriteJSON(w, http.StatusCreated, body)
+		return
+	}
+	WriteJSON(w, http.StatusOK, body)
 }
+
+// errorBody is the body of every refusal writeError answers, on every route. It is
+// apirefusal's ErrorBody under its own name here, so the OpenAPI documents' schema keeps the name
+// ErrorBody (openAPISchemaName).
+type errorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
 // /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
 // zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
 // (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL with the site that wrote
-// it logged (renderCode). So a v2-only code written on a /api/v1 route answers 500: a handler or
-// helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
-// likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
+// it logged (apirefusal.RenderCode). So a v2-only code written on a /api/v1 route answers 500: a
+// handler or helper both versions share must never return or write a v2-only code (one /api/v1
+// alone answers likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only
+// /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
+	apirefusal.Write(w, r, apiRefusalVersion(requestAPIVersion(r)), code, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, status, message)
+	apirefusal.WriteAt(w, r, apiRefusalVersion(requestAPIVersion(r)), code, status, message)
 }
 
-// writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
-// request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
-// no request, and the mount builds it with the route's version (drainingWriter.begin). status is
-// the call's status for a code that takes one, and 0 for every other.
-func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
-	name, answered := renderCode(version, code, status)
-	WriteJSON(w, answered, errorBody{Code: name, Error: message})
+// apiRefusalVersion is the version apirefusal writes a refusal under for the mount's version v:
+// /api/v2's, and /api/v1's for every other.
+func apiRefusalVersion(v apiVersion) apirefusal.Version {
+	if v == apiV2 {
+		return apirefusal.V2
+	}
+	return apirefusal.V1
 }
 
-// refusalPair is the name and status the request's version answers code with, for a refusal
-// whose body carries more than errorBody does (editPreconditionError, issueClaimedError and the
-// like): the handler writes that body with this name and status, as writeError would write its
-// own.
-func refusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return renderCode(requestAPIVersion(r), code, 0)
+// writeVersionedError is writeError and writeErrorAt for a version given rather than read from the
+// request, which the writer that refuses from inside a ResponseWriter needs: the drain's and the
+// past-time answer's hold the request they serve, and the mount builds the first with the route's
+// version (drainingWriter.begin). status is the call's status for a code that takes one, and 0 for
+// every other.
+func writeVersionedError(w http.ResponseWriter, r *http.Request, version apiVersion, code apicode.Code, status int, message string) {
+	apirefusal.WriteAt(w, r, apiRefusalVersion(version), code, status, message)
 }
 
 // codePair is the name and status code answers with under version, and whether that version
@@ -2807,42 +2825,6 @@ func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
 		return code.Name(), code.Status(), code.InV2()
 	}
 	return code.V1Name(), code.V1Status(), code.InV1()
-}
-
-// renderCode is the name and status code answers with under version. callStatus is the status
-// of a code that takes its status from the call, and 0 for any other. A code the version does
-// not answer, or one given a status it does not take (or not given the one it does), renders as
-// INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
-// since only the server's own code can be at fault.
-func renderCode(version apiVersion, code apicode.Code, callStatus int) (string, int) {
-	name, status, answers := codePair(version, code)
-	if code.StatusFromCall() {
-		status = callStatus
-	}
-	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
-		name, status, _ = codePair(version, apicode.InternalError)
-	}
-	return name, status
-}
-
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError":
-		default:
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
 }
 
 func encodeJSON(value any) ([]byte, error) {
@@ -2902,9 +2884,17 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
+// errDatabaseUnavailable is the error every store helper returns for a server built with no
+// store (begin, readyPool, refuseOwnerBeforeResolving, readCommentRoutes, requireIssueExists,
+// recordDeploy, currentDeploysIn). A handler returns it as it returns any other error, and
+// writeHandlerError leaves the answer to the layer outside the handler (answerStoreMissing), which
+// writes 503 DATABASE_UNAVAILABLE: that code is no route's own refusal, so no handler writes it.
+// No deployment builds a server without a store.
+var errDatabaseUnavailable = errors.New("database unavailable")
+
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2917,7 +2907,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	return s.deps.Store.Pool, nil
 }

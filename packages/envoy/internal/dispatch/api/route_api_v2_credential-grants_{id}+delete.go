@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"each time it read it, three times in a row, is 409 GRANT_MOVING, revoking nothing; the same revoke " +
 			"succeeds once it stays put. A caller Dispatch calls a restricted member ends a grant only as the " +
 			"person its enrollment acts for: every other grant they may see is refused them with that same 403, " +
-			"saying why. While Dispatch does not " +
+			"with Dispatch's own message for that code. While Dispatch does not " +
 			"answer the broker what kind of member the caller is (a timeout, a failed connection, a gateway's 502, " +
 			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code " +
 			"or INTERNAL, which Dispatch answers while its database fails), and the broker did not keep the caller as " +
@@ -38,6 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "credential-grants", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeGrantCall)},
 		OAuthScopes: v2SettlesScope,
+		BrokerRelay: true,
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a credential grant id"},
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeGrantCall),

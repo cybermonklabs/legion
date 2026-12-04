@@ -552,10 +552,10 @@ func (e openForeignChildrenError) Error() string {
 		e.issue, named)
 }
 
-// body is the refusal's body under code, the name the request's version gives FOREIGN_CHILD_OPEN
-// (refusalPair).
-func (e openForeignChildrenError) body(code string) foreignChildOpenError {
-	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
+// body is the refusal's body under name, the code the request's version gives FOREIGN_CHILD_OPEN
+// (apirefusal.WriteBody names it).
+func (e openForeignChildrenError) body(name string) foreignChildOpenError {
+	return foreignChildOpenError{Code: name, Error: e.Error(), Issues: e.children}
 }
 
 // refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries

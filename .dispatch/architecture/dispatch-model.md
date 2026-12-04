@@ -1,7 +1,7 @@
 ---
 title: Shared domain model
 parent: dispatch-server
-depends_on: [contracts, dispatch-auth, dispatch-store, envoy-listener]
+depends_on: [contracts, dispatch-api, dispatch-auth, dispatch-pmdoc, dispatch-store, dispatch-text, envoy-listener]
 paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/asks, packages/envoy/internal/dispatch/rank, packages/envoy/internal/dispatch/identity]
 ---
 The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus three small packages that travel with them: ask-follower bookkeeping (`asks`, whose `QueueFollowAuthor` puts the follow on a writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.

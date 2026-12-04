@@ -483,27 +483,6 @@ func gitHubErrorText(err error) string {
 	return err.Error()
 }
 
-// gitHubReason is err's text as a refusal sentence carries it: gitHubErrorText, cut to its first
-// gitHubReasonBytes at a whole character (text.HeadBytes) where it is longer, saying so. The cut
-// is the one bound of every 502 GITHUB_UNREADABLE that names GitHub's error (linkedReadRefusal,
-// getAppInstallation) on the whole reason: an error GitHub answered with a page that is no JSON
-// carries the page as githubapp.ShownBody shows it, its first 512 characters, which may take
-// 2,048 bytes, and its size, after the request's own text, and an error of any other package
-// carries whatever text it holds.
-func gitHubReason(err error) string {
-	reason := gitHubErrorText(err)
-	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
-	if !cut {
-		return reason
-	}
-	return fmt.Sprintf("%s… (GitHub's error, cut to its first %d of %d bytes)", head, len(head), len(reason))
-}
-
-// gitHubReasonBytes is the most bytes of GitHub's error gitHubReason keeps, about a kilobyte:
-// room for the status and a message as GitHub writes one, while the refusal stays a sentence a
-// caller prints whole.
-const gitHubReasonBytes = 1024
-
 // withGitHubMessage is reason, an error's text, with body, which ends it after ": ", replaced by
 // ": " and message, or by nothing where message is "". A text that does not end so is kept.
 func withGitHubMessage(reason, body, message string) string {

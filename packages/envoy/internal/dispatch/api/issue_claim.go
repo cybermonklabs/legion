@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -158,11 +159,12 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
-			Code:  code,
-			Error: conflict.Error(),
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.IssueClaimed, 0, func(name string) any {
+			return issueClaimedError{
+				Claim: &conflict.claim,
+				Code:  name,
+				Error: conflict.Error(),
+			}
 		})
 		return
 	}
@@ -210,7 +212,9 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+			slog.Warn("dispatch: the Envoy listener did not say whether a claim's holder is live", apirefusal.LogFields(err)...)
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener did not say whether %s is still working", claimHolder(holder.Actor, ""))
 		}
 		return holderLiveness{}, err
 	}
@@ -813,11 +817,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	code, status := refusalPair(r, apicode.ClaimContended)
-	WriteJSON(w, status, issueClaimedError{
-		Claim: current,
-		Code:  code,
-		Error: message,
+	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ClaimContended, 0, func(name string) any {
+		return issueClaimedError{
+			Claim: current,
+			Code:  name,
+			Error: message,
+		}
 	})
 }
 

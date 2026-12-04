@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -461,8 +462,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			if left := logged.Lines(closedByClientLine); strings.Count(left, "\n") != 1 {
 				t.Errorf("debug lines for the reader that left: %q, want one %s", left, closedByClientLine)
 			}
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
 		})
 	}
@@ -470,23 +471,33 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 
 // A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
 // mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
+// The WARN line names the failure by structured fields and never holds the text of the error.
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, tc := range []struct {
 		stage, path, warning string
-		// cause is what the WARN line must say of why; answered, the words the reader is answered.
-		cause, answered string
+		// fields are what the WARN line must say of why. text is the error's own text, which it
+		// must not hold. answered is the words the reader is answered.
+		fields         []string
+		text, answered string
 	}{
-		{stage: "token mint", path: "repos/acme/web/pulls/711", warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
+		{
+			stage: "token mint", path: "repos/acme/web/pulls/711",
+			warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`,
+			fields:  []string{"repository=acme/web", "error_types=[*errors.errorString]"}, text: "Server Error",
+			answered: "GitHub installation token could not be minted",
+		},
 		{
 			stage: "workflow runs read", path: "repos/acme/web/actions/runs?head_sha=" + headSHA,
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			cause:   "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
+			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
+			text:    "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
 		},
 		{
 			stage: "check runs read", path: "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1",
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			cause:   "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
+			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
+			text:    "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
 		},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
@@ -502,16 +513,25 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			response := httptest.NewRecorder()
 			behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+tc.path, nil))
 
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
 			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
 				t.Errorf("access-log line %s, want status=502", line)
 			}
-			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
-				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)
+			warned := logged.Lines(tc.warning)
+			if strings.Count(warned, "\n") != 1 {
+				t.Errorf("WARN lines %q, want one %s", warned, tc.warning)
 			}
-			if _, message := errorBody(t, response); tc.answered != "" && message != tc.answered {
+			for _, field := range append(tc.fields, "site=") {
+				if !strings.Contains(warned, field) {
+					t.Errorf("WARN lines %q, want the field %s", warned, field)
+				}
+			}
+			if strings.Contains(logged.String(), tc.text) {
+				t.Errorf("the log holds the error's text %q:\n%s", tc.text, logged.String())
+			}
+			if _, message := errorBody(t, response); message != tc.answered {
 				t.Errorf("answered %q, want %q", message, tc.answered)
 			}
 			if left := logged.Lines(closedByClientLine); left != "" {
@@ -531,8 +551,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {
-			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), codeTokenUnavailable)
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != apicode.GitHubTokenUnavailable.ServerName() {
+			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), apicode.GitHubTokenUnavailable.ServerName())
 		}
 	}
 	absent("first read")

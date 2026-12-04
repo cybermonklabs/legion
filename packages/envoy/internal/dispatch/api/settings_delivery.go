@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -105,8 +104,8 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	// The access check runs before any write: a failed re-PUT leaves the stored settings
 	// untouched, matching putArchitectureSource's own ordering.
 	if _, err := s.deps.GitHub.CheckSource(r.Context(), repoOwner, repoName); err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) {
-			writeError(w, r, apicode.DeliverySettingsAccess, err.Error())
+		if words := githubAccessWords(err); words != "" {
+			writeError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("Dispatch cannot read the deploy repository %s/%s: %s", repoOwner, repoName, words))
 			return
 		}
 		s.writeHandlerError(w, r, err)

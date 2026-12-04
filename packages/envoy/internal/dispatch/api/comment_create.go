@@ -761,7 +761,7 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 		return commentRoute{}, false, nil
 	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return commentRoute{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return commentRoute{}, false, errDatabaseUnavailable
 	}
 	// An ask id that is no uuid names no ask; the transaction refuses it (normalizeCommentThreadTarget).
 	var ask *string

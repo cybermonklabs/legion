@@ -198,15 +198,16 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 }
 
-// rebuildUpload refuses a rebuild wherever a room of the document may be open, as the decode cap's
-// refusal with the next step for that cause, and leaves the stored history as it was: a live
-// process that is no member, a live process of another build, a member this process cannot hear,
-// since its own listener is not connected, another rebuild of the document, and a room that starts
-// to load in this process after the write read the document cold. With none of those it stores the
-// seed as the document's whole history and the replaced history's clients as retired. Each attempt
-// calls rebuildUpload on a small document inside a joined write; it does not weigh the live state
-// against the cap, its caller does. A fork read warm is refused before these checks, as a second
-// guard: the room it was read from is resident, which roomHeld finds too.
+// An upload's rebuild (rebuildWrite) refuses a rebuild wherever a room of the document may be
+// open, as the decode cap's refusal with the next step for that cause, and leaves the stored
+// history as it was: a live process that is no member, a live process of another build, a member
+// this process cannot hear, since its own listener is not connected, another rebuild of the
+// document, and a room that starts to load in this process after the write read the document cold.
+// With none of those it stores the seed as the document's whole history and the replaced history's
+// clients as retired. Each attempt calls rebuildWrite on a small document inside a joined write; it
+// does not weigh the live state against the cap, its caller does. A fork read warm is refused
+// before these checks, as a second guard: the room it was read from is resident, which roomHeld
+// finds too.
 func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -330,8 +331,8 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 		attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer, history)
 }
 
-// attemptUploadRebuild calls rebuildUpload on artifactID's document inside a joined write of
-// service, after a cold read of it, and runs meanwhile between that read and the rebuild.
+// attemptUploadRebuild calls rebuildWrite, for an upload, on artifactID's document inside a joined
+// write of service, after a cold read of it, and runs meanwhile between that read and the rebuild.
 func attemptUploadRebuild(service *Service, artifactID string, meanwhile func()) error {
 	return joinedWrite(service, func(ctx context.Context) error {
 		op, err := service.openLiveOperation(ctx, artifactID)
@@ -344,7 +345,8 @@ func attemptUploadRebuild(service *Service, artifactID string, meanwhile func())
 		if err != nil {
 			return err
 		}
-		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+		op.capRebuild = capRebuildUpload
+		_, _, err = service.rebuildWrite(ctx, &op, valid.Node())
 		return err
 	})
 }

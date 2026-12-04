@@ -201,7 +201,7 @@ func refuseMissingArtifact(err error) error {
 // twice.
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return errDatabaseUnavailable
 	}
 	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool))
 	if err != nil {

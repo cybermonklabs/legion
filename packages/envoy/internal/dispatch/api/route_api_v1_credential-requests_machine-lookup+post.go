@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Description:       "Resolve a pending machine login by its typed confirmation code, returning its facts.",
 	Handler:           (*server).lookupMachineCredential,
 	Successor:         successorIs(http.MethodPost, "/machine-login-lookups"),
+	BrokerRelay:       true,
 	WriteClass:        scopeDeployment,
 	OAuthScopes:       routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly:       true,

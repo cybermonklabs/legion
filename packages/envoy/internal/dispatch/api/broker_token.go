@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -221,7 +222,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	default:
 		// The class only, as serviceTokenActor logs one: this runs before any authorization, so
 		// anything the caller chose would be theirs to write into the operator's log.
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", apirefusal.LogFields(err)...)
 		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 	}

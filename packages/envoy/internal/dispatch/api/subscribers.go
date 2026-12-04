@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -438,7 +440,8 @@ func (s *server) unsubscribeSession(
 		return
 	}
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
-		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
+		slog.Warn("dispatch: the Envoy listener did not remove a subscription", append([]any{"session", sessionID}, apirefusal.LogFields(err)...)...)
+		writeError(w, r, apicode.EnvoyUnsubscribeFailed, "the Envoy listener did not remove the subscription")
 		return
 	}
 	event, err := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
@@ -461,7 +464,8 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+		slog.Warn("dispatch: the Envoy listener did not answer", apirefusal.LogFields(err)...)
+		writeError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer")
 		return
 	}
 	s.writeHandlerError(w, r, err)

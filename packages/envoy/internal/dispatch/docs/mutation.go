@@ -78,6 +78,22 @@ func recoverMutation(logger *slog.Logger, room string, err *error, panicked *boo
 	}
 }
 
+// capRebuildKind says which write a liveOperation is where that write may store a fresh history of
+// the document in place of being refused for the live state it leaves past the decode cap
+// (recordLiveOperation, rebuildWrite): the two writes whose result is the document itself, an
+// upload's whole replacement of it and an edit's batch.
+type capRebuildKind uint8
+
+const (
+	// capRebuildNone is every other write - a mark, an ask's lifecycle, a margin record - which the
+	// decode cap refuses.
+	capRebuildNone capRebuildKind = iota
+	// capRebuildUpload is ReplaceText's write.
+	capRebuildUpload
+	// capRebuildEdit is ApplyOps's and applyOpsUnconditional's.
+	capRebuildEdit
+)
+
 // liveOperation is one operation of a joined transaction's write to a document: the transaction it
 // appends in, the write it belongs to (liveWrite), the fork of the room it changes, the updates
 // that change made, and whether it recorded them. applyLive and applyMargin each open one
@@ -97,10 +113,10 @@ type liveOperation struct {
 	// panicked is whether the operation's change panicked (change), which abandon releases the
 	// fork for whatever updates holds.
 	panicked bool
-	// upload is whether the operation replaces the whole document (ReplaceText, through
-	// applyLiveOperation's upload): the one write whose live state, refused at the decode cap, is
-	// stored as a fresh history instead (rebuildUpload).
-	upload bool
+	// capRebuild is the kind of write the operation is where it may store a fresh history of the
+	// document instead of being refused for the live state it leaves past the decode cap
+	// (rebuildWrite): an upload (ReplaceText, through applyLiveOperation) or an edit (applyLiveEdit).
+	capRebuild capRebuildKind
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -180,9 +196,9 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). An upload (liveOperation.upload) whose live state
+// transaction (writeVersionTx). An upload or an edit (liveOperation.capRebuild) whose live state
 // refuseUndecodable refuses is stored as a fresh history in place of the append, unless a room of
-// the document is open (rebuildUpload). Only once all of that is done is op recorded, so a refusal
+// the document may be open (rebuildWrite). Only once all of that is done is op recorded, so a refusal
 // anywhere in it leaves abandon to drop the fork and the rendering. rendering and marginRoom are
 // recorded beside the update, index for index (liveWrite.renderings, liveWrite.marginRooms), so
 // none of the three can fall out of step with the others: rendering is what the room's update
@@ -191,18 +207,18 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // from, which its publish tags the update against, and the zero pointer for every other write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc]) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload, which then rebuilds the
-	// document's history where nothing holds its room (rebuildUpload) and is refused otherwise.
-	// The caller has let go of whatever tree it held from before the change, so the decode runs
-	// beside the fork and the tree the change left, not a third tree (LEGION-504).
+	// that decodes a whole second copy of the document, except an upload or an edit, which then
+	// rebuilds the document's history where nothing holds its room (rebuildWrite) and is refused
+	// otherwise. The caller has let go of whatever tree it held from before the change, so the
+	// decode runs beside the fork and the tree the change left, not a third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		if !op.upload {
+		if op.capRebuild == capRebuildNone {
 			return refusal
 		}
 		var err error
-		if update, version, err = s.rebuildUpload(ctx, op, rendered.tree); err != nil {
+		if update, version, err = s.rebuildWrite(ctx, op, rendered.tree); err != nil {
 			return err
 		}
 	} else {
@@ -264,9 +280,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     do: an unjoined write would reach no transaction to be weighed and appended in.
 //   - It weighs what the write leaves, and refuses one that would grow the document past what one
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
-//     (refuseUndecodable), before anything is appended. An upload past the decode cap is the one
-//     exception: it is stored as a rebuilt history where no room of the document may be open
-//     (applyLiveOperation's upload, rebuildUpload). applyLive takes every measure of the growth
+//     (refuseUndecodable), before anything is appended. An upload or an edit past the decode cap is
+//     the one exception: it is stored as a rebuilt history where no room of the document may be
+//     open (applyLiveOperation's rebuild, rebuildWrite). applyLive takes every measure of the growth
 //     weigh; a margin record, which leaves the rendering and the anchor marks as they were, is
 //     weighed by the margin bound alone (applyMargin).
 //   - applyLive refuses a write introducing a check block that breaks a rule of a check CI proves
@@ -304,7 +320,14 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // attributes, and both trees render through pmdoc.RenderWithBlockOffsets - so either is the very
 // string the render would make. A fork no rendering is known for is rendered here.
 func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
-	return s.applyLiveOperation(ctx, artifactID, actor, nil, mutate)
+	return s.applyLiveOperation(ctx, artifactID, actor, nil, capRebuildNone, mutate)
+}
+
+// applyLiveEdit is applyLive for an edit's batch (ApplyOps, applyOpsUnconditional), which may
+// rebuild the document's stored history, with no person, when its live state would pass the decode
+// cap (liveOperation.capRebuild, rebuildWrite).
+func (s *Service) applyLiveEdit(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+	return s.applyLiveOperation(ctx, artifactID, actor, nil, capRebuildEdit, mutate)
 }
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs and by an upload
@@ -316,16 +339,16 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // with the layout of the same render (publishedRendering), so such a write records its rendering's
 // layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
-// write does. Passing upload also lets the write rebuild the document's stored history, with no
-// person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload): only
-// a whole replacement of the document may.
-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// write does. rebuild is the kind of write where it may rebuild the document's stored history,
+// with no person, when its live state would pass the decode cap (liveOperation.capRebuild,
+// rebuildWrite): only a whole replacement of the document, which passes upload, or an edit may.
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, rebuild capRebuildKind, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer op.abandon()
-	op.upload = upload != nil
+	op.capRebuild = rebuild
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -817,7 +840,7 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // token of the version the caller believes it is replacing and is checked under the write's own
 // locks; a replacement that names none is taken unchecked (see below). A replacement whose live
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
-// fresh history of the document while no room of it is open (rebuildUpload).
+// fresh history of the document while no room of it is open (rebuildWrite).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
@@ -842,7 +865,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
-	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, &written, capRebuildUpload, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -1916,7 +1939,10 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 // ApplyOps resolves every requested operation against the document's one Yjs
 // transaction. A conditional edit checks its precondition, resolves the batch,
 // and writes the plan inside that transaction, so no live writer can enter the
-// check-to-apply window.
+// check-to-apply window. An edit whose live state would pass the decode cap, because of the items
+// the document's earlier versions deleted, is stored as a fresh history of the document while no
+// room of it may be open (applyLiveEdit, rebuildWrite), and is refused otherwise, as the decode
+// cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal (isEditRefusal).
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -1964,7 +1990,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	err = s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveEdit(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -2066,9 +2092,10 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 }
 
 // applyOpsUnconditional preserves the precondition-free edit path's existing
-// validation and live-mutation behavior. Its mutate callback below reads and writes applyLive's
-// own fork, never the live room directly: applyLive refuses an unjoined context (errUnjoined) and
-// always hands mutate a fork, a structural guarantee rather than a rule this function keeps.
+// validation and live-mutation behavior, the decode cap's rebuild included (applyLiveEdit). Its
+// mutate callback below reads and writes applyLiveEdit's own fork, never the live room directly:
+// applyLive refuses an unjoined context (errUnjoined) and always hands mutate a fork, a structural
+// guarantee rather than a rule this function keeps.
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor) (EditOutcome, error) {
 	if len(ops) == 0 {
 		// Nothing to apply: the caller still gets the token of the document as it stands, the
@@ -2080,7 +2107,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	var outcome EditOutcome
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveEdit(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })

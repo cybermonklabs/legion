@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -112,8 +113,9 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
-		code, status := refusalPair(r, apicode.StateStale)
-		WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.StateStale, 0, func(name string) any {
+			return userStateStaleError{Code: name, Error: stale.Error(), State: stale.state}
+		})
 		return
 	}
 	if err != nil {

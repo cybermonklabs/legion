@@ -1,0 +1,7 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+X-Broker-Answer-Id: 3a4b6587b7819cd0182cd77e604705df
+Date: Fri, 04 Dec 2026 03:51:01 GMT
+Content-Length: 66
+
+{"code":"INTERNAL","error":"read credential request kind failed"}

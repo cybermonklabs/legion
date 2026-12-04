@@ -1,0 +1,400 @@
+{
+  "v1/ambiguous-target": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003/edits\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"candidates\":[{\"from\":8,\"to\":20,\"context\":\"Body. Shared line. Shared line.\"},{\"from\":22,\"to\":34,\"context\":\"Body. Shared line. Shared line.\"}],\"code\":\"TARGET_AMBIGUOUS\",\"error\":\"operation 0: quote \\\"Shared line.\\\" matches 2 places; pass a zero-based occurrence, or quote more of the surrounding text\"}\n"
+  },
+  "v1/answer-not-kept-2xx": {
+    "status": 201,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"code\":\"ANSWER_NOT_KEPT\",\"error\":\"Dispatch answered 201 to this request, but that answer is not kept, since it was larger than the 1048576 bytes a key keeps: the request wrote nothing, so it may be sent again under a new Idempotency-Key\"}\n"
+  },
+  "v1/approve-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)): nothing ran\"}\n"
+  },
+  "v1/authentication": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "v1/broker-code-shape": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
+    "r2": true
+  },
+  "v1/broker-declared": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
+    "r2": true
+  },
+  "v1/broker-gateway-html": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
+    "r2": true
+  },
+  "v1/broker-undeclared": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
+    "r2": true
+  },
+  "v1/drain-replaces-refusal": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/NOPE-1/messages\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
+  "v1/edit-lost": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003/edits\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"lost_ops\":[0],\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}]}\n"
+  },
+  "v1/edit-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003/edits\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"},\"error\":\"document edit precondition failed: document changed\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"}]}\n"
+  },
+  "v1/foreign-child-open": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-3\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
+  },
+  "v1/id-prefix-candidates": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/asks/a0000002\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
+  },
+  "v1/issue-claimed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-1/claim\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\"}\n"
+  },
+  "v1/issue-duplicate": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"candidates\":[{\"key\":\"GOLD-1\",\"title\":\"Astrolabe calibration drifts after a reseat\",\"status\":\"triage\",\"snippet\":\"\\u003cmark\\u003eAstrolabe\\u003c/mark\\u003e \\u003cmark\\u003ecalibration\\u003c/mark\\u003e \\u003cmark\\u003edrifts\\u003c/mark\\u003e after a \\u003cmark\\u003ereseat\\u003c/mark\\u003e\",\"shared_terms\":17,\"href\":\"/issues/GOLD-1\"}],\"code\":\"POSSIBLE_DUPLICATE\",\"error\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\"}\n"
+  },
+  "v1/kept-refusal-replayed": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"INVALID_ISSUE\",\"error\":\"title is required\"}\n"
+  },
+  "v1/parent-status-conflict": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n"
+  },
+  "v1/plain": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"not found\"}\n"
+  },
+  "v1/read-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran\"}\n"
+  },
+  "v1/results-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results): nothing ran\"}\n"
+  },
+  "v1/spec-form": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000001/reviews\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SPEC_FORM\",\"error\":\"Dispatch refused this approval, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nTo send these findings to the author, choose Request changes.\",\"refusal\":\"Dispatch refused this approval, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\",\"next_step\":\"To send these findings to the author, choose Request changes.\",\"changes_reason\":\"Dispatch refused my approval, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"findings\":[{\"document\":\"spec.md\",\"artifact_id\":\"f0000100-0000-4000-8000-000000000001\",\"version\":1,\"node\":\"store-comment\",\"kind\":\"statement\",\"where\":\"spec.md version 1\",\"rule\":\"sentences\",\"detail\":\"it has 3 sentences, and a statement has one or two\",\"excerpt\":\"Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.\"}],\"findings_total\":1}\n"
+  },
+  "v1/status-change-answer-not-kept": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/issues/GOLD-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ANSWER_NOT_KEPT\",\"error\":\"Dispatch ran this request and answered 409, but that answer is not replayed, since it was larger than the 1048576 bytes a key keeps: read what the request wrote to see it\",\"changed\":[{\"key\":\"GOLD-1\",\"status\":\"in_progress\",\"parent\":null,\"previous_last_seq\":7}]}\n"
+  },
+  "v1/status-change-conflict": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n"
+  },
+  "v1/status-change-layer-refusal": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"changed\":[]}\n"
+  },
+  "v1/status-change-refusal": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"STATUS_CHANGE_INPUT\",\"error\":\"status is required\",\"changed\":[]}\n"
+  },
+  "v1/test-hook-stream-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/agents/01a0e090-4848-7473-acc5-fc96e6a646d3/stream/publish\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
+  },
+  "v1/user-state-stale": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/marks/issue/ACME-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"pinned\":false,\"last_read_seq\":0,\"dismissed\":[\"kept\"],\"seq\":1}}\n"
+  },
+  "v2/broker-declared": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
+    "r2": true
+  },
+  "v2/broker-undeclared": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
+    "r2": true
+  },
+  "v2/decode": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+  },
+  "v2/infra979/delivery-measures": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
+  },
+  "v2/infra979/delivery-pipeline": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
+  },
+  "v2/infra979/delivery-settings-get": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
+  },
+  "v2/infra979/delivery-settings-put": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_SETTINGS_INPUT\",\"error\":\"population_authors must name at least one author\"}\n"
+  },
+  "v2/infra979/delivery-timeline": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
+  },
+  "v2/infra979/legion-board": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"LEGION_NOT_CONFIGURED\",\"error\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\"}\n"
+  },
+  "v2/infra979/legion-daemon-delete": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"this project has no Legion daemon configured\"}\n"
+  },
+  "v2/infra979/legion-daemon-get": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"PROJECT_NOT_FOUND\",\"error\":\"project not found\"}\n"
+  },
+  "v2/infra979/legion-daemon-put": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
+  },
+  "v2/mark-stale": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+  },
+  "v2/plain": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ISSUE_NOT_FOUND\",\"error\":\"no issue NOPE-1\"}\n"
+  },
+  "v2/query-key-unknown": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+  },
+  "v2/test-hook-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
+    "r2": true
+  },
+  "v2/test-hook-stream-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
+  },
+  "v2/test-hook-timeout": {
+    "status": 504,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_TIMEOUT\",\"error\":\"this process's test-hook listener did not take its lock within 10s (lock key 0)\"}"
+  },
+  "v2/test-hook-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}",
+    "r2": true
+  }
+}

@@ -89,6 +89,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // pageQuery is a list's limit and offset (R1.4), which every list's query type embeds:
@@ -379,8 +380,9 @@ type queryKeyUnknownBody struct {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		name, status := refusalPair(r, apicode.QueryKeyUnknown)
-		WriteJSON(w, status, queryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.QueryKeyUnknown, 0, func(name string) any {
+			return queryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+		})
 		return
 	}
 	s.writeHandlerError(w, r, err)

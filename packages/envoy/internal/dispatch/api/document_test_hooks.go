@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -56,7 +58,8 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, docs.ErrLiveWritePauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
-		writeError(w, r, apicode.TestHookFailed, err.Error())
+		slog.Warn("dispatch: a document test hook failed", apirefusal.LogFields(err)...)
+		writeError(w, r, apicode.TestHookFailed, "the document test hook failed")
 	}
 }
 

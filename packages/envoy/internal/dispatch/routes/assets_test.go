@@ -341,15 +341,17 @@ func TestStaticHandlerAnswers503ForARetainedAssetThatStallsPastTheFetchBound(t *
 }
 
 // A failing store is otherwise invisible from inside the task: the browser fails the chunk as it
-// would a 404. Each failure leaves one ERROR record naming the key and the store's error.
+// would a 404. Each failure leaves one ERROR record naming the key, the Go type of the store's
+// error and the site that wrote the refusal. The record never holds the error's text.
 func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
+	const storeText = "object store unavailable"
 	handler, context := newTestRouter(t)
 	context.WebDistDir = t.TempDir()
-	context.AssetStore = &fakeAssetStore{err: errors.New("object store unavailable")}
+	context.AssetStore = &fakeAssetStore{err: errors.New(storeText)}
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/assets/previous-build.js", nil))
@@ -357,20 +359,29 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("store failure: status %d, want 502", recorder.Code)
 	}
+	if strings.Contains(recorder.Body.String(), storeText) {
+		t.Fatalf("store failure: the answer %q holds the store's error text", recorder.Body.String())
+	}
+	if strings.Contains(logs.String(), storeText) {
+		t.Fatalf("store failure: the log holds the store's error text: %q", logs.String())
+	}
 	var failures int
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		var record struct {
-			Level string `json:"level"`
-			Key   string `json:"key"`
-			Error string `json:"error"`
+			Level      string   `json:"level"`
+			Key        string   `json:"key"`
+			ErrorTypes []string `json:"error_types"`
+			Site       string   `json:"site"`
 		}
 		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "ERROR" &&
-			record.Key == "assets/previous-build.js" && strings.Contains(record.Error, "object store unavailable") {
+			record.Key == "assets/previous-build.js" &&
+			slices.Equal(record.ErrorTypes, []string{"*errors.errorString"}) &&
+			strings.Contains(record.Site, "router.go:") {
 			failures++
 		}
 	}
 	if failures != 1 {
-		t.Fatalf("store failure: %d ERROR records naming the key and the error, want 1; log %q", failures, logs.String())
+		t.Fatalf("store failure: %d ERROR records naming the key, the error type and the site, want 1; log %q", failures, logs.String())
 	}
 }
 

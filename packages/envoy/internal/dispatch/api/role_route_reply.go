@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -112,8 +114,9 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			slog.Warn("dispatch: the Envoy listener did not say who holds a role", apirefusal.LogFields(err)...)
 			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether %s may answer this delivery: %s", route, actor.ID, err.Error())
+				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether %s may answer this delivery", route, actor.ID)
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
 	case "session":
@@ -122,8 +125,9 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		}
 		successors, err := s.deps.Envoy.Successors(ctx, *attemptSession)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session", apirefusal.LogFields(err)...)
 			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether %s may answer this delivery: %s", *attemptSession, actor.ID, err.Error())
+				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether %s may answer this delivery", *attemptSession, actor.ID)
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}

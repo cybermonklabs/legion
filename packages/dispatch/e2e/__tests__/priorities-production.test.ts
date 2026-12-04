@@ -428,6 +428,34 @@ test(
 );
 
 test(
+  "a line of the route that ends in the server's code field, after its timings, is read as the same line without it: refusals that carry one are counted among the route's lines and left out of both forms",
+  async () => {
+    const run = await look("trailing-code", {
+      announcement: [announcementEntry(nowSeconds - 4 * 3600, fleetSha)],
+      log: [
+        ...fullLines(distinct),
+        ...summaryLines(distinct),
+        `${accessLine(9000, 120, { status: 404 })} code=NOT_FOUND`,
+        `${accessLine(9000, 80, { status: 503 })} code=DATABASE_UNAVAILABLE`,
+      ],
+    });
+    expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+      code: 0,
+      lines: [
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 402 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+        "the summary: smallest 151 bytes, largest 151 bytes",
+      ],
+      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
   "an earlier look's FLEET_SINCE past the announcement stands: the three hours it named are the ones this look reads",
   async () => {
     const run = await look(

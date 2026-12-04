@@ -930,6 +930,35 @@ test(
   rowLimit("short")
 );
 
+test(
+  "a refused line that ends in the server's code field, after its timings, is read as the same line without it: its status fails its form and its elapsed_ms is the one before the code",
+  async () => {
+    const log = [
+      ...formLines("page", distinct),
+      ...formLines("open", distinct),
+      ...formLines("whole", distinct.slice(1)),
+      `${accessLine("whole", 200, { status: 503 })} code=DATABASE_UNAVAILABLE`,
+    ];
+    const run = await look(
+      directories(),
+      "status-503-with-code",
+      { sendsNothing: true, log },
+      replaying(900)
+    );
+    expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
+      code: 1,
+      verdict: [
+        "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
+        "the open list: p90 180 ms over 200 reads, at most 200 ms",
+        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
+        "the whole list: 1 of its lines answered a status other than 200 (503)",
+      ],
+      requests: [],
+    });
+  },
+  rowLimit("short")
+);
+
 for (const [label, compare, inputs] of [
   ["a commit that does not carry the merge", "behind", {}],
   ["a commit that carries the merge under BEFORE_DEPLOY=1", "ahead", { BEFORE_DEPLOY: "1" }],

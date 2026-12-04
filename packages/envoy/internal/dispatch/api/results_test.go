@@ -4773,17 +4773,14 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 // A read of a linked pull request that did not answer leaves the record to be made again: a
 // rate limit, which GitHub tells from a refusal by its headers, and a 500 are reads that a later
 // one may answer, and the linked repository may hold the commit. So the record is refused 502
-// GITHUB_UNREADABLE, naming that repository, the commit and GitHub's own message, and telling
-// the caller to record the result again; a rate limit names GitHub's wait, in the sentence and in
-// Retry-After. Nothing is stored. Stored, the result would sit under a repository no read showed
-// to hold its commit. The installation token mint is such a read too, and a 403 on it — GitHub's
-// answer for a suspended installation — is refused the same way, the sentence naming the mint as
-// the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
-// githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
-// not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than gitHubReasonBytes, and gitHubReason's cut, which bounds the
-// whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the start
-// of the page and says it was cut.
+// GITHUB_UNREADABLE, naming that repository and the commit and telling the caller to record the
+// result again, in none of GitHub's words; a rate limit names GitHub's wait, in the sentence and
+// in Retry-After. Nothing is stored. Stored, the result would sit under a repository no read
+// showed to hold its commit. The installation token mint is such a read too, and a 403 on it —
+// GitHub's answer for a suspended installation — is refused the same way, the sentence naming
+// the mint as the read that failed. An error that carries GitHub's body, as the mint's does,
+// never brings that body, which may be half a megabyte that is not JSON, to the refusal: the
+// sentence is the same whatever GitHub wrote.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
@@ -4792,37 +4789,34 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 		name string
 		// unanswered takes a read of acme/tools out of GitHub's answers.
 		unanswered func(*linkedGitHub)
-		// says is what the refusal must say beside the repository and the commit,
-		// retryAfter the Retry-After it carries, "" for none, and longest the most bytes the
-		// refusal's text may run to, 0 for no bound.
+		// says is what the refusal must say beside the repository and the commit, lacks the
+		// words of GitHub's answer that it must not say, and retryAfter the Retry-After it
+		// carries, "" for none.
 		says       []string
+		lacks      []string
 		retryAfter string
-		longest    int
 	}{
 		{
 			name:       "a rate-limited read",
 			unanswered: func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			says: []string{"API rate limit exceeded for installation ID 77.",
-				"Nothing was recorded: record the result again in 1m0s, the wait GitHub named"},
+			says:       []string{"Nothing was recorded: record the result again in 1m0s, the wait GitHub named"},
+			lacks:      []string{"API rate limit exceeded", "installation ID 77"},
 			retryAfter: "60",
 		},
 		{
 			name:       "a read GitHub answered 500",
 			unanswered: func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			says:       []string{"status 500: Server Error", "Nothing was recorded: record the result again"},
+			says:       []string{"Nothing was recorded: record the result again"},
+			lacks:      []string{"status 500", "Server Error"},
 		},
 		{
-			// The page opens with 280 characters of three bytes, so the 512 characters ShownBody
-			// keeps of it take 1,072 bytes, more than gitHubReasonBytes, and gitHubReason cuts the
-			// reason they end to its first 1024 bytes. That cut falls in the ASCII after them, so it
-			// keeps 1024 bytes exactly.
 			name: "a read whose error carries half a megabyte that is not JSON, opening with three-byte characters",
 			unanswered: func(linked *linkedGitHub) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			says:    []string{"status 502: <html>€€€€", "(GitHub's error, cut to its first 1024 of", "Nothing was recorded: record the result again"},
-			longest: gitHubReasonBytes + 512,
+			says:  []string{"Nothing was recorded: record the result again"},
+			lacks: []string{"status 502", "<html>", "€€€€", "xxxx"},
 		},
 		{
 			name: "an installation token mint GitHub refused 403",
@@ -4830,8 +4824,8 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
-			says: []string{"Dispatch's GitHub App could not mint an installation token for acme/tools",
-				"status 403", "Nothing was recorded: record the result again"},
+			says:  []string{"Dispatch's GitHub App could not mint an installation token for acme/tools", "Nothing was recorded: record the result again"},
+			lacks: []string{"status 403", "suspended"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -4861,8 +4855,10 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 			if got := recorded.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Errorf("the refusal carries Retry-After %q, want %q", got, row.retryAfter)
 			}
-			if row.longest > 0 && len(text) > row.longest {
-				t.Errorf("the refusal runs to %d bytes, want at most %d", len(text), row.longest)
+			for _, banned := range row.lacks {
+				if strings.Contains(text, banned) {
+					t.Errorf("the refusal reads %q, want none of GitHub's words %q", text, banned)
+				}
 			}
 			if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 				t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -4879,7 +4875,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 // GitHub proved the issue's own repository does not hold the commit
 // (TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow): neither read showed any repository to
 // hold the commit, and acme/tools may hold it. So the record is 502 GITHUB_UNREADABLE naming
-// acme/tools, the commit and GitHub's message, and telling the caller to record the result
+// acme/tools and the commit, and telling the caller to record the result
 // again, and nothing is stored. Stored under acme/widgets, as a record whose every linked read
 // answered is, the result would sit at a commit no read showed any repository to hold.
 func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
@@ -4904,11 +4900,13 @@ func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordF
 	if recorded.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
 		t.Fatalf("status=%d body=%s, want 502 GITHUB_UNREADABLE", recorded.Code, recorded.Body.String())
 	}
-	for _, want := range []string{"acme/tools", linkedCommit, "status 500: Server Error",
-		"Nothing was recorded: record the result again"} {
+	for _, want := range []string{"acme/tools", linkedCommit, "Nothing was recorded: record the result again"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the refusal reads %q, want it to say %q", text, want)
 		}
+	}
+	if strings.Contains(text, "status 500") || strings.Contains(text, "Server Error") {
+		t.Errorf("the refusal reads %q, want none of GitHub's words", text)
 	}
 	if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 		t.Errorf("the refused result appended %d result.recorded events, want none", stored)

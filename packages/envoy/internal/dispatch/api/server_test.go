@@ -74,14 +74,23 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
-// test binary that the walks of the list of terms share (removeCountedWalkBuild).
+// test's cleanup, so no broker harness wraps the run. Before the tests start it sets every route
+// policy's Report to recordRoutePolicyViolation (routePolicyReport). Once the tests end it removes
+// the counted test binary that the walks of the list of terms share (removeCountedWalkBuild), and
+// fails the binary if any request of a test wrote a refusal code its route does not declare,
+// listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
+// does, still fails the run.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	routePolicyReport = recordRoutePolicyViolation
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
+	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
+		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
+		code = max(code, 1)
+	}
 	os.Exit(code)
 }
 

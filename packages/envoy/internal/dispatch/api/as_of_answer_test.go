@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -184,8 +185,8 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	// the response panics with, and nil when it does not panic.
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
-			problems = append(problems, problem)
+		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_ string, err error) {
+			problems = append(problems, err.Error())
 		}}
 		defer func() { aborted = recover() }()
 		answer.serve(httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), handler)
@@ -306,4 +307,22 @@ func progressTasks(read map[string]any) string {
 		return "null"
 	}
 	return fmt.Sprintf("%v/%v", tasks["done"], tasks["total"])
+}
+
+// A past-time answer refused for a member it may not leave out is logged by its route and the class
+// of its error, and never by the error's text, which can name a member of the answer
+// (logMisnamedAbsent).
+func TestAMisnamedPastTimeAnswerLogsNoErrorText(t *testing.T) {
+	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
+	logged := r2Capture(t)
+	logMisnamedAbsent("GET /api/v1/issues/{key}", fmt.Errorf("member %s: %w", r2Canary, context.Canceled))
+	logs := logged.String()
+	if strings.Contains(logs, r2Canary) {
+		t.Errorf("the line holds the error's text: %s", logs)
+	}
+	for _, want := range []string{"route=", "GET /api/v1/issues/{key}", "*fmt.wrapError", "context.Canceled", "as_of_answer.go:"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the line = %s, want it to hold %q", logs, want)
+		}
+	}
 }

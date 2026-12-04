@@ -336,6 +336,15 @@ type routeDecl struct {
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
 
+	// BrokerRelay marks a route whose handler relays a refusal of the secrets broker
+	// (relayBrokerResponse, relayBrokerRefusalV2): the /api/v1 routes of the credential pages and
+	// the /api/v2 routes that succeed them (TestEveryBrokerRelayRouteIsListed holds the flag to
+	// the routes). A kept refusal of the broker's on one of them is replayed under the broker's
+	// rule, not byte for byte (replayedBrokerRefusal): whatever code it holds, an earlier build may
+	// have kept the broker's own words under it. A kept refusal the route wrote itself is no
+	// broker's, and keeps its bytes.
+	BrokerRelay bool
+
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and

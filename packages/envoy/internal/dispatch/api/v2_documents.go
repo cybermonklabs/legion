@@ -581,7 +581,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
-	WriteJSON(w, status, reply)
+	writeJSONCreatedOrOK(w, status == http.StatusCreated, reply)
 }
 
 // approvalRequestV2 is the body POST /api/v2/artifacts/{id}/approval-requests answers:

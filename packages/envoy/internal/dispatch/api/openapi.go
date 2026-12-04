@@ -1093,12 +1093,21 @@ var callerCodes = []apicode.Code{
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
-// with no store answers.
+// with no store answers. The layer policy of a route lists them (apiRoute.layerRefusalCodes), so
+// the document does not, and a layer that does write one is no violation of it.
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
-	for _, refusal := range route.Refusals {
-		codes = append(codes, refusal.Code)
+	named := map[string]any{}
+	for _, code := range route.operationCodes() {
+		named[code.Name()] = openAPICodeStatus(code)
 	}
+	return named
+}
+
+// operationCodes are the codes openAPIOperationCodes names, as the codes themselves: the row's
+// handler's (handlerRefusalCodes) and each code a layer the mount runs the route behind can write.
+func (route apiRoute) operationCodes() []apicode.Code {
+	codes := slices.Concat(route.handlerRefusalCodes(),
+		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8})
 	// A route the approve list names whole never answers it; one it names by state answers it for
 	// every other state (apiRoute.ApproveStates).
 	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
@@ -1118,9 +1127,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
-		codes = append(codes, callerCodes...)
-	}
 	if query, err := compileV2Query(route.Query); err == nil {
 		for _, field := range query.fields {
 			switch field.kind {
@@ -1185,18 +1191,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
-	if namesWriter || actsAsPerson {
-		codes = append(codes, apicode.ActorSessionMismatch)
-	}
-	if namesWriter && !actsAsPerson {
-		codes = append(codes, apicode.ActorKind)
-	}
-	named := map[string]any{}
-	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
-	}
-	return named
+	return codes
 }
 
 // bodyNamesWriter reports whether a body of this declaration, or of one of its arms, names the

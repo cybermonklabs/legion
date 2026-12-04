@@ -2,13 +2,13 @@
 package identity
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -136,10 +136,8 @@ func Refusal(err error) (apicode.Code, string) {
 
 // WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: the
 // code and message of Refusal, under the name and status /api/v1 answers that code with, which
-// are the /auth routes' and a document socket's too.
-func WriteError(w http.ResponseWriter, err error) {
+// are the /auth routes' and a document socket's too. r is the request it answers.
+func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	code, message := Refusal(err)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
+	apirefusal.Write(w, r, apirefusal.V1, code, message)
 }

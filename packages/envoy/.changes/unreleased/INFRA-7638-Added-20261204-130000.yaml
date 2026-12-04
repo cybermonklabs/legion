@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch now writes each JSON refusal through one writer, `apirefusal`, and keeps every refusal code string in `apicode`.
+  The `errorbody` and `errortext` analyzers run in CI and refuse a refusal that another function writes, and a refusal that copies the text of an error.
+  A test holds each `/api/v2` handler to the `Refusals` that its route declares.
+  The access log line of a request that Dispatch answers with a refusal has a `code` field.
+  The field holds the refusal code that the response body names, for example `NOT_FOUND`, and on `/api/v1` it holds the `/api/v1` name of the code.
+  A request that Dispatch answers with a success has no `code` field.
+  No refusal body holds the text of an error from GitHub, the sign-in issuer, the Envoy listener or the secrets broker.
+  Each such refusal keeps its status and code and has a fixed message for the code, and the log line of the refusal holds the error types, the upstream status and the call site instead of the error text.
+  A refusal of the secrets broker keeps its `answer_id` and `approve_url` and no other member of the broker body.
+  A repeat of a keyed request whose kept answer is such a refusal gets the fixed message, so a refusal that an earlier build wrote with upstream text is not repeated.
+  An edit to a document whose live state would pass the history decode cap now stores a rebuilt history instead of a refusal, where no room of the document may be open, as an upload already did.
+time: 2026-12-04T13:00:00Z
+custom:
+    Issue: INFRA-7638

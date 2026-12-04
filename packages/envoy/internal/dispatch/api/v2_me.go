@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -825,8 +826,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := refusalPair(r, apicode.StateStale)
-		WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.StateStale, 0, func(name string) any {
+			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
+		})
 		return 0, false
 	}
 	if err != nil {

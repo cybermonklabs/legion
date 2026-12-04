@@ -14,9 +14,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -1391,7 +1391,10 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 // first write; one another issue took since is the unique index's refusal
-// (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+// (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL that Dispatch's own
+// read of the links finds another issue holding (takenExternalLink). That read runs on pool, a
+// connection of its own, since the unique violation has aborted tx: its next statement fails
+// 25P02.
 //
 // The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
 // of two issues that name the same new URLs both pass the owners read, since neither sees the
@@ -1423,7 +1426,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return nil
 	})
 	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+		return &externalLinkTakenError{key: key, urls: urls}
 	}
 	return err
 }
@@ -1465,17 +1468,35 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 	return changed
 }
 
-// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
-// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
-// URLs joined, where Postgres names none.
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
+// externalLinkTakenError is the unique violation of issue_external_links_url an insert of the
+// patch's links met (writeExternalLinks): the issue the patch writes and the URLs it named. The
+// URL another issue holds is read for the refusal once the patch's transaction has ended
+// (takenExternalLink, writeHandlerError), since that transaction is aborted by the violation and
+// a read of the pool inside it is refused (store.ErrNestedAcquire).
+type externalLinkTakenError struct {
+	key  string
+	urls []string
+}
+
+func (e *externalLinkTakenError) Error() string {
+	return "an external link the request names is already linked from another issue"
+}
+
+// takenExternalLink is the first, by URL, of taken.urls that an issue other than taken.key holds,
+// read on the pool once the patch's transaction has ended, and the URLs joined where that read
+// finds none (the other issue's link was removed again) or could not run. The violation's own
+// detail names the URL too, and is never read: it is Postgres's text, which may hold what no URL
+// of the request is.
+func (s *server) takenExternalLink(ctx context.Context, taken *externalLinkTakenError) string {
+	var url string
+	err := s.deps.Store.Pool.QueryRow(ctx,
+		`select url from issue_external_links where url = any($1) and issue_key <> $2 order by url limit 1`,
+		taken.urls, taken.key).Scan(&url)
+	switch {
+	case err == nil:
+		return url
+	case !errors.Is(err, pgx.ErrNoRows):
+		slog.Warn("dispatch: the holder of a taken external link could not be read", apirefusal.LogFields(err)...)
 	}
-	return strings.Join(urls, ", ")
+	return strings.Join(taken.urls, ", ")
 }

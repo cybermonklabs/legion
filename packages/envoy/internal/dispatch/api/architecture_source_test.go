@@ -691,7 +691,7 @@ func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
 
 	notInstalled := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice")
 	body := decodeBody[map[string]string](t, notInstalled)
-	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "not installed on legion/missing") {
+	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch main of legion/missing: the GitHub App is not installed" {
 		t.Fatalf("uninstalled repository: status=%d body=%s", notInstalled.Code, notInstalled.Body.String())
 	}
 
@@ -833,7 +833,7 @@ func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	if sources := listSources(t, handler, "CORE"); len(sources) != 0 {
@@ -866,7 +866,7 @@ func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("re-put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("re-put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	sources := listSources(t, handler, "CORE")
@@ -902,7 +902,7 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 		if refused.Code != http.StatusConflict {
 			t.Fatalf("put on %q: status=%d body=%s, want 409 SOURCE_ACCESS", branch, refused.Code, refused.Body.String())
 		}
-		if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: "+branch+" on legion/arch") {
+		if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch "+branch+" of legion/arch: the branch does not exist" {
 			t.Fatalf("put on %q: body=%s, want SOURCE_ACCESS naming %s on legion/arch", branch, refused.Body.String(), branch)
 		}
 	}
