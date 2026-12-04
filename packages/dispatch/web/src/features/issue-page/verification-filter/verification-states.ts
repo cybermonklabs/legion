@@ -62,7 +62,8 @@ export function checkTone(state: CheckState): string {
 }
 
 /** The issue's checks, each once however many statements it serves: the statements' and those
- *  that serve none. The view's header counts them as the issue's own (design part 5.3). */
+ *  that serve none. The view's header counts them as the issue's own (design part 5.3), and the
+ *  Filter menu's "All" is their count (`verificationFilter`). */
 export function eachCheckOnce(issue: VerificationReading): readonly CheckReading[] {
   const byId = new Map<string, CheckReading>();
   for (const check of [
@@ -77,17 +78,19 @@ export function eachCheckOnce(issue: VerificationReading): readonly CheckReading
 /**
  * What the Verification view hands its Filter control (`ViewFilter`), read from `issue`, the
  * issue's reading with no words query, so a query never changes a count: "All" with the issue's
- * statements, as the chips' All counted them; a check's seven states, each with how many of the
- * issue's checks stand in it, counted once each, out of all of them; then a statement's three,
- * with how many of its statements stand in each, out of all of them. Each state carries its shape
- * and its colour. Undefined `issue`, while the view's reads are out, offers every state with no
- * count.
+ * checks, each once (`eachCheckOnce`), the number the view's header says, "50 checks"; a check's
+ * seven states, each with how many of the issue's checks stand in it, counted once each, out of
+ * all of them; then a statement's three, with how many of its statements stand in each, out of
+ * all of them. Each state keeps the count of its own group, a check's states checks and a
+ * statement's statements, as "All" counts what the view draws with no state on. Each state
+ * carries its shape and its colour. Undefined `issue`, while the view's reads are out, offers
+ * every state with no count.
  */
 export function verificationFilter(issue: VerificationReading | undefined): ViewFilter {
   const checks = issue === undefined ? undefined : eachCheckOnce(issue);
   const counts = issue === undefined ? undefined : statementCounts(issue.statements);
   return {
-    all: issue?.statements.length,
+    all: checks?.length,
     groups: [
       {
         heading: VERIFICATION_WORDS.checks,

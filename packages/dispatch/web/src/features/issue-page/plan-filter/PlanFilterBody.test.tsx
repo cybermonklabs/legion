@@ -20,6 +20,7 @@ import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { POST_MARK_WORDS } from "../../refs/post-marks";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
@@ -1064,6 +1065,35 @@ test("the control switches to the ordered steps, which are the outline's own row
     await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(1);
     expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.chart }));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The statement a step serves is a link of its own under Steps (`pageLinkTarget`), a flex box by
+// touch, which draws no space that opens a box of its own: the words and the mark of an edited
+// statement, ` · edited`, read "words· edited" as two boxes, 0 px apart. happy-dom reads no media
+// query and lays nothing out, so the case reads that the link holds one run of text, which a flex
+// box draws whole, with its space in it.
+test("a step's parent link holds its words and its edited mark as one run of text", async () => {
+  setViewport(1440);
+  const edited = {
+    ...serves("r2", "The outline draws one body"),
+    editedAt: "2026-02-01T10:00:00Z",
+  };
+  const view = renderBody(issue([task("t1", { parentLine: edited })]));
+  try {
+    await showSteps(view);
+    const link = rowOf(view, "t1").querySelector("[data-node-parent-line] a");
+    if (link === null) throw new Error("the step draws no link to the statement it serves");
+    expect(link.textContent).toBe(`The outline draws one body · ${POST_MARK_WORDS.edited}`);
+    const boxes = [...link.childNodes].filter(
+      (node) => node instanceof Element || (node.textContent ?? "").trim() !== ""
+    );
+    expect(
+      boxes.length,
+      `the link's words and mark are ${boxes.length} boxes of a flex box, which draws the space between them as none`
+    ).toBe(1);
   } finally {
     view.unmount();
   }

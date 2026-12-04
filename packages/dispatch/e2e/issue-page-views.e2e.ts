@@ -1182,6 +1182,74 @@ test("A7 Decisions sets each entry 24 px from the next with a 1 px line between,
           `Decisions' header does not count each of its ${parts.length} parts at ${where}`
         )
         .toHaveCount(parts.length);
+      // Each link reads as its count, a space and its part's words, with a mouse and by touch:
+      // by touch the link is a flex box (`pageLinkTarget`), which draws no space that stands alone
+      // between two boxes, so a link of one box for the count and one for the words read
+      // "53yours", 0 px between them, and its text without its space ("53\nyours").
+      const links = await settledValue(`the words of Decisions' header links at ${where}`, () =>
+        viewHeader(page)
+          .locator("[data-decisions-header-part]")
+          .evaluateAll((elements) =>
+            elements.map((element) => {
+              const link = element as HTMLElement;
+              const pieces: Text[] = [];
+              const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if ((node.textContent ?? "").trim() !== "") pieces.push(node as Text);
+              }
+              const boxOf = (piece: Text) => {
+                const range = document.createRange();
+                range.selectNodeContents(piece);
+                return range.getBoundingClientRect();
+              };
+              const [count, words] = pieces;
+              const before = count === undefined ? undefined : boxOf(count);
+              const after = words === undefined ? undefined : boxOf(words);
+              // Where the words stand on the count's line, the drawn space between the two; none
+              // is read where the words wrap to a line of their own, which is a break a reader
+              // hears as a space.
+              const gap =
+                before === undefined || after === undefined
+                  ? null
+                  : Math.abs(after.top - before.top) < before.height / 2
+                    ? Math.round((after.left - before.right) * 10) / 10
+                    : null;
+              return {
+                count: count?.textContent ?? "",
+                gap,
+                part: link.getAttribute("data-decisions-header-part") ?? "",
+                pieces: pieces.length,
+                text: link.innerText,
+                words: words?.textContent ?? "",
+              };
+            })
+          )
+      );
+      expect(links.length, `Decisions' header draws no link to a part at ${where}`).toBeGreaterThan(
+        0
+      );
+      expect
+        .soft(
+          links.filter((link) => link.pieces !== 2).map((link) => link.part),
+          `a header link of Decisions does not hold one count and one run of the part's words at ${where}`
+        )
+        .toEqual([]);
+      expect
+        .soft(
+          links
+            .filter((link) => link.text !== `${link.count} ${link.words}`)
+            .map((link) => `${link.part}: ${JSON.stringify(link.text)}`),
+          `a header link of Decisions does not read as its count, a space and the part's words at ${where}`
+        )
+        .toEqual([]);
+      expect
+        .soft(
+          links
+            .filter((link) => link.gap !== null && link.gap < 2)
+            .map((link) => `${link.part}: ${link.gap} px`),
+          `the words of a header link of Decisions stand less than 2 px from its count at ${where}`
+        )
+        .toEqual([]);
     });
   }
 });
@@ -1838,6 +1906,33 @@ test("A13 one Filter control in the view row holds the words box and the states;
           ).toBeVisible();
         }
         if (view === "verification") {
+          // The menu's "All" counts the checks the view draws with no state on, the number the
+          // header says, "150 checks of this issue": each check once, and those that serve none
+          // (the architect's ruling, design version 64). Counted as the statements it said "All
+          // 44" over a header of 150 checks. Both are read as the reader reads them, the menu's
+          // line and the header's words, and the header's is the seed's own number, so two
+          // counts that agree on nothing cannot pass.
+          const allWords = await settledValue(`the menu's "All" at ${where}`, () =>
+            stateChoice(page, VERIFICATION_WORDS.all).evaluate(
+              (choice) =>
+                (choice.closest("label") ?? choice).textContent?.replace(/\s+/gu, " ").trim() ?? ""
+            )
+          );
+          const ownWords = await settledValue(`the header's count of checks at ${where}`, () =>
+            viewHeader(page)
+              .locator("[data-verification-own]")
+              .evaluate((own) => (own.textContent ?? "").replace(/\s+/gu, " ").trim())
+          );
+          const numberIn = (words: string) =>
+            Number(/\d[\d,]*/u.exec(words)?.[0]?.replace(/,/gu, ""));
+          expect(
+            numberIn(ownWords),
+            `Verification's header counts "${ownWords}", not the seed's ${VIEWS_SIZES.ownChecks} checks at ${where}`
+          ).toBe(VIEWS_SIZES.ownChecks);
+          expect(
+            numberIn(allWords),
+            `Verification's Filter menu says "${allWords}" where its header says "${ownWords}": "All" counts the checks, not the ${VIEWS_SIZES.statements} statements, at ${where}`
+          ).toBe(numberIn(ownWords));
           await settleAfter(page, () => stateChoice(page, NODE_STATE_WORDS.check.failed).click());
           expect(
             new URL(page.url()).searchParams.get("state"),
@@ -4273,8 +4368,13 @@ async function expectRowAtTheTop(page: Page, id: string, when: string): Promise<
 }
 
 /** Fails unless the group `id` of `view` stands at the column's top: its top at the view row's
- *  foot, within 2 px, where the page is long enough to scroll it so far, and the heading line under
- *  the row names it (`headingAt`: the group whose first line stands at or above the foot). */
+ *  foot, within 2 px, where the page is long enough to scroll it so far, the heading line under
+ *  the row names it (`headingAt`: the group whose first line stands at or above the foot), and the
+ *  group's first row, the one the landing focused, stands clear of that line: the row starts at or
+ *  below the line's foot, within a pixel, and the middle of its first line answers an element of
+ *  the row and not the line's press (WCAG 2.2's 2.4.11, a focused row not hidden). A part's
+ *  heading 18 px tall, with the first entry 26 px under the part's top, left the entry's first
+ *  line under the line by touch, where the line is 49 px tall. */
 async function expectGroupAtTheTop(
   page: Page,
   view: "decisions" | "verification",
@@ -4318,6 +4418,65 @@ async function expectGroupAtTheTop(
     heading.stuck.map((line) => line.id),
     `${when}, the heading line does not name the group ${id}`
   ).toEqual([id]);
+  const clear = await settledValue(
+    `where the first row of the group ${id} stands against the heading line ${when}`,
+    () =>
+      page.evaluate((bodies) => {
+        const row = document.activeElement?.closest<HTMLElement>("[data-node-row]") ?? null;
+        // The line hung under the view row: the one outside the views' bodies, where each
+        // group's own heading carries the same mark.
+        const line =
+          [...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]")].find(
+            (one) => one.closest(bodies) === null && one.checkVisibility()
+          ) ?? null;
+        /** The first line of the row's first words: the box of its first drawn text. */
+        const firstLine = (within: HTMLElement) => {
+          const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if ((node.textContent ?? "").trim() === "") continue;
+            if (node.parentElement?.checkVisibility() !== true) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const [text] = range.getClientRects();
+            if (text !== undefined && text.width > 0 && text.height >= 8) return text;
+          }
+          return null;
+        };
+        const text = row === null ? null : firstLine(row);
+        const point =
+          text === null ? null : { x: text.left + text.width / 2, y: text.top + text.height / 2 };
+        const hit = point === null ? null : document.elementFromPoint(point.x, point.y);
+        return {
+          answer:
+            hit === null
+              ? null
+              : `${hit.tagName.toLowerCase()}${[...hit.attributes]
+                  .filter((attribute) => attribute.name.startsWith("data-"))
+                  .map((attribute) => `[${attribute.name}]`)
+                  .join("")}`,
+          inside: row?.contains(hit) === true,
+          lineBottom: line?.getBoundingClientRect().bottom ?? null,
+          point,
+          row: row?.getAttribute("data-node-id") ?? null,
+          rowTop: row?.getBoundingClientRect().top ?? null,
+        };
+      }, Object.values(VIEW_BODIES).join(", "))
+  );
+  expect(clear.row, `${when}, the focus is on no row of the group ${id}`).not.toBeNull();
+  expect(clear.lineBottom, `${when}, no heading line stands under the view row`).not.toBeNull();
+  expect(clear.point, `${when}, the first row of the group ${id} draws no text`).not.toBeNull();
+  expect
+    .soft(
+      clear.inside,
+      `${when}, the middle of the first line of the row ${clear.row} of the group ${id} is under ${clear.answer}: ${JSON.stringify(clear)}`
+    )
+    .toBe(true);
+  expect
+    .soft(
+      (clear.lineBottom ?? Number.POSITIVE_INFINITY) - (clear.rowTop ?? Number.NEGATIVE_INFINITY),
+      `${when}, the first row ${clear.row} of the group ${id} starts above the heading line's foot: ${JSON.stringify(clear)}`
+    )
+    .toBeLessThanOrEqual(1);
 }
 
 /**

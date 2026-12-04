@@ -57,6 +57,16 @@ export const FOOT_BOX_TEST_ID = "issue-composer";
  *  moved there. Unset while no view row draws the line. */
 export const HEADING_LINE_HEIGHT_PROPERTY = "--issue-heading-line-height";
 
+/** The room the heading line leaves above and below its press (`heading-line.tsx`): 4 px each, 8
+ *  px above it by touch. A group's own heading is drawn in this room around a box of the press's
+ *  height (`theme/classes.ts`'s `pageControlHeight`) as well, so it reaches as far down from the
+ *  group's top as the line does from the view row's foot (the line's own rule hangs over the
+ *  row's, `HeadingLine`): a group brought to the column's top, its top at that foot, starts its
+ *  first row at or below the line's foot, whichever pointer the reader has (Decisions' parts,
+ *  Verification's groups). It is written here and not in `heading-line.tsx`, since the views
+ *  import it and that file reaches the views through the Contents frame, an import cycle. */
+export const LINE_SPACE = "py-1 any-pointer-coarse:pt-2";
+
 /** The selector of the heads of the groups the heading line names (`HeadingGroups.heads`), while
  *  a view offers it groups (`heading-line.tsx`); undefined while none does. */
 let headingHeads: string | undefined;

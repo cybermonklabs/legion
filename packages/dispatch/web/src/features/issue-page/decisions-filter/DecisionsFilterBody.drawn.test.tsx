@@ -2952,6 +2952,35 @@ test("each count of the header is a link that stands on its own, a 44 px target 
   }
 });
 
+// Each count of the header reads as its number, a space and its part's words, "53 yours", with a
+// mouse and by touch. By touch the link is a flex box (`pageLinkTarget`), which draws no white
+// space that stands alone between two boxes, so a link of one box for the number and one for the
+// words read "53yours", 0 px between them. happy-dom reads no media query and lays nothing out,
+// so the case reads that the link holds its number, its space and its words as one run of text,
+// which a flex box draws whole.
+test("each count of the header holds its number, its space and its words as one run of text, so a flex box keeps the space", () => {
+  const view = renderBody(wholeIssue());
+  try {
+    const links = [...view.container.querySelectorAll("[data-view-header] a[href]")];
+    expect(links.length).toBeGreaterThan(1);
+    for (const link of links) {
+      expect(
+        link.textContent,
+        "a header link does not read as its number, a space and its words"
+      ).toMatch(/^[\d,]+ \S/);
+      const boxes = [...link.childNodes].filter(
+        (node) => node instanceof Element || (node.textContent ?? "").trim() !== ""
+      );
+      expect(
+        boxes.length,
+        `"${link.textContent}" is ${boxes.length} boxes of a flex box, which draws the space between them as none`
+      ).toBe(1);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 // Design parts 5 and 5.6, row A9: a press on a part's link in the header leaves the part at the top
 // of the column, its top at the view row's foot, so that the heading line names it (`headingAt`)
 // and the pane's mark is on its line. The part's first row takes the focus there, and the page's

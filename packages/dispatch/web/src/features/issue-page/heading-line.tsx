@@ -11,7 +11,7 @@ import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./c
 import { entryAtOrBefore } from "./current-point";
 import { type HeadingGroups, publishHeadingGroup, useOfferedHeadings } from "./heading-groups";
 import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
-import { HEADING_LINE_HEIGHT_PROPERTY, publishHeadingHeads } from "./identity-block";
+import { HEADING_LINE_HEIGHT_PROPERTY, LINE_SPACE, publishHeadingHeads } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
@@ -209,9 +209,9 @@ function bringEntry(id: string, root: TreeNode): void {
 /** The pixels the line spends on its sides: the press's side padding. */
 const LINE_PADDING = 8;
 
-/** The line's box above and below its press: its rule at its foot, and 4 px above and below its
- *  press, 8 px above it by touch. */
-const LINE_BOX = "border-b py-1 any-pointer-coarse:pt-2";
+/** The line's box above and below its press: its rule at its foot, and `LINE_SPACE` around its
+ *  press. */
+const LINE_BOX = `border-b ${LINE_SPACE}`;
 
 /**
  * The heading line, drawn under the view row by its slot (`slots/view-row.tsx`), across the

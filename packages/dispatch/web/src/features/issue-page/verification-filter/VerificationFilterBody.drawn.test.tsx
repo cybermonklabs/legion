@@ -681,12 +681,12 @@ test("a statement a child's check covers ends its group with the count of its ch
         [partly.id, `1 ${VERIFICATION_WORDS.children_one}`, "1", true],
       ]);
       // The header and the states the body hands the Filter menu are the issue's, as they are
-      // with no query.
+      // with no query: All counts its one check, whatever its two statements are.
       expect(textsOf(filtered, "[data-view-header]")).toEqual(
         textsOf(unfiltered, "[data-view-header]")
       );
       expect(offeredStatementStates()).toEqual([
-        `${VERIFICATION_WORDS.all} 2`,
+        `${VERIFICATION_WORDS.all} 1`,
         `${VERIFICATION_WORDS.states.met} 1`,
         `${VERIFICATION_WORDS.states.not_met} 0`,
         `${VERIFICATION_WORDS.states.unknown} 1`,
@@ -1216,6 +1216,36 @@ test("the body hands the Filter menu All and each state with its count, and draw
     ]);
   } finally {
     failedOn.unmount();
+  }
+});
+
+// The Filter menu's All counts the checks the view draws with no state on, the number the header
+// says, "3 checks" (the architect's ruling on part 5.3's menu, dispatch://INFRA-6968/comment/
+// b561db9a-f220-4e41-8bb7-f23789c5814f): each check once however many statements it serves, and
+// those that serve none. Counted as the statements it was 2 here, "All 2" over a header of "3
+// checks". Each state keeps its own group's count: a statement's states count statements.
+test("the Filter menu's All counts the issue's checks as the header does, a check under two statements once and a check that serves none too", () => {
+  const shared = passing("c-shared");
+  const only = failing("c-only");
+  const loose = passing("c-loose");
+  const view = drawBody(
+    [
+      statementNode("r1", "Two checks serve this one.", [checkNode(shared), checkNode(only)]),
+      statementNode("r2", "One of them serves this one too.", [checkNode(shared)]),
+      checkNode(loose),
+    ],
+    [shared, only, loose]
+  );
+  try {
+    expect(textsOf(view, "[data-verification-own]")).toEqual([`3 ${VERIFICATION_WORDS.own_many}`]);
+    expect(offeredStatementStates()).toEqual([
+      `${VERIFICATION_WORDS.all} 3`,
+      `${VERIFICATION_WORDS.states.met} 1`,
+      `${VERIFICATION_WORDS.states.not_met} 1`,
+      `${VERIFICATION_WORDS.states.unknown} 0`,
+    ]);
+  } finally {
+    view.unmount();
   }
 });
 

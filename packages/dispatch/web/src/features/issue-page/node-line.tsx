@@ -179,7 +179,9 @@ function ParentLink({
       to={href}
       {...authorText}
     >
-      {words}
+      {/* One run of text: a standalone link is a flex box by touch (`pageLinkTarget`), which
+          drops the space that opens ` · edited` where the mark is a box beside the words. */}
+      <span>{words}</span>
     </Link>
   );
 }

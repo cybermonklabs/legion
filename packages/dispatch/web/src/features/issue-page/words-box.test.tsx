@@ -51,10 +51,11 @@ function StandInView({ route }: ViewSlotProps): ReactNode {
   );
 }
 
-/** The states the Verification stand-in hands the Filter control: All with its count, and two
- *  groups, as Verification's are, one state of which holds no row. */
+/** The states the Verification stand-in hands the Filter control: All with its count, the issue's
+ *  checks as Verification's header counts them, and two groups, as Verification's are, one state
+ *  of which holds no row. */
 const STATES: ViewFilter = {
-  all: 44,
+  all: 50,
   groups: [
     {
       heading: "Checks",
@@ -451,11 +452,11 @@ test("the menu draws the states a view hands it, each with its count, and All wi
   try {
     const before = following();
     await openMenu(user, view);
-    for (const name of ["All 44", "Failed 12", "Could not read 0", "Met 3"]) {
+    for (const name of ["All 50", "Failed 12", "Could not read 0", "Met 3"]) {
       expect(within(menu()).getByRole("radio", { name }), name).toBeVisible();
     }
     expect(within(menu()).getAllByRole("radio")).toHaveLength(4);
-    expect(within(menu()).getByRole("radio", { name: "All 44" })).toBeChecked();
+    expect(within(menu()).getByRole("radio", { name: "All 50" })).toBeChecked();
     await user.click(within(menu()).getByRole("radio", { name: "Failed 12" }));
     await waitFor(() =>
       expect(where().textContent).toBe("/issues/CORE-1/verification?state=failed")
@@ -468,13 +469,13 @@ test("the menu draws the states a view hands it, each with its count, and All wi
     );
     expect(filterControl(view, "Filter · Failed")).toBeVisible();
     expect(within(menu()).getByRole("radio", { name: "Failed 12" })).toBeChecked();
-    expect(within(menu()).getByRole("radio", { name: "All 44" })).not.toBeChecked();
+    expect(within(menu()).getByRole("radio", { name: "All 50" })).not.toBeChecked();
     // The words stand beside the state in the address, and All takes the state out alone.
     await user.type(box(), "ab");
     await waitFor(() =>
       expect(where().textContent).toBe("/issues/CORE-1/verification?state=failed&q=ab")
     );
-    await user.click(within(menu()).getByRole("radio", { name: "All 44" }));
+    await user.click(within(menu()).getByRole("radio", { name: "All 50" }));
     await waitFor(() => expect(where().textContent).toBe("/issues/CORE-1/verification?q=ab"));
     expect(filterControl(view)).toBeVisible();
   } finally {

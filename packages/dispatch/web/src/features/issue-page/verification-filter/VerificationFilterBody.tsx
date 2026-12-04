@@ -45,7 +45,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
-import { bringOnScreen } from "../identity-block";
+import { bringOnScreen, LINE_SPACE } from "../identity-block";
 import { blockPath } from "../issue-address";
 import { lineWordsRaw, type NodeChip, type TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
@@ -1122,7 +1122,9 @@ const OneLineBoxContext = createContext<OneLineBox | undefined>(undefined);
  * the group's own checks in that state ("3 cannot tell"), and no heading repeats the Filter's
  * words, which the view's header says alone (the architect's ruling 8). It stands at the top of
  * its group, and is the element whose passing under the view row brings the heading line, which
- * names the group in its place (`GROUP_HEADS`).
+ * names the group in its place (`GROUP_HEADS`). It stands in the room the line leaves around its
+ * press (`LINE_SPACE`), so it is as tall as the line, and the first check of a group brought to
+ * the column's top is not under the line that names the group.
  */
 function GroupHeading({
   head,
@@ -1211,7 +1213,7 @@ function GroupHeading({
   );
   const parts = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 ${pageControlHeight}`;
   return (
-    <div className="px-1.5 py-1" data-heading-line={id}>
+    <div className={`px-1.5 ${LINE_SPACE}`} data-heading-line={id}>
       {/* A measure the browser's own layout outruns - before the face has loaded - still keeps
           the line one line: what it cannot hold wraps to a line the box does not draw. */}
       <div

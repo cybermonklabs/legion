@@ -79,9 +79,10 @@ export interface FilterGroup {
 /** What a view hands its Filter control: how many rows "All" stands for, and its groups of
  *  states, in the order the menu draws them. */
 export interface ViewFilter {
-  /** The count the menu draws after "All": the view's total, as its chips counted it (the
-   *  issue's statements under Spec and Verification, the entries of its parts under Decisions);
-   *  undefined while the view's reads cannot count it yet. */
+  /** The count the menu draws after "All": what the view draws with no state on, in the unit
+   *  its header counts (the issue's statements under Spec, the issue's checks, each once, under
+   *  Verification, the entries of its parts under Decisions); undefined while the view's reads
+   *  cannot count it yet. */
   readonly all?: number;
   readonly groups: readonly FilterGroup[];
 }

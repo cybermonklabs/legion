@@ -41,6 +41,7 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
+import { LINE_SPACE } from "../identity-block";
 import { keepingTheView, partPath } from "../issue-address";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -1050,22 +1051,28 @@ function DecisionsBody({
             >
               {/* The part's heading (the prototype's `.dgh`): its name and how many entries
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
-                  is no element with a role of its own. */}
-              <div className="mb-2 flex min-w-0 items-baseline gap-2.5" data-decisions-heading="">
-                <span
-                  className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
-                  id={`${headings}-${part}`}
-                  {...pageChrome}
-                >
-                  {DECISIONS_WORDS.parts[part]}
-                </span>
-                <span
-                  className={`text-xs leading-[18px] ${pageQuietText}`}
-                  data-decisions-count=""
-                  {...authorText}
-                >
-                  {entries.length}
-                </span>
+                  is no element with a role of its own. It stands in the room the heading line
+                  leaves around its press, around a box of the press's height, so it is as tall
+                  as the line is: a part brought to the column's top, its top at the view row's
+                  foot, starts its first entry at or below the line's foot, and the entry the
+                  landing focuses is not under the line that names the part (WCAG 2.2's 2.4.11). */}
+              <div className={LINE_SPACE} data-decisions-heading="">
+                <div className={`flex min-w-0 items-center gap-2.5 ${pageControlHeight}`}>
+                  <span
+                    className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
+                    id={`${headings}-${part}`}
+                    {...pageChrome}
+                  >
+                    {DECISIONS_WORDS.parts[part]}
+                  </span>
+                  <span
+                    className={`text-xs leading-[18px] ${pageQuietText}`}
+                    data-decisions-count=""
+                    {...authorText}
+                  >
+                    {entries.length}
+                  </span>
+                </div>
               </div>
               {rowsWithGaps(shown[part], part)}
             </div>
@@ -1086,8 +1093,11 @@ function DecisionsBody({
               moves no focus until the click lands: it is no row, so the list does not hold its
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
-              pointer before the release, and the click would be lost. */}
-          <div className="mb-2 flex min-w-0" data-decisions-foot="">
+              pointer before the release, and the click would be lost. The control stands in the
+              room the heading line leaves around its press (`LINE_SPACE`), as a part's heading
+              does, so the foot's first row, once it is open and the foot is brought to the
+              column's top, starts at or below the line's foot. */}
+          <div className={`flex min-w-0 ${LINE_SPACE}`} data-decisions-foot="">
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}
@@ -1216,10 +1226,14 @@ function DecisionsHeader({
                   onJump(part);
                 }}
               >
-                <span className={pageInkText} {...authorText}>
-                  {count.toLocaleString()}
-                </span>{" "}
-                <span {...pageChrome}>{partHeaderWords(part, count)}</span>
+                {/* One run of text: by touch the link is a flex box (`pageLinkTarget`), which
+                    drops a space that stands alone between two boxes, and read "53yours". */}
+                <span>
+                  <span className={pageInkText} {...authorText}>
+                    {count.toLocaleString()}
+                  </span>{" "}
+                  <span {...pageChrome}>{partHeaderWords(part, count)}</span>
+                </span>
               </a>
             </Fragment>
           ))}

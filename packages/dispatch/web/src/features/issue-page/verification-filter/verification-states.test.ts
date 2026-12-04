@@ -61,9 +61,10 @@ function drawn(reading: typeof READING) {
   };
 }
 
-test("the menu offers All with the issue's statements, a check's seven states and a statement's three, each counted over the issue and a check under two statements once", () => {
-  // All counts the issue's statements, as the chips' All did.
-  expect(verificationFilter(READING).all).toBe(2);
+test("the menu offers All with the issue's checks, a check's seven states and a statement's three, each counted over the issue and a check under two statements once", () => {
+  // All counts the issue's checks, each once, as the view's header does: the four, where the
+  // issue holds two statements and the passed check serves both of them.
+  expect(verificationFilter(READING).all).toBe(4);
   expect(
     verificationFilter(READING).groups.map((group) => ({
       heading: group.heading,
