@@ -10,7 +10,6 @@ import {
   patchIssue,
 } from "./api";
 import { mouseDrag } from "./board-drag";
-import { pickFromList } from "./filters";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

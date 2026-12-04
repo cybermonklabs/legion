@@ -374,44 +374,49 @@ test("a begin refused for a record another tab left behind keeps offering to Fin
 // and looks at its lock, only once the lock goes, so it offers to Finish or Dismiss it. The
 // browser here answers no wait for the lock, so an offer this tab withdrew to wait for its own
 // lock would stay withdrawn.
-test.each([
-  "resume",
-  "dismiss",
-] as const)("a %s that finds another tab's record left behind in place of the one it offered offers to Finish or Dismiss that record", async (end) => {
-  const client = new QueryClient();
-  undraws.push(() => client.clear());
-  const locks = locksAnsweringNoWait(browserLocks());
-  const left: TableAction = {
-    id: "left-behind",
-    kind: "startNext",
-    project: "CORE",
-    keys: ["CORE-1"],
-    tab: "tab-closed",
-    startedAt: Date.now() - 60_000,
-    writes: {},
-  };
-  const key = tableStorageKey("CORE");
-  localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: left }));
-  const table = tableIn("tab-one", client, locks);
-  await waitFor(() => expect(table.current.leftBehind).toEqual(left));
-  const other: TableAction = { ...left, id: "other-left-behind", keys: ["CORE-2"], tab: "tab-two" };
-  localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: other }));
+test.each(["resume", "dismiss"] as const)(
+  "a %s that finds another tab's record left behind in place of the one it offered offers to Finish or Dismiss that record",
+  async (end) => {
+    const client = new QueryClient();
+    undraws.push(() => client.clear());
+    const locks = locksAnsweringNoWait(browserLocks());
+    const left: TableAction = {
+      id: "left-behind",
+      kind: "startNext",
+      project: "CORE",
+      keys: ["CORE-1"],
+      tab: "tab-closed",
+      startedAt: Date.now() - 60_000,
+      writes: {},
+    };
+    const key = tableStorageKey("CORE");
+    localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: left }));
+    const table = tableIn("tab-one", client, locks);
+    await waitFor(() => expect(table.current.leftBehind).toEqual(left));
+    const other: TableAction = {
+      ...left,
+      id: "other-left-behind",
+      keys: ["CORE-2"],
+      tab: "tab-two",
+    };
+    localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: other }));
 
-  let resumed = false;
-  await act(async () => {
-    if (end === "resume")
-      await table.current.resume(left.id, async () => {
-        resumed = true;
-      });
-    else table.current.dismiss();
-  });
-  // Every lock request and query the browser answers is answered and drawn before the reading.
-  await act(settle);
-  expect(resumed).toBe(false);
-  expect(readTableAction("CORE")).toEqual(other);
-  expect(table.current.action).toEqual(other);
-  expect(table.current.leftBehind).toEqual(other);
-});
+    let resumed = false;
+    await act(async () => {
+      if (end === "resume")
+        await table.current.resume(left.id, async () => {
+          resumed = true;
+        });
+      else table.current.dismiss();
+    });
+    // Every lock request and query the browser answers is answered and drawn before the reading.
+    await act(settle);
+    expect(resumed).toBe(false);
+    expect(readTableAction("CORE")).toEqual(other);
+    expect(table.current.action).toEqual(other);
+    expect(table.current.leftBehind).toEqual(other);
+  }
+);
 
 // The same rule holds for the end of this tab's own move, which runs under the listing's lock.
 // Another tab's record, left behind, reached this tab's store while that move ran, in place of
@@ -492,35 +497,35 @@ test("a storage event brings another tab's record into the table, and then its e
 // D11: the epic tools are gone, and with them the two kinds of action they recorded. A record of
 // one that the build before left in the store is dropped when it is read. The reader's layout,
 // which the same key holds, stays as it was.
-test.each([
-  "newEpic",
-  "merge",
-])("a stored %s action is dropped when it is read, and the layout beside it stays", (kind) => {
-  const key = tableStorageKey("CORE");
-  localStorage.setItem(
-    key,
-    JSON.stringify({
-      ...LAYOUT,
-      action: {
-        id: "left-behind",
-        kind,
-        project: "CORE",
-        keys: ["CORE-3"],
-        source: "CORE-1",
-        target: "CORE-2",
-        startedAt: Date.now(),
-        writes: {},
-      },
-    })
-  );
-  expect(readTableAction("CORE")).toBeUndefined();
-  expect(readStore(key)).toEqual(LAYOUT);
-  expect(readLayout(key, ISSUE_TABLE_COLUMNS)).toEqual({
-    sizing: { title: 360 },
-    order: ["status", "key"],
-    visibility: { updated: false, closed: false, labels: false },
-  });
-});
+test.each(["newEpic", "merge"])(
+  "a stored %s action is dropped when it is read, and the layout beside it stays",
+  (kind) => {
+    const key = tableStorageKey("CORE");
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...LAYOUT,
+        action: {
+          id: "left-behind",
+          kind,
+          project: "CORE",
+          keys: ["CORE-3"],
+          source: "CORE-1",
+          target: "CORE-2",
+          startedAt: Date.now(),
+          writes: {},
+        },
+      })
+    );
+    expect(readTableAction("CORE")).toBeUndefined();
+    expect(readStore(key)).toEqual(LAYOUT);
+    expect(readLayout(key, ISSUE_TABLE_COLUMNS)).toEqual({
+      sizing: { title: 360 },
+      order: ["status", "key"],
+      visibility: { updated: false, closed: false, labels: false },
+    });
+  }
+);
 
 // The drop is of the removed kinds alone: a Start next a reload cut short is still offered.
 test("a stored Start next action is still read back, and stays in the store", () => {

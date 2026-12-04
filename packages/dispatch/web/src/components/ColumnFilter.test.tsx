@@ -321,23 +321,26 @@ test("a value filter draws a count beside each value it is told is counted, and 
 test.each([
   ["?status=Done", "Status", /^done,/i],
   ["?label=Legion", "Labels", /^legion,/i],
-])("%s is offered once in its filter, ticked, and one press unpicks it", async (address, column, option) => {
-  const user = userEvent.setup();
-  const view = render(<Tickets address={address} />);
-  undraws.push(() => view.unmount());
-  await screen.findByRole("table", { name: "Tickets" });
+])(
+  "%s is offered once in its filter, ticked, and one press unpicks it",
+  async (address, column, option) => {
+    const user = userEvent.setup();
+    const view = render(<Tickets address={address} />);
+    undraws.push(() => view.unmount());
+    await screen.findByRole("table", { name: "Tickets" });
 
-  await user.click(screen.getByRole("button", { name: `Filter ${column}: 1 picked` }));
-  const list = screen.getByRole("listbox", { name: `${column} options` });
-  const offered = within(list).getAllByRole("option", { name: option });
-  expect(offered).toHaveLength(1);
-  expect(offered[0]).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("button", { name: `Filter ${column}: 1 picked` }));
+    const list = screen.getByRole("listbox", { name: `${column} options` });
+    const offered = within(list).getAllByRole("option", { name: option });
+    expect(offered).toHaveLength(1);
+    expect(offered[0]).toHaveAttribute("aria-selected", "true");
 
-  await user.click(offered[0] as HTMLElement);
-  expect(within(list).getByRole("option", { name: option })).toHaveAttribute(
-    "aria-selected",
-    "false"
-  );
-  expect(screen.getByRole("button", { name: `Filter ${column}` })).toBeInTheDocument();
-  expect(screen.getByTestId("picks").textContent).toBe("[]");
-});
+    await user.click(offered[0] as HTMLElement);
+    expect(within(list).getByRole("option", { name: option })).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+    expect(screen.getByRole("button", { name: `Filter ${column}` })).toBeInTheDocument();
+    expect(screen.getByTestId("picks").textContent).toBe("[]");
+  }
+);
