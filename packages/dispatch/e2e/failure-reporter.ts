@@ -1,3 +1,4 @@
+// Job: Playwright config loads this reporter to tell teardown which stack logs it must keep.
 import type { Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 
 import { recordError, recordRow } from "./run-outcome";

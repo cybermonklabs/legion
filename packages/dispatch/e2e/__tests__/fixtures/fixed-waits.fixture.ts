@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/fixed-waits.test.ts: one wait of every shape the rule
+/** Job: The planted controls of e2e/__tests__/fixed-waits.test.ts: one wait of every shape the rule
  *  has an answer for, so proving the check looks needs no edit of a real spec. Without them a
  *  check that finds nothing in the suite would read the same whether it looked or not.
  *

@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` decides from the answers it reads, and its
+/** Job: What `e2e/acceptance/outside-edge-refusals.sh` decides from the answers it reads, and its
  *  planted-route control. Each row runs the script against a stand-in edge, or a `curl` of the
  *  row's own, from `outside-edge-refusals-fixtures.ts`, whose head says how each answers. Case (b)
  *  of the plan plants a route for exactly one refusal line, once per line, and the run must fail

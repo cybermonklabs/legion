@@ -1,4 +1,4 @@
-/** The fixtures of the tests of `e2e/acceptance/outside-path-reach.sh`, the driver of the check
+/** Job: The fixtures of the tests of `e2e/acceptance/outside-path-reach.sh`, the driver of the check
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
  *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the

@@ -1,3 +1,4 @@
+// Job: Check no-browser-rows.ts lists browserless rows from source and refuses stale exemptions.
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 

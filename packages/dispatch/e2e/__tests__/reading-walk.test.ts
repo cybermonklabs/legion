@@ -1,3 +1,4 @@
+// Job: Verify reading-rows.ts gives each rendered surface a listed driver and names real tests.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

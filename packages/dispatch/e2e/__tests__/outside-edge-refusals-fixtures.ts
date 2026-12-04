@@ -1,4 +1,4 @@
-/** The fixtures of the tests of `e2e/acceptance/outside-edge-refusals.sh`, the HTTPS refusal check
+/** Job: The fixtures of the tests of `e2e/acceptance/outside-edge-refusals.sh`, the HTTPS refusal check
  *  of an outside edge. Three files use them, one concern each:
  *  `outside-edge-refusals.test.ts` (the answers the script reads, against a stand-in edge or a
  *  `curl` of the row's own, and the planted-route control), `outside-edge-refusals-input.test.ts`

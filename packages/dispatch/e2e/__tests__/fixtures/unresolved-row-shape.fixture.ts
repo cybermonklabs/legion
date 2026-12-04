@@ -1,4 +1,4 @@
-/** The planted shape of e2e/__tests__/no-browser-rows.test.ts with NOTHING written in the call:
+/** Job: The planted shape of e2e/__tests__/no-browser-rows.test.ts with NOTHING written in the call:
  *  a row whose title and whose callback are both passed by name. Playwright runs it like any
  *  other row, and it binds no browser fixture, so `rowsOfFiles` must report it and
  *  `unexplainedRows` must name it.

@@ -1,4 +1,4 @@
-// Job: Give the report inventory nested suites and distinguish two rows sharing a title.
+// Job: Give report-gate.test.ts nested suites and rows that share a title but not a key.
 import { test } from "@playwright/test";
 
 // SLOW(>=2s): The first describe tests inherited markers.

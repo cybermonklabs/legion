@@ -1,4 +1,5 @@
-/** A second `globalSetup` in one process must read the environment the first one found, not
+/** Job: Run global-setup.ts twice to check the second setup sees the caller's original environment.
+ *  A second `globalSetup` in one process must read the environment the first one found, not
  *  what the first one wrote.
  *
  *  Playwright's UI mode is that process: a re-run calls `runGlobalTeardown()` and then the setup

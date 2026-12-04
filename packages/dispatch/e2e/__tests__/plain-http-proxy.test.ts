@@ -1,3 +1,4 @@
+// Job: Check plain-http-proxy.ts rejects foreign Hosts and relays status and cookies for its own.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { fileURLToPath } from "node:url";

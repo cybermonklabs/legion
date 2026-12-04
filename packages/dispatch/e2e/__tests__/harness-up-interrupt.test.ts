@@ -1,3 +1,4 @@
+// Job: Verify harness-up.ts waits for its stack to stop after Ctrl-C followed by TERM.
 import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

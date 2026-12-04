@@ -1,3 +1,4 @@
+// Job: Drive delivery-live-probe.ts against a fake Dispatch to check replay, comparison and resume.
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

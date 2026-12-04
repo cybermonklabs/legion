@@ -1,3 +1,4 @@
+// Job: Compare the heavy-bodies.ts payloads to the digest table the Go API tests also read.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

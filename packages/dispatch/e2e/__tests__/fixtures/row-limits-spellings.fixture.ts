@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/row-limits.test.ts for the spellings of a wall-clock
+/** Job: The planted controls of e2e/__tests__/row-limits.test.ts for the spellings of a wall-clock
  *  limit Bun honours, beyond a bare `test`, `it`, hook and `setDefaultTimeout`, that the header
  *  of e2e/row-limits.ts names by a `spellings:N` line. The test asserts each is refused there.
  *

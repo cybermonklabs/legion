@@ -1,3 +1,4 @@
+// Job: Check local-instance-support.ts's readiness, input refusals and process teardown.
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { join } from "node:path";

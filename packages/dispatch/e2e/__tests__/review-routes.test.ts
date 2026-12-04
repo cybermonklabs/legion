@@ -1,3 +1,4 @@
+// Job: Check review-routes.ts accounts for app routes in the visual and accessibility reviews.
 import { describe, expect, test } from "bun:test";
 
 import { accessibilityExclusions } from "../accessibility-exclusions";

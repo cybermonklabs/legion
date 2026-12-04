@@ -1,4 +1,4 @@
-/** What `outside-agent-acceptance.test.ts` and `outside-agent-public.test.ts` share: where the
+/** Job: What `outside-agent-acceptance.test.ts` and `outside-agent-public.test.ts` share: where the
  *  legs are, the rows each prints, and the helpers that copy a leg, make a PATH of text tools and
  *  read a TSV. It starts no process; each test file runs its legs itself, through `runBounded`, so
  *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that makes a directory takes

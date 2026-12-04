@@ -1,3 +1,4 @@
+// Job: Check fixed-waits.ts finds fixed waits without reasons in source, using planted waits.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

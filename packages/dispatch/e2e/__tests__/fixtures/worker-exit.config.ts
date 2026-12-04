@@ -1,4 +1,4 @@
-/** The Playwright run of e2e/__tests__/playwright-worker-exit.test.ts: one worker, the one row of
+/** Job: The Playwright run of e2e/__tests__/playwright-worker-exit.test.ts: one worker, the one row of
  *  `worker-exit.fixture.ts`, no browser and no stack, and its output directory where the test says
  *  (`WORKER_EXIT_OUTPUT`), so the test can read what the run's runner left there. */
 import { fileURLToPath } from "node:url";

@@ -1,4 +1,4 @@
-/** The one thing `e2e/tools/compare-recordings.ts` must refuse: being pointed at the committed
+/** Job: The one thing `e2e/tools/compare-recordings.ts` must refuse: being pointed at the committed
  *  set as its own fresh one.
  *
  *  A recording compared with itself can never differ, so such a run prints that every committed

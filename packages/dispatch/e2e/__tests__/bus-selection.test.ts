@@ -1,4 +1,4 @@
-/** Whether a run is a bus run, read from the projects it selected (`busRunOf`,
+/** Job: Whether a run is a bus run, read from the projects it selected (`busRunOf`,
  *  e2e/configurations.ts), which `e2e/global-setup.ts` asks before it starts anything: a run of
  *  bus projects alone gives each stack a JetStream server, a run of none gives none, and a run of
  *  both is refused, since the bus changes the server for every row of the stack it runs in. */

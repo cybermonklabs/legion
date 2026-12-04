@@ -1,4 +1,4 @@
-// Job: Check which Playwright report rows the gate resolves, judges and reports as violations.
+// Job: Check which Playwright report rows report-gate.ts resolves and judges as violations.
 import { beforeAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1288,26 +1288,30 @@ test(
   rowLimit("short", "short")
 );
 
-test("record over a directory writes every row's slowest passing result, not failed attempts", async () => {
-  const root = makeScratch();
-  const earlier = reports(result(only, 1500), result(key(casesFile, "á"), 21));
-  const later = reports(
-    result(only, 1700, ["job-embedder"]),
-    result(only, 9000, [], "failed"),
-    result(key(casesFile, "Z"), 22),
-    result(key(casesFile, "failed only"), 7000, [], "timedOut")
-  );
-  save(root, "9", earlier);
-  save(root, "10", later);
-  const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", root]);
-  const record = JSON.parse(output);
-  expect(Object.entries(record.rows)).toEqual([
-    [key(casesFile, "Z"), 22],
-    [only, 1700],
-    [key(casesFile, "á"), 21],
-  ]);
-  expect(record.source.runs.map(({ run }: { run: string }) => run)).toEqual(["10", "9"]);
-});
+test(
+  "record over a directory writes every row's slowest passing result, not failed attempts",
+  async () => {
+    const root = makeScratch();
+    const earlier = reports(result(only, 1500), result(key(casesFile, "á"), 21));
+    const later = reports(
+      result(only, 1700, ["job-embedder"]),
+      result(only, 9000, [], "failed"),
+      result(key(casesFile, "Z"), 22),
+      result(key(casesFile, "failed only"), 7000, [], "timedOut")
+    );
+    save(root, "9", earlier);
+    save(root, "10", later);
+    const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", root]);
+    const record = JSON.parse(output);
+    expect(Object.entries(record.rows)).toEqual([
+      [key(casesFile, "Z"), 22],
+      [only, 1700],
+      [key(casesFile, "á"), 21],
+    ]);
+    expect(record.source.runs.map(({ run }: { run: string }) => run)).toEqual(["10", "9"]);
+  },
+  rowLimit("short")
+);
 
 test("record keeps only green runs of main or its merge queue, the newest 20 distinct", async () => {
   const candidate = (run: number, branch = "main", id = run + 100, expired = false) => ({
@@ -1353,17 +1357,21 @@ test("record keeps only green runs of main or its merge queue, the newest 20 dis
   expect(record.rows.get(only)).toBe(124);
 });
 
-test("the record names each run it read", async () => {
-  const root = makeScratch();
-  save(root, "run-name", result(only));
-  const dir = join(root, "run-name");
-  const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", dir]);
-  expect(JSON.parse(output)).toEqual({
-    source: {
-      command: expect.stringContaining("bun e2e/tools/report-gate.ts record --from "),
-      read: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
-      runs: [{ run: "run-name", commit: null, branch: null, artifact: null }],
-    },
-    rows: { [only]: 1 },
-  });
-});
+test(
+  "the record names each run it read",
+  async () => {
+    const root = makeScratch();
+    save(root, "run-name", result(only));
+    const dir = join(root, "run-name");
+    const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", dir]);
+    expect(JSON.parse(output)).toEqual({
+      source: {
+        command: expect.stringContaining("bun e2e/tools/report-gate.ts record --from "),
+        read: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+        runs: [{ run: "run-name", commit: null, branch: null, artifact: null }],
+      },
+      rows: { [only]: 1 },
+    });
+  },
+  rowLimit("short")
+);

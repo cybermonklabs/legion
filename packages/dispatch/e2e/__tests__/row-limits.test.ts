@@ -1,3 +1,4 @@
+// Job: Check row-limits.ts reads every source file and refuses unexplained or underived limits.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -534,9 +535,8 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
   );
 });
 
-// The listing files of this directory are the incident's own shape, so the reading above is held
-// over them too: each row of theirs that states a `rowLimit` awaits a listing started at module
-// load, and each is read as waiting for it, under the `listing` bound.
+// The listing files cover both calls in the row body and waits on listings started at module load.
+// Every such row is read as waiting for a listing under the `listing` bound.
 test("the rows of the listing files are read as waiting for their listings", () => {
   const listingFiles = [
     "__tests__/no-browser-rows.test.ts",
@@ -546,22 +546,26 @@ test("the rows of the listing files are read as waiting for their listings", () 
   const rows = realLimits.filter(
     (limit) => listingFiles.includes(limit.file) && limit.stated?.fromBounds
   );
-  expect(rows.map((limit) => limit.file)).toEqual([
+  const listings = rows.map(({ file, kind, bound, waitsFor }) => {
+    expect(kind).toBe("row");
+    expect(bound).toBe("listing");
+    if (waitsFor.length === 1 && waitsFor[0] === "`listing`") return `${file} (direct listing)`;
+    expect(waitsFor.length).toBeGreaterThan(0);
+    for (const wait of waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
+    return file;
+  });
+  expect(listings).toEqual([
     "__tests__/no-browser-rows.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
+    "__tests__/row-configurations.test.ts (direct listing)", // The invalid report tag.
+    "__tests__/row-configurations.test.ts (direct listing)", // With and without each job tag.
     "__tests__/row-configurations.test.ts",
     "__tests__/row-configurations.test.ts",
     // The bus project's row: the bus files run in that project and in no other.
     "__tests__/row-configurations.test.ts",
   ]);
-  for (const row of rows) {
-    expect(row.kind).toBe("row");
-    expect(row.bound).toBe("listing");
-    expect(row.waitsFor.length).toBeGreaterThan(0);
-    for (const wait of row.waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
-  }
 });
 
 // A `rowLimit` is held to the bound of what its row waits for, where the scan reads that bound:

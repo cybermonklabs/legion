@@ -1,4 +1,4 @@
-/** The budget the pull-request lane is held to, read from the config the lane runs.
+/** Job: The budget the pull-request lane is held to, read from the config the lane runs.
  *
  *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
  *  `--project=chromium --project=iphone --project=stub --project=stub-phone` with

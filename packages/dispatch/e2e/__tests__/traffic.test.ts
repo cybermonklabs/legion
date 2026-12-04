@@ -1,3 +1,4 @@
+// Job: Check traffic.ts distinguishes pending API reads from sockets and abandoned navigations.
 import { expect, test } from "bun:test";
 import type { Frame, Page, Request } from "@playwright/test";
 

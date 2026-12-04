@@ -1,3 +1,4 @@
+// Job: Check none-of.ts names matching items and refuses to pass on insufficient observations.
 import { expect, test } from "bun:test";
 
 import { expectNoneOf } from "../none-of";

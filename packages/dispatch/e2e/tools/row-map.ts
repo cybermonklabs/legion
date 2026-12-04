@@ -1,4 +1,4 @@
-/** `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer, what stayed
+/** Job: `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer, what stayed
  *  on the real stack and what left the pull-request lane. The tool prints the map, and `--write`
  *  writes it to `e2e/row-map.md`, which git ignores.
  *

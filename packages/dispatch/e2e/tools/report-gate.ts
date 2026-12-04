@@ -1,4 +1,4 @@
-// Job: Read Playwright reports and refuse unmarked slow rows and excessive row timeouts.
+// Job: The CI merge step runs this to reject unmarked slow rows and excessive timeouts.
 import {
   appendFileSync,
   mkdirSync,

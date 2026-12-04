@@ -1,4 +1,4 @@
-// Job: Check what CI writes and reads when Playwright merges browser leg blobs and runs the gate.
+// Job: Check dispatch-browser-merge-reports.sh merges real leg blobs and runs the report gate.
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
   copyFileSync,

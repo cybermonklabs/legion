@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/priority-list-production.sh` decides, the probe of production's issue list
+/** Job: What `e2e/acceptance/priority-list-production.sh` decides, the probe of production's issue list
  *  filtered by a priority that the check c-both-plans-production runs: each look that waits (exit
  *  3) and the line it ends on, each look that cannot measure (exit 2), and the verdict a look
  *  reads from the probe's access log lines (exit 0 or 1).

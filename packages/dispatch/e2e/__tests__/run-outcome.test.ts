@@ -1,4 +1,4 @@
-/** What `e2e/global-teardown.ts` asks before it removes a run's stack logs, and the one thing
+/** Job: What `e2e/global-teardown.ts` asks before it removes a run's stack logs, and the one thing
  *  that must not go wrong with it: a run nobody reported on must not read as a run that passed.
  *
  *  A `--reporter` on the command line REPLACES the configured reporter list rather than adding

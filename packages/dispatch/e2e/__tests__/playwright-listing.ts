@@ -1,4 +1,4 @@
-/** The one `playwright test --list` subprocess the bun tests of this directory read a listing
+/** Job: The one `playwright test --list` subprocess the bun tests of this directory read a listing
  *  from, and the helper that keeps a listing started ahead of its test from being reported as an
  *  unhandled rejection.
  *

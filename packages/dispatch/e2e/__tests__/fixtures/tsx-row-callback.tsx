@@ -1,4 +1,5 @@
-/** The callback of `compiler-options.fixture.ts`'s planted row, in a `.tsx` module because the
+/** Job: Give no-browser-rows.test.ts an imported row callback that requires JSX compiler options.
+ *  The callback of `compiler-options.fixture.ts`'s planted row, in a `.tsx` module because the
  *  extension is what the row is a control for: the scan's program resolves this import only
  *  while `jsx` is among its compiler options, and refuses it with TS6142 without one. The
  *  module writes JSX for the same reason a web module does, so the extension is the file's own

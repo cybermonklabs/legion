@@ -1,3 +1,4 @@
+// Job: Drive round-robin-proxy.ts with HTTP and WebSocket clients to check Dispatch routing.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

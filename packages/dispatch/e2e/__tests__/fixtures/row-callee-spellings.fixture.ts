@@ -1,4 +1,4 @@
-/** The planted shapes of e2e/__tests__/no-browser-rows.test.ts that turn on HOW A `test` AND A
+/** Job: The planted shapes of e2e/__tests__/no-browser-rows.test.ts that turn on HOW A `test` AND A
  *  MEMBER OF ONE ARE SPELLED. A reading that matched the callee's text against `test`,
  *  `test.only`, `test.skip`, `test.fixme`, `test.fail` and `test.fail.only` found no row at all
  *  in any of the eleven calls below: each declares one through a `TestType`, or a member of

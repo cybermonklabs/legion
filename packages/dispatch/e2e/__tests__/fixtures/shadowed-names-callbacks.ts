@@ -1,4 +1,5 @@
-/** The callbacks `shadowed-names.fixture.ts` imports: one that takes no fixture, one that opens a
+/** Job: Export callbacks for no-browser-rows.test.ts to check resolution through shadowed names.
+ *  The callbacks `shadowed-names.fixture.ts` imports: one that takes no fixture, one that opens a
  *  page, and an object a destructured `const` takes a third from.
  *
  * They live beside the fixture rather than in it because two of the shapes it plants are about a

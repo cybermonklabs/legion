@@ -1,4 +1,4 @@
-/** The host of one fake Dispatch of the tests of `e2e/acceptance/outside-path-reach.sh`, a
+/** Job: The host of one fake Dispatch of the tests of `e2e/acceptance/outside-path-reach.sh`, a
  *  process beside the test process. `fakeDispatch` in `outside-path-reach-fixtures.ts` starts one,
  *  as `bun outside-path-reach-origin.ts`, each time it is called, and says why the fakes answer
  *  from a process of their own; `fakeHost` there says why each has a host of its own. Its control

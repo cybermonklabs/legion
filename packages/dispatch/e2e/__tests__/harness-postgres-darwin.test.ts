@@ -1,4 +1,4 @@
-/** The two refusals `e2e/harness-postgres.ts` makes before a stack's Postgres is started.
+/** Job: The two refusals `e2e/harness-postgres.ts` makes before a stack's Postgres is started.
  *
  *  The image provider serves each stack's Postgres on a unix socket in a directory docker mounts
  *  into the container, and a docker engine in a VM carries no unix socket out of that VM. On

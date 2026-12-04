@@ -1,3 +1,4 @@
+// Job: Check bounded-subprocess.ts's timeout diagnostics and cleanup against real subprocesses.
 import { expect, test } from "bun:test";
 import { randomInt, randomUUID } from "node:crypto";
 import {

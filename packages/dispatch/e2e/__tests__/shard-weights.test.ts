@@ -1,4 +1,4 @@
-/** What `e2e/tools/shard-weights.ts` reads out of a merged report and writes into the table
+/** Job: What `e2e/tools/shard-weights.ts` reads out of a merged report and writes into the table
  *  `e2e/shard-split.ts` places rows by. */
 import { expect, test } from "bun:test";
 

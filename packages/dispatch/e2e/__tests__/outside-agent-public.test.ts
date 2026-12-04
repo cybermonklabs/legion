@@ -1,4 +1,4 @@
-/** The public leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-public.sh`)
+/** Job: The public leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-public.sh`)
  *  against stand-ins of what it drives: an `omp` whose plugin install leaves the plugin's
  *  `dispatch` command, a `dispatch login --device` that prints a code and keeps a login, an approve
  *  command, a `tmux` that names the Oh My Pi session's directory and runs nothing, and an

@@ -1,4 +1,4 @@
-/** The split of a sharded run by measured row time (`e2e/shard-split.ts`), as the placement
+/** Job: The split of a sharded run by measured row time (`e2e/shard-split.ts`), as the placement
  *  itself and as `e2e/shard-reporter.ts` applies it to the real config and to a fixture config.
  *
  *  The second half is what the shard job rests on. Each of its legs computes the placement on its

@@ -1,4 +1,4 @@
-// Job: Give each report job environment a distinct row for the gate to list and resolve.
+// Job: Give report-gate.test.ts distinct rows to resolve under each job environment.
 import { test } from "@playwright/test";
 
 if (process.env.DISPATCH_E2E_PROCESSES === "2") {

@@ -1,4 +1,4 @@
-// Job: Give both blobs a shared row and put the failure in the sign-in blob alone.
+// Job: Give merge-reports.test.ts a row shared by both blobs and a failure only in sign-in.
 import { expect, test } from "@playwright/test";
 
 const signin = process.env.MERGE_FIXTURE_SIGNIN === "1";

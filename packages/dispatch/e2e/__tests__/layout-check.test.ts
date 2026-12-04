@@ -1,3 +1,4 @@
+// Job: Verify layout-check.ts's page-load retries, reading budget and required route groups.
 import { describe, expect, test } from "bun:test";
 
 import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";

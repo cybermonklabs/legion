@@ -1,4 +1,4 @@
-// Job: Give Playwright titles that only exist when it loads the report gate fixture.
+// Job: Give report-gate.test.ts rows whose titles are built when Playwright loads the fixture.
 import { test } from "@playwright/test";
 
 const named = "from identifier";

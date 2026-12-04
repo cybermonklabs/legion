@@ -1,3 +1,6 @@
+/** Job: Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
+ *  and how) and keeps only this leg's. `e2e/playwright.config.ts` loads it as a reporter.
+ */
 import { readFileSync } from "node:fs";
 import { sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
@@ -128,9 +131,7 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
   };
 }
 
-/** Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
- *  and how) and keeps only this leg's. A run with no `--shard` is left as it is: the hook
- *  returns before it touches anything.
+/** A run with no `--shard` is left as it is: the hook returns before it touches anything.
  *
  *  It runs in `preprocess`, which Playwright calls once, before any row and before its own shard
  *  filter, with the whole selection the command line made - its projects, its `--grep` and its

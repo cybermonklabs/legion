@@ -1,3 +1,4 @@
+// Job: Drive disk-stall.ts's fsync-stall.c preload with dd to verify the stall and its release.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   existsSync,

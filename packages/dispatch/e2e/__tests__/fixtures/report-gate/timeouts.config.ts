@@ -1,4 +1,4 @@
-// Job: Run the gate's timeout fixtures without starting a browser or a stack.
+// Job: Let report-gate.test.ts list and run its timeout fixtures without a browser or stack.
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({

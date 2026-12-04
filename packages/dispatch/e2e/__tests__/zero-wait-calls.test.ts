@@ -1,3 +1,4 @@
+// Job: Check zero-wait-probes.ts finds branch decisions made from a probe's returned value.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

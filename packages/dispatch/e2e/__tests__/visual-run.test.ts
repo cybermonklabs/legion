@@ -1,3 +1,4 @@
+// Job: Check visual-run.sh forwards reporter settings, names artifacts and stops its stack.
 import { afterAll, expect, test } from "bun:test";
 import {
   chmodSync,

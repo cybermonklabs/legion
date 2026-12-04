@@ -1,8 +1,8 @@
-/** `bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]`: reads the
+/** Job: Developers run this command to refresh measured row times for browser shard placement.
+ *  `bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]`: reads the
  *  newest <count> merged reports of main's full-lane runs, and that of each run `--run` names,
  *  and writes `e2e/shard-weights.json`, the row times `e2e/shard-split.ts` places a sharded run's
  *  rows by.
- *  Job: Refresh the measured row times that place browser tests on shards.
  *  The merge job checks slow rows with `e2e/tools/report-gate.ts`; the shard weights place rows and
  *  do not decide which rows need a slow marker.
  *

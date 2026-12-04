@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
+/** Job: What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
  *  read that the check c-both-forms-production runs: each look that waits (exit 3) and the line it
  *  ends on, each look that cannot measure (exit 2), and the verdict a look reads from the access
  *  log lines of GET /api/v1/priorities (exit 0 or 1), the full read and the summary told apart by

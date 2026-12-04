@@ -1,4 +1,4 @@
-// Job: Make real Playwright blobs from different roots without starting a browser.
+// Job: Let merge-reports.test.ts make real Playwright blobs from different roots without a browser.
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Job: INFRA-3904 runs both timeout plants and checks that Bun reports each named diagnostic.
 # Forces the two timeout diagnostics that INFRA-3904 records. At the merge base the runner copies
 # the head's two tests, so each reaches the old bounded-subprocess implementation; at the head it
 # runs the checked-in tests. The generic child and the public T5 relay hold then name their own

@@ -1,4 +1,5 @@
-/** The callback of `cross-file-row-shape.fixture.ts`'s planted row, and of the four rows
+/** Job: Supply an imported row callback for no-browser-rows.test.ts to resolve across files.
+ *  The callback of `cross-file-row-shape.fixture.ts`'s planted row, and of the four rows
  *  `row-callees.fixture.ts` declares with the title-first forms of `test.fail`, `test.skip` and
  *  `test.fixme`. It is declared in a module of its own so that reading what it binds takes
  *  following the import.
