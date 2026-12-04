@@ -49,6 +49,14 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	pool := s.deps.Store.Pool
+	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
+	// must not leave a card in its old lane with the priority or links of its new tree.
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
@@ -84,7 +92,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		}
 		return rows.Err()
 	})
-	if err := pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := tx.SendBatch(ctx, first).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -130,7 +138,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		}
 		return rows.Err()
 	})
-	if err := pool.SendBatch(ctx, second).Close(); err != nil {
+	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -140,7 +148,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		for outsideKey := range outsideKeys {
 			keys = append(keys, outsideKey)
 		}
-		rows, err := pool.Query(ctx, `select key, title, status from issues where key = any($1::text[])`, keys)
+		rows, err := tx.Query(ctx, `select key, title, status from issues where key = any($1::text[])`, keys)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

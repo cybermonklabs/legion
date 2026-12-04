@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -463,5 +465,145 @@ func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// mapReadChange commits a competing write after the walk but before its priority/link read.
+// The request context owns the callback, so setup and background statements cannot trigger it.
+type mapReadChange struct{}
+type mapReadChangeTracer struct{}
+
+func (mapReadChangeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == issueMapPrioritiesStatement {
+		if change, ok := ctx.Value(mapReadChange{}).(func()); ok {
+			change()
+		}
+	}
+	return ctx
+}
+
+func (mapReadChangeTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (mapReadChangeTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == issueMapPrioritiesStatement {
+			if change, ok := ctx.Value(mapReadChange{}).(func()); ok {
+				change()
+			}
+		}
+	}
+	return ctx
+}
+
+func (mapReadChangeTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A reparent between the walk and the remaining reads must not pair the old tree with its new
+// inherited priority and links. Every field of one answer must come from one database snapshot.
+func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			f := newIssueMapFixtureWithOptions(t, testServerOptions{tracer: mapReadChangeTracer{}})
+			root := f.create(t, "R", "", "")
+			other := f.create(t, "X", "", "")
+			child := f.create(t, "A", "R", "")
+			blocker := f.create(t, "B", "R", "")
+			f.patch(t, "R", map[string]any{"priority": 0})
+			f.patch(t, "X", map[string]any{"priority": 3})
+			f.waitOn(t, "A", "B")
+
+			changed := false
+			var changeErr error
+			change := func() {
+				changed = true
+				_, changeErr = f.database.Pool.Exec(context.Background(), `
+					with moved as (update issues set parent_key = $1 where key = $2)
+					delete from issue_links where issue_key = $2 and kind = 'blocked_by'`, other, child)
+			}
+			request := newDispatchRequest(t, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
+			request = request.WithContext(context.WithValue(request.Context(), mapReadChange{}, change))
+			response := httptest.NewRecorder()
+			f.handler.ServeHTTP(response, request)
+			if changeErr != nil {
+				t.Fatal(changeErr)
+			}
+			if !changed {
+				t.Fatal("the competing reparent never ran")
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("map read: %d %s", response.Code, response.Body.String())
+			}
+			answer := decodeBody[issueMapResponse](t, response)
+			card := issueMapCards(answer)[child]
+			if card.ResolvedPriority == nil || *card.ResolvedPriority != 0 || card.PriorityFrom == nil || *card.PriorityFrom != root {
+				t.Errorf("map mixed the old tree with the new inherited priority: %+v", card)
+			}
+			requireMapArrows(t, answer, issueMapArrow{From: blocker, To: child, Links: 1})
+
+			// The write really committed, and a new read must observe the child leaving the tree.
+			after := readIssueMap(t, f.handler, version, root)
+			if _, remains := issueMapCards(after)[child]; remains {
+				t.Error("a later map read still draws the reparented child")
+			}
+		})
+	}
+}
+
+// A project boundary must not cut the tree, a lifted arrow, or inherited priority. The root and
+// its parent have no drawn cards, so waits on them are named blockers rather than phantom arrows.
+func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
+	t.Parallel()
+	f := newIssueMapFixture(t)
+	ancestor := f.create(t, "P", "", "")
+	root := f.create(t, "R", "P", "")
+	a := f.create(t, "A", "R", "")
+	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "OTHER", "name": "Other work"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create other project: %d %s", response.Code, response.Body.String())
+	}
+	response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "OTHER", "title": "B", "parent": root, "force": true}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create cross-project child: %d %s", response.Code, response.Body.String())
+	}
+	b := decodeBody[model.Issue](t, response).Key
+	f.keys["B"] = b
+	c := f.create(t, "C", "B", "")
+	f.create(t, "D", "C", "")
+	f.patch(t, "P", map[string]any{"priority": 1})
+	f.waitOn(t, "D", "A")
+	// The write API rejects these dependency cycles through the parent links. Seed corrupt
+	// stored links directly to exercise a root/ancestor target on the read path.
+	if _, err := f.database.Pool.Exec(context.Background(),
+		`insert into issue_links (issue_key, kind, target_key)
+		 values ($1, 'blocked_by', $2), ($3, 'blocked_by', $4)`, a, root, c, ancestor); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		answer := readIssueMap(t, f.handler, version, root)
+		cards := issueMapCards(answer)
+		if len(cards) != 3 {
+			t.Fatalf("%s cross-project cards=%+v", version, cards)
+		}
+		for _, key := range []string{a, b, c} {
+			card, found := cards[key]
+			if !found || card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom == nil || *card.PriorityFrom != ancestor {
+				t.Errorf("%s priority across a project boundary: key=%s card=%+v", version, key, card)
+			}
+		}
+		if cards[b].SubtreeTotal != 3 || cards[c].SubtreeTotal != 2 {
+			t.Errorf("%s cross-project rollups: B=%+v C=%+v", version, cards[b], cards[c])
+		}
+		requireMapArrows(t, answer, issueMapArrow{From: a, To: c, Links: 1})
+		want := []issueMapOutside{
+			{Key: ancestor, Title: "P", Status: "triage", WaitedOnBy: []string{c}},
+			{Key: root, Title: "R", Status: "triage", WaitedOnBy: []string{a}},
+		}
+		if !reflect.DeepEqual(answer.Outside, want) {
+			t.Errorf("%s ancestor blockers=%+v want=%+v", version, answer.Outside, want)
+		}
 	}
 }
