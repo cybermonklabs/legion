@@ -766,9 +766,10 @@ itself sends the issue back, a failure the base's newer code causes is merged fo
 that fails on the base too is waited out. A merge group's checks are never re-run: GitHub builds a
 new merge group for an entry and never runs an old one again. So for a cause that is not the
 entry's fault, a runner that shut down or a hosted runner that lost communication with the server,
-or a job cancelled from outside its run well before its own time limit with every step of it that
-ran passed, the merger makes no re-run and enters the head the daemon's message names again, once
-for that removal. It records that entry in a comment on the issue whose first line starts
+or a job cancelled from outside its run well before its own time limit in which no step failed
+(each step that ran and ended before the cancel passed, and the step it was running ended
+`cancelled`), the merger makes no re-run and enters the head the daemon's message names again,
+once for that removal. It records that entry in a comment on the issue whose first line starts
 `Merge queue entry entered again at <head> for removal <id>:`, so a second message of the same
 removal makes no second entry, and a later removal of the same head, with an id of its own, gets
 its own, apart from the one further enqueue each head gets below.

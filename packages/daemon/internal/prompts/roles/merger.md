@@ -101,15 +101,14 @@ You write the issue workspace for one thing only: a merge of the base forward an
    Act on the `reason` of the last removal after the newest entry:
 
    - `merged`: GitHub merged the pull request. This is not a removal. The daemon closes the issue on the merge.
-   - `failed_checks`: the queue's own `merge_group` checks failed, on the head merged with the base and the entries ahead of it. Decide its cause as *A check that failed* below says. Read the required checks that failed on the removal's `beforeCommit`: run the two reads of item 2 of *An entry that stays `UNMERGEABLE`* below, with that commit as the merge group commit, and read them as that item reads them. Then read the log of the job that decided the failed check. Act by the cause:
+   - `failed_checks`: the queue's own `merge_group` checks failed, on the head merged with the base and the entries ahead of it. First read your own `dispatch comment`s on the issue. When one whose first line starts `Merge queue entry entered again at` names this removal's `id`, you entered the head again for this removal already: read nothing more and enqueue nothing for this message. Otherwise, decide its cause as *A check that failed* below says. Read the required checks that failed on the removal's `beforeCommit`: run the two reads of item 2 of *An entry that stays `UNMERGEABLE`* below, with that commit as the merge group commit, and read them as that item reads them. Then read the log of the job that decided the failed check. Act by the cause:
      - The change itself fails the check: send the issue back as *A check that failed* says.
      - The base's newer code causes the failure: merge the base forward (*A head that conflicts with its base*).
      - The check fails on the base too: wait as *A check that failed* says.
      - The cause is not the entry's fault: enter the same head again, once for this removal, in these steps:
-       1. Read your own `dispatch comment`s on the issue. A comment whose first line starts `Merge queue entry entered again at` and names this removal's `id` shows that you entered the head again for this removal already. Then enqueue nothing for this message.
-       2. Otherwise, enqueue (step 4) the head that the daemon's message names, with that head as `expectedHeadOid`. Never enqueue the removal's `beforeCommit`.
-       3. When GitHub takes the enqueue, post a `dispatch comment` on the issue whose first line starts `Merge queue entry entered again at <head> for removal <id>:`. In it, name the failed check and what its log shows. When GitHub refuses the enqueue, tell the architect with `envoy_publish` to its encoded role token, and quote the refusal.
-       4. Watch the pull request as step 5 says.
+       1. Enqueue (step 4) the head that the daemon's message names, with that head as `expectedHeadOid`. Never enqueue the removal's `beforeCommit`.
+       2. When GitHub takes the enqueue, post a `dispatch comment` on the issue whose first line starts `Merge queue entry entered again at <head> for removal <id>:`. In it, name the failed check and what its log shows. When GitHub refuses the enqueue, tell the architect with `envoy_publish` to its encoded role token, and quote the refusal.
+       3. Watch the pull request as step 5 says.
 
        A later removal of the same head has an `id` of its own, and it gets its own entry again by the same rule. This entry again is once for each removal. It is apart from the further enqueue that a `merge_conflict` removal and *An entry that stays `UNMERGEABLE`* give, which is once for each head.
    - `merge_conflict`: each head gets one further enqueue after a `merge_conflict` removal. Read your own `dispatch comment` on the issue to know if you already used it for this head. Do not use the timeline for this, because `beforeCommit` is empty on some removals. Run the watch again, and decide by the `mergeStateStatus` that it reads now:
@@ -160,7 +159,7 @@ You write the issue workspace for one thing only: a merge of the base forward an
       - The base's newer code causes the failure: merge the base forward (*A head that conflicts with its base*). Its push takes the entry out.
       - The check fails on the base too: take nothing out, and wait as *A check that failed* says.
       - The cause is not the entry's fault, and your comments on the issue show that you have not used the head's one further enqueue: post the comment below, and name in it the failed check and its cause. Then take the entry out with the `dequeuePullRequest` mutation of "A closed design gate" below, and enqueue the same head once more (step 4).
-      - The cause is not the entry's fault, and your comments on the issue show that you used the further enqueue already for this head: take nothing out. Tell the architect once with `envoy_publish` to its encoded role token, quoting the watch and both lists. Then watch on in this turn, as item 3 says. While the entry stays `UNMERGEABLE` at the same `headCommit`, a later read of the watch tells no one again.
+      - The cause is not the entry's fault, and your comments on the issue show that you used the further enqueue already for this head: take nothing out. Tell the architect once with `envoy_publish` to its encoded role token, quoting the watch and both lists. Then watch on in this turn, as item 3 says. While the entry stays `UNMERGEABLE` at the same `headCommit`, a later read of the watch tells no one again. You decide the cause once for each `headCommit`: a later read of the watch at the same `headCommit` reads neither the two lists nor the log again, and keeps that decision.
    3. **An entry ahead.** The entry's `headCommit` is `null`, so GitHub built no merge group for it, and the base read is a clean merge. Read the entries of the queue:
 
       ```bash
@@ -208,9 +207,9 @@ A check of a merge group is never re-run, so the re-run above is only for a chec
 
 A failed check of a merge group is not the entry's fault when the log of the job that decided it shows one of these signs:
 
-- The job's runner shut down. The log holds the line `##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.`, and the job's annotation reads `The operation was canceled.`
+- The job's runner shut down. The log holds the line `##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.`, and the job's annotations then read either `The operation was canceled.`, where the runner shut down before a step's shell ran, or that shutdown line beside `Process completed with exit code 143.`, where the runner shut down under a running step.
 - The job's hosted runner lost communication with the server.
-- The job ended `cancelled` from outside its run, well before its own time limit (`timeout-minutes`), and every step of it that ran passed.
+- The job ended `cancelled` from outside its run, well before its own time limit (`timeout-minutes`), and no step of it failed: each step that ran and ended before the cancel passed, and the step it was running ended `cancelled`.
 
 A verdict check that only reports the failure of another job, as `ci-ok` does, is decided by that other job's log. So read the log of the job that the verdict check names. Where the verdict job itself shows one of the signs above, its own log decides. For a cause that is not the entry's fault, make no re-run and no `request_backward_move`. Step 5 says how the head enters the queue again.
 

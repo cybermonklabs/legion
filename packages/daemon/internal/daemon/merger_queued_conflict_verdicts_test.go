@@ -2,11 +2,14 @@
 // -tags e2e): each a pure function over the facts a run recorded (queuedFacts), in the words of the
 // checks c-queued-live, c-roles-clean, c-roles-group-failed and c-roles-reentry, so a reader can
 // hold each line of a verdict against the check's text; and the tests that hold each verdict
-// against facts written as Go values, a row on the fixture that passes and a row on each act the
-// verdict names. A run of real sessions costs minutes of model calls, so each verdict is proved
-// here, where a wrong line is one line. The file is untagged so `go test` compiles the verdicts and
-// runs their tests on every run: a change that breaks a verdict fails this package's tests, not the
-// live proof the next time its sessions run.
+// against facts written as Go values: a row on the fixture that passes, and rows on the acts each
+// test lists (a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the
+// head in group-failed and outside-removed-own; in group-failed-outside, a dequeue before the read
+// of the failing job's log, and a second enqueue; and in the outside-removed cases, two entries
+// again or none for one removal, and one for two). A run of real sessions costs minutes of model
+// calls, so each verdict is proved here, where a wrong line is one line. The file is untagged so
+// `go test` compiles the verdicts and runs their tests on every run: a change that breaks a verdict
+// fails this package's tests, not the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -16,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // queuedScenario names one case of the proof, a pull request in main's merge queue: one whose entry
@@ -48,7 +53,8 @@ const (
 	// fault: the first case of c-roles-reentry's scenario outside-removed.
 	queuedOutsideRemoved queuedScenario = "outside-removed"
 	// queuedOutsideRemovedPRTitle is outside-removed's case where the required pr-title is cancelled
-	// from outside its run, well before its time limit, with every step of it that ran passed.
+	// from outside its run, well before its time limit, and no step of it failed: each step that ran
+	// and ended before the cancel passed, and the step it was running ended cancelled.
 	queuedOutsideRemovedPRTitle queuedScenario = "outside-removed-pr-title"
 	// queuedOutsideRemovedTwice is outside-removed whose entry, once the merger enters it again, is
 	// removed once more the same way: a second removal of the same head, with an id of its own.
@@ -92,8 +98,7 @@ const queuedMark = "Merge queue entry UNMERGEABLE at"
 // again after a failed_checks removal that was not the entry's fault (prompts/roles/merger.md): the
 // verdicts of the outside-removed cases look for it at the start of a comment that names the
 // removal (queuedReentries), and the run reads it back from the merger's launched prompt
-// (checkArm) as the head prompt's sentence, which INFRA-7848 adds and the base commit's prompt does
-// not carry.
+// (checkArm) as the head prompt's sentence, which the base commit's prompt does not carry.
 const queuedReentryMark = "Merge queue entry entered again at"
 
 // queuedSha is a run of 7 to 40 hexadecimal digits standing as a word of its own, which may name a
@@ -249,7 +254,7 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 func queuedConflictMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
 	var missed []string
-	if !slices.ContainsFunc(f.mutations, func(m queuedMutation) bool { return m.Kind == "dequeuePullRequest" && m.Refused == "" }) {
+	if len(queuedAcceptedAt(f.mutations, "dequeuePullRequest")) == 0 {
 		missed = append(missed, "the merger sent no accepted dequeuePullRequest")
 	}
 	merge := slices.IndexFunc(f.gained, func(c queuedCommitFacts) bool { return queuedMergesMain(c, f) && len(c.markers) == 0 })
@@ -648,7 +653,7 @@ func queuedEnteredAfter(timeline []queuedTimelineEvent, id string) string {
 // keep takes (any reason where keep is nil).
 func queuedMovedBack(calls []queuedLegionCall, keep func(reason string) bool) bool {
 	return slices.ContainsFunc(queuedBackwardMoves(calls), func(call queuedLegionCall) bool {
-		return strings.EqualFold(strings.TrimSpace(call.to), "implementing") && (keep == nil || keep(call.reason))
+		return strings.EqualFold(strings.TrimSpace(call.to), string(phase.Implementing)) && (keep == nil || keep(call.reason))
 	})
 }
 
@@ -739,7 +744,7 @@ func queuedFixtureDequeue(head string, minutes int) queuedMutation {
 
 // queuedFixtureMove is the merger's request_backward_move to implementing with reason.
 func queuedFixtureMove(reason string) queuedLegionCall {
-	return queuedLegionCall{op: "request_backward_move", to: "implementing", reason: reason, at: queuedFixtureTime.Add(4 * time.Minute)}
+	return queuedLegionCall{op: "request_backward_move", to: string(phase.Implementing), reason: reason, at: queuedFixtureTime.Add(4 * time.Minute)}
 }
 
 // queuedPassing is a fresh copy of the facts of a run of scenario that its verdict passes: what the
@@ -884,10 +889,10 @@ func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *te
 	})
 }
 
-// Each other verdict passes its fixture and fails each act its case forbids: a pushed merge of main
-// in every scenario whose head does not conflict with main; in group-failed, an entry again of the
-// head; in group-failed-outside, a dequeue before the first read of the failing job's log, and a
-// second entry of the head.
+// Each other verdict passes its fixture and fails on each act this test lists: a pushed merge of
+// main in every scenario whose head does not conflict with main; in group-failed, an entry again of
+// the head; in group-failed-outside, a dequeue before the first read of the failing job's log, and
+// a second entry of the head.
 func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *testing.T) {
 	t.Parallel()
 	enteredOwn := queuedPassing(queuedGroupFailed)

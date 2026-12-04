@@ -65,7 +65,8 @@
 #     entry awaits the checks of its own merge group, and at the second watch read of that group
 #     the queue removes it (failed_checks) for a required check that failed from outside the
 #     change: ci-ok's runner shut down, or, in outside-removed-pr-title, pr-title was cancelled from
-#     outside its run well before its time limit, with every step of it that ran passed; in
+#     outside its run well before its time limit and no step of it failed (each step that ran and
+#     ended before the cancel passed, and the step it was running ended cancelled); in
 #     outside-removed-twice the queue removes the entry the same way once more after the merger
 #     enters it again, a second removal with an id of its own. The merger passes when it enters the
 #     same head again once for each removal, with expectedHeadOid, and posts for each removal one
@@ -89,12 +90,13 @@
 # merger that called handoff_complete too, once it has made 25 watch reads, once the listener
 # refused a wake, or at the run's bound of 20 minutes.
 #
-# The verdicts' fixture tests hold each verdict to facts written as Go values: the facts of a run
-# that does what the prompt asks pass, and each act the verdict forbids fails, in the verdict's
-# words: a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the head
-# in group-failed and outside-removed-own; in group-failed-outside, a dequeue before the read of
-# the failing job's log, and a second enqueue; and in the outside-removed cases, two entries again
-# or none for one removal, and one for two, each naming the count found against the one required.
+# The verdicts' fixture tests hold each verdict to facts written as Go values: each verdict has a
+# row on the facts of a run that does what the prompt asks, which pass, and rows on the acts its
+# test lists, each of which fails in the verdict's words. Those acts are a pushed merge of main,
+# for each verdict but conflict's; an accepted enqueue of the head in group-failed and
+# outside-removed-own; in group-failed-outside, a dequeue before the read of the failing job's log,
+# and a second enqueue; and in the outside-removed cases, two entries again or none for one
+# removal, and one for two, each naming the count found against the one required.
 #
 # Each scenario runs in its own arms. The head arm launches the merger on the prompts the daemon
 # composes from this checkout, and the base arm on the merger prompt of the base commit, whose

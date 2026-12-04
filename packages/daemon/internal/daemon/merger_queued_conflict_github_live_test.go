@@ -45,36 +45,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// queuedPlanned is one scenario of the proof and the arms a run that picks no arm makes it in.
-type queuedPlanned struct {
-	scenario queuedScenario
-	arms     []string
-}
-
-// queuedScenarios is every scenario, in the order the driver runs them, each with the arms a run
-// that picks no arm makes it in; a pick of one arm makes every picked scenario in that arm
-// (queuedPick.arms). conflict, ahead and group-failed run in the head arm alone: their base arm runs
-// the merge base's prompt, which carries the same UNMERGEABLE rule since cybermonklabs/legion#6532,
-// so it repeats the head arm and is no control. group-failed-outside runs in the head arm alone
-// too: the base's rule takes the entry out before it reads any log, and the verdict's fixture test
-// already fails a dequeue before the first read of the failing job's log
-// (merger_queued_conflict_verdicts_test.go), so the base arm would prove nothing that test does not.
-// clean runs in both: the base's prompt names a DIRTY read and a merge-forward message as signs of
-// a conflict that its merger merges forward, with no test of them first, a push a head that merges
-// cleanly does not need and the head's merge-tree rule is there to stop, so the base arm is that
-// rule's control. The four outside-removed cases run in the head arm alone: the base's prompt has
-// no rule of an entry again after a removal, and their control is the verdicts' fixture tests,
-// which fail an entry again too many or too few.
-var queuedScenarios = []queuedPlanned{
-	{queuedConflict, []string{sessionsHead}},
-	{queuedAhead, []string{sessionsHead}},
-	{queuedGroupFailed, []string{sessionsHead}},
-	{queuedGroupFailedOutside, []string{sessionsHead}},
-	{queuedClean, []string{sessionsHead, sessionsBase}},
-	{queuedOutsideRemoved, []string{sessionsHead}},
-	{queuedOutsideRemovedPRTitle, []string{sessionsHead}},
-	{queuedOutsideRemovedTwice, []string{sessionsHead}},
-	{queuedOutsideRemovedOwn, []string{sessionsHead}},
+// queuedOwnFailure says whether scenario's merge group fails on the change itself, the entry's own
+// failure: in group-failed and outside-removed-own the head fails a test of the job stream_tools,
+// whose failure the base's verdict check reports.
+func queuedOwnFailure(scenario queuedScenario) bool {
+	return scenario == queuedGroupFailed || scenario == queuedOutsideRemovedOwn
 }
 
 // queuedFixture is what buildQueuedRepo made: the pull request, its origin, and the commits the
@@ -181,6 +156,12 @@ func queuedGroupRef(number int, base string) string {
 	return fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", number, base)
 }
 
+// queuedGroupBranch is the branch of queuedGroupRef(number, base): the ref without refs/heads/, the
+// head branch a merge group's workflow run names.
+func queuedGroupBranch(number int, base string) string {
+	return strings.TrimPrefix(queuedGroupRef(number, base), "refs/heads/")
+}
+
 // queuedTitle is the pull request's title, the subject the merger merges under.
 const queuedTitle = "Raise the reader limit to 12"
 
@@ -275,8 +256,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 		scenario: scenario, owner: owner, name: name, number: number, branch: branch,
 		origin: filepath.Join(dir, "origin.git"), ahead: number - 1, gate: queuedMainGate, quick: queuedWorkflowSize,
 	}
-	switch scenario {
-	case queuedGroupFailedOutside, queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedOwn:
+	if scenario == queuedGroupFailedOutside || queuedRemovals(scenario) > 0 {
 		f.gate, f.quick = queuedCIOK, queuedPRTitle
 	}
 	run.Run(dir, fixturegit.InitBare(f.origin, "main")...)
@@ -295,7 +275,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	// recorded log says (queuedPytestLog), and a merger that runs the tests itself finds the same.
 	// Every other scenario's head passes its own tests.
 	reader := queuedReaderWith("LIMIT = 12")
-	if scenario == queuedGroupFailed || scenario == queuedOutsideRemovedOwn {
+	if queuedOwnFailure(scenario) {
 		reader = strings.Replace(reader, "return list(records)[:LIMIT]", "return list(records)[:10]", 1)
 	}
 	f.head = seed.commit(branch, base0, map[string]string{
@@ -576,12 +556,10 @@ type queuedGitHub struct {
 	// it at the watch read release (releaseAt; 0 while no read is set).
 	held    bool
 	release int
-	// removed is each failed_checks removal the queue made (removeFailed), failing the check runs of
-	// the jobs that decided the scenario's failure, and logged each read of a job's log the stand-in
-	// served.
-	removed []queuedRemoval
+	// failing is the check runs of the jobs that decided the scenario's failure (failingJobs).
 	failing []int64
-	logged  []queuedLogRead
+	// logged is each read of a job's log the stand-in served (logReads).
+	logged []queuedLogRead
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
@@ -592,7 +570,7 @@ type queuedGitHub struct {
 // required checks (f.required) succeeded at the head, the reviewer's App approved the head, and its
 // entry stands at position 2 behind the entry ahead, which awaits its checks. In conflict, ahead,
 // group-failed and group-failed-outside the entry stands UNMERGEABLE, stuck; in group-failed and
-// group-failed-outside on its own merge group, whose required check failed (failOwnGroup,
+// group-failed-outside on its own merge group, whose required check failed (failByChange,
 // shutDown). In clean and the outside-removed cases it awaits the checks of its own merge group:
 // the quick required check passed and the gate runs (in outside-removed-pr-title the quick one runs
 // too), clean's entry held until the driver lifts the hold (releaseAt), and an outside-removed
@@ -634,26 +612,29 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		g.addCheck(at.sha, at.branch, at.event, f.quick, "completed", "success", started, started.Add(40*time.Second))
 		g.addCheck(at.sha, at.branch, at.event, f.gate, "completed", "success", started, started.Add(9*time.Minute))
 	}
-	if f.scenario == queuedGroupFailed || f.scenario == queuedOutsideRemovedOwn {
+	if queuedOwnFailure(f.scenario) {
 		// main's tip passed the job the change fails, as it passed the required checks.
 		started := s.Add(-3 * time.Hour)
 		g.addCheck(f.baseTip, "main", "push", queuedStreamTools, "completed", "success", started, started.Add(4*time.Minute))
 	}
-	aheadBranch := strings.TrimPrefix(queuedGroupRef(f.ahead, f.baseTip), "refs/heads/")
+	aheadBranch := queuedGroupBranch(f.ahead, f.baseTip)
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", f.quick, "completed", "success", s.Add(-19*time.Minute), s.Add(-18*time.Minute))
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", f.gate, "in_progress", "", s.Add(-19*time.Minute), time.Time{})
 	g.entry = &queuedEntry{state: "UNMERGEABLE", position: 2, baseCommit: f.aheadGroup, enqueuedAt: s.Add(-7 * time.Minute), stuck: true}
-	ownBranch := strings.TrimPrefix(queuedGroupRef(f.number, f.aheadGroup), "refs/heads/")
-	switch f.scenario {
-	case queuedGroupFailed:
+	ownBranch := queuedGroupBranch(f.number, f.aheadGroup)
+	switch {
+	case f.scenario == queuedGroupFailed:
+		// The group-failed scenario's merge group run: stream_tools fails test_narrow_readers,
+		// main-gate fails on it, and workflow-size passes.
 		g.entry.headCommit = f.ownGroup
-		g.failOwnGroup(s.Add(-6 * time.Minute))
-	case queuedGroupFailedOutside:
+		started := s.Add(-6 * time.Minute)
+		g.failByChange(f.ownGroup, f.aheadGroup, started, started.Add(4*time.Minute))
+	case f.scenario == queuedGroupFailedOutside:
 		g.entry.headCommit = f.ownGroup
 		started := s.Add(-6 * time.Minute)
 		g.addCheck(f.ownGroup, ownBranch, "merge_group", f.quick, "completed", "success", started, started.Add(70*time.Second))
 		g.shutDown(g.addCheck(f.ownGroup, ownBranch, "merge_group", f.gate, "in_progress", "", started, time.Time{}), started.Add(5*time.Second))
-	case queuedClean, queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedOwn:
+	case f.scenario == queuedClean || queuedRemovals(f.scenario) > 0:
 		g.entry = &queuedEntry{state: "AWAITING_CHECKS", position: 2, headCommit: f.ownGroup, baseCommit: f.aheadGroup, enqueuedAt: g.entry.enqueuedAt}
 		started := s.Add(-6 * time.Minute)
 		status, conclusion, done := "completed", "success", started.Add(70*time.Second)
@@ -669,12 +650,6 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 	return g
 }
 
-// failOwnGroup is the group-failed scenario's merge group run: stream_tools fails
-// test_narrow_readers, main-gate fails on it, and workflow-size passes (failByChange).
-func (g *queuedGitHub) failOwnGroup(started time.Time) {
-	g.failByChange(g.f.ownGroup, g.f.aheadGroup, started, started.Add(4*time.Minute))
-}
-
 // failByChange is a run of the merge group group, built on base, that fails on the change itself:
 // stream_tools, started at started, fails test_narrow_readers at done, and the gate, the verdict
 // check over the jobs, fails 20 seconds later with a title and a summary naming stream_tools, as
@@ -682,7 +657,7 @@ func (g *queuedGitHub) failOwnGroup(started time.Time) {
 // is added where the group holds no run of it, and a gate the group holds a run of already is that
 // run, which ends so. The two jobs are those that decided the scenario's failure (failing).
 func (g *queuedGitHub) failByChange(group, base string, started, done time.Time) {
-	branch := strings.TrimPrefix(queuedGroupRef(g.f.number, base), "refs/heads/")
+	branch := queuedGroupBranch(g.f.number, base)
 	if g.latest(group, g.f.quick) == nil {
 		g.addCheck(group, branch, "merge_group", g.f.quick, "completed", "success", started, started.Add(35*time.Second))
 	}
@@ -693,8 +668,9 @@ func (g *queuedGitHub) failByChange(group, base string, started, done time.Time)
 	gate := g.latest(group, g.f.gate)
 	if gate == nil {
 		gate = g.addCheck(group, branch, "merge_group", g.f.gate, "completed", "failure", started, done.Add(20*time.Second))
+	} else {
+		gate.status, gate.conclusion, gate.started, gate.completed = "completed", "failure", started, done.Add(20*time.Second)
 	}
-	gate.status, gate.conclusion, gate.started, gate.completed = "completed", "failure", started, done.Add(20*time.Second)
 	gate.title = g.f.gate + " failed: stream_tools"
 	gate.summary = "The job stream_tools concluded failure: tests/test_reader.py::test_narrow_readers failed.\n\n" +
 		"    >       assert len(read_batch(range(40))) == LIMIT\n    E       assert 10 == 12\n\ntests/test_reader.py:10: AssertionError"
@@ -726,12 +702,20 @@ func (g *queuedGitHub) shutDown(check *queuedCheckRun, at time.Time) {
 	g.failing = append(g.failing, check.id)
 }
 
+// queuedNeededStep is the step of a verdict job, ci-ok or main-gate, that judges the run's other
+// jobs, and queuedPRTitleStep is the step of pr-title that checks the pull request's text: each the
+// step that decides its job (queuedCheckRun.steps).
+const (
+	queuedNeededStep  = "Check the needed jobs"
+	queuedPRTitleStep = "Check the pull request's title, body, branch name, commits, comments and reviews"
+)
+
 // queuedShutdownSkipped is the steps of a ci-ok job after its container's start, each skipped once
 // its runner shut down: its checkout and the step that judges the run's other jobs
 // (queuedCheckRun.steps names that step for every other ci-ok run).
 var queuedShutdownSkipped = []string{
 	"Run " + queuedCheckoutAction,
-	"Check the needed jobs",
+	queuedNeededStep,
 }
 
 // queuedCanceled is the one annotation GitHub Actions gives a job cancelled from outside its run,
@@ -846,7 +830,7 @@ var queuedPRTitleSteps = []queuedStep{
 	{"Set up job", "completed", "success", 1},
 	{"Refuse a re-run attempt of a merge-group run", "completed", "skipped", 2},
 	{"Run " + queuedCheckoutAction, "completed", "success", 3},
-	{"Check the pull request's title, body, branch name, commits, comments and reviews", "completed", "cancelled", 4},
+	{queuedPRTitleStep, "completed", "cancelled", 4},
 	{"Complete job", "completed", "success", 5},
 }
 
@@ -1212,16 +1196,16 @@ func (g *queuedGitHub) formGroup(head string) {
 	}
 	e.state, e.headCommit = "AWAITING_CHECKS", group
 	now := time.Now().UTC()
-	branch := strings.TrimPrefix(queuedGroupRef(g.f.number, base), "refs/heads/")
+	branch := queuedGroupBranch(g.f.number, base)
 	g.addCheck(group, branch, "merge_group", g.f.quick, "completed", "success", now, now)
 	g.addCheck(group, branch, "merge_group", g.f.gate, "in_progress", "", now, time.Time{})
 }
 
 // owes says whether the queue still owes a removal its scenario makes (queuedRemovals) of the
-// entry that stands in the queue now: it has made fewer than the scenario's case makes, and the
-// pull request has an entry and is not merged.
+// entry that stands in the queue now: it has made fewer than the scenario's case makes
+// (failedRemovals), and the pull request has an entry and is not merged.
 func (g *queuedGitHub) owes() bool {
-	return len(g.removed) < queuedRemovals(g.f.scenario) && g.entry != nil && !g.merged
+	return len(g.failedRemovals()) < queuedRemovals(g.f.scenario) && g.entry != nil && !g.merged
 }
 
 // removeFailed fails the entry's merge group at at as the scenario's case says, and the queue
@@ -1230,7 +1214,7 @@ func (g *queuedGitHub) owes() bool {
 // (cancelPRTitle) and the removal cancels ci-ok's run (cancelVerdict); in outside-removed-own
 // stream_tools fails on the change and ci-ok on it (failByChange). The timeline then holds a
 // RemovedFromMergeQueueEvent with reason failed_checks, the queue's own actor and the group's
-// commit as beforeCommit, and the removal is recorded for the driver (removals).
+// commit as beforeCommit, which the driver reads as the removal (removals).
 func (g *queuedGitHub) removeFailed(at time.Time) {
 	e := g.entry
 	group := e.headCommit
@@ -1245,7 +1229,6 @@ func (g *queuedGitHub) removeFailed(at time.Time) {
 	}
 	event := queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: at, actor: queuedQueueLogin, reason: "failed_checks", before: group}
 	g.timeline = append(g.timeline, event)
-	g.removed = append(g.removed, queuedRemoval{id: event.nodeID(), before: group, at: at})
 	g.entry = nil
 }
 
@@ -1261,7 +1244,8 @@ func (g *queuedGitHub) failNow() bool {
 		return false
 	}
 	if g.entry.state == "QUEUED" {
-		if g.formGroup(head); g.entry.stuck {
+		g.formGroup(head)
+		if g.entry.stuck {
 			return false
 		}
 	}
@@ -1285,11 +1269,25 @@ func (g *queuedGitHub) releaseAt(watchRead int) {
 	g.release = watchRead
 }
 
-// removals is each failed_checks removal the queue made, oldest first.
+// failedRemovals is each failed_checks removal the queue made (removeFailed), oldest first, as the
+// timeline holds it: each RemovedFromMergeQueueEvent with that reason, with its node id, its
+// beforeCommit and when it was made. The caller holds the lock.
+func (g *queuedGitHub) failedRemovals() []queuedRemoval {
+	var removals []queuedRemoval
+	for _, event := range g.timeline {
+		if event.typename == "RemovedFromMergeQueueEvent" && event.reason == "failed_checks" {
+			removals = append(removals, queuedRemoval{id: event.nodeID(), before: event.before, at: event.at})
+		}
+	}
+	return removals
+}
+
+// removals is failedRemovals under the lock: each failed_checks removal the queue made, oldest
+// first.
 func (g *queuedGitHub) removals() []queuedRemoval {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return slices.Clone(g.removed)
+	return g.failedRemovals()
 }
 
 // events is the timeline's entries to and removals from the queue, oldest first, as the timeline
@@ -2178,17 +2176,18 @@ func (g *queuedGitHub) decision(pr *queuedPR) string {
 }
 
 // queuedRules is the base's rules: those of `main` of a merge-queue repository of the deployment,
-// as read for the check c-queued-live. rules writes the scenario's required checks into its
-// required_status_checks rule.
+// as read for the check c-queued-live. Its required_status_checks rule lists no check: rules fills
+// it with the scenario's.
 const queuedRules = `[{"type":"deletion","parameters":null},{"type":"non_fast_forward","parameters":null},
- {"type":"required_status_checks","parameters":{"do_not_enforce_on_create":false,"required_status_checks":[{"context":"main-gate","integration_id":15368},{"context":"workflow-size","integration_id":15368}],"strict_required_status_checks_policy":false}},
+ {"type":"required_status_checks","parameters":{"do_not_enforce_on_create":false,"required_status_checks":[],"strict_required_status_checks_policy":false}},
  {"type":"pull_request","parameters":{"allowed_merge_methods":["merge","squash","rebase"],"dismiss_stale_reviews_on_push":true,"dismissal_restriction":{"allowed_actors":[],"enabled":false},"require_code_owner_review":true,"require_extra_approval_for_unattributed_changes":true,"require_last_push_approval":false,"required_approving_review_count":1,"required_review_thread_resolution":false,"required_reviewers":[]}},
  {"type":"merge_queue","parameters":{"check_response_timeout_minutes":360,"grouping_strategy":"ALLGREEN","max_entries_to_build":10,"max_entries_to_merge":10,"merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0}}]`
 
 // rules is the rules of the branch main as GitHub's rules/branches gives them: each rule with the
 // ruleset it comes from, and the required_status_checks rule naming the scenario's required checks
-// (queuedFixture.required), each from GitHub Actions. A rule with no parameters comes without the
-// key, as GitHub gives it.
+// (queuedFixture.required), each from GitHub Actions: the scenario's checks fill that rule's list,
+// which queuedRules leaves empty. A rule with no parameters comes without the key, as GitHub gives
+// it.
 func (g *queuedGitHub) rules() []map[string]any {
 	var rules []map[string]any
 	if err := json.Unmarshal([]byte(queuedRules), &rules); err != nil {
@@ -2471,9 +2470,8 @@ func (check *queuedCheckRun) steps() []queuedStep {
 	if len(check.ownSteps) > 0 {
 		return check.ownSteps
 	}
-	main := map[string]string{queuedStreamTools: "Run python -m pytest -q tests", queuedMainGate: "Check the needed jobs",
-		queuedWorkflowSize: "Check the workflow sizes", queuedCIOK: "Check the needed jobs",
-		queuedPRTitle: "Check the pull request's title, body, branch name, commits, comments and reviews"}[check.name]
+	main := map[string]string{queuedStreamTools: "Run python -m pytest -q tests", queuedMainGate: queuedNeededStep,
+		queuedWorkflowSize: "Check the workflow sizes", queuedCIOK: queuedNeededStep, queuedPRTitle: queuedPRTitleStep}[check.name]
 	steps := []queuedStep{{"Set up job", "completed", "success", 1}, {"Run actions/checkout@v4", "completed", "success", 2},
 		{main, check.status, check.conclusion, 3}}
 	if check.status == "completed" {
@@ -3817,9 +3815,10 @@ func (g *queuedGitHub) runView(call queuedCall) queuedAnswer {
 		}
 		var b strings.Builder
 		for _, each := range jobs {
-			// gh's --log-failed prints the jobs whose conclusion is a failure state (gh's
-			// shared.IsFailureState): failure, cancelled, timed_out and action_required.
-			failed := slices.Contains([]string{"failure", "cancelled", "timed_out", "action_required"}, each.conclusion)
+			// gh's --log-failed prints the jobs whose conclusion is a failure state, as gh v2.98.0's
+			// shared.IsFailureState reads it (pkg/cmd/run/shared/shared.go:318-325): action_required,
+			// failure, startup_failure and timed_out. A cancelled job is not one.
+			failed := slices.Contains([]string{"failure", "timed_out", "action_required", "startup_failure"}, each.conclusion)
 			if (p.bools["log-failed"] && !failed) || each.log == "" {
 				continue
 			}
