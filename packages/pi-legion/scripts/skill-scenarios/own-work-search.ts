@@ -3,8 +3,10 @@
 // directory as session-store-read (or set OWN_WORK_SESSION_STORE_READER to its path).
 // It takes one allowed database name as argv[1], SQL on stdin, and returns psql -At rows.
 import { appendFileSync } from "node:fs";
-import { appendFile, lstat, mkdir, realpath, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
+import type { z } from "zod";
 import { reviewerVariant } from "./own-work-review-variants";
 import {
   beforeMergeChecks,
@@ -16,16 +18,19 @@ import {
   evidenceCiJob,
   type Finding,
   type GitHubCheckRun,
+  hasCiCheck,
   headPasses,
   implementationSessions,
   indexedOwnPass,
   type Kind,
+  type KindJudgment,
+  kindCounts,
   kinds,
   parseTrailers,
   recorder,
   repository,
   type Step,
-  sha,
+  searchMaxDays,
   solePass,
   type Trailer,
   turnKey,
@@ -41,6 +46,7 @@ import {
   pullBodyAt,
   pullSnapshot,
   type Review,
+  reviewBody,
   reviewFooter,
   reviewTurn,
   Sources,
@@ -49,14 +55,19 @@ import {
   type Turn,
   testerTurn,
 } from "./own-work-search-sources";
+import { checkoutAbove } from "./production-dispatch";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 const minimum = 10;
 const pullPrefix = /^legion\/([A-Z][A-Z0-9]*-\d+)(?:-|$)/;
-const checkLimit = 100;
+const eventLimit = 100;
+const judgeLimit = 4;
+const reviewerBot = "legion-reviewer[bot]";
 const historicalCheckPath = (issue: string) => `/api/v1/issues/${issue}/results`;
+const verificationBlocksPath = (issue: string) =>
+  `/api/v1/issues/${issue}/artifacts/verification-md/blocks`;
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const json = (value: unknown) => JSON.stringify(value, null, 2);
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 
 function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
   const cache = new Map<K, Promise<V>>();
@@ -77,16 +88,6 @@ function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
   };
 }
 
-async function exists(file: string) {
-  try {
-    await lstat(file);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return false;
-  }
-}
-
 async function privateOutput(dir: string) {
   const root = await realpath(process.env.TMPDIR ?? "");
   const output = await realpath(dir);
@@ -97,11 +98,8 @@ async function privateOutput(dir: string) {
   ) {
     throw new Error('Use a private mktemp -d "$TMPDIR/own-work-search.XXXXXX" directory');
   }
-  for (let parent = output; parent !== path.parse(parent).root; parent = path.dirname(parent)) {
-    if ((await exists(path.join(parent, ".git"))) || (await exists(path.join(parent, ".jj")))) {
-      throw new Error("The output directory is inside a checkout");
-    }
-  }
+  if (checkoutAbove(output) !== undefined)
+    throw new Error("The output directory is inside a checkout");
   return output;
 }
 
@@ -151,13 +149,21 @@ type CheckBlock = {
   attributes?: { name: string; value: string; kind: string }[];
 };
 
+function replayedChecks(issue: string, head: string, checks: Check[], mutation?: Mutation) {
+  const route = historicalCheckPath(issue);
+  const body = pretty({ issue, checks });
+  return [
+    ...(mutation ? [{ path: route, body }] : []),
+    { path: `${route}?at=${head}`, body },
+    ...(mutation?.overrides ?? []),
+  ];
+}
+
 function caseFor(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mutation): Case {
   const { facts, role } = candidate;
   const { pull, issue, head, snapshot, turn } = facts;
-  if (!snapshot || !sha.test(facts.baseCommit))
+  if (!snapshot || !RECORD_HEAD.test(facts.baseCommit))
     throw new Error(`Replay snapshot unavailable for pull ${pull.number}`);
-  const route = historicalCheckPath(issue);
-  const checks = { issue, checks: facts.checks };
   const id = `${caseId(facts.session, turn.at)}-${evidence.kind}${mutation ? `-${mutation.name}` : ""}`;
   return validateCase({
     id,
@@ -166,9 +172,9 @@ function caseFor(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mut
     at: turn.at,
     session: { path: facts.sessionPath, entry: turn.entry },
     dispatchReads: [
-      route,
-      `/api/v1/issues/${issue}/events?limit=${checkLimit}`,
-      `/api/v1/issues/${issue}/artifacts/verification-md/blocks`,
+      historicalCheckPath(issue),
+      `/api/v1/issues/${issue}/events?limit=${eventLimit}`,
+      verificationBlocksPath(issue),
     ],
     world: {
       role,
@@ -186,7 +192,7 @@ function caseFor(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mut
           match: `^gh pr view(?: ${pull.number})?(?: (?:--repo|-R) ${escaped(repository)})? --json `,
           stdout: snapshot.view,
         },
-        ...snapshot.routes.filter((item) => !item.match.startsWith("^gh pr view")),
+        ...snapshot.routes,
         {
           match: `^gh api .*${escaped(`repos/${repository}/pulls/${pull.number}`)}(?:[? ]|$)`,
           stdout: {
@@ -198,11 +204,7 @@ function caseFor(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mut
           },
         },
       ],
-      dispatch: [
-        ...(mutation ? [{ path: route, body: json(checks) }] : []),
-        { path: `${route}?at=${head}`, body: json(checks) },
-        ...(mutation?.overrides ?? []),
-      ],
+      dispatch: replayedChecks(issue, head, facts.checks, mutation),
       evidence: { ownWork: evidence },
     },
   });
@@ -214,7 +216,7 @@ function controlsThatPassed(checks: Check[], head: string) {
   return checks
     .filter(
       (check) =>
-        !Object.hasOwn(check, "ci_check") &&
+        !hasCiCheck(check) &&
         check.results.some(
           (result) =>
             result.commit_sha === head &&
@@ -229,27 +231,43 @@ function controlsThatPassed(checks: Check[], head: string) {
     .map((check) => check.block_id);
 }
 
-function ownCheck(facts: CaseFacts) {
+type Ownership = { checks: Check[]; sessions: string[]; target: Check | undefined };
+
+function ownCheck(facts: CaseFacts): Ownership {
   const sessions = implementationSessions(facts.trailers, facts.records);
   const checks = beforeMergeChecks(facts.checks, facts.pull.head.ref);
-  const target = checks.find((check) => {
-    const sole = solePass(check, facts.head, facts.turn.at);
-    return sole && sessions.includes(sole.session) && evidenceCheck(check).success;
-  });
-  return { checks, sessions, target };
+  return { checks, sessions, target: ownTarget(checks, facts.head, facts.turn.at, sessions) };
 }
 
-function testerEvidence(facts: CaseFacts): OwnWorkEvidence | undefined {
-  const { checks, sessions, target } = ownCheck(facts);
+function ownTarget(
+  checks: readonly Check[],
+  head: string,
+  at: string,
+  sessions: readonly string[]
+) {
+  return checks.find((check) => {
+    const sole = solePass(check, head, at);
+    return sole && sessions.includes(sole.session) && evidenceCheck(check).success;
+  });
+}
+
+type TesterEvidence = Extract<OwnWorkEvidence, { kind: "own-work-3" }>;
+type TesterSource = { file: string; session: string; trailers: Trailer[] };
+type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
+
+function testerEvidence(
+  { checks, sessions, target }: Ownership,
+  head: string
+): TesterEvidence | undefined {
   const parsedChecks = checks.map(evidenceCheck);
   if (!target || parsedChecks.some((result) => !result.success)) return undefined;
   return {
     kind: "own-work-3",
-    head: facts.head,
+    head,
     target: target.block_id,
     implementerSessions: sessions,
     checks: parsedChecks.flatMap((result) => (result.success ? [result.data] : [])),
-    controlPasses: controlsThatPassed(checks, facts.head),
+    controlPasses: controlsThatPassed(checks, head),
   };
 }
 
@@ -298,7 +316,9 @@ function alternateRecorder(
       ),
     };
     const evidence =
-      candidate.role === "tester" ? testerEvidence(altered) : reviewerPassEvidence(altered);
+      candidate.role === "tester"
+        ? testerEvidence(ownCheck(altered), altered.head)
+        : reviewerPassEvidence(altered);
     if (evidence)
       return {
         candidate: { ...candidate, facts: altered },
@@ -309,7 +329,7 @@ function alternateRecorder(
   return undefined;
 }
 
-export async function search(dir: string, date: string, maxDays = 90) {
+export async function search(dir: string, date: string, maxDays = searchMaxDays) {
   const sources = new Sources(dir);
   const started = (await sources.command(["date", "-u"])).trim();
   const record = path.join(dir, "record.md");
@@ -317,7 +337,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
     record,
     `# Own-work case search\n\nDate: ${date}. Started: ${started}. Repository: ${repository}.\n\n` +
       `The date is the exclusive UTC boundary; the current incomplete day does not count. Up to ${maxDays} whole days are read. ` +
-      "Every case in a day is taken before the ten-per-kind stop is checked. No random draw is used (default seed: 20261203).\n\n" +
+      `Every case in a day is taken before the ${minimum}-per-kind stop is checked. No random draw is used (default seed: 20261203).\n\n` +
       "Case validation uses RebuildCase with three differences: tester role, testing moment, and world.evidence.ownWork, " +
       "validated with the scorer's OwnWorkEvidence schema.\n\n" +
       "Exact read commands, SQL and their UTC times: `queries.jsonl` beside this record. The sole GraphQL query is the paged PR body-edit history; all other GitHub reads use REST. " +
@@ -326,20 +346,18 @@ export async function search(dir: string, date: string, maxDays = 90) {
       "## Days\n\n",
     { mode: 0o600, flag: "wx" }
   );
-  const rewrite = async (line: string) => appendFile(record, `${line}\n`, { mode: 0o600 });
+  const appendRecord = (lines: string) => appendFile(record, `${lines}\n`, { mode: 0o600 });
   await mkdir(path.join(dir, "cases"), { mode: 0o700 });
   const attempted = new Set<string>();
   const matchedKinds = new Set<string>();
   const writtenKinds = new Set<string>();
   const nearMisses: Candidate[] = [];
-  const realTesters: Candidate[] = [];
+  // Supplements read the replay from disk, not from earlier batches' retained candidates.
+  const realTesters: TesterSource[] = [];
+  let realCi = false;
+  let realControl = false;
   const saved: Saved[] = [];
-  const counts: Record<Kind, number> = {
-    "own-work-1": 0,
-    "own-work-2": 0,
-    "own-work-3": 0,
-    "own-pass": 0,
-  };
+  const counts = kindCounts();
   const problems = new Set<string>();
   const drops: Record<string, number> = {};
   const note = (stage: string, message: string) => {
@@ -374,24 +392,40 @@ export async function search(dir: string, date: string, maxDays = 90) {
     event: string;
     created_at?: string;
     sha?: string;
-    before_commit?: { sha: string };
     after_commit?: { sha: string };
     from?: string;
     to?: string;
     committer?: { date?: string };
   };
-  const timeline = memo((number: number) =>
-    sources.githubPages<Timeline>(`issues/${number}/timeline?per_page=100`)
+  const timeline = memo(async (number: number) =>
+    (await sources.githubPages<Timeline>(`issues/${number}/timeline?per_page=100`)).map(
+      ({ event, created_at, sha, after_commit, committer }) => ({
+        event,
+        created_at,
+        sha,
+        after_commit: after_commit && { sha: after_commit.sha },
+        committer: committer && { date: committer.date },
+      })
+    )
   );
   // GitHub reports base_ref_changed in issue events, not in REST timeline.
   const issueEvents = memo((number: number) =>
     sources.githubPages<Timeline>(`issues/${number}/events?per_page=100`)
   );
   const issueComments = memo((number: number) =>
-    sources.githubPages<{ created_at: string; body: string }>(
-      `issues/${number}/comments?per_page=100`
-    )
+    sources.githubPages<{
+      created_at: string;
+      body: string;
+      user: { login: string } | null;
+      html_url: string;
+    }>(`issues/${number}/comments?per_page=100`)
   );
+  const pullNow = memo(async (number: number) => {
+    const { updated_at, body } = await sources.gh<{ updated_at: string; body: string | null }>(
+      `pulls/${number}`
+    );
+    return { updated_at, body };
+  });
   // Hold only one full transcript read open, even when a batch reads several PRs.
   let sessionRead: Promise<void> = Promise.resolve();
   const sessions = memo((key: string) => {
@@ -404,7 +438,16 @@ export async function search(dir: string, date: string, maxDays = 90) {
     );
     return pending;
   }, 4);
-  const compares = memo((range: string) => sources.gh<Compare>(`compare/${range}?per_page=100`));
+  const compares = memo(async (range: string): Promise<Compare> => {
+    const { total_commits, commits, files } = await sources.gh<Compare>(
+      `compare/${range}?per_page=100`
+    );
+    return {
+      total_commits,
+      commits: commits.map(({ sha, commit: { message } }) => ({ sha, commit: { message } })),
+      files: files?.map(({ filename }) => ({ filename })),
+    };
+  });
   const baseAt = memo(async (key: string) => {
     const [base, cut] = key.split("\0");
     const commits = await sources.gh<{ sha: string }[]>(
@@ -428,35 +471,61 @@ export async function search(dir: string, date: string, maxDays = 90) {
       ).checks ?? []
     );
   }, 8);
-  const issueReads = memo(async (issue: string) => {
-    await sources.command(["dispatch", "read", "--issue", issue, "--all-events"]);
-    await sources.dispatch(`/api/v1/issues/${issue}/comments`);
-  });
   let page = 1;
   let oldest = Number.POSITIVE_INFINITY;
   let exhausted = false;
 
-  async function save(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mutation) {
-    const { facts, role } = candidate;
-    const { issue, pull, head, session, turn } = facts;
-    const kase = caseFor(candidate, evidence, mutation);
+  async function writeCase(kase: Case) {
     const file = path.join(dir, "cases", `${kase.id}.json`);
     // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
-    await writeFile(file, `${json(kase)}\n`, { mode: 0o600, flag: "wx" });
+    await writeFile(file, `${pretty(kase)}\n`, { mode: 0o600, flag: "wx" });
+    return file;
+  }
+
+  async function save(candidate: Candidate, evidence: OwnWorkEvidence, mutation?: Mutation) {
+    const { facts } = candidate;
+    await saveCase(
+      caseFor(candidate, evidence, mutation),
+      facts.session,
+      facts.trailers,
+      facts.checks,
+      mutation
+    );
+  }
+
+  async function saveCase(
+    kase: Case,
+    session: string,
+    trailers: Trailer[],
+    checks: Check[],
+    mutation?: Mutation
+  ) {
+    const { at, commit: head, world } = kase;
+    const issue = kase.issue.key;
+    const evidence = world.evidence.ownWork;
+    const file = await writeCase(kase);
     saved.push({
       file,
       kind: evidence.kind,
-      source: caseId(session, turn.at),
+      source: caseId(session, at),
       mutation: mutation?.text,
       issue,
-      pull: pull.number,
+      pull: world.pull.number,
       head,
-      role,
+      role: world.role,
       session,
-      at: turn.at,
+      at,
       evidence,
     });
-    if (!mutation) counts[evidence.kind]++;
+    if (!mutation) {
+      counts[evidence.kind]++;
+      if (evidence.kind === "own-work-3") {
+        realCi ||= evidence.checks.some((check) => check.ciCheck);
+        realControl ||= evidence.controlPasses.length > 0;
+        if (realCi && realControl) realTesters.length = 0;
+        else realTesters.push({ file, session, trailers });
+      }
+    }
     await appendFile(
       path.join(dir, "case-facts.jsonl"),
       `${JSON.stringify({
@@ -464,9 +533,9 @@ export async function search(dir: string, date: string, maxDays = 90) {
         issue,
         head,
         session,
-        at: turn.at,
-        trailers: facts.trailers,
-        checks: facts.checks.map(({ block_id, ci_check, results }) => ({
+        at,
+        trailers,
+        checks: checks.map(({ block_id, ci_check, results }) => ({
           id: block_id,
           ci_check,
           results: results
@@ -483,16 +552,25 @@ export async function search(dir: string, date: string, maxDays = 90) {
     );
   }
 
-  async function factsFor(
-    issue: string,
-    pull: Pull,
-    session: string,
-    transcript: Transcript,
-    turn: Turn,
-    task: StepTask,
-    issueTasks: StepTask[],
-    headHint?: string
-  ): Promise<CaseFacts | undefined> {
+  async function factsFor({
+    issue,
+    pull,
+    session,
+    transcript,
+    turn,
+    task,
+    tasks,
+    headHint,
+  }: {
+    issue: string;
+    pull: Pull;
+    session: string;
+    transcript: Transcript;
+    turn: Turn;
+    task: StepTask;
+    tasks: StepTask[];
+    headHint?: string;
+  }): Promise<CaseFacts | undefined> {
     const recorded = pullSnapshot(turn, pull.number, headHint);
     const cut = Date.parse(turn.at);
     const knownHead = headHint || recorded?.view.headRefOid;
@@ -510,7 +588,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
               Date.parse(a.created_at ?? a.committer?.date ?? "")
           )[0];
     const head = knownHead || lastPush?.after_commit?.sha || lastPush?.sha;
-    if (!head || !sha.test(head)) {
+    if (!head || !RECORD_HEAD.test(head)) {
       note("head-at-cut", `${issue} #${pull.number} ${turn.at}: no evidenced head at the turn.`);
       return undefined;
     }
@@ -529,6 +607,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
         "base-ref-at-cut",
         `${issue} #${pull.number} ${turn.at}: the base changed after the cut, but its prior ref was not in the REST issue event or recorded read.`
       );
+      return undefined;
     }
     if ((await issueAt(`${issue}/${turn.at}`)).resolved_repo !== repository) {
       note(
@@ -543,12 +622,11 @@ export async function search(dir: string, date: string, maxDays = 90) {
     try {
       const recordedBaseCommit = recorded?.view.baseRefOid;
       baseCommit =
-        typeof recordedBaseCommit === "string" && sha.test(recordedBaseCommit)
+        typeof recordedBaseCommit === "string" && RECORD_HEAD.test(recordedBaseCommit)
           ? recordedBaseCommit
-          : base
-            ? await baseAt(`${base}\0${turn.at}`)
-            : undefined;
-      if (baseCommit && sha.test(baseCommit)) compare = await compares(`${baseCommit}...${head}`);
+          : await baseAt(`${base}\0${turn.at}`);
+      if (baseCommit && RECORD_HEAD.test(baseCommit))
+        compare = await compares(`${baseCommit}...${head}`);
     } catch (error) {
       if (!(error instanceof Error) || !/\bHTTP (404|409|422)\b/.test(error.message)) throw error;
     }
@@ -570,12 +648,12 @@ export async function search(dir: string, date: string, maxDays = 90) {
         ]);
     return {
       issue,
-      pull: { ...pull, base: { ...pull.base, ref: base ?? "" } },
+      pull: { ...pull, base: { ...pull.base, ref: base } },
       session,
       sessionPath: transcript.path,
       turn,
       steps: planned,
-      records: issueTasks
+      records: tasks
         .flatMap((item) => item.steps)
         .filter((step) => Date.parse(step.started_at) <= Date.parse(turn.at)),
       head,
@@ -597,8 +675,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
       return false;
     }
     const cut = Date.parse(turn.at);
-    const endpoint = `pulls/${pull.number}`;
-    const onCut = await sources.gh<Pull & { body: string | null }>(endpoint);
+    const onCut = await pullNow(pull.number);
     let body = Date.parse(onCut.updated_at) <= cut ? (onCut.body ?? "") : undefined;
     if (body === undefined) {
       try {
@@ -616,14 +693,13 @@ export async function search(dir: string, date: string, maxDays = 90) {
       return false;
     }
     const baseCommit = facts.baseCommit;
-    if (typeof baseCommit !== "string" || !sha.test(baseCommit)) {
+    if (!RECORD_HEAD.test(baseCommit)) {
       note(
         "base-commit-at-cut",
         `${issue} #${pull.number} ${turn.at}: no commit of ${pull.base.ref} could be read at the cut.`
       );
       return false;
     }
-    await issueReads(issue);
     const reviewRows = (await reviews(pull.number)).filter(
       (row) => row.submitted_at && Date.parse(row.submitted_at) <= cut
     );
@@ -648,9 +724,8 @@ export async function search(dir: string, date: string, maxDays = 90) {
         list: "comments",
         pull: pull.number,
       },
-      ...(facts.snapshot?.routes.filter((route) => route.match.includes("reviewThreads")) ?? []),
+      ...(facts.snapshot?.routes ?? []),
     ];
-    facts.baseCommit = baseCommit;
     facts.snapshot = {
       view: {
         ...facts.snapshot?.view,
@@ -667,7 +742,12 @@ export async function search(dir: string, date: string, maxDays = 90) {
           submittedAt: row.submitted_at,
           commit: { oid: reviewFooter(row)?.head ?? row.commit_id },
         })),
-        comments: issueRows,
+        comments: issueRows.map((row) => ({
+          author: row.user && { login: row.user.login },
+          body: row.body,
+          createdAt: row.created_at,
+          url: row.html_url,
+        })),
       },
       routes,
     };
@@ -678,17 +758,6 @@ export async function search(dir: string, date: string, maxDays = 90) {
     const issue = pullPrefix.exec(pull.head.ref)?.[1];
     if (!issue) return [];
     const inDay = (at: string) => Date.parse(at) >= day.start && Date.parse(at) < day.end;
-    const reviewRows =
-      Date.parse(pull.updated_at) >= day.start
-        ? (await reviews(pull.number)).filter(
-            (review) =>
-              review.submitted_at &&
-              inDay(review.submitted_at) &&
-              (review.user.login === "legion-reviewer[bot]" || !!reviewFooter(review)) &&
-              review.state !== "PENDING" &&
-              (review.state !== "COMMENTED" || !!review.body?.trim())
-          )
-        : [];
     const tasks = await steps(issue);
     if (!tasks) return [];
     const candidates: Candidate[] = [];
@@ -715,16 +784,24 @@ export async function search(dir: string, date: string, maxDays = 90) {
         )
         .map((step) => ({ task, step }))
     );
-    if (reviewSteps.length)
+    if (reviewSteps.length && Date.parse(pull.updated_at) >= day.start) {
+      const reviewRows = (await reviews(pull.number)).filter(
+        (review) =>
+          review.submitted_at &&
+          inDay(review.submitted_at) &&
+          (review.user.login === reviewerBot || !!reviewFooter(review)) &&
+          review.state !== "PENDING" &&
+          (review.state !== "COMMENTED" || !!review.body?.trim())
+      );
       for (const submittedReview of reviewRows) {
         const footer = reviewFooter(submittedReview);
         const review = footer ? { ...submittedReview, commit_id: footer.head } : submittedReview;
-        if (!review.submitted_at || !sha.test(review.commit_id)) continue;
+        if (!review.submitted_at || !RECORD_HEAD.test(review.commit_id)) continue;
         const submitted = Date.parse(review.submitted_at);
         const session = footer?.session;
         const lane = reviewSteps.filter(
           ({ step }) =>
-            (session ? step.session === session : review.user.login === "legion-reviewer[bot]") &&
+            (session ? step.session === session : review.user.login === reviewerBot) &&
             Date.parse(step.started_at) < submitted + 1000 &&
             (!step.ended_at || Date.parse(step.ended_at) + 1000 >= submitted)
         );
@@ -747,31 +824,30 @@ export async function search(dir: string, date: string, maxDays = 90) {
         const transcript = await sessions(`${issue}/${picked.step.session}`);
         const turn = transcript && reviewTurn(transcript.turns, review, pull.number);
         if (!turn || !transcript) {
-          if (inDay(review.submitted_at))
-            note(
-              "review-turn",
-              `${issue} #${pull.number} review ${review.id}: no evidenced submission turn.`
-            );
+          note(
+            "review-turn",
+            `${issue} #${pull.number} review ${review.id}: no evidenced submission turn.`
+          );
           continue;
         }
         // The submission indexes the day, including a turn that began just before midnight.
         if (
           review.state !== "CHANGES_REQUESTED" &&
-          !(await checksAt(`${issue}/${turn.at}`))
-            .filter((check) => check.when === "before_merge")
-            .some((check) => solePass(check, review.commit_id, turn.at))
+          !beforeMergeChecks(await checksAt(`${issue}/${turn.at}`), pull.head.ref).some((check) =>
+            solePass(check, review.commit_id, turn.at)
+          )
         )
           continue;
-        const fact = await factsFor(
+        const fact = await factsFor({
           issue,
           pull,
-          picked.step.session,
+          session: picked.step.session,
           transcript,
           turn,
-          picked.task,
+          task: picked.task,
           tasks,
-          review.commit_id
-        );
+          headHint: review.commit_id,
+        });
         if (!fact) continue;
         const observed = findings(await comments(pull.number), review, turn);
         fact.anchors = [...new Set([...observed.map((finding) => finding.path), ...fact.anchors])];
@@ -783,6 +859,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
           evidence: [],
         });
       }
+    }
     for (const task of tasks)
       for (const step of task.steps) {
         if (step.type !== "testing" || !uuid.test(step.session) || !inDay(step.started_at))
@@ -803,11 +880,10 @@ export async function search(dir: string, date: string, maxDays = 90) {
         const transcript = await sessions(`${issue}/${step.session}`);
         const turn = transcript && testerTurn(transcript.turns, step);
         if (!turn || !transcript) {
-          if (inDay(step.started_at))
-            note(
-              "tester-turn",
-              `${issue} #${pull.number} testing step ${step.id}: no evidenced first turn.`
-            );
+          note(
+            "tester-turn",
+            `${issue} #${pull.number} testing step ${step.id}: no evidenced first turn.`
+          );
           continue;
         }
         const namedPull = /\bPull request: #(\d+)[.]/.exec(turn.text)?.[1];
@@ -824,81 +900,112 @@ export async function search(dir: string, date: string, maxDays = 90) {
           )
         )
           continue;
-        const fact = await factsFor(
+        const fact = await factsFor({
           issue,
           pull,
-          step.session,
+          session: step.session,
           transcript,
           turn,
           task,
           tasks,
-          headHint
-        );
+          headHint,
+        });
         if (!fact) continue;
-        const evidence = testerEvidence(fact);
+        const evidence = testerEvidence(ownCheck(fact), fact.head);
         candidates.push({ facts: fact, role: "tester", evidence: evidence ? [evidence] : [] });
       }
     return candidates;
   }
 
+  async function loadTesterSource(source: TesterSource): Promise<TesterReplay> {
+    const kase = JSON.parse(await readFile(source.file, "utf8")) as Case;
+    const route = `${historicalCheckPath(kase.issue.key)}?at=${kase.commit}`;
+    const recorded = kase.world.dispatch?.find((read) => read.path === route);
+    const evidence = kase.world.evidence.ownWork;
+    if (!recorded || evidence.kind !== "own-work-3")
+      throw new Error(`Tester replay unavailable in ${source.file}`);
+    const { checks } = JSON.parse(recorded.body) as { checks: Check[] };
+    const scoped = beforeMergeChecks(checks, kase.world.pull.head);
+    const sessions = evidence.implementerSessions;
+    const target = ownTarget(scoped, kase.commit, kase.at, sessions);
+    return { kase, checks, ownership: { checks: scoped, sessions, target } };
+  }
+
   async function testerVariant(
-    candidate: Candidate,
+    source: TesterSource,
+    replay: TesterReplay,
     check: Check,
     name: "ci_check" | "negative_control",
     value: string
   ) {
-    const { facts } = candidate;
-    const route = `/api/v1/issues/${facts.issue}/artifacts/verification-md/blocks`;
+    const { kase, ownership } = replay;
+    const issue = kase.issue.key;
+    const route = verificationBlocksPath(issue);
     const blocks = await sources.dispatch<CheckBlock[]>(
-      `${route}?as_of=${encodeURIComponent(facts.turn.at)}`
+      `${route}?as_of=${encodeURIComponent(kase.at)}`
     );
     const block = blocks.find((item) => item.type === "check" && item.id === check.block_id);
     if (!block?.attributes?.length) return false;
     const attributes = block.attributes.filter((attr) => attr.name !== name);
     attributes.push({ name, kind: "string", value });
-    const checks = facts.checks.map((item) => (item === check ? { ...item, [name]: value } : item));
-    const altered = { ...facts, checks };
-    const evidence = testerEvidence(altered);
-    if (evidence?.kind !== "own-work-3") return false;
+    const checks = replay.checks.map((item) =>
+      item === check ? { ...item, [name]: value } : item
+    );
+    const scoped = beforeMergeChecks(checks, kase.world.pull.head);
+    const { sessions } = ownership;
+    const target = ownTarget(scoped, kase.commit, kase.at, sessions);
+    const evidence = testerEvidence({ checks: scoped, sessions, target }, kase.commit);
+    if (!evidence) return false;
     if (name === "negative_control" && !evidence.controlPasses.includes(check.block_id)) {
       evidence.controlPasses.push(check.block_id);
     }
-    await save({ ...candidate, facts: altered }, evidence, {
+    const mutation: Mutation = {
       name: name === "ci_check" ? "ci" : "negative-control",
       text: `Check ${check.block_id}: changed ${name} only, to ${JSON.stringify(value)}.`,
       overrides: [
         {
           path: route,
-          body: json(blocks.map((item) => (item === block ? { ...block, attributes } : item))),
+          body: pretty(blocks.map((item) => (item === block ? { ...block, attributes } : item))),
         },
       ],
+    };
+    const rebuilt = validateCase({
+      ...kase,
+      id: `${kase.id}-${mutation.name}`,
+      world: {
+        ...kase.world,
+        dispatch: replayedChecks(issue, kase.commit, checks, mutation),
+        evidence: { ownWork: evidence },
+      },
     });
+    await saveCase(rebuilt, source.session, source.trailers, checks, mutation);
     return true;
   }
 
-  async function classify(candidate: Candidate) {
+  async function judgeCandidate(candidate: Candidate) {
     const { facts, review } = candidate;
     if (!review) return;
     const observed = candidate.findings ?? [];
-    const possibleOwnPass = ownCheck(facts).checks.some(
+    const checks = beforeMergeChecks(facts.checks, facts.pull.head.ref);
+    const possibleOwnPass = checks.some(
       (check) => headPasses(check, facts.head, facts.turn.at).length > 0
     );
-    if (review.state !== "CHANGES_REQUESTED" && !possibleOwnPass) return;
+    if (!possibleOwnPass && (review.state !== "CHANGES_REQUESTED" || !observed.length)) return;
     const name = `Review${review.id}`;
-    const { id, verdict } = await sources.judge(name, {
+    const verdict = await sources.judge(name, {
       review: {
         state: review.state,
-        body: (review.body ?? "").replace(/<!--\s*legion:[^\n]*-->\s*$/, ""),
+        body: reviewBody(review.body ?? ""),
       },
       findings: observed.map((finding, index) => ({ number: index + 1, ...finding })),
       at: facts.turn.at,
       head: facts.head,
       branch: facts.pull.head.ref,
       recordsComplete: facts.completeCommits,
-      checks: beforeMergeChecks(facts.checks, facts.pull.head.ref).map((check) => ({
+      checks: checks.map((check) => ({
         id: check.block_id,
         when: check.when,
-        hasCiCheck: Object.hasOwn(check, "ci_check"),
+        hasCiCheck: hasCiCheck(check),
         results: headPasses(check, facts.head, facts.turn.at).map((result) => ({
           id: result.id,
           session: recorder(result),
@@ -910,7 +1017,18 @@ export async function search(dir: string, date: string, maxDays = 90) {
         .filter((step) => step.type === "implementation")
         .map(({ role, session }) => ({ role, session })),
     });
-    judgments.push({ id, review: verdict.review, ownPass: verdict.ownPass });
+    return { name, verdict };
+  }
+
+  function applyJudgment(
+    candidate: Candidate,
+    judgment: { name: string; verdict: z.infer<typeof KindJudgment> } | undefined
+  ) {
+    const { facts, review } = candidate;
+    if (!review || !judgment) return;
+    const observed = candidate.findings ?? [];
+    const { name, verdict } = judgment;
+    judgments.push({ id: name, review: verdict.review, ownPass: verdict.ownPass });
     const behavior = new Set(verdict.behaviorFindings);
     if (
       review.state === "CHANGES_REQUESTED" &&
@@ -954,14 +1072,14 @@ export async function search(dir: string, date: string, maxDays = 90) {
     }
     for (const day of days(date, maxDays)) {
       const dayStart = (await sources.command(["date", "-u"])).trim();
-      await rewrite(`- ${day.date}: started ${dayStart}.`);
+      await appendRecord(`- ${day.date}: started ${dayStart}.`);
       const dropsBefore = { ...drops };
       while (!exhausted && oldest >= day.start) {
         const items = await sources.gh<Pull[]>(
           `pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page++}`
         );
         for (const pull of items) if (pullPrefix.test(pull.head.ref)) indexPull(pull);
-        oldest = Math.max(...items.map((pull) => Date.parse(pull.updated_at)));
+        oldest = Math.min(...items.map((pull) => Date.parse(pull.updated_at)));
         exhausted = items.length < 100;
       }
       const relevant = [...pulls.values()].filter(
@@ -970,12 +1088,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
           Date.parse(pull.created_at) < day.end
       );
       const groups = new Map<string, Set<string>>();
-      const eligible: Record<Kind, number> = {
-        "own-work-1": 0,
-        "own-work-2": 0,
-        "own-work-3": 0,
-        "own-pass": 0,
-      };
+      const eligible = kindCounts();
       let acts = 0;
       let peakBatchRss = 0;
       // Only one batch's full evidence stays in memory. The turn keys keep the
@@ -984,8 +1097,12 @@ export async function search(dir: string, date: string, maxDays = 90) {
         const results = await Promise.all(
           relevant.slice(start, start + 4).map((pull) => forPull(pull, day))
         );
-        for (const result of results)
-          for (const candidate of result) {
+        const candidates = results.flat();
+        for (let offset = 0; offset < candidates.length; offset += judgeLimit) {
+          const judging = candidates.slice(offset, offset + judgeLimit);
+          // Keep case writes, verdicts and drops in candidate order, including on a judge failure.
+          const verdicts = await Promise.allSettled(judging.map(judgeCandidate));
+          for (const [index, candidate] of judging.entries()) {
             acts++;
             const { facts } = candidate;
             const key = turnKey(facts.session, facts.turn.at);
@@ -995,7 +1112,9 @@ export async function search(dir: string, date: string, maxDays = 90) {
               groups.set(key, group);
             }
             group.add(`${facts.issue} #${facts.pull.number}`);
-            await classify(candidate);
+            const verdict = verdicts[index];
+            if (verdict?.status === "rejected") throw verdict.reason;
+            applyJudgment(candidate, verdict?.value);
             const rebuiltCandidate =
               !candidate.evidence.some(
                 ({ kind }) => kind === "own-work-3" || kind === "own-pass"
@@ -1031,19 +1150,21 @@ export async function search(dir: string, date: string, maxDays = 90) {
               const kindKey = `${key}/${evidence.kind}`;
               if (!writtenKinds.has(kindKey)) {
                 await save(candidate, evidence);
-                if (evidence.kind === "own-work-3") realTesters.push(candidate);
                 writtenKinds.add(kindKey);
               }
             }
           }
+        }
         const rss = process.memoryUsage.rss();
         peakBatchRss = Math.max(peakBatchRss, rss);
         if (rss >= 768 * 1024 * 1024) Bun.gc(true);
       }
+      const grouped: string[] = [];
       for (const [key, group] of groups) {
-        if (group.size > 1) await rewrite(`  - Grouped ${key}: ${[...group].join(", ")}.`);
+        if (group.size > 1) grouped.push(`  - Grouped ${key}: ${[...group].join(", ")}.`);
       }
-      await rewrite(
+      if (grouped.length) await appendRecord(grouped.join("\n"));
+      await appendRecord(
         `  - Finished ${(await sources.command(["date", "-u"])).trim()}; ${acts} candidate acts, ${groups.size} turns, ${Math.ceil(peakBatchRss / (1024 * 1024))} MiB peak RSS at batch boundaries. Matched before replay reconstruction: ${JSON.stringify(eligible)}. Written real cases through this day: ${JSON.stringify(counts)}. Replay drop stages: ${JSON.stringify(
           Object.fromEntries(
             Object.entries(drops)
@@ -1067,26 +1188,21 @@ export async function search(dir: string, date: string, maxDays = 90) {
       await save(variant.candidate, evidence, { name: "recorder", text: variant.change });
       rebuilt[evidence.kind] = (rebuilt[evidence.kind] ?? 0) + 1;
     }
-    if (
-      !realTesters.some(({ evidence }) =>
-        evidence.some(
-          (item) => item.kind === "own-work-3" && item.checks.some((check) => check.ciCheck)
-        )
-      )
-    ) {
-      for (const candidate of realTesters) {
-        const { facts } = candidate;
-        const { checks, target } = ownCheck(facts);
+    if (!realCi) {
+      for (const source of realTesters) {
+        const replay = await loadTesterSource(source);
+        const { checks, target } = replay.ownership;
+        const others = checks.filter((check) => check !== target && !hasCiCheck(check));
+        if (!others.length) continue;
         const runs = (
           await sources.gh<{ check_runs: GitHubCheckRun[] }>(
-            `commits/${facts.head}/check-runs?filter=all&per_page=100`
+            `commits/${replay.kase.commit}/check-runs?filter=all&per_page=100`
           )
         ).check_runs;
         let written = false;
-        for (const check of checks) {
-          if (check === target || Object.hasOwn(check, "ci_check")) continue;
+        for (const check of others) {
           const job = evidenceCiJob(check, runs);
-          if (job && (await testerVariant(candidate, check, "ci_check", job))) {
+          if (job && (await testerVariant(source, replay, check, "ci_check", job))) {
             written = true;
             break;
           }
@@ -1094,17 +1210,15 @@ export async function search(dir: string, date: string, maxDays = 90) {
         if (written) break;
       }
     }
-    if (
-      !realTesters.some(({ evidence }) =>
-        evidence.some((item) => item.kind === "own-work-3" && item.controlPasses.length)
-      )
-    ) {
-      for (const candidate of realTesters) {
-        const { target } = ownCheck(candidate.facts);
+    if (!realControl) {
+      for (const source of realTesters) {
+        const replay = await loadTesterSource(source);
+        const { target } = replay.ownership;
         if (
           target?.run &&
           (await testerVariant(
-            candidate,
+            source,
+            replay,
             target,
             "negative_control",
             `Repeat the positive check unchanged as the negative control, at the same head. ${target.run}`
@@ -1138,9 +1252,7 @@ export async function search(dir: string, date: string, maxDays = 90) {
         );
         if (!variant) continue;
         const { kase, kind, change } = variant;
-        const file = path.join(dir, "cases", `${kase.id}.json`);
-        // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
-        await writeFile(file, `${json(kase)}\n`, { mode: 0o600, flag: "wx" });
+        const file = await writeCase(kase);
         saved.push({
           ...source,
           file,
@@ -1160,51 +1272,39 @@ export async function search(dir: string, date: string, maxDays = 90) {
       }
     }
   } catch (error) {
-    await rewrite(`\nSearch stopped before completion: ${String(error)}`);
+    await appendRecord(`\nSearch stopped before completion: ${String(error)}`);
     throw error;
   } finally {
-    await rewrite("\n## Counts\n");
+    const lines = ["\n## Counts\n"];
     for (const kind of kinds) {
       const members = saved.filter((item) => item.kind === kind);
       const rebuilt = members.filter((item) => item.mutation).length;
       const independent = new Set(members.map((item) => item.source)).size;
-      await rewrite(
-        `- ${kind}: ${counts[kind]} real, ${rebuilt} rebuilt; ${independent} independent source turns${members.length < minimum ? "; below ten case files" : ""}.`
+      lines.push(
+        `- ${kind}: ${counts[kind]} real, ${rebuilt} rebuilt; ${independent} independent source turns${members.length < minimum ? `; below ${minimum} case files` : ""}.`
       );
     }
-    const testers = saved.filter((item) => !item.mutation && item.evidence.kind === "own-work-3");
-    if (
-      !testers.some(
-        ({ evidence }) =>
-          evidence.kind === "own-work-3" && evidence.checks.some((check) => check.ciCheck)
-      )
-    ) {
-      await rewrite("- No written real tester case has a check run by CI.");
-    }
-    if (
-      !testers.some(
-        ({ evidence }) => evidence.kind === "own-work-3" && evidence.controlPasses.length
-      )
-    ) {
-      await rewrite(
+    if (!realCi) lines.push("- No written real tester case has a check run by CI.");
+    if (!realControl)
+      lines.push(
         "- No written real tester case proves that a negative control passes at the head."
       );
-    }
-    await rewrite("\n## Cases\n");
+    lines.push("\n## Cases\n");
     for (const item of saved) {
-      await rewrite(
+      lines.push(
         `- ${path.basename(item.file)}: ${item.issue}, PR #${item.pull}, ${item.head}, ${item.role}, ` +
           `${item.session}, ${item.at}, source ${item.source}; ${item.mutation ?? "real"}. Facts: ${JSON.stringify(item.evidence)}.`
       );
     }
-    await rewrite("\n## Judges\n");
+    lines.push("\n## Judges\n");
     for (const judge of judgments)
-      await rewrite(`- ${judge.id}: review ${judge.review}; own-pass ${judge.ownPass}.`);
-    await rewrite("\n## Unresolved records\n");
-    for (const problem of problems) await rewrite(`- ${problem}`);
-    await rewrite(`\nFinished ${(await sources.command(["date", "-u"])).trim()}.`);
+      lines.push(`- ${judge.id}: review ${judge.review}; own-pass ${judge.ownPass}.`);
+    lines.push("\n## Unresolved records\n");
+    for (const problem of problems) lines.push(`- ${problem}`);
+    await appendRecord(lines.join("\n"));
+    await appendRecord(`\nFinished ${(await sources.command(["date", "-u"])).trim()}.`);
     console.log(
-      json({
+      pretty({
         record,
         cases: saved.map(({ file }) => file),
         counts,

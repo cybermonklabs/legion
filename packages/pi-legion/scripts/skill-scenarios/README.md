@@ -88,19 +88,22 @@ Keep those records under the same access restrictions as the original case.
 
 ## Search real reviewer and tester cases
 
-`own-work-search.ts` finds the real cases of `v-own-work` (three kinds) and `c-own-pass` in cybermonklabs/legion, and writes each as a case file `rebuild.ts` stages.
-It reads whole UTC days back from the date it is given, until each kind holds at least ten cases or 90 days are read, and takes every case of each day it reads:
+`own-work-search.ts` finds the real cases of `v-own-work` (three kinds) and `c-own-pass` in cybermonklabs/legion, and writes each as a case file for `rebuild.ts`.
+`rebuild.ts` stages none of them yet: its `RebuildCase` has no `tester` role, no testing moment and no `world.evidence.ownWork`, which INFRA-5581's C4 adds.
+It reads whole UTC days back from the date it is given (today by default), until each kind holds at least ten cases or 90 days are read, and takes every case of each day it reads.
+The output directory must be a new private directory of `mktemp -d` under `$TMPDIR` whose name starts with `own-work-search.`:
 
 ```sh
+out=$(mktemp -d "$TMPDIR/own-work-search.XXXXXX")
 OWN_WORK_SESSION_STORE_READER=/path/to/session-store-read \
-  bun --smol scripts/skill-scenarios/own-work-search.ts /path/to/new-output-dir --date <YYYY-MM-DD>
+  bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --date <YYYY-MM-DD>
 ```
 
 It reads GitHub with the pod's `gh` (REST, and one GraphQL read of each pull request's body edits), Dispatch with the pod's `dispatch`, and the session stores through the read-only adapter that `OWN_WORK_SESSION_STORE_READER` names: one database name as its argument, SQL on standard input, `psql -At` rows out.
 The deployment provides that adapter, and the repository holds none: every session-store read goes through it.
-A judge sorts each candidate turn into its kind from `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
+A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
 The judge is a headless `omp --print` run whose one subagent reads only that rubric and the turn's `judge-input.md`, on the model `OWN_WORK_JUDGE_MODEL` names (default `openai/gpt-6.2-sol`).
-The output directory holds `record.md` (the days read, the count and the cases of each kind, and each case rebuilt where a kind has fewer than ten), `cases/`, `drops.jsonl` (each input it could not read, with why) and `queries.jsonl` (each read with its time).
+The output directory holds `record.md` (the days read, the count and the cases of each kind, and each case rebuilt where a kind has fewer than ten), `cases/`, `drops.jsonl` (each input it could not read, with why), `queries.jsonl` (each read attempt with its time, including up to five retries of a transient failure), `matched-turns.jsonl` and `case-facts.jsonl` (each candidate turn and what was read for it), `judges/<name>/` (each judge's input, which quotes reviews, and its judgment), and `read-cache/`.
 Keep that directory outside the checkout: its files quote real sessions.
 
 ## Score rebuilt reviewer and tester runs

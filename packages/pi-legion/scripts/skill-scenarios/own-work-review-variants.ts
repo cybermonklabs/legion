@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { type Case, validateCase } from "./own-work-search-model";
+import { type Case, type Kind, validateCase } from "./own-work-search-model";
 import type { Comment, Sources } from "./own-work-search-sources";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
-export type ReviewerKind = "own-work-1" | "own-work-2";
+type ReviewerKind = Extract<Kind, "own-work-1" | "own-work-2">;
 type Suggestion = Comment & { original_start_line?: number | null; side?: string };
 
 /** A format-patch for exactly the replacement GitHub attaches to the original line range. */

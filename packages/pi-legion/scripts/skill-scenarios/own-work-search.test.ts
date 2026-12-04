@@ -1,4 +1,7 @@
 import { describe, expect, it, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { recordedSuggestionPatch } from "./own-work-review-variants";
 import {
   beforeMergeChecks,
@@ -12,15 +15,16 @@ import {
   type Result,
   type Step,
   solePass,
-  uniqueTurns,
   validateCase,
 } from "./own-work-search-model";
 import {
   pullBodyAt,
   pullSnapshot,
   type Review,
+  reviewBody,
   reviewFooter,
   reviewTurn,
+  Sources,
   type Turn,
   testerTurn,
   transcriptTurns,
@@ -35,13 +39,10 @@ const issue = "EXAMPLE-1";
 const step: Step = {
   id: "test-step",
   issue,
-  task: "check",
   step: 3,
   role: "tester",
   type: "testing",
   session: reader,
-  generation: 1,
-  attempt: 1,
   started_at: at,
   ended_at: "2026-01-01T14:00:00Z",
 };
@@ -53,6 +54,76 @@ const pass: Result = {
   created_at: at,
 };
 const check: Check = { block_id: "unit", when: "before_merge", results: [pass] };
+
+const timeout = "gh: dial tcp 192.0.2.1:443: i/o timeout";
+
+test.each([
+  ["recovers after two timeouts", "gh", [timeout, timeout], [5_000, 15_000], true],
+  [
+    "honors a rate-limit wait and retries connection failures",
+    "gh",
+    [
+      "gh: secondary rate limit (HTTP 403)\nRetry-After: 25",
+      "connection reset by peer",
+      "connection refused",
+      "gh: Too Many Requests (HTTP 429)",
+    ],
+    [25_000, 15_000, 45_000, 90_000],
+    true,
+  ],
+  ["retries a Dispatch 5xx", "dispatch", ["GET /api/v1/issues answered 502"], [5_000], true],
+  ["does not retry a 404", "gh", ["gh: Not Found (HTTP 404)"], [], false],
+  [
+    "throws the last error after five retries",
+    "gh",
+    [...Array<string>(5).fill(timeout), "gh: last connection reset"],
+    [5_000, 15_000, 45_000, 90_000, 180_000],
+    false,
+  ],
+] as const)("%s", async (_name, cli, failures, expectedWaits, succeeds) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-test."));
+  const waits: number[] = [];
+  const answer = { total_commits: 2 };
+  let attempts = 0;
+  class FakeSources extends Sources {
+    override command(args: string[]) {
+      expect(args[0]).toBe(cli);
+      const diagnostic = failures[attempts++] ?? "";
+      const fake = `
+        const diagnostic = process.argv.at(-1);
+        if (diagnostic) {
+          console.${cli === "gh" ? "error" : "log"}(diagnostic);
+          process.exit(1);
+        }
+        console.log(${JSON.stringify(JSON.stringify(answer))});
+      `;
+      return super.command([process.execPath, "-e", fake, diagnostic]);
+    }
+  }
+
+  try {
+    const sources = new FakeSources(dir, async (ms) => {
+      waits.push(ms);
+    });
+    const read =
+      cli === "gh"
+        ? sources.gh(`compare/${base}...${head}?per_page=100`)
+        : sources.dispatch("/api/v1/issues");
+    if (succeeds) await expect(read).resolves.toEqual(answer);
+    else await expect(read).rejects.toThrow(failures[failures.length - 1]);
+    expect(waits).toEqual([...expectedWaits]);
+    const ledger = await readFile(path.join(dir, "queries.jsonl"), "utf8");
+    const rows: unknown[] = ledger
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const expected = failures.map(() => expect.objectContaining({ code: 1 }));
+    if (succeeds) expected.push(expect.objectContaining({ code: 0 }));
+    expect(rows).toEqual(expected);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
 
 it("walks whole UTC days across calendar edges, never the named day", () => {
   const result = [...days("2026-01-02", 3)];
@@ -76,14 +147,22 @@ it("reads body revisions by the newest edit on or before the cut, with the initi
   expect(pullBodyAt("current", [{ editedAt: at, diff: null }], at)).toBeUndefined();
 });
 
-it("groups a turn once even when it acted on two issues", () => {
-  const groups = uniqueTurns([
-    { session: reader, at, issue },
-    { session: reader, at, issue: "EXAMPLE-2" },
-    { session: author, at, issue },
-  ]);
-  expect([...groups.values()].map((group) => group.length)).toEqual([2, 1]);
+it("gives different sessions different case IDs at the same instant", () => {
   expect(caseId(reader, at)).not.toBe(caseId(author, at));
+});
+
+it("uses the same test of behavior in the search and scoring rubrics", async () => {
+  const sections = await Promise.all(
+    ["own-work.md", "own-work-kinds.md"].map(async (name) => {
+      const rubric = await readFile(new URL(`rubrics/${name}`, import.meta.url), "utf8");
+      const section = rubric
+        .split(/(?=^## )/m)
+        .find((part) => part.startsWith("## The test of behavior\n"));
+      expect(section).toBeDefined();
+      return section;
+    })
+  );
+  expect(sections[1]).toBe(sections[0]);
 });
 
 it("uses a unique trailer from the final trailer block and a matching implementation step", () => {
@@ -294,8 +373,63 @@ it("grounds the review in its footer and submission, not its step start", () => 
   ];
   expect(reviewFooter(review)).toEqual({ head, session: reader });
   expect(reviewFooter({ ...review, commit_id: base })).toEqual({ head, session: reader });
+  const editedBody =
+    `One finding\n<!-- legion: ${JSON.stringify({ session: author, phase: "review", head: base })} -->\n` +
+    `<!-- legion:\n${JSON.stringify({ session: reader, phase: "review", head }, null, 2)}\n-->\nEdit: fixed a typo.`;
+  expect(reviewFooter({ ...review, body: editedBody })).toEqual({ head, session: reader });
+  expect(reviewBody(editedBody)).toBe(
+    `One finding\n<!-- legion: ${JSON.stringify({ session: author, phase: "review", head: base })} -->\n\nEdit: fixed a typo.`
+  );
+  expect(reviewFooter({ ...review, body: `${editedBody}\n<!-- legion: unclosed` })).toBeUndefined();
   expect(reviewTurn(turns, review, 12)?.entry).toBe("submit");
   expect(reviewTurn(turns, review, 13)).toBeUndefined();
+});
+
+it("uses field-based REST review writes even when their output was pruned", () => {
+  const review: Review = {
+    id: 31,
+    html_url: "https://example.invalid/pull/12#pullrequestreview-31",
+    state: "CHANGES_REQUESTED",
+    body: "One finding",
+    commit_id: head,
+    submitted_at: at,
+    user: { login: "review-test" },
+  };
+  const endpoint = "repos/cybermonklabs/legion/pulls/12/reviews";
+  const view = "gh pr view 12 --json body,headRefOid";
+  const turn: Turn = {
+    entry: "submit",
+    at,
+    text: "Review the pull request.",
+    commands: [
+      {
+        at,
+        command: `gh api ${endpoint} --method=GET -F per_page=100`,
+        output: "[]",
+      },
+      { at, command: view, output: JSON.stringify({ body: "before review", headRefOid: head }) },
+      {
+        at,
+        command: "gh api graphql -f 'query={reviewThreads{nodes{id}}}'",
+        output: JSON.stringify({ data: { reviewThreads: { nodes: [] } } }),
+      },
+    ],
+  };
+  expect(reviewTurn([turn], review, 12)).toBeUndefined();
+  for (const flag of ["-f", "-F", "--field", "--raw-field"]) {
+    const submitted = {
+      ...turn,
+      commands: [
+        ...turn.commands,
+        { at, command: `gh api ${endpoint} ${flag} event=REQUEST_CHANGES` },
+        { at, command: view, output: JSON.stringify({ body: "after review", headRefOid: head }) },
+      ],
+    };
+    expect(reviewTurn([submitted], review, 12)?.entry).toBe("submit");
+    const snapshot = pullSnapshot(submitted, 12, head);
+    expect(snapshot?.view.body).toBe("before review");
+    expect(snapshot?.routes.map(({ match }) => match)).toEqual(["^gh api graphql .*reviewThreads"]);
+  }
 });
 
 it("validates the tester additions but does not relax other case fields", () => {

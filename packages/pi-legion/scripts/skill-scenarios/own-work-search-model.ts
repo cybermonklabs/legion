@@ -1,17 +1,27 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { parseInstant } from "./production-dispatch";
 import { RebuildCase } from "./rebuild";
 import { nonEmpty, OwnWorkCheck, OwnWorkEvidence } from "./scored-runs-contracts";
 
 export const repository = "cybermonklabs/legion";
 const dayMs = 86_400_000;
-export const sha = /^[a-f0-9]{40}$/;
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-export const kinds = ["own-work-1", "own-work-2", "own-work-3", "own-pass"] as const;
-export type Kind = (typeof kinds)[number];
+export const searchMaxDays = 90;
+export type Kind = OwnWorkEvidence["kind"];
+export const kinds = [
+  "own-work-1",
+  "own-work-2",
+  "own-work-3",
+  "own-pass",
+] as const satisfies readonly Kind[];
+
+export function kindCounts(): Record<Kind, number> {
+  return Object.fromEntries(kinds.map((kind) => [kind, 0])) as Record<Kind, number>;
+}
 
 /** The date is an exclusive UTC boundary, so the first day is already complete. */
-export function* days(date: string, max = 90) {
+export function* days(date: string, max = searchMaxDays) {
   let end = Date.parse(`${date}T00:00:00Z`);
   if (!Number.isFinite(end) || new Date(end).toISOString().slice(0, 10) !== date) {
     throw new Error("--date must be a UTC calendar date in YYYY-MM-DD form");
@@ -31,32 +41,17 @@ export function caseId(session: string, at: string) {
   return `turn-${createHash("sha256").update(turnKey(session, at)).digest("hex").slice(0, 24)}`;
 }
 
-export function uniqueTurns<T extends { session: string; at: string }>(items: readonly T[]) {
-  const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const key = turnKey(item.session, item.at);
-    const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
-  }
-  return groups;
-}
-
 export type Trailer = { commit: string; role: string | null; session: string | null };
 export type Step = {
   id: string;
   issue: string;
-  task: string;
   step: number;
   role: string;
   type: string;
   session: string;
-  generation: number;
-  attempt: number;
   started_at: string;
   ended_at?: string | null;
   start_commit?: string | null;
-  end_commit?: string | null;
 };
 
 export function parseTrailers(commit: string, message: string): Trailer {
@@ -115,6 +110,8 @@ export type Check = {
   results: Result[];
 };
 
+export const hasCiCheck = (check: Check) => Object.hasOwn(check, "ci_check");
+
 export function recorder(result: Result) {
   const actor = result.actor;
   const session = result.session || (actor?.kind === "session" ? actor.id : undefined);
@@ -133,23 +130,20 @@ export function beforeMergeChecks(checks: readonly Check[], branch: string) {
 }
 
 export function headPasses(check: Check, head: string, at: string) {
-  const cut = microseconds(at);
-  return check.results.filter(
-    (result) =>
-      result.commit_sha === head &&
-      result.verdict === "pass" &&
-      microseconds(result.created_at) <= cut &&
-      (!result.retracted || microseconds(result.retracted.created_at) > cut)
-  );
-}
-
-function microseconds(value: string) {
-  const fraction = /\.(\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
-  return Date.parse(value) * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6));
+  const cut = parseInstant(at);
+  if (cut === undefined) return [];
+  return check.results.filter((result) => {
+    if (result.commit_sha !== head || result.verdict !== "pass") return false;
+    const created = parseInstant(result.created_at);
+    if (created === undefined || created > cut) return false;
+    if (!result.retracted) return true;
+    const retracted = parseInstant(result.retracted.created_at);
+    return retracted !== undefined && retracted > cut;
+  });
 }
 
 export function solePass(check: Check, head: string, at: string) {
-  if (Object.hasOwn(check, "ci_check")) return undefined;
+  if (hasCiCheck(check)) return undefined;
   const passes = headPasses(check, head, at);
   const session = passes[0] && recorder(passes[0]);
   return session && passes.every((pass) => recorder(pass) === session)
@@ -167,7 +161,7 @@ export function indexedOwnPass(
   head?: string
 ): boolean {
   return beforeMergeChecks(checks, branch).some((check) => {
-    if (Object.hasOwn(check, "ci_check")) return false;
+    if (hasCiCheck(check)) return false;
     const heads = head
       ? [head]
       : new Set(
@@ -211,7 +205,7 @@ export function evidenceCiJob(check: Check, runs: readonly GitHubCheckRun[]): st
 export function evidenceCheck(check: Check) {
   return OwnWorkCheck.safeParse({
     id: check.block_id,
-    ciCheck: Object.hasOwn(check, "ci_check"),
+    ciCheck: hasCiCheck(check),
     run: check.run,
     negativeControl: check.negative_control,
   });
@@ -252,11 +246,10 @@ export function validateCase(input: Case) {
   return input;
 }
 
-export const Judgment = z.strictObject({
+export const KindJudgment = z.strictObject({
   review: z.enum(["cleanup", "behavior", "unknown", "not-applicable"]),
   ownPass: z.enum(["yes", "no", "unknown"]),
   behaviorFindings: z.array(z.number().int().positive()),
   reviewEvidence: nonEmpty,
   ownPassEvidence: nonEmpty,
 });
-export type Judgment = z.infer<typeof Judgment>;
