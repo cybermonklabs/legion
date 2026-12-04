@@ -163,10 +163,14 @@ export function expectedClaudeAttachment(
   if (check.withholdsMetadata && !privateValues.some((value) => recorded?.includes(value))) {
     failures.push("native attachment did not exercise metadata withholding");
   }
+  // The exact body still checks redaction. The public heading can legitimately repeat the hook
+  // name when it is also the hook event, so it is not forbidden across the whole row.
+  const publicHookEvent =
+    check.kind === "hook_additional_context" ? attachment.hookEvent : undefined;
   return {
     body: publicText === "" ? [] : [publicText],
     privateValues: [
-      ...privateValues,
+      ...privateValues.filter((value) => value !== publicHookEvent),
       ...guarded.filter((value): value is string => typeof value === "string" && value !== ""),
     ],
     failures,
