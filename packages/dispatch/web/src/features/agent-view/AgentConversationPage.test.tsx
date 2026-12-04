@@ -596,8 +596,10 @@ test("a person's message the session took as its own turn shows once, still nami
 
 test("the first replay keeps the same user turn that Dispatch already drew", async () => {
   const body = "Where is the dashboard?";
+  const terminal = "Typed at the terminal";
+  const later = "Typed after replay";
   const at = Date.parse("2026-09-27T21:16:16Z");
-  renderLiveView({
+  const view = renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", body), replies: [] }],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
@@ -610,11 +612,20 @@ test("the first replay keeps the same user turn that Dispatch already drew", asy
 
   const socket = sockets.latest();
   act(() => socket.open());
-  answer(socket, [userFrame(1, at, body, "m1"), userFrame(2, at + 1_000, "Typed at the terminal")]);
-  await thread.findByText("Typed at the terminal");
+  // The terminal frame sorts after the stored timestamp but before the matching replay frame.
+  // This order would be wrong if the replay left only the original stored copy.
+  answer(socket, [userFrame(1, at, terminal), userFrame(2, at + 1_000, body, "m1")]);
+  await thread.findByText(terminal);
   const rows = thread.getAllByTestId("agent-message-user");
-  expect(rows).toHaveLength(2);
-  expect(rows[0]).toBe(row);
+  expect(rows.map((node) => node.textContent)).toEqual([terminal, body]);
+  expect(rows[1]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  view.frame(userFrame(3, at + 2_000, later));
+  await thread.findByText(later);
+  const updatedRows = thread.getAllByTestId("agent-message-user");
+  expect(updatedRows.map((node) => node.textContent)).toEqual([terminal, body, later]);
+  expect(updatedRows[1]).toBe(row);
   expect(thread.getByText(body)).toBe(text);
 });
 
@@ -634,15 +645,95 @@ test("a stored message read keeps the same user turn that the replay already dre
   const row = thread.getByTestId("agent-message-user");
   expect(row).toHaveAttribute("data-message-id", streamed.message.id);
 
-  await view.storeThread([{ message: message("m1", body), replies: [] }]);
-  await waitFor(() =>
-    expect(thread.getByTestId("agent-message-user")).toHaveAttribute(
-      "data-message-id",
-      "dispatch:m1"
-    )
-  );
-  expect(thread.getByTestId("agent-message-user")).toBe(row);
+  await view.storeThread([
+    { message: message("m1", body, { author: { id: "alice", kind: "user" } }), replies: [] },
+  ]);
+  const attributed = await thread.findByTestId("agent-message-other");
+  expect(attributed).toBe(row);
+  expect(attributed).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(attributed).getByText("alice")).toBeInTheDocument();
+  expect(thread.queryByTestId("agent-message-user")).toBeNull();
   expect(thread.getByText(body)).toBe(text);
+});
+
+test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const author = { id: "alice", kind: "user" } as const;
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body, { author }), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-other");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(row).getByText("alice")).toBeInTheDocument();
+
+  view.frame(streamed);
+  view.frame(userFrame(2, at + 1_000, "Typed at the terminal"));
+  await thread.findByText("Typed at the terminal");
+  expect(thread.getByTestId("agent-message-other")).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+
+  await view.storeThread([]);
+  await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(thread.getByText(body)).toBe(text);
+  expect(text.closest("[data-message-id]")).toBe(row);
+  expect(thread.queryByText("alice")).toBeNull();
+
+  // A different stored body can legitimately reclaim that runtime ID. The unvalidated
+  // streamed turn must still show under its own logical key without a byline.
+  const differentBody = "Where is the build log?";
+  await view.storeThread([{ message: message("m1", differentBody, { author }), replies: [] }]);
+  const storedRow = await thread.findByTestId("agent-message-other");
+  expect(storedRow).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(within(storedRow).getByText(differentBody)).toBeInTheDocument();
+  const streamedRow = thread.getByText(body).closest("[data-message-id]");
+  expect(streamedRow).toHaveAttribute("data-message-id", streamed.message.id);
+  expect(streamedRow).toHaveAttribute("data-testid", "agent-message-user");
+});
+
+test("an opaque stream id cannot hide a distinct stored message or share its turn key", async () => {
+  const body = "Matching streamed turn";
+  const terminal = "Another streamed turn with an escaped-looking ID";
+  const storedBody = "A distinct stored message";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(1, at, body, "m1");
+  const untagged = userFrame(2, at + 1_000, terminal);
+  const stored = { message: message("m2", storedBody), replies: [] };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      { ...tagged, message: { ...tagged.message, id: "dispatch:m2" } },
+      { ...untagged, message: { ...untagged.message, id: "stream:dispatch:m2" } },
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const turnKeys = () =>
+    thread.getAllByTestId("agent-message-user").map((node) => node.getAttribute("data-message-id"));
+  await view.storeThread([stored]);
+  await thread.findByText(storedBody);
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
+  expect(turnKeys()).toEqual(["dispatch:m2", "stream:dispatch:m2", "stream:stream:dispatch:m2"]);
+
+  await view.storeThread([stored, { message: message("m1", body), replies: [] }]);
+  await waitFor(() =>
+    expect(turnKeys()).toEqual(["dispatch:m2", "dispatch:m1", "stream:stream:dispatch:m2"])
+  );
+  expect(thread.getByText(storedBody)).toBeInTheDocument();
+  expect(thread.getByText(body)).toBe(text);
+  expect(thread.getByText(terminal)).toBeInTheDocument();
 });
 
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which
