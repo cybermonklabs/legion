@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -212,6 +215,71 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	for i := range want {
 		if !waiting[i].MergedAt.Equal(want[i].MergedAt) || !sameTime(waiting[i].DeployedAt, want[i].DeployedAt) {
 			t.Errorf("the waiting line at merged+150m holds %+v, want %+v", waiting, want)
+		}
+	}
+}
+
+// TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy: through GET
+// /api/v1/delivery/timeline and GET /api/v2/delivery/timeline alike, each pull request carries
+// lead_timed, its stored deploy's PullRequestDeploy.LeadTimed. acme/widgets#6, merged an hour
+// before its repository's first recorded deploy and attributed to that deploy, reads deployed
+// and lead_timed false; acme/widgets#1, merged after it, lead_timed true; and acme/widgets#3,
+// which has no deploy, lead_timed false. Each is read off the answer's JSON, so a member the
+// server left out fails rather than reading as false.
+func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	history := seedAttributedHistory(t, t.Context(), database.Pool)
+	early, sha := history.merged.Add(-2*time.Hour), fmt.Sprintf("%040x", 1006)
+	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 6, Title: "feat: change 6", Author: "octocat",
+		URL: "https://github.com/acme/widgets/pull/6", CreatedAt: new(early.Add(-time.Hour)), MergedAt: &early,
+		MergeCommitSHA: &sha,
+	}); err != nil {
+		t.Fatalf("seed acme/widgets#6: %v", err)
+	}
+	// The first deploy of acme/widgets is recordDeployBefore's, at merged-1h.
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		values ('acme/widgets', 6, $1, (select id from deploys where repo = 'acme/widgets' and program = 'earlier'))`, sha); err != nil {
+		t.Fatalf("attribute acme/widgets#6: %v", err)
+	}
+
+	query := history.window(-3*time.Hour, 6*time.Hour)
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/delivery/timeline?" + query
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, body = %s", target, response.Code, response.Body.String())
+		}
+		var body struct {
+			PRs []map[string]any `json:"prs"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode GET %s: %v, body = %s", target, err, response.Body.String())
+		}
+		byID := map[string]map[string]any{}
+		for _, pr := range body.PRs {
+			id, _ := pr["id"].(string)
+			byID[id] = pr
+		}
+		for _, want := range []struct {
+			id        string
+			status    delivery.DeployedStatus
+			leadTimed bool
+		}{
+			{"acme/widgets#6", delivery.DeployedStatusDeployed, false},
+			{"acme/widgets#1", delivery.DeployedStatusDeployed, true},
+			{"acme/widgets#3", delivery.DeployedStatusWaiting, false},
+		} {
+			pr, listed := byID[want.id]
+			if !listed {
+				t.Errorf("GET %s lists no %s: %v", target, want.id, slices.Sorted(maps.Keys(byID)))
+				continue
+			}
+			if pr["deployed_status"] != string(want.status) || pr["lead_timed"] != want.leadTimed {
+				t.Errorf("GET %s: %s has deployed_status %v and lead_timed %#v, want %s and %t",
+					target, want.id, pr["deployed_status"], pr["lead_timed"], want.status, want.leadTimed)
+			}
 		}
 	}
 }

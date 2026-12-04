@@ -315,6 +315,13 @@ type DeliveryPRView struct {
 	DeployedAt        *time.Time     `json:"deployed_at"`
 	DeployedStatus    DeployedStatus `json:"deployed_status"`
 	UnfetchableReason *string        `json:"unfetchable_reason"`
+	// LeadTimed is whether the measures count the pull request's lead times to production
+	// (PullRequestDeploy.LeadTimed): false for one merged before its repository's first recorded
+	// deploy, which reads deployed all the same, and for one with no deploy. The server always
+	// sends it; the documents mark it optional (`,omitempty` on a pointer, so false is still
+	// sent) because a Dispatch of the release before sends none, and a reader takes an absent
+	// member as lead-timed.
+	LeadTimed *bool `json:"lead_timed,omitempty"`
 }
 
 // DeliveryRunProductionView is a run's production job (DeliverySettings.Production().Job): its

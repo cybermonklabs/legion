@@ -9,6 +9,8 @@ body: |-
   before the release reads `waiting` until the step reaches it. One merged before its repository's
   first recorded deploy reads deployed, but Dispatch has no record of the deploy that shipped it
   first, so the measures count no lead time to production for it; its open to merge still counts.
+  The delivery timeline sends `lead_timed: false` for it, and the Delivery page's list and details
+  show it no lead time.
   A deploy write now takes the lock of its repository and program alone and no issue-owner lock;
   a worker appends its `deploy.recorded` events after the commit, 50 issues to a transaction.
   `POST /api/v1/deploys` and `POST /api/v2/deploys` take an optional `generation`, `image_digest`

@@ -91,9 +91,10 @@ newest day first; a day the window only partly covers is marked partial.
   for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just before
   a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull request
   again. A pull request merged before its repository's first recorded deploy reads deployed but
-  counts no lead time, since Dispatch has no record of the deploy that shipped it first. The cards
-  show the median and the longest; the fold adds the 90th percentile and the time from the first
-  commit and from opening the pull request.
+  counts no lead time, since Dispatch has no record of the deploy that shipped it first: the list
+  leaves its **Lead time** empty and sorts it last, and its details say `not measured: merged
+  before the first recorded deploy`. The cards show the median and the longest; the fold adds the
+  90th percentile and the time from the first commit and from opening the pull request.
 - **Pull request open → merge**: the median and 90th percentile, over every pull request merged in
   the window.
 - **Change failure rate**: confirmed failed changes over deploys (and, in the fold, over pull

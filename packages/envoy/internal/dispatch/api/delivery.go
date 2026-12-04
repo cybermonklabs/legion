@@ -552,6 +552,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 			Issue: pr.IssueKey, Components: []string{}, Sessions: pr.Sessions,
 			DeployedStatus:    delivery.ComputeDeployedStatus(pr, settings.DeployRepo, p.deployedRepos),
 			UnfetchableReason: pr.UnfetchableReason,
+			LeadTimed:         new(pr.Deploy != nil && pr.Deploy.LeadTimed),
 		}
 		if pr.Deploy != nil {
 			deployedAt := pr.Deploy.DeployedAt
@@ -581,9 +582,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		if view.DeployRun != nil {
 			shipped[*view.DeployRun] = append(shipped[*view.DeployRun], delivery.DeliveryShippedPRView{ID: view.ID, Title: view.Title})
 		}
-		row := newDeliveryRow(view)
-		row.leadTimed = pr.Deploy != nil && pr.Deploy.LeadTimed
-		rows = append(rows, row)
+		rows = append(rows, newDeliveryRow(view))
 	}
 
 	waitingRows := make([]deliveryWaitingRow, 0, len(p.waiting))
@@ -943,10 +942,6 @@ type deliveryRow struct {
 	view   delivery.DeliveryPRView
 	values map[string][]string
 	search string
-	// leadTimed is the pull request's delivery.PullRequestDeploy.LeadTimed, false where it has no
-	// deploy: whether the measures count its lead times to production (measures.PR.LeadTimed). It
-	// stays beside the view, which the timeline answers, so the answer keeps its shape.
-	leadTimed bool
 }
 
 // newDeliveryRow reads a view's facet values. Every colour-by facet (deliveryColorFacets) gets at
