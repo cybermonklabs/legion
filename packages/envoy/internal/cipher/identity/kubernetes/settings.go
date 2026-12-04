@@ -384,24 +384,12 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 // and what exchangeEntryIssuers refuses. New is the second gate, and the session name's own form
 // is its to refuse.
 func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
-	named := namedIssuers(issuers)
 	var entries []AccountEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		var (
-			fields, names []string
-			ok            bool
-		)
-		if named {
-			fields, names, ok = exchange.EntryIssuerFields(text, 4)
-		} else {
-			fields, ok = exchange.EntryFields(text, 4)
-		}
+		fields, names, ok := exchangeEntryFields(text, 4, issuers)
 		if !ok || fields[0] == "" {
-			if named {
-				return nil, fmt.Errorf(`%s must be <service account>=<project>=<person>[=<session>] or <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries, the project empty for an entry naming none and the person empty only beside it: %s, got %q`, setting, accountIssuerForm.field, text)
-			}
-			return nil, fmt.Errorf("%s must be <service account>=<project>=<person>[=<session>] entries, the project empty for an entry naming none, the person empty only beside it, and the session everything after the third =, got %q", setting, text)
+			return nil, accountIssuerForm.notOfForm(setting, text, issuers)
 		}
 		if fields[1] != "" && fields[2] == "" {
 			return nil, fmt.Errorf("%s names a project and no person in %q; an entry names no person only when it names no project either (<service account>==): an entry that names a project names its person, so no account entry's token that names a project is personless", setting, text)
@@ -435,26 +423,14 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 // as one identity; and what exchangeAccountIssuers refuses. An account BROKER_EXCHANGE_ACCOUNTS
 // lists too is listingRefusal's to refuse, since it reads both settings.
 func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]ReadEntry, error) {
-	named := namedIssuers(issuers)
 	var entries []ReadEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
 		// An entry with no session comes back with a blank one, which the blank check refuses as
 		// it refuses any other blank field: a read entry's session is required.
-		var (
-			fields, names []string
-			ok            bool
-		)
-		if named {
-			fields, names, ok = exchange.EntryIssuerFields(text, 3)
-		} else {
-			fields, ok = exchange.EntryFields(text, 3)
-		}
+		fields, names, ok := exchangeEntryFields(text, 3, issuers)
 		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" {
-			if named {
-				return nil, fmt.Errorf(`%s must be <service account>=<service>=<session> or <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries, every field but the issuer field required: %s, got %q`, setting, readIssuerForm.field, text)
-			}
-			return nil, fmt.Errorf("%s must be <service account>=<service>=<session> entries, every field required and the session everything after the second =, got %q", setting, text)
+			return nil, readIssuerForm.notOfForm(setting, text, issuers)
 		}
 		account, service, session := fields[0], fields[1], fields[2]
 		if err := podAccountRefusal(setting, text, account); err != nil {
@@ -478,26 +454,20 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 
 // parseJobAccounts reads setting's whitespace-separated entries, the job accounts
 // BROKER_EXCHANGE_JOB_ACCOUNTS lists, in order: beside one bare issuer URL (or none),
-// <service account>=<projects>[=<session>] entries with the session everything after the second "="
-// (exchange.ParseJobEntries); beside named issuers, also
-// <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries
-// (exchange.ParseJobEntriesNamingIssuers), each with its projects as Job and no person and no
-// project. Each entry's issuers are exchangeEntryIssuers' answer, as a BROKER_EXCHANGE_ACCOUNTS
-// entry's are. It refuses what the entry parser refuses, an account podAccountRefusal refuses
-// among them, and what exchangeEntryIssuers refuses. An account another exchange setting lists too
-// is listingRefusal's to refuse, since it reads them all. New is the second gate, and the session
-// name's own form is its to refuse.
+// <service account>=<projects>[=<session>] entries with the session everything after the second
+// "="; beside named issuers, also
+// <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries, each split by
+// exchangeEntryFields and read by exchange.ParseJobEntriesSplitBy, with its projects as Job and
+// no person and no project. Each entry's issuers are exchangeEntryIssuers' answer, as a
+// BROKER_EXCHANGE_ACCOUNTS entry's are. It refuses what the entry parser refuses, an entry not of
+// the form in jobIssuerForm's words and an account podAccountRefusal refuses among them, and what
+// exchangeEntryIssuers refuses. An account another exchange setting lists too is listingRefusal's
+// to refuse, since it reads them all. New is the second gate, and the session name's own form is
+// its to refuse.
 func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
-	var (
-		parsed []exchange.JobEntry
-		err    error
-	)
-	if namedIssuers(issuers) {
-		const form = "<service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries: "
-		parsed, err = exchange.ParseJobEntriesNamingIssuers(setting, value, form+jobIssuerForm.field, podAccountRefusal)
-	} else {
-		parsed, err = exchange.ParseJobEntries(setting, value, "<service account>=<projects>[=<session>]", podAccountRefusal)
-	}
+	parsed, err := exchange.ParseJobEntriesSplitBy(setting, value, podAccountRefusal,
+		func(text string) ([]string, []string, bool) { return exchangeEntryFields(text, 3, issuers) },
+		func(text string) error { return jobIssuerForm.notOfForm(setting, text, issuers) })
 	if err != nil {
 		return nil, err
 	}
@@ -579,10 +549,8 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 	if len(c.Issuers) == 0 {
 		return built, nil
 	}
-	if p.issuers != nil {
-		p.issuers.boot(ctx)
-		go p.issuers.run(ctx)
-	}
+	p.issuers.boot(ctx)
+	go p.issuers.run(ctx)
 	built.Pods, built.Issuers = p.PodVerifier(c.Audiences), slices.Clone(c.Issuers)
 	if c.PodRegistrationAudience != "" {
 		built.PodRegistration = p.PodVerifier([]string{c.PodRegistrationAudience})

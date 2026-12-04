@@ -296,22 +296,13 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	switch issuers := p.config.ExchangeIssuers; len(issuers) {
 	case 0:
 	case 1:
-		tt.Issuer, tt.Keys = issuers[0].URL, p.keysOf(issuers[0])
+		tt.Issuer, tt.Keys = issuers[0].URL, p.issuers.keys(issuers[0])
 	default:
 		for _, issuer := range issuers {
-			tt.Issuers = append(tt.Issuers, identity.TypeIssuer{URL: issuer.URL, Keys: p.keysOf(issuer)})
+			tt.Issuers = append(tt.Issuers, identity.TypeIssuer{URL: issuer.URL, Keys: p.issuers.keys(issuer)})
 		}
 	}
 	return []identity.TokenType{tt}
-}
-
-// keysOf is the key source of issuer, one of the provider's issuers, as the provider reads it
-// (issuerReads.keys); nil for a provider of no issuer.
-func (p *Provider) keysOf(issuer oidc.NamedIssuer) identity.KeySource {
-	if p.issuers == nil {
-		return nil
-	}
-	return p.issuers.keys(issuer)
 }
 
 // Listings are the account entries and then the read entries, each under its account's

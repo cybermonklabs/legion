@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -175,11 +176,11 @@ func floodAddress(i int) string { return fmt.Sprintf("198.51.100.%d", i+1) }
 // floodAddress hands out, so the flood spends nothing of that caller's bucket.
 const listedAddress = "198.51.100.200"
 
-// forgedFlood mints count tokens that name the listed account, the issuer and the audience but
-// that the issuer never signed: each is signed by one of floodKeys keys it never published and
-// carries a jti of its own, so the verifier meets a stream of distinct tokens naming several
-// unpublished key ids rather than one token replayed.
-func forgedFlood(t *testing.T, issuer *oidctest.Issuer, count int) []string {
+// forgedFlood mints count tokens of claims, a claim set naming the listed account, the issuer and
+// the audience, that the issuer never signed: each is signed by one of floodKeys keys it never
+// published and carries a jti of its own, so the verifier meets a stream of distinct tokens naming
+// several unpublished key ids rather than one token replayed.
+func forgedFlood(t *testing.T, issuer *oidctest.Issuer, claims map[string]any, count int) []string {
 	t.Helper()
 	keys := make([]*oidctest.Key, floodKeys)
 	for i := range keys {
@@ -187,9 +188,9 @@ func forgedFlood(t *testing.T, issuer *oidctest.Issuer, count int) []string {
 	}
 	flood := make([]string, count)
 	for i := range flood {
-		claims := issuer.Claims(dispatchAccount, podAudience)
-		claims["jti"] = fmt.Sprintf("forgery-%d", i)
-		flood[i] = issuer.Mint(t, keys[i%len(keys)], claims)
+		forgery := maps.Clone(claims)
+		forgery["jti"] = fmt.Sprintf("forgery-%d", i)
+		flood[i] = issuer.Mint(t, keys[i%len(keys)], forgery)
 	}
 	return flood
 }
@@ -215,7 +216,7 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 	}
 	verifiedBefore, fetchesBefore := counting.verified.Load(), ts.podIssuer.JWKSFetches()
 
-	flood := forgedFlood(t, ts.podIssuer, floodTokens)
+	flood := forgedFlood(t, ts.podIssuer, ts.podIssuer.Claims(dispatchAccount, podAudience), floodTokens)
 	started := time.Now()
 	for i, forged := range flood {
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
@@ -266,24 +267,14 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 
 	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
 	// are the misses' own and not a cold cache's.
-	now := time.Now()
-	valid := issuer.Claims(listenerGoogleAccount, machineAudience)
-	valid["email"], valid["email_verified"] = listenerGoogleAccount, true
-	valid["iat"], valid["nbf"], valid["exp"] = now.Add(-5*time.Second).Unix(), now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
-	if status, _, body := accountCall(t, ts, false, issuer.Mint(t, published, valid), listedAddress); status != http.StatusOK {
+	if status, _, body := accountCall(t, ts, false, googleIdentityToken(t, issuer, published, listenerGoogleAccount), listedAddress); status != http.StatusOK {
 		t.Fatalf("the listed Google caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
 	verifiedBefore, fetchesBefore := counting.verified.Load(), issuer.JWKSFetches()
 
-	forgedKeys := make([]*oidctest.Key, floodKeys)
-	for i := range forgedKeys {
-		forgedKeys[i] = oidctest.NewKey(t, fmt.Sprintf("never-published-%d", i))
-	}
-	for i := range floodTokens {
-		claims := issuer.Claims(listenerGoogleAccount, machineAudience)
-		claims["email"], claims["email_verified"] = listenerGoogleAccount, true
-		claims["jti"] = fmt.Sprintf("forgery-%d", i)
-		forged := issuer.Mint(t, forgedKeys[i%len(forgedKeys)], claims)
+	forgery := issuer.Claims(listenerGoogleAccount, machineAudience)
+	forgery["email"], forgery["email_verified"] = listenerGoogleAccount, true
+	for i, forged := range forgedFlood(t, issuer, forgery, floodTokens) {
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
 			t.Fatalf("forged Google token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
 		}

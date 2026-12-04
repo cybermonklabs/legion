@@ -170,8 +170,9 @@ otherwise the session up to its last `=` and the issuer field after it, so a fix
 holds `=` is written with the issuer field after it (`=<name>`). The broker refuses to start,
 naming `BROKER_EXCHANGE_K8S_ISSUER`, for an entry that names an issuer that setting does not name,
 names one issuer twice, or names none while that setting leaves out the first issuer of
-`BROKER_K8S_OIDC_ISSUER`. It refuses to start, too, for an entry with an empty issuer field, or an
-entry with no issuer field whose session is only issuer names of `BROKER_K8S_OIDC_ISSUER`, such as
+`BROKER_K8S_OIDC_ISSUER`. Beside named issuers, it refuses to start, too, for an entry with an
+empty issuer field, or an entry with no issuer field whose session is only issuer names of
+`BROKER_K8S_OIDC_ISSUER`, such as
 `<service account>=<project>=<person>=first,second`, which would write under the session
 `first,second`: write the names after an empty session,
 `<service account>=<project>=<person>==first,second`. An entry may leave its project empty,

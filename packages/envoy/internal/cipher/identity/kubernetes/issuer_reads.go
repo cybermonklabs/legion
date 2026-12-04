@@ -46,8 +46,9 @@ func issuerAttrs(issuer oidc.NamedIssuer) []any {
 // each key a token's check needs (keys). It logs each change of an issuer between read and not
 // read once: issuerUnreadableMessage when a key of it is answered oidc.ErrIssuerUnavailable, and
 // issuerReadableMessage when, after that or after a boot that could not read it, a key of it is
-// read or the background read of it succeeds. Every route answers a token of such an issuer and
-// logs nothing, so these lines, with the boot's, are the broker's log of an issuer it cannot read.
+// read or the background read of it succeeds. A route that answers a token of such an issuer 503
+// ISSUER_UNAVAILABLE logs one "broker: <operation> failed" ERROR line for each such request, while
+// these lines, with the boot's, record each change of an issuer between read and not read once.
 type issuerReads struct {
 	set *oidc.IssuerSet
 	// unreadable is, for the URL of each issuer of set, whether its last line said that it could

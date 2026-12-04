@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -122,7 +123,7 @@ func accountIssuers(setting, text string, names []string, issuers []oidc.NamedIs
 		return nil, fmt.Errorf("%s names an issuer, got %q, but BROKER_K8S_OIDC_ISSUER is unset, so no issuer has that name: set it as <name>=<issuer URL> entries", setting, text)
 	case names == nil:
 		return []string{issuers[0].Name}, nil
-	case issuers[0].Name == "":
+	case !namedIssuers(issuers):
 		return nil, fmt.Errorf("%s names an issuer, got %q, but BROKER_K8S_OIDC_ISSUER is one bare issuer URL, which has no name: name its issuers as <name>=<issuer URL> entries, or name none here", setting, text)
 	}
 	for i, name := range names {
@@ -153,7 +154,7 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER is required with BROKER_EXCHANGE_K8S_AUDIENCE when BROKER_K8S_OIDC_ISSUER names %d issuers: name the issuers whose tokens the exchange takes, separated by commas, of %s", len(issuers), issuerNames(issuers))
 	case value == "":
 		return []oidc.NamedIssuer{issuers[0]}, nil
-	case issuers[0].Name == "":
+	case !namedIssuers(issuers):
 		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names %q, but BROKER_K8S_OIDC_ISSUER is one bare issuer URL, which has no name: leave BROKER_EXCHANGE_K8S_ISSUER out, and the exchange takes that issuer", value)
 	}
 	var taken []oidc.NamedIssuer
@@ -179,35 +180,66 @@ func namedIssuers(issuers []oidc.NamedIssuer) bool {
 	return len(issuers) > 0 && issuers[0].Name != ""
 }
 
-// exchangeIssuerForm says where an entry of BROKER_EXCHANGE_ACCOUNTS, of
-// BROKER_EXCHANGE_READ_ACCOUNTS or of BROKER_EXCHANGE_JOB_ACCOUNTS names its issuers beside named
-// issuers, for the refusals of an entry not of its setting's form and of the issuer names an entry
-// gives: field is the field that holds them, sessionWithIssuers the form of an entry whose fixed
-// session holds "=", which is written with the issuer field after it, and afterEmptySession where
-// an entry writes its issuers after an empty session, for the refusal of an entry that gives no
-// issuer field and whose session is only issuer names (exchangeEntryIssuers). A read entry, whose
-// session is required, makes no such refusal, so readIssuerForm has no afterEmptySession.
-type exchangeIssuerForm struct{ field, sessionWithIssuers, afterEmptySession string }
+// exchangeEntryFields splits text, an entry of an exchange setting, into want fields as the
+// setting reads it beside issuers: beside named issuers, with the issuer names an issuer field
+// after its session gives (exchange.EntryIssuerFields); beside one bare issuer URL or none, with
+// no issuer field, the session everything after the entry's (want-1)th "=", and names nil
+// (exchange.EntryFields). parseAccounts, parseReadAccounts and parseJobAccounts share it.
+func exchangeEntryFields(text string, want int, issuers []oidc.NamedIssuer) (fields, names []string, ok bool) {
+	if namedIssuers(issuers) {
+		return exchange.EntryIssuerFields(text, want)
+	}
+	fields, ok = exchange.EntryFields(text, want)
+	return fields, nil, ok
+}
+
+// exchangeIssuerForm is the form of an entry of BROKER_EXCHANGE_ACCOUNTS, of
+// BROKER_EXCHANGE_READ_ACCOUNTS or of BROKER_EXCHANGE_JOB_ACCOUNTS and where it names its issuers
+// beside named issuers, for the refusals of an entry not of its setting's form (notOfForm) and of
+// the issuer names an entry gives: bare is the setting's form beside one bare issuer URL or none,
+// named its form beside named issuers, field the field that holds an entry's issuers,
+// sessionWithIssuers the form of an entry whose fixed session holds "=", which is written with the
+// issuer field after it, and afterEmptySession where an entry writes its issuers after an empty
+// session, for the refusal of an entry that gives no issuer field and whose session is only issuer
+// names (exchangeEntryIssuers). A read entry, whose session is required, makes no such refusal, so
+// readIssuerForm has no afterEmptySession.
+type exchangeIssuerForm struct{ bare, named, field, sessionWithIssuers, afterEmptySession string }
 
 // accountIssuerForm is the exchangeIssuerForm of a BROKER_EXCHANGE_ACCOUNTS entry, readIssuerForm
 // that of a BROKER_EXCHANGE_READ_ACCOUNTS entry, and jobIssuerForm that of a
 // BROKER_EXCHANGE_JOB_ACCOUNTS entry.
 var (
 	accountIssuerForm = exchangeIssuerForm{
+		bare:               "<service account>=<project>=<person>[=<session>] entries, the project empty for an entry naming none, the person empty only beside it, and the session everything after the third =",
+		named:              "<service account>=<project>=<person>[=<session>] or <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries, the project empty for an entry naming none and the person empty only beside it",
 		field:              `an entry names its issuers in a fifth "="-separated field, after its session field (empty for none), which the broker reads after the entry's last "="`,
 		sessionWithIssuers: "<service account>=<project>=<person>=<session>=<issuer name>",
 		afterEmptySession:  "a fifth field, after an empty session, <service account>=<project>=<person>==<issuer names>",
 	}
 	readIssuerForm = exchangeIssuerForm{
+		bare:               "<service account>=<service>=<session> entries, every field required and the session everything after the second =",
+		named:              "<service account>=<service>=<session> or <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries, every field but the issuer field required",
 		field:              `an entry names its issuers in a fourth "="-separated field, after its session, which the broker reads after the entry's last "="`,
 		sessionWithIssuers: "<service account>=<service>=<session>=<issuer name>",
 	}
 	jobIssuerForm = exchangeIssuerForm{
+		bare:               "<service account>=<projects>[=<session>] entries, the session everything after the second =",
+		named:              "<service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries",
 		field:              `an entry names its issuers in a fourth "="-separated field, after its session field (empty for none), which the broker reads after the entry's last "="`,
 		sessionWithIssuers: "<service account>=<projects>=<session>=<issuer name>",
 		afterEmptySession:  "a fourth field, after an empty session, <service account>=<projects>==<issuer names>",
 	}
 )
+
+// notOfForm is the refusal of setting's entry text, not of the setting's form beside issuers,
+// naming setting and the entry: the bare form beside one bare issuer URL or none, and beside named
+// issuers the named form and the field that holds an entry's issuers.
+func (f exchangeIssuerForm) notOfForm(setting, text string, issuers []oidc.NamedIssuer) error {
+	if namedIssuers(issuers) {
+		return fmt.Errorf("%s must be %s: %s, got %q", setting, f.named, f.field, text)
+	}
+	return fmt.Errorf("%s must be %s, got %q", setting, f.bare, text)
+}
 
 // exchangeAccountIssuers answers the names of the issuers whose tokens the exchange takes for the
 // entry text of setting, BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS or

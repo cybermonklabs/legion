@@ -77,8 +77,8 @@ body: |-
   first issuer of the list alone, so an existing entry keeps its meaning while the cluster the
   broker trusted before stays first. Beside named issuers, the broker reads the issuer field after
   the entry's last `=`, so a fixed session that holds `=` is written with the issuer field after it
-  (`=<name>`). The broker refuses to start, too, on an empty issuer field, or on an entry with no
-  issuer field whose session is only issuer names, such as
+  (`=<name>`). Beside named issuers, the broker refuses to start, too, on an empty issuer field,
+  or on an entry with no issuer field whose session is only issuer names, such as
   `<service account>=<project>=<person>=first,second`, which would write under the session
   `first,second`: write those names after an empty session,
   `<service account>=<project>=<person>==first,second`. An entry that names no project names its

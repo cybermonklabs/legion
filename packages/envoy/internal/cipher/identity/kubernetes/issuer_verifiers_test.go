@@ -20,8 +20,7 @@ func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oi
 	firstKey, secondKey = first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
 	var err error
 	p, err = kubernetes.New(kubernetes.Config{
-		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
-		Audiences: []string{routingAudience},
+		Issuers: []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
