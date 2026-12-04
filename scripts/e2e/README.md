@@ -691,6 +691,8 @@ Each item below names a script, then what it proves.
   To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
   The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
   Wait for `Claude Code restart complete:` before reopening its live view.
+  Every Claude Code launch in the run uses the same short, private temporary directory for its mod socket, independent of `SESSION_DELIVERY_EVIDENCE_DIR`.
+  The script removes that directory after stopping its processes and keeps the evidence.
   Dispatch runs with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, so the header alone signs a browser in:
   every request it makes must carry `X-Dispatch-User: live-delivery`, which Playwright sends as `extraHTTPHeaders`.
   `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:

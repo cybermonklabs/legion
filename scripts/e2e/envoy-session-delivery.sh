@@ -366,6 +366,7 @@ events="$work/events.jsonl"
 # ---- processes and teardown -------------------------------------------------------------------
 declare -A pid=()        # service or session label -> pid
 declare -A fd=()         # session label -> the write end of its stdin fifo
+cc_runtime_dir=""
 # The run has its database's name from the setup step, before it creates it, so the drop in
 # cleanup reads this, which the `create database` sets, and never names a database that is not
 # there.
@@ -415,6 +416,7 @@ cleanup() {
     keep-listener-dispatch; do
     stop_label "$label"
   done
+  [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   if [[ -n "$database_created" ]]; then
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
@@ -425,6 +427,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# The Claude mod socket path is limited to 100 bytes. Use a short private directory even when
+# the evidence directory and TMPDIR are long.
+cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
+  fail "could not create a private Claude Code runtime directory in /tmp"
+readonly cc_runtime_dir
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -642,7 +650,7 @@ use_plugins "$pi_plugin" "$claude_plugin"
 printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
 chmod +x "$work/bin/claude"
 bun_bin=$(command -v bun)
-claude_reported=$("$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
+claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
   fail "bunx could not run Claude Code $claude_version; see $work/logs/claude-version.log"
 # A listener that takes ENVOY_LISTEN_FD serves on a keeper's socket; an earlier revision's binds the
 # number it is given (PORT), so it gets a picked one.
@@ -686,12 +694,12 @@ dispatch_url="http://127.0.0.1:${dispatch_port}"
 listener_ready() { curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e '.status == "healthy"'; }
 start_listener() {
   local name=$1
-  local -a serve=("$work/bin/envoy-listener")
+  local -a listener_cmd=("$work/bin/envoy-listener")
   if ((listener_held == 1)); then
-    serve=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${serve[@]}")
+    listener_cmd=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${listener_cmd[@]}")
   fi
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" -- "${serve[@]}") \
+    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" -- "${listener_cmd[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
   pid[listener-$name]=$!
   await "listener-$name" "$work/logs/listener-$name.log" 90 listener_ready "$name"
@@ -1002,7 +1010,8 @@ start_cc() {
   launches[cc]=$((launches[cc] + 1))
   open_stdin cc
   local keep="ANTHROPIC_BASE_URL BUN_INSTALL_CACHE_DIR"
-  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
+  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" \
+    XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$work/bin/legion" claude-bridge -- "$work/bin/claude" -p --input-format stream-json \
