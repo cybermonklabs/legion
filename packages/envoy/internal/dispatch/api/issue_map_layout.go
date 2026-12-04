@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueMapCardBound is the most cards the map of an issue tree draws (spec R12): over it, the
+// issueMapCardBound is the most cards the map of an issue tree draws: over it, the
 // answer holds too_many in place of the lanes.
 const issueMapCardBound = 200
 
@@ -108,18 +108,18 @@ type issueMapPlace struct {
 // subtree that those links wait on. It reads no store: the route's walk reads what it lays out.
 // The order of its input decides nothing.
 //
-// The drawn cards are root's children and grandchildren (spec R2). A child with children heads a
+// The drawn cards are root's children and grandchildren. A child with children heads a
 // lane of its children. The children that have none are the first lane, which has no head and
 // is left out when it holds no card. Each card counts its own subtree, as issueChildrenStatement
-// counts a child (spec R3).
+// counts a child.
 //
 // Each issue maps to the drawn card at or above it, and a link gives an arrow from its target's
-// card to its waiter's card, unless both map to one card (spec R5). Links that give one arrow add
+// card to its waiter's card, unless both map to one card. Links that give one arrow add
 // to its count, and an arrow each way stays an arrow each way. A link whose target is outside the
-// subtree names the waiter's card on that outside issue (spec R7). A target that is neither in the
+// subtree names the waiter's card on that outside issue. A target that is neither in the
 // subtree nor in outside gives nothing, since the map has nothing of it to draw.
 //
-// Over issueMapCardBound drawn cards, the answer holds too_many and three empty lists (spec R12).
+// Over issueMapCardBound drawn cards, the answer holds too_many and three empty lists.
 func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, outside map[string]issueMapOutsideIssue) issueMapResponse {
 	answer := issueMapResponse{Lanes: []issueMapLane{}, Arrows: []issueMapArrow{}, Outside: []issueMapOutside{}}
 	places, reached := placeIssueMapNodes(root, nodes)
@@ -287,7 +287,7 @@ func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, ou
 	return arrows, named
 }
 
-// placeIssueMapColumns sets the column and the group of each card of one lane (spec R6), from
+// placeIssueMapColumns sets the column and the group of each card of one lane, from
 // arrows, each of which joins two of the lane's cards. The cards that wait on each other in a
 // loop, a strongly connected component of two or more cards, are a group: each names the others,
 // sorted, and the group stands in one column, as one card does. A card or group stands in column

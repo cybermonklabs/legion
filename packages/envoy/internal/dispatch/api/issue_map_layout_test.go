@@ -95,7 +95,7 @@ func requireMapJSON(t *testing.T, what string, value any, want string) {
 	}
 }
 
-// mapSeed is verification.md's seed below R. R's children are A in todo, B in in_progress and C
+// mapSeed is the seed below R. R's children are A in todo, B in in_progress and C
 // in backlog; B's are B1 in done and B2 in in_progress; B2 has B2a, and C has C1 in todo. B2
 // waits on B1, C1 on B2a, and A on X, an issue of another tree. The nodes come grandchildren
 // first, so a layout that leans on their order reads them wrongly. B2a changed last, so it
@@ -158,7 +158,7 @@ func TestLayoutIssueMapSeed(t *testing.T) {
 	requireMapJSON(t, "the outside issue X", answer.Outside[0], `{"key":"X","title":"Another tree","status":"in_progress","waited_on_by":["A"]}`)
 }
 
-// mapLoopSeed is verification.md's loop seed below R2: R2's one child L, L's children P, Q and
+// mapLoopSeed is the loop seed below R2: R2's one child L, L's children P, Q and
 // S, each with two children. p1 waits on q1, q2 on s1, s2 on p2 and q2 on p1, so the lifted
 // arrows run from Q to P, from P to Q, from S to Q and from P to S.
 func mapLoopSeed() ([]issueMapNode, []issueMapLink) {
@@ -265,7 +265,8 @@ func TestLayoutIssueMapLeafChildren(t *testing.T) {
 }
 
 // A card that waits on a sibling of the root, or on an issue of another tree, names it as an
-// outside issue, once however many links below it lead there, and draws no arrow for it.
+// outside issue, once however many links below it lead there, and draws no arrow for it. A link
+// to H, which is neither in the subtree nor in outside, gives nothing.
 func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
@@ -279,6 +280,7 @@ func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 		{Waiter: "A", Target: "Z"},
 		{Waiter: "B1", Target: "Y"},
 		{Waiter: "b1x", Target: "Y"},
+		{Waiter: "A", Target: "H"},
 	}
 	outside := map[string]issueMapOutsideIssue{
 		"Z": {Key: "Z", Title: "Sibling of the root", Status: "todo"},
