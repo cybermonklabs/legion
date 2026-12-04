@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
 
+import { classTokens, utilityOf } from "../__tests__/pill-shape-utilities";
 import { stripComments } from "../__tests__/strip-comments";
 
 /**
@@ -132,27 +133,11 @@ function classLiterals(path: string, source: string): ClassLiteral[] {
   return literals;
 }
 
-/** The utility a class token sets: the token with its variants taken off (everything up to its
- *  last `:` outside square brackets and parentheses, as `md:`, `hover:` and `[&>*]:`), then its
- *  important mark, before or after, and its negative sign. `md:-px-1` and `[&>*]:px-2!` set
- *  `px-1` and `px-2`. */
-function utilityOf(token: string): string {
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < token.length; index++) {
-    const character = token[index];
-    if (character === "[" || character === "(") depth++;
-    else if ((character === "]" || character === ")") && depth > 0) depth--;
-    else if (character === ":" && depth === 0) start = index + 1;
-  }
-  return token.slice(start).replace(/^!?-?/, "").replace(/!$/, "");
-}
-
 const HORIZONTAL_PADDING = /^(?:px|pl|pr|ps|pe)-/;
 
 /** Whether a class string draws a pill: it holds `rounded-full` and a horizontal padding. */
 function isPillClasses(classes: string): boolean {
-  const utilities = classes.split(/\s+/).map(utilityOf);
+  const utilities = classTokens(classes).map(utilityOf);
   return (
     utilities.includes("rounded-full") &&
     utilities.some((utility) => HORIZONTAL_PADDING.test(utility))
@@ -173,7 +158,8 @@ function pillRefusals(
   exemptions: readonly PillExemption[]
 ): string[] {
   const pills = files.flatMap(({ path, source }) =>
-    classLiterals(path, source)
+    // A pill literal holds the text `rounded-full`, so this skips no pill and most files' parse.
+    (source.includes("rounded-full") ? classLiterals(path, source) : [])
       .filter(({ classes }) => isPillClasses(classes))
       .map((literal) => ({ ...literal, path }))
   );

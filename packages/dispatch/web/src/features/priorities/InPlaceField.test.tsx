@@ -9,7 +9,7 @@ import {
 } from "../../__tests__/before-effects";
 import { jump, onFakeClock, realClock, settle } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { userOnFakeClock } from "../../__tests__/user";
 import { createApiClient, priorityPatchRequest } from "../../api/client";
 import { pillClassName } from "../../components/Pill";
@@ -96,9 +96,7 @@ test("a field drawn as a chip keeps its name and focus and takes the selected-la
     act(() => stopBefore(view.container, chip).focus());
     await user.tab();
     expect(document.activeElement).toBe(chip);
-    const shape = pillClassName("selected-label", false, true);
-    expect(chip).toHaveClass(...classTokens(shape));
-    expect(sizingUtilities(chip.className)).toEqual(sizingUtilities(shape));
+    expectShape(chip, pillClassName("selected-label", false, true));
     expect(chip).toHaveClass("min-h-11");
   } finally {
     view.unmount();

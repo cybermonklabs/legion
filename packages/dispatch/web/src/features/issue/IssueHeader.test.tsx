@@ -16,7 +16,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
@@ -333,9 +333,7 @@ test("the route button keeps its name and focus and takes the selected-label pil
     act(() => stopBefore(details, route).focus());
     await user.tab();
     expect(document.activeElement).toBe(route);
-    const shape = pillClassName("selected-label", false, true);
-    expect(route).toHaveClass(...classTokens(shape));
-    expect(sizingUtilities(route.className)).toEqual(sizingUtilities(shape));
+    expectShape(route, pillClassName("selected-label", false, true));
     expect(route).toHaveClass("min-h-11");
   } finally {
     unmount();
@@ -352,9 +350,7 @@ test("the parent button keeps its name and focus and takes the selected-label pi
     act(() => stopBefore(details, parent).focus());
     await user.tab();
     expect(document.activeElement).toBe(parent);
-    const shape = pillClassName("selected-label");
-    expect(parent).toHaveClass(...classTokens(shape));
-    expect(sizingUtilities(parent.className)).toEqual(sizingUtilities(shape));
+    expectShape(parent, pillClassName("selected-label"));
     expect(parent).toHaveClass("min-h-11");
   } finally {
     unmount();

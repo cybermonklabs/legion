@@ -13,7 +13,7 @@ import {
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
@@ -397,8 +397,7 @@ test("Focus branch keeps its name, Tab and pressed state and takes the page's pi
     expect(focusBranch).toHaveAttribute("aria-pressed", "false");
     await user.keyboard(" ");
     expect(focusBranch).toHaveAttribute("aria-pressed", "true");
-    expect(focusBranch).toHaveClass(...classTokens(pagePillShapeClassName));
-    expect(sizingUtilities(focusBranch.className)).toEqual(sizingUtilities(pagePillShapeClassName));
+    expectShape(focusBranch, pagePillShapeClassName);
   } finally {
     view.unmount();
   }

@@ -1,8 +1,8 @@
 /** the rows read pages the server draws from what it stores and reads: a question an agent asked,
  *  which waits on the reader; a component model it imports from the fake GitHub and a component a
  *  second import retires; a pull request it attributes to the issue and reads from the fake
- *  GitHub; a typed block in a live project document; an agent's unread reply; and a live
- *  session's replay through the relay */
+ *  GitHub; a typed block in a live project document; a priority the issue advances; an agent's
+ *  unread reply; and a live session's replay through the relay */
 
 /*
  * INFRA-7677's `c-pill-page`, the browser check of spec R2 (dispatch://INFRA-7677/spec#b-pill-migration):
@@ -19,12 +19,16 @@
  *
  * - **The pages.** One seed (`seedPillPages`) for every row: an issue of CORE whose default issue
  *   page draws its status, two labels, a component and a retired one, a pull request link and a
- *   waiting mark, a project document holding a typed block with a kind, and an agent's unread
- *   reply, which the phone bar counts. The default issue page is the new issue page
- *   (`withIssuePage`) at the view it opens on, Dashboard, whose properties row holds the Status
- *   `<select>` and `Waiting on you (1)`; it is read once as it loads and once more with Details
- *   open, which draws the component and the pull request. The other pages are the Inbox, the
- *   search palette with a query that finds the issue, the Architecture page and the document page.
+ *   waiting mark, a project document holding a typed block with a kind, a priority the issue
+ *   advances, and an agent's unread reply, which the phone bar counts. The default issue page is
+ *   the new issue page (`withIssuePage`) at the view it opens on, Dashboard, whose properties row
+ *   holds the Status `<select>` and `Waiting on you (1)`; it is read once as it loads and once
+ *   more with Details open, which draws the component and the pull request. Today's issue page,
+ *   which a context without `withIssuePage` draws, is read with its header's Details open, which
+ *   draws Subscribers, Referenced by, the message route and the parent. The other pages are the
+ *   Inbox, the search palette with a query that finds the issue, the Architecture page, the
+ *   document page, the project's document list, and the priority's page, whose header draws its
+ *   Owner chip and whose work table draws the issue's row.
  * - **The page rows**, one per page: each element whose computed `border-radius` is at least half
  *   its height and whose left and right padding are above 0 is a pill. Each is printed as one
  *   `PILL` line; a page with none fails. (a) A pill that is no button, link or form control has
@@ -50,11 +54,12 @@ import {
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { THREADS_WORDS } from "../web/src/features/issue-page/page-words-threads";
-import { addPriorityControlName } from "../web/src/features/priorities/IssuePriorityLine";
+import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
 import { listedSession, seedUnreadReply, setLiveSessions } from "./agents";
 import {
   createAsk,
   createIssue,
+  createPriority,
   createProject,
   createProjectDocument,
   getArchitecture,
@@ -66,6 +71,7 @@ import {
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
+import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -75,7 +81,7 @@ import {
   propertiesLine,
   viewportAt,
 } from "./issue-page-p";
-import { frontLiveView } from "./live-views";
+import { frontLiveView, longReplay, scrollThreadTo } from "./live-views";
 import { writePullRequestHead } from "./pull-request-heads";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -108,19 +114,6 @@ interface Shape {
   readonly line: number;
 }
 
-/** The shapes `components/Pill.tsx` defines, which a pill that is no control must draw one of. */
-const PILL_SHAPES: readonly Shape[] = [
-  {
-    name: "pillShapeClassName / pillWrapShapeClassName",
-    padding: [4, 8, 4, 8],
-    font: 12,
-    line: 16,
-  },
-  { name: "pillCompactShapeClassName", padding: [0, 8, 0, 8], font: 12, line: 16 },
-  { name: "pageStatusPillClassName", padding: [0, 8, 0, 8], font: 12, line: 18 },
-  { name: "floatingPillClassName", padding: [8, 16, 8, 16], font: 14, line: 20 },
-];
-
 /** The shapes the census assigns its controls, as the browser computes them. `Chip`'s sizes are
  *  `components/control-names.ts`'s `controlPadding` (`comfortable` `px-3 py-2`, `compact`
  *  `px-2 py-1`) and its own `narrow-or-short` (`px-2 py-1`), each on `text-xs`. */
@@ -148,11 +141,24 @@ const CONTROL_SHAPES = {
   },
 } as const satisfies Record<string, Shape>;
 
-/** One control of the census ("The control rows" of the plan): its census row, what it is, its
- *  role and its name as a pattern of the name the seed gives it, where on a page it is drawn
- *  (`scope`, the whole page where unset) and, where another control carries its role and name,
- *  the part of the page it is never inside (`outside`), and the shape the census assigns it.
- *  `label` is the status `<select>` of row 31, whose shape is on the `<label>` around it. */
+/** The shapes `components/Pill.tsx` defines, which a pill that is no control must draw one of. */
+const PILL_SHAPES: readonly Shape[] = [
+  {
+    name: "pillShapeClassName / pillWrapShapeClassName",
+    padding: [4, 8, 4, 8],
+    font: 12,
+    line: 16,
+  },
+  { name: "pillCompactShapeClassName", padding: [0, 8, 0, 8], font: 12, line: 16 },
+  CONTROL_SHAPES.pageStatus,
+  CONTROL_SHAPES.floating,
+];
+
+/** One control of the census ("The control rows" of INFRA-7677's plan): its census row, what it
+ *  is, its role and its name as a pattern of the name the seed gives it, where on a page it is
+ *  drawn (`scope`, the whole page where unset) and, where another control carries its role and
+ *  name, the part of the page it is never inside (`outside`), and the shape the census assigns
+ *  it. `label` is the status `<select>` of row 31, whose shape is on the `<label>` around it. */
 interface CensusControl {
   readonly row: number;
   readonly control: string;
@@ -404,6 +410,10 @@ const LEGACY = { "legacy.md": "---\ntitle: Legacy\n---\nThe panel before this on
 const TITLE = "Brigantine pills on every page";
 const SEARCH_TERM = "brigantine";
 
+/** The priority alice owns, which the issue advances: its page's header draws the Owner chip and
+ *  its work table the issue's row. */
+const PRIORITY_TITLE = "Pills hold one shape";
+
 /** The question an agent asks on the issue, which waits on alice, the issue's assignee. */
 const QUESTION = "Which shape does the waiting mark take?";
 const asAgent = {
@@ -422,8 +432,10 @@ const READ_SESSION = "01a0e0c1-0000-7000-8000-000000007678";
 /** What `seedPillPages` wrote. */
 interface PillSeed {
   readonly askId: string;
+  readonly documentName: string;
   readonly documentSlug: string;
   readonly key: string;
+  readonly priorityId: string;
 }
 
 /** The fake GitHub's two repositories, the model holding `files`. `seedFakeGithub` replaces
@@ -456,12 +468,12 @@ async function seedRepositories(files: Record<string, string>): Promise<void> {
 
 /**
  * The one seed of every row, written through `e2e/api.ts`: CORE with its component model
- * imported from the fake GitHub; an issue of CORE in progress, assigned to alice, with two
- * labels, the panel and the legacy component, and a link to an open pull request the fake GitHub
- * serves, which `pull_request_heads` attributes to the issue too, so the header links it; a second
- * import that retires the legacy component; a question an agent asks on the issue, which waits on
- * alice; a project document holding a typed block with a kind; and a live session's reply alice
- * has not read.
+ * imported from the fake GitHub; a priority alice owns; an issue of CORE in progress, assigned to
+ * alice, advancing that priority, with two labels, the panel and the legacy component, and a link
+ * to an open pull request the fake GitHub serves, which `pull_request_heads` attributes to the
+ * issue too, so the header links it; a second import that retires the legacy component; a
+ * question an agent asks on the issue, which waits on alice; a project document holding a typed
+ * block with a kind; and a live session's reply alice has not read.
  */
 async function seedPillPages(): Promise<PillSeed> {
   await createProject({ key: PROJECT, name: "Core" });
@@ -470,8 +482,10 @@ async function seedPillPages(): Promise<PillSeed> {
   const imported = await syncArchitectureSource(PROJECT, ARCHITECTURE_REPOSITORY);
   expect(imported.last_error, "the component model did not import").toBeNull();
 
+  const priority = await createPriority({ owner: "alice", title: PRIORITY_TITLE });
   const issue = await createIssue({ project: PROJECT, title: TITLE });
   await patchIssue(issue.key, {
+    advances: [priority.id],
     assignee: "alice",
     components: { ids: ["panel", "legacy"], mode: "explicit" },
     external_links: [{ kind: "github_pr", url: PULL_URL }],
@@ -500,7 +514,13 @@ async function seedPillPages(): Promise<PillSeed> {
   const document = await createProjectDocument(PROJECT, { content: CALLOUT, name: "Typed blocks" });
   await setLiveSessions([listedSession(REPLYING_SESSION, "Planner")]);
   await seedUnreadReply(REPLYING_SESSION);
-  return { askId: ask.id, documentSlug: document.artifact.slug, key: issue.key };
+  return {
+    askId: ask.id,
+    documentName: document.artifact.name,
+    documentSlug: document.artifact.slug,
+    key: issue.key,
+    priorityId: priority.id,
+  };
 }
 
 /** One state of a page a row reads: `reach` brings the page there and waits until it has drawn
@@ -516,6 +536,9 @@ interface Pass {
 interface View {
   /** How a row title names the page. */
   readonly title: string;
+  /** Whether the view's context has the new issue page on (`withIssuePage`): with it off, an
+   *  issue's address draws today's issue page. */
+  readonly newIssuePage: boolean;
   readonly passes: readonly Pass[];
 }
 
@@ -547,6 +570,7 @@ async function openInbox(page: Page, seed: PillSeed, width: number): Promise<voi
 const VIEWS: readonly View[] = [
   {
     title: "the default issue page",
+    newIssuePage: true,
     passes: [
       {
         name: "issue",
@@ -579,18 +603,61 @@ const VIEWS: readonly View[] = [
             details.getByRole("link", { name: new RegExp(`${PULL_REPOSITORY}#${PULL_NUMBER}`) })
           ).toContainText("success");
           await expect(
-            details.getByRole("button", { exact: true, name: addPriorityControlName(seed.key) })
+            details.getByRole("button", {
+              exact: true,
+              name: priorityTriggerName(seed.key, false),
+            })
           ).toBeVisible();
         },
       },
     ],
   },
   {
+    title: "today's issue page",
+    newIssuePage: false,
+    passes: [
+      {
+        name: "today",
+        reach: async (page, seed, width) => {
+          await page.goto(`/issues/${seed.key}`);
+          const header = todaysIssueHeader(page.locator("body"));
+          await expect(
+            header.getByTestId("issue-state").getByRole("button", { name: /^Status / })
+          ).toBeVisible();
+          await expect(header.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+          // Details is closed until the reader opens it, and then stays open for them in this
+          // context, so the second width finds it open.
+          const details = await openIssueDetails(page);
+          await expect(
+            details.getByRole("button", { exact: true, name: "Subscribers: 0" })
+          ).toBeVisible();
+          await expect(
+            details.getByRole("button", { name: /^Referenced by \(\d+\)$/ })
+          ).toBeVisible();
+          await expect(
+            details.getByRole("button", { exact: true, name: "Messages default to no route" })
+          ).toBeVisible();
+          await expect(
+            details.getByRole("button", { exact: true, name: "None, set parent issue" })
+          ).toBeVisible();
+          // Today's components line names each component by its id, the retired one after it.
+          await expect(details.getByTestId("issue-components")).toContainText("retired: legacy");
+          await expect(
+            details.getByRole("link", { name: new RegExp(`^#${PULL_NUMBER} .* checks: success$`) })
+          ).toBeVisible();
+          await shellCounted(page, width, false);
+        },
+      },
+    ],
+  },
+  {
     title: "the Inbox",
+    newIssuePage: true,
     passes: [{ name: "inbox", reach: openInbox }],
   },
   {
     title: "the search palette",
+    newIssuePage: true,
     passes: [
       {
         name: "search",
@@ -612,6 +679,7 @@ const VIEWS: readonly View[] = [
   },
   {
     title: "the Architecture page",
+    newIssuePage: true,
     passes: [
       {
         name: "architecture",
@@ -630,6 +698,7 @@ const VIEWS: readonly View[] = [
   },
   {
     title: "the document page",
+    newIssuePage: true,
     passes: [
       {
         name: "document",
@@ -644,12 +713,53 @@ const VIEWS: readonly View[] = [
       },
     ],
   },
+  {
+    title: "the project's document list",
+    newIssuePage: true,
+    passes: [
+      {
+        name: "documents",
+        reach: async (page, seed, width) => {
+          await page.goto(`/projects/${PROJECT}/documents`);
+          await expect(
+            page
+              .locator("#project-documents-panel")
+              .getByRole("listitem", { exact: true, name: seed.documentName })
+          ).toBeVisible();
+          await expect(page.getByRole("link", { name: /^Blocked on you · 1$/ })).toBeVisible();
+          await shellCounted(page, width, true);
+        },
+      },
+    ],
+  },
+  {
+    title: "the priority's page",
+    newIssuePage: true,
+    passes: [
+      {
+        name: "priority",
+        reach: async (page, seed, width) => {
+          await page.goto(`/priorities/${seed.priorityId}`);
+          await expect(
+            page.getByTestId("priority-header").getByRole("button", { name: /^Owner/ })
+          ).toBeVisible();
+          await expect(
+            page
+              .getByRole("region", { exact: true, name: "Work advancing this priority" })
+              .getByRole("row", { exact: true, name: `${seed.key} ${TITLE}` })
+          ).toBeVisible();
+          await shellCounted(page, width, true);
+        },
+      },
+    ],
+  },
 ];
 
 /**
- * Opens a context signed in as alice with the new issue page on, and walks `views` at each
- * width: each view loads at that width, and each of its passes is reached in turn and handed to
- * `read`. The context closes whatever `read` throws.
+ * Walks `views` at each width, each view in a context of its own signed in as alice, with the
+ * new issue page on where the view says so (`withIssuePage` adds a script to its context that
+ * nothing takes off): each view loads at that width, and each of its passes is reached in turn
+ * and handed to `read`. A view's context closes whatever `read` throws.
  */
 async function walk(
   browser: Browser,
@@ -657,11 +767,11 @@ async function walk(
   views: readonly View[],
   read: (page: Page, pass: Pass, width: number) => Promise<void>
 ): Promise<void> {
-  const context = await asUser(browser, "alice");
-  try {
-    await withIssuePage(context, "alice");
-    const page = await context.newPage();
-    for (const view of views) {
+  for (const view of views) {
+    const context = await asUser(browser, "alice");
+    try {
+      if (view.newIssuePage) await withIssuePage(context, "alice");
+      const page = await context.newPage();
       for (const width of WIDTHS) {
         await page.setViewportSize(viewportAt(width));
         for (const pass of view.passes) {
@@ -670,9 +780,9 @@ async function walk(
           await read(page, pass, width);
         }
       }
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
   }
 }
 
@@ -969,8 +1079,8 @@ function readControls(
     });
 }
 
-// SLOW(>=2s): the whole corpus seeded, then every page loaded at two widths, and the issue page's
-// Details opened at each.
+// SLOW(>=2s): the whole corpus seeded, then every page loaded at two widths, and each issue
+// page's Details opened at each.
 test("each converted control draws its shared shape", async ({ browser }) => {
   const seed = await seedPillPages();
   const mismatches: string[] = [];
@@ -1048,47 +1158,6 @@ test("the default issue page's Status select stays 24 px tall at 390 px", async 
   }
 });
 
-/** A replay long enough that the thread scrolls at any width: forty turns of prose, as
- *  `e2e/agent-view.e2e.ts`'s `longReplay`. */
-function longReplay(sessionID: string): Record<string, unknown> {
-  const frames = Array.from({ length: 40 }, (_, index) => ({
-    kind: "message",
-    message: {
-      at: 1_000 + index * 1_000,
-      id: `m${index}`,
-      parts: [
-        {
-          text: `Turn ${index}: ${"the relay carries this turn to the viewer. ".repeat(4)}`,
-          type: "text",
-        },
-      ],
-      role: index % 2 === 0 ? "user" : "assistant",
-      streaming: false,
-    },
-    seq: index + 1,
-    v: 1,
-  }));
-  return { frames, session_id: sessionID, v: 1 };
-}
-
-/** Scrolls the front live view's thread to `top` as a reader does, and waits for the scroll
- *  event: the thread decides whether the reader is at its end on that event
- *  (`e2e/agent-view.e2e.ts`'s `scrollThreadTo`). */
-async function scrollThreadTo(page: Page, top: number): Promise<void> {
-  await frontLiveView(page)
-    .getByTestId("agent-thread")
-    .evaluate((thread, target) => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      if (Math.abs(thread.scrollTop - target) < 1) {
-        resolve();
-      } else {
-        thread.addEventListener("scroll", () => resolve(), { once: true });
-        thread.scrollTo(0, target);
-      }
-      return promise;
-    }, top);
-}
-
 // Control row 6: no visited page draws the agent thread's Jump to latest, and no unit harness
 // scrolls the thread's viewport. A reader scrolled back into a live session's transcript reaches
 // it with Tab from the thread, which is the element before it: Chromium makes a scroller that
@@ -1119,17 +1188,9 @@ test("the agent thread's Jump to latest keeps its name and focus and takes the f
     await expect(jump, "Tab from the thread does not reach Jump to latest").toBeFocused();
     expect(await jump.evaluate((element) => element.tagName)).toBe("BUTTON");
 
-    const reading = await jump.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return {
-        fontSize: style.fontSize,
-        height: element.getBoundingClientRect().height,
-        lineHeight: style.lineHeight,
-        padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map(
-          (value) => Number.parseFloat(value)
-        ) as [number, number, number, number],
-      };
-    });
+    // Tab has focused the drawn button just above, so this one reading is its measurement.
+    const [reading] = await jump.evaluateAll(readControls, { label: false, row: 6 });
+    if (reading === undefined) throw new Error("readControls read no Jump to latest");
     console.log(
       `CONTROL page=agent-live width=390 row=6 tag=BUTTON name="Jump to latest" ${drawn(reading)} ` +
         `height=${reading.height.toFixed(1)}`

@@ -23,7 +23,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import {
   architectureTree,
   issueCollaborators,
@@ -457,8 +457,7 @@ test("a draft's reference pill stays a link, keeps its focus and takes the wrapp
     act(() => field.focus());
     await user.tab();
     expect(document.activeElement).toBe(pill);
-    expect(pill).toHaveClass(...classTokens(pillWrapShapeClassName()));
-    expect(sizingUtilities(pill.className)).toEqual(sizingUtilities(pillWrapShapeClassName()));
+    expectShape(pill, pillWrapShapeClassName());
   } finally {
     view.unmount();
   }

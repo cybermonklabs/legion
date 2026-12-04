@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -109,8 +109,7 @@ test("a document's issue link keeps its name and focus and takes the pill shape"
     await user.tab();
     // The file's `document` is its fixture, so the focus is read off the link itself.
     expect(issue).toHaveFocus();
-    expect(issue).toHaveClass(...classTokens(pillShapeClassName));
-    expect(sizingUtilities(issue.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expectShape(issue, pillShapeClassName);
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();

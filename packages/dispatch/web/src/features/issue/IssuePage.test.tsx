@@ -21,7 +21,7 @@ import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -1027,8 +1027,7 @@ test("Subscribers keeps its name, focus and expanded state and takes the pill sh
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(toggle).toHaveClass(...classTokens(pillShapeClassName));
-    expect(sizingUtilities(toggle.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expectShape(toggle, pillShapeClassName);
     expect(toggle).toHaveClass("min-h-11");
   } finally {
     view.unmount();
@@ -1058,8 +1057,7 @@ test("Referenced by keeps its name, focus, expanded state and panel and takes th
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(document.getElementById(panel ?? "")).not.toBeNull();
-    expect(toggle).toHaveClass(...classTokens(pillShapeClassName));
-    expect(sizingUtilities(toggle.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expectShape(toggle, pillShapeClassName);
     expect(toggle).toHaveClass("min-h-11");
   } finally {
     view.unmount();
@@ -3478,8 +3476,7 @@ test("the status trigger takes the pill shape", async () => {
     const trigger = await findStatusTrigger();
     expect(trigger.tagName).toBe("BUTTON");
     expect(trigger).toHaveAccessibleName("Status Todo");
-    expect(trigger).toHaveClass(...classTokens(pillShapeClassName));
-    expect(sizingUtilities(trigger.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expectShape(trigger, pillShapeClassName);
   } finally {
     view.unmount();
     restore();

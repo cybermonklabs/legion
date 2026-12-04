@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -619,9 +619,7 @@ test.each([
       await user.keyboard("{Enter}");
       await screen.findByRole("listbox", { name: "Priorities options" });
       expect(trigger).toHaveAttribute("aria-expanded", "true");
-      const shape = pillClassName("label", true, false);
-      expect(trigger).toHaveClass(...classTokens(shape));
-      expect(sizingUtilities(trigger.className)).toEqual(sizingUtilities(shape));
+      expectShape(trigger, pillClassName("label", true, false));
       expect(trigger).toHaveClass("min-h-11");
     } finally {
       view.unmount();

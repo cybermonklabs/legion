@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
-import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { ArchitectureSource, InboxRow, IssueSummary } from "../../api/types";
@@ -370,10 +370,7 @@ test("the project key link keeps its name and focus and takes the selected-label
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     await user.tab();
     expect(document.activeElement).toBe(key);
-    expect(key).toHaveClass(...classTokens(pillClassName("selected-label")));
-    expect(sizingUtilities(key.className)).toEqual(
-      sizingUtilities(pillClassName("selected-label"))
-    );
+    expectShape(key, pillClassName("selected-label"));
     expect(key).toHaveClass("min-h-11");
   } finally {
     page.restore();
@@ -419,10 +416,7 @@ test("the project page's Blocked on you link keeps its name and focus and takes 
     act(() => screen.getByRole("link", { name: "CORE" }).focus());
     await user.tab();
     expect(document.activeElement).toBe(blocked);
-    expect(blocked).toHaveClass(...classTokens(pillClassName("selected-label")));
-    expect(sizingUtilities(blocked.className)).toEqual(
-      sizingUtilities(pillClassName("selected-label"))
-    );
+    expectShape(blocked, pillClassName("selected-label"));
     expect(blocked).toHaveClass("min-h-11");
   } finally {
     page.restore();

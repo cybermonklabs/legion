@@ -20,7 +20,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
-import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
@@ -2209,8 +2209,7 @@ test(
       act(() => within(filters).getByRole("button", { name: "Closed" }).focus());
       await user.tab();
       expect(document.activeElement).toBe(latest);
-      expect(latest).toHaveClass(...classTokens(floatingPillClassName));
-      expect(sizingUtilities(latest.className)).toEqual(sizingUtilities(floatingPillClassName));
+      expectShape(latest, floatingPillClassName);
       expect(latest).toHaveClass("min-h-11");
     } finally {
       view.unmount();

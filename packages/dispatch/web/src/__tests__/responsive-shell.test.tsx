@@ -10,7 +10,7 @@ import { AuthGate } from "../app";
 import { pillShapeClassName } from "../components/Pill";
 import { liveViewsOf } from "../features/agent-view/live-views";
 import { jump, onFakeClock } from "./fake-clock";
-import { classTokens, sizingUtilities } from "./pill-shape-utilities";
+import { expectShape } from "./pill-shape-utilities";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
@@ -378,8 +378,7 @@ test("the phone bar's Inbox link keeps its name and focus and takes the pill sha
   );
   await user.tab();
   expect(document.activeElement).toBe(inbox);
-  expect(inbox).toHaveClass(...classTokens(pillShapeClassName));
-  expect(sizingUtilities(inbox.className)).toEqual(sizingUtilities(pillShapeClassName));
+  expectShape(inbox, pillShapeClassName);
 });
 
 test("the phone bar's Peek keeps its name and focus and takes the pill shape", async () => {
@@ -393,8 +392,7 @@ test("the phone bar's Peek keeps its name and focus and takes the pill shape", a
   act(() => screen.getByRole("link", { name: "Dispatch" }).focus());
   await user.tab();
   expect(document.activeElement).toBe(peek);
-  expect(peek).toHaveClass(...classTokens(pillShapeClassName));
-  expect(sizingUtilities(peek.className)).toEqual(sizingUtilities(pillShapeClassName));
+  expectShape(peek, pillShapeClassName);
 });
 
 test("the phone bar's unread replies link keeps its name and focus and takes the pill shape", async () => {
@@ -407,8 +405,7 @@ test("the phone bar's unread replies link keeps its name and focus and takes the
   act(() => screen.getByRole("link", { name: "Inbox 2" }).focus());
   await user.tab();
   expect(document.activeElement).toBe(replies);
-  expect(replies).toHaveClass(...classTokens(pillShapeClassName));
-  expect(sizingUtilities(replies.className)).toEqual(sizingUtilities(pillShapeClassName));
+  expectShape(replies, pillShapeClassName);
 });
 
 /** A session Dispatch lists, for the rail's pinned rows. */

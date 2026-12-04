@@ -27,7 +27,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
-import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -364,8 +364,7 @@ test("Waiting on you keeps its name and focus and takes the pill shape", async (
     act(() => stopBefore(screen.getByTestId("issue-state-actions"), waiting).focus());
     await user.tab();
     expect(document.activeElement).toBe(waiting);
-    expect(waiting).toHaveClass(...classTokens(pillShapeClassName));
-    expect(sizingUtilities(waiting.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expectShape(waiting, pillShapeClassName);
   } finally {
     view.unmount();
     listUsers.mockRestore();
@@ -703,10 +702,7 @@ test("the status keeps its select, its name and Tab, and its label takes the pag
     expect(status).toHaveValue(issue.status);
     const label = status.closest("label");
     if (label === null) throw new Error("the status select has no label around it");
-    expect(label).toHaveClass(...classTokens(pageStatusPillClassName(issue.status)));
-    expect(sizingUtilities(label.className)).toEqual(
-      sizingUtilities(pageStatusPillClassName(issue.status))
-    );
+    expectShape(label, pageStatusPillClassName(issue.status));
   } finally {
     view.unmount();
     restore();
