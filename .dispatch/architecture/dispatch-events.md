@@ -25,8 +25,9 @@ The broker writes through the transaction its caller hands it and imports `dispa
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
 
-The first spec's block-index settlement appends a quiet `artifact.references_indexed` on the issue's event stream, identifying its document by `artifact_id`.
-Its `references_changed` names the references ready for backlink panels, but their stored cause and stamp still name `issue.created`.
+The first index of a deferred document version appends a quiet `artifact.references_indexed` on the issue's stream for an issue document and on the document's own stream for a project document.
+Its payload identifies the document by `artifact_id` and names the references ready for backlink panels in `references_changed`.
+It supplies the new mentions' `source_seq`, while the graph keeps the version's original cause (`issue.created` for a new spec).
 This is not a saved version or an approval action.
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.

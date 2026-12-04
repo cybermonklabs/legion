@@ -52,8 +52,8 @@ const BlockIndexLease = "block-index"
 // BlockIndexOwedChannel wakes the reconciliation when an issue create leaves its spec owed.
 const BlockIndexOwedChannel = "dispatch_block_index_owed"
 
-// CreatedSpecIndexEvent names the index settlement of an issue's initial spec.
-const CreatedSpecIndexEvent = "artifact.references_indexed"
+// ReferencesIndexedEvent reports that a deferred version's references have been indexed.
+const ReferencesIndexedEvent = "artifact.references_indexed"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
@@ -1105,8 +1105,8 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 //
-// A pair the index inserts takes the version's created_at, and the source_seq of the event that
-// recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
+// New mentions take the settlement event's source_seq, while the graph retains the version's
+// event as its cause. A re-index alone leaves the stamps as before and appends no event.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements and the commit. Its re-read of the
@@ -1172,12 +1172,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var markedAt *time.Time
 	var createOwedAt *time.Time
 	var alreadyIndexed bool
+	var newVersion bool
 	err = tx.QueryRow(queued, `
 		select v.number, v.markdown, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
 		       case when v.number = 1 and b.store_owed_rule <= $2 then b.create_owed_at end,
-		       b.store_version is not null
+		       b.store_version is not null,
+		       b.version is null and (v.number <> 1 or b.create_owed_at is null) and not exists (
+		           select from document_indexed_versions i where i.artifact_id = b.artifact_id and i.version = v.number)
 		from document_block_versions b
 		join lateral (
 			select number, markdown, created_at from artifact_versions
@@ -1185,7 +1188,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed)
+	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed, &newVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1213,13 +1216,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	// The event that recorded this version is read before the index pass: it is the cause every
 	// node and tuple of the pass carries, and on this path it already exists, while on the
 	// request path it does not and the pass's facts travel to the caller instead
-	// (graphstore.Uncaused). A version no event recorded leaves the sentinel, and the rows the
-	// pass writes keep no source_seq either.
+	// (graphstore.Uncaused). A version no event recorded keeps the sentinel as its cause.
 	eventID, err := versionEventID(queued, tx, owner, document.id, version)
 	if err != nil {
 		return false, false, err
 	}
-	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{})
+	// A conversation's artifact has no project and no version event stream.
+	reportSettlement := owner.Project != "" && (newVersion || createOwedAt != nil)
+	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, reportSettlement)
 	if err != nil {
 		return false, false, err
 	}
@@ -1237,23 +1241,29 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			}
 			changes = refs.MergeChanges(changes, prior)
 		}
+	}
+	if reportSettlement {
 		payload := map[string]any{"artifact_id": document.id}
 		model.NameReferenceChanges(payload, changes)
-		// Like artifact.version on an issue document, the event lives on the issue's
-		// stream and names the specific document in the payload.
 		settlementEvent = model.Event{
-			IssueKey: owner.IssueKey, Type: CreatedSpecIndexEvent, Actor: SettlementActor, Payload: payload,
+			IssueKey: owner.IssueKey, Type: ReferencesIndexedEvent, Actor: SettlementActor, Payload: payload,
+		}
+		if owner.IssueKey == nil {
+			settlementEvent.ArtifactID = &document.id
 		}
 	}
-	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
-	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
-	// LegacyFromCause), so the row learns it beside the store write that states it.
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, eventID)
-		if createOwedAt != nil {
-			return s.events.QueueAppend(b, settlementEvent, func(written model.Event) { settlementEvent = written })
+		stamp := eventID
+		if reportSettlement {
+			if err := s.events.QueueAppend(b, settlementEvent, func(written model.Event) { settlementEvent = written }); err != nil {
+				return err
+			}
+			stamp = graphstore.LatestEvent
 		}
+		// New block-link tuples read the same settlement id as their rows, without changing the
+		// event that caused the graph write. Both statements follow the append in this batch.
+		graphstore.QueueCaused(b, stated, eventID)
+		stampVersionEvent(b, document.id, version, versionAt, stamp)
 		return nil
 	}); err != nil {
 		return false, false, err
@@ -1269,10 +1279,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
-	if createOwedAt != nil {
-		if s.createdSpecIndexLag != nil {
-			s.createdSpecIndexLag.Observe(max(0, time.Since(*createOwedAt).Seconds()))
-		}
+	if createOwedAt != nil && s.createdSpecIndexLag != nil {
+		s.createdSpecIndexLag.Observe(max(0, time.Since(*createOwedAt).Seconds()))
+	}
+	if reportSettlement {
 		s.events.Publish(settlementEvent)
 	}
 	return true, false, nil
@@ -1307,8 +1317,7 @@ func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string
 //
 // It is read before the index pass rather than after it, because what that pass states in the
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
-// the pass writes.
+// appended. A re-index uses it for the row stamps too; a new index uses its settlement event.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
@@ -1330,24 +1339,27 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
-// source_seq of eventID, the event that recorded that version (versionEventID). A version write
-// stamps its own edges once it appends its event (refs.QueueStamp); this is that stamp for a
-// version a build without the block index wrote. It stamps only what the re-index inserted - the
-// block pairs it created at this version, and the document's references it dated versionAt - so
-// an edge rebuild-refs inserted keeps no source_seq. With no such event the edges keep none and
-// nothing is queued. The event is read where it is called, and b is the step that appends the
-// pass's facts under it (indexOwedDocument).
+// stampVersionEvent fills the reference stamps left empty by the pass. It keeps older rows'
+// stamps and dates. For a first indexing, eventID is graphstore.LatestEvent, the id supplied by
+// the event queued in this batch; for a re-index, it is the event that recorded the version.
 func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
 	if eventID == graphstore.NoEvent {
 		return
 	}
+	source := "$3"
+	blockArgs, refArgs := []any{artifactID, version}, []any{artifactID, versionAt}
+	if eventID == graphstore.LatestEvent {
+		source = store.LatestEventID
+	} else {
+		blockArgs = append(blockArgs, eventID)
+		refArgs = append(refArgs, eventID)
+	}
 	b.Queue(fmt.Sprintf("stamp the block mentions of version %d of %s", version, artifactID), `
-		update block_refs set source_seq = $3
+		update block_refs set source_seq = `+source+`
 		where artifact_id = $1 and created_version = $2 and source_seq is null
-	`, artifactID, version, eventID)
+	`, blockArgs...)
 	b.Queue(fmt.Sprintf("stamp the references of version %d of %s", version, artifactID), `
-		update refs set source_seq = $3
+		update refs set source_seq = `+source+`
 		where from_kind = 'artifact' and from_id = $1 and source_seq is null and created_at = $2
-	`, artifactID, versionAt, eventID)
+	`, refArgs...)
 }

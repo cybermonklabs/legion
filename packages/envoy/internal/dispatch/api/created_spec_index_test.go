@@ -77,7 +77,9 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 	var stamped bool
 	err := database.Pool.QueryRow(t.Context(), `
 		with d as (select id, ref_key from artifacts where id = $1::uuid), e as (
-			select max(id) as id from events where issue_key = $2 and type = $3
+			select max(id) filter (where type = $3) as id,
+			       max(id) filter (where type = $5 and payload->>'artifact_id' = $1::text) as stamp
+			from events where issue_key = $2 and type in ($3, $5)
 		), b as (
 			select block_id, node_id, type, excerpt, changed_version, parent_block_id
 			from document_blocks where artifact_id = $1::uuid
@@ -93,12 +95,12 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 		           from document_block_texts bt where bt.artifact_id = $1::uuid
 		             and ($4 or bt.version = 2)),
 		 'references', (select jsonb_agg(jsonb_build_array(r.to_kind, r.to_id, r.kind, x.excerpt,
-		                     r.excerpt_text, r.excerpt_version, case when $4 then r.source_seq = e.id end)
+		                     r.excerpt_text, r.excerpt_version, case when $4 then r.source_seq = e.stamp end)
 		                     order by r.to_kind, r.to_id, r.kind)
 		                from refs r left join b x on x.block_id = r.excerpt_block_id cross join e
 		                where r.from_kind = 'artifact' and r.from_id = $1::text),
 		 'block_refs', (select jsonb_agg(jsonb_build_array(b.excerpt, r.to_kind, r.to_id, r.kind,
-		                     case when $4 then r.created_version end, case when $4 then r.source_seq = e.id end)
+		                     case when $4 then r.created_version end, case when $4 then r.source_seq = e.stamp end)
 		                     order by b.excerpt, r.to_kind, r.to_id, r.kind)
 		                from block_refs r join b on b.block_id = r.block_id cross join e
 		                where r.artifact_id = $1::text::uuid),
@@ -110,14 +112,20 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 		           left join b dst on dst.node_id = g.to_id cross join e cross join d where $4)
 		)::text,
 		not $4 or (
-			(select coalesce(bool_and(r.source_seq is not distinct from e.id and e.id is not null), true)
+			(select coalesce(bool_and(r.source_seq is not distinct from e.stamp and e.stamp is not null), true)
 			 from refs r cross join e where r.from_kind = 'artifact' and r.from_id = $1::text)
-			and (select coalesce(bool_and(r.source_seq is not distinct from e.id and e.id is not null), true)
+			and (select coalesce(bool_and(r.source_seq is not distinct from e.stamp and e.stamp is not null), true)
 			     from block_refs r cross join e where r.artifact_id = $1::uuid)
 			and (select coalesce(bool_and(g.source_event is not distinct from e.id and e.id is not null), true)
 			     from b join graph_tuples g on g.from_kind = 'block' and g.from_id = b.node_id cross join e)
+			and (select coalesce(bool_and(n.source_event is not distinct from e.id and e.id is not null), true)
+			     from b join graph_nodes n on n.kind = 'block' and n.id = b.node_id cross join e)
+			and (select coalesce(bool_and(g.legacy_source_seq is not distinct from r.source_seq), true)
+			     from block_refs r join graph_tuples g on g.from_kind = 'block' and g.from_id = r.from_node
+			          and g.kind = r.kind and g.to_kind = r.to_kind and g.to_id = r.to_id
+			     where r.artifact_id = $1::uuid and g.asserted)
 		)
-	`, issue.PrimaryArtifactID, issue.Key, cause, provenance).Scan(&state, &stamped)
+	`, issue.PrimaryArtifactID, issue.Key, cause, provenance, docs.ReferencesIndexedEvent).Scan(&state, &stamped)
 	if err != nil {
 		t.Fatalf("read the spec index of %s: %v", issue.Key, err)
 	}
@@ -230,7 +238,7 @@ func createdSpecEventTargets(t *testing.T, database *store.Store, issue model.Is
 	testwait.Eventually(t, "the settlement event of "+issue.Key, func() bool {
 		err := database.Pool.QueryRow(ctx, `
 			select payload from events where issue_key = $1 and type = $2 and payload->>'artifact_id' = $3
-		`, issue.Key, docs.CreatedSpecIndexEvent, issue.PrimaryArtifactID).Scan(&payload)
+		`, issue.Key, docs.ReferencesIndexedEvent, issue.PrimaryArtifactID).Scan(&payload)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the settlement event: %v", err)
 		}
@@ -259,7 +267,7 @@ func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing
 	if got, want := createdSpecEventTargets(t, database, issue), []model.ChangedReference{{Kind: "issue", ID: cited.Key}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("settlement names %v, want %v", got, want)
 	}
-	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.CreatedSpecIndexEvent); n != 1 {
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.ReferencesIndexedEvent); n != 1 {
 		t.Fatalf("settlement appended %d events, want one", n)
 	}
 }
@@ -284,7 +292,7 @@ func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
 	if n := countRows(t, database, `select count(*) from document_block_versions where artifact_id = $1 and (version is null or store_owed_at is not null or create_owed_at is not null)`, pending.PrimaryArtifactID); n != 0 {
 		t.Fatalf("superseded create still owes an index")
 	}
-	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.CreatedSpecIndexEvent); n != 0 {
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.ReferencesIndexedEvent); n != 0 {
 		t.Fatalf("superseded create appended %d settlement events", n)
 	}
 	if n := countRows(t, database, `
@@ -341,11 +349,11 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 	testwait.Eventually(t, "the initial block-index pass", func() bool {
 		return strings.Contains(lines.String(), "dispatch duty: leased pass ran") && strings.Contains(lines.String(), "lease=block-index")
 	})
-	before := countRows(t, database, `select count(*) from events where type = $1`, docs.CreatedSpecIndexEvent)
+	before := countRows(t, database, `select count(*) from events where type = $1`, docs.ReferencesIndexedEvent)
 	started := time.Now()
 	issue := createSpecForIndex(t, handler, "Wake the index after I commit", "See dispatch://"+target.Key)
 	settled := func() bool {
-		return countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.CreatedSpecIndexEvent) == 1
+		return countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.ReferencesIndexedEvent) == 1
 	}
 	if !testwait.Holds(2*time.Second, 20*time.Millisecond, settled) {
 		// Distinguish a lost wake from a pass that never settles the debt.

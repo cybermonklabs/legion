@@ -433,7 +433,7 @@ test("eventDescription names a saved artifact version", () => {
   expect(eventDescription(event)).toEqual(["Saved cu-update-2026-09-15.md v2"]);
 });
 
-test("a spec index settlement has its own line, not a saved version", () => {
+test("a document index settlement has its own line, not a saved version", () => {
   const event: DispatchEvent = {
     actor: { id: "document-settlement", kind: "system" },
     created_at: "2026-09-15T00:00:00Z",
@@ -445,8 +445,8 @@ test("a spec index settlement has its own line, not a saved version", () => {
     type: "artifact.references_indexed",
   };
 
-  expect(activityDescription(event)).toEqual(["indexed the spec's references"]);
-  expect(eventDescription(event)).toEqual(["Spec references indexed"]);
+  expect(activityDescription(event)).toEqual(["indexed the document's references"]);
+  expect(eventDescription(event)).toEqual(["Document references indexed"]);
 });
 
 test("eventDescription names the document and version of a review", () => {

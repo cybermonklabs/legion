@@ -16,4 +16,5 @@ The address holds the `<issue>/spec` reference key, the issue, project, pending 
 
 After the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.
-The reference stamps and the block tuples' cause name `issue.created`; the separate `artifact.references_indexed` event tells backlink readers which references changed.
+For each deferred version of an issue or project document indexed for the first time, `artifact.references_indexed` supplies the `source_seq` for new rows in `refs` and `block_refs` and the `legacy_source_seq` for the block-link tuples.
+The block tuples keep the version's original event as their cause (`issue.created` for a new spec).

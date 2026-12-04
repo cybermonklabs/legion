@@ -183,7 +183,7 @@ export const WrittenArtifactVersionEventPayloadSchema = z
 
 export type ArtifactVersionEventPayload = z.output<typeof WrittenArtifactVersionEventPayloadSchema>;
 
-/** An issue's new spec now has its first block and reference index; no version was saved. */
+/** A deferred document version now has its first block and reference index; no version was saved. */
 export const ArtifactReferencesIndexedEventPayloadSchema = z
   .strictObject({
     artifact_id: artifactVersionEventPayloadFields.artifact_id,

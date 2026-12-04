@@ -149,6 +149,9 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
+	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
+	// version event or a document mention they inherit their time from.
+	DeferredLinkStamp bool
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -158,12 +161,13 @@ type VersionBlocks struct {
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID    string
-	refKey        string
-	version       int
-	versionAt     time.Time
-	firstIndexing bool
-	won           bool
+	artifactID        string
+	refKey            string
+	version           int
+	versionAt         time.Time
+	firstIndexing     bool
+	deferredLinkStamp bool
+	won               bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -306,6 +310,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return indexing, nil
 	}
 	stale := index.stand.stale()
+	indexing.deferredLinkStamp = version.DeferredLinkStamp
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
