@@ -989,7 +989,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children.
+	// message and pr-blocked notice name the parent as waiting on its children. The same move
+	// prompts each agent of the task's implementation, testing and review steps on the role topic
+	// its claim names, as the cap does at a parent that waits on nothing (workflow's recordRound).
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1005,7 +1007,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
+			" Legion prompted the implementer, the tester and the reviewer of task default to agree on one list of every finding still open,"+
+			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
 		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != want {
 			t.Fatalf("messages = %+v, want the cap's %q", posts, want)
@@ -1017,6 +1021,22 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
+		}
+		topic := func(role claim.Role) string {
+			return fmt.Sprintf("the %s at `notifications.role.%s`", role, pwRoleToken(t, spParent, role))
+		}
+		prompt := fmt.Sprintf("Task default of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s, %s and %s."+
+			" Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it."+
+			" The implementer records that list on %s and closes it with one final patch, and the tester and the reviewer read that patch against the list."+
+			" An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round."+
+			" This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
+			spParent, pwRoundCap, pwRoundCap, topic(claim.RoleImplementer), topic(claim.RoleTester), topic(claim.RoleReviewer), spParent)
+		var prompts []record.RoleMessage
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+			prompts = append(prompts, record.RoleMessage{Role: string(pwRoleToken(t, spParent, role)), Body: prompt})
+		}
+		if told := pwPayloads[record.RoleMessage](t, pool, spParent); !reflect.DeepEqual(told, prompts) {
+			t.Fatalf("role messages = %+v, want the cap's prompt to each agent of the task, on its claim's role topic: %+v", told, prompts)
 		}
 	})
 

@@ -1913,16 +1913,19 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 These arrive as messages on the Dispatch issue:
 
-- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.`** The
+- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer, the tester and the reviewer of task default to agree on one list of every finding still open, which the implementer records on the issue and closes with one final patch.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
   rows)
   ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
   changes raises the count, and one made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
   message's second number names. A request for changes at a head that only conflicts with its base
-  counts. The daemon posts it and
-  tells the architect once for each value the cap holds, so the rounds after it say nothing again
-  until you change `review_round_cap` or the issue runs again as a new generation. The work goes
+  counts. The daemon posts it,
+  tells the architect and sends each agent of the task's implementation, testing and review steps
+  a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
+  open, each with its file, its line and what closes it, and have the implementer close it with one
+  final patch. It does this once for each value the cap holds, so the rounds after it say nothing
+  again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
   decision that needs your authority.

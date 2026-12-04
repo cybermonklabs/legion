@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The round that reaches `review_round_cap` also prompts each agent of the task's implementation,
+  testing and review steps, a deployment's own roles of those types included, in a role message of
+  its own on that agent's role topic. It goes where the architect's `pr-blocked` notice goes: in the
+  move's own transaction, once for each value of the cap, and never on a conflict round. The prompt
+  names the issue, the task, the counted rounds and the role topic of each of those agents, and asks
+  them to talk directly on Envoy and agree on one list of every finding still open, each with its
+  file, its line and what closes it, which the implementer records on the issue and closes with one
+  final patch that the others read against the list. It moves no phase and holds no step. The cap's
+  message, which the `pr-blocked` notice carries, names the agents it prompted, also where the
+  round sends the issue to `awaiting_children`. The prompt is a `role_message` outbox row, a kind each
+  release since migration `20261029120600_role_message` decodes, so it takes no migration, no
+  rollback step and no contract entry.
+time: 2026-12-04T06:19:16Z
+custom:
+    Issue: round-cap-prompt

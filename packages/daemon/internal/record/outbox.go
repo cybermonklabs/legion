@@ -2028,6 +2028,11 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// The review round cap's prompt (workflow's recordRound, capPrompt) is a role message too, one to
+// each agent of a task's implementation, testing and review steps, and it is delivered by the same
+// rule: it asks those agents to agree on one list of the findings still open and moves nothing,
+// and the cap's message, which the architect's pr-blocked notice carries, names each agent it was
+// sent to, so the architect can ask again an agent the prompt did not reach.
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
