@@ -32,6 +32,7 @@ import {
   requestApproval,
 } from "./api";
 import { placeCaret } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
 import { type AdvancingIssueSeed, seedWholeIssueAdvancing } from "./issue-layout-seed";
 import { asPlanner, PLANNER_TITLE } from "./issue-layout-seed-support";
 import { requirementBlockId, requirementText } from "./issue-layout-seed-text";
@@ -684,24 +685,24 @@ async function writeFromAnOpenIssue(
   await identityBlock(page).getByRole("combobox", { name: "Status" }).selectOption("backlog");
   await expect.poll(async () => (await getIssue(seeded.key)).status).toBe("backlog");
 
-  await recordedControl(page, "combobox", `Priority of ${seeded.key}`).selectOption("3");
+  // The priority and the assignee are each the shared list's single pick since `main`'s #3729
+  // (`MultiSelect`): a trigger named by the recorded name and then the value it draws.
+  await pickFromList(listTrigger(page, `Priority of ${seeded.key}`), "P3");
   await expect.poll(async () => (await getIssue(seeded.key)).priority).toBe(3);
 
   // A picker whose list is read when the reader reaches for it - the people and the
   // repositories (`AssigneeControl.tsx`, `RepoControl.tsx`) - is reached for first, as a reader
   // reaches for it; without that it offers the value it already holds and nothing else.
-  const assignee = recordedControl(page, "combobox", `Assignee of ${seeded.key}`);
+  const assignee = listTrigger(page, `Assignee of ${seeded.key}`);
   await assignee.focus();
-  await expect(assignee.locator('option[value="bob"]')).toHaveCount(1);
-  await assignee.selectOption("bob");
+  await pickFromList(assignee, "bob");
   await expect.poll(async () => (await getIssue(seeded.key)).assignee).toBe("bob");
   // The issue goes back to the reader: an approval request waits on the issue's assignee, and the
   // header draws the chip's two actions only for the reader it waits on (`waitingOnReader`).
-  await assignee.selectOption("alice");
+  await pickFromList(assignee, "alice");
   await expect.poll(async () => (await getIssue(seeded.key)).assignee).toBe("alice");
 
-  // The labels' control is Details' Labels row; the header draws the labels that fit (R13). The
-  // assignee's select still holds the focus and takes Shift+M as the letter it types, so Details
+  // The labels' control is Details' Labels row; the header draws the labels that fit (R13). Details
   // opens from the header's own control, as a reader's press opens it.
   await recordedControl(page, "button", CONTROL_LABELS.details).click();
   await expect(marginShell(page), "Details did not open from its control").toBeVisible();

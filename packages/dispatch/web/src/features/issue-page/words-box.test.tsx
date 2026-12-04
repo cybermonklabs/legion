@@ -20,6 +20,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
+import { OUTLINE_CONTROL } from "./IssuePresets";
 import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, type ViewSlotProps, type ViewSlots } from "./slots/stage";
@@ -575,8 +576,10 @@ test("Documents with a document open, below 1024 px, the version control stands 
       expect(controls.at(-1), `the version control is not at the row's end at ${width} px`).toBe(
         version
       );
+      // The one control's trigger opens a dialog too (`DisplayMenu`), so the Outline control is
+      // read by its own place in the row.
       expect(
-        viewRow(view).querySelector('button[aria-haspopup="dialog"]'),
+        viewRow(view).querySelector(OUTLINE_CONTROL),
         `an Outline control is drawn at ${width} px`
       ).toBeNull();
       expect(screen.queryByRole("dialog"), `${width} px`).toBeNull();

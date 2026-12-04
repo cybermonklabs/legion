@@ -464,9 +464,10 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
           }
         }
         if (width < 1280 && preset === "conversation") {
-          // Documents is an entry of the one control, after Threads.
+          // Documents is an entry of the one control, after Threads: a radio of the shared
+          // display menu (`DisplayMenu`).
           await presetChooser(page).click();
-          const items = openMenu(page).getByRole("menuitemradio");
+          const items = openMenu(page).getByRole("radio");
           await expect(
             items,
             `the one control's menu does not hold the row's ${names.length} controls ${at}`
@@ -861,9 +862,9 @@ function notOneLine(controls: readonly DrawnControl[]): string[] {
 /** One item of More's open menu as drawn: the control it stands for, by its name's first word
  *  (each view's name and each small control's is one word), the name it is read by - the words of
  *  the elements its `aria-labelledby` names, or its own words where it names none - and whether
- *  it is checked. */
+ *  it is marked as the view that is on (`aria-current="page"`). */
 interface MoreItem {
-  readonly checked: boolean;
+  readonly current: boolean;
   readonly control: string;
   readonly name: string;
 }
@@ -884,7 +885,7 @@ function moreMenuItems(page: Page): Promise<MoreItem[]> {
                 .join(" ");
         const name = words.replace(/\s+/gu, " ").trim();
         return {
-          checked: item.getAttribute("aria-checked") === "true",
+          current: item.getAttribute("aria-current") === "page",
           control: name.split(" ")[0] ?? "",
           name,
         };
@@ -1023,8 +1024,8 @@ function viewRowReadings(page: Page): {
     } else {
       expect
         .soft(
-          inMore.find(({ control }) => control === name)?.checked,
-          `${where}: ${name}, in More, is not checked in its menu`
+          inMore.find(({ control }) => control === name)?.current,
+          `${where}: ${name}, in More, is not marked as the view that is on in its menu`
         )
         .toBe(true);
     }
@@ -1131,10 +1132,10 @@ function viewRowReadings(page: Page): {
 // lands on it (`notWhole`) - and the row is one line; the controls on the row, from its start,
 // and then those in More's menu are the row's controls in their fixed order, the version control,
 // Filter and Keys at its end, each in More's menu with its count and its words; and the control
-// that is on is pressed on the row, or checked in More's menu where it is in More. With the Spec
-// view on, Filter in More's menu opens the words box with the caret in it, at the row's end
-// before More; and at 1280 px with Details open More is walked by keyboard alone (root R11). Each
-// reading of a drawn row is soft, and each logs every control's box.
+// that is on is pressed on the row, or marked as the view that is on in More's menu where it is
+// in More. With the Spec view on, Filter in More's menu opens the words box with the caret in it,
+// at the row's end before More; and at 1280 px with Details open More is walked by keyboard alone
+// (root R11). Each reading of a drawn row is soft, and each logs every control's box.
 // The readings are three rows, each on a seed of its own, so that each stays well inside its
 // bound beside the shard's other workers and the shard table weighs each: the views at both
 // widths, and Conversation with no view on at each width.

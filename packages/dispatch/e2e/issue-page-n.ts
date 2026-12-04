@@ -42,7 +42,7 @@ import {
   openDetails,
   outlineSheet,
   presetChooser,
-  presetRow,
+  presetMenu,
   presetToolbar,
 } from "./issue-page";
 import { expectIssuePageDrawn, rowAct } from "./issue-page-g";
@@ -534,11 +534,10 @@ export async function assertInventoryCarried(
  * history, recipients and copy handles under their own names, which the fixture holds unchanged.
  */
 export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
-  'tab "Dashboard"': 'button "Dashboard" | menuitemradio "Dashboard"',
-  'tab "Spec"': 'button "Spec" | menuitem "Spec" | menuitemradio "Spec"',
-  'tab "Verification"':
-    'button "Verification" | menuitem "Verification" | menuitemradio "Verification"',
-  'tab "Plan"': 'button "Plan" | menuitem "Plan" | menuitemradio "Plan"',
+  'tab "Dashboard"': 'button "Dashboard" | radio "Dashboard"',
+  'tab "Spec"': 'button "Spec" | menuitem "Spec" | radio "Spec"',
+  'tab "Verification"': 'button "Verification" | menuitem "Verification" | radio "Verification"',
+  'tab "Plan"': 'button "Plan" | menuitem "Plan" | radio "Plan"',
   'tab "Steps"': 'region "History"',
   'region "Steps empty state"': 'region "History"',
   'tab "Conversation"': 'button "Conversation" | menuitem "Conversation"',
@@ -546,7 +545,7 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'tab "Artifacts 7"': 'button "Documents" | menuitem "Documents"',
   'tab "Activity"': 'region "History"',
   'region "Activity"': 'region "History"',
-  'tab "Decisions"': 'button "Decisions" | menuitem "Decisions" | menuitemradio "Decisions"',
+  'tab "Decisions"': 'button "Decisions" | menuitem "Decisions" | radio "Decisions"',
   'tab "Collaborators"': 'button "Collaborators"',
   'button "All"': 'button "Filter"',
   'button "Open"': 'button "Filter"',
@@ -2797,14 +2796,14 @@ export const OUTLINE_SHEET_ACTS: readonly OutlineSheetAct[] = [
   },
   {
     control: presetChooser,
-    controls: (page) => presetRow(page).getByRole("menu").getByRole("menuitemradio"),
+    controls: (page) => presetMenu(page).getByRole("radio"),
     id: "view_menu",
     kind: "layer",
-    layer: (page) => presetRow(page).getByRole("menu"),
+    layer: presetMenu,
     opens: "view chooser's menu",
     places: ["scrolled"],
     source:
-      "features/issue-page/IssuePresets.tsx:478-504 (the control, in the view row slots/view-row.tsx:70-73) and :505-539 (the menu, theme/classes.ts:936's z-30 inside the view row's z-[19])",
+      "features/issue-page/IssuePresets.tsx (the control, `DisplayMenu`'s trigger, in the view row slots/view-row.tsx) and components/AnchoredPanel.tsx (the menu, the shared display menu's panel, drawn in the document's body)",
     what: "the view chooser",
   },
   {

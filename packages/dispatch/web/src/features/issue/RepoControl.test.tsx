@@ -1113,10 +1113,10 @@ function renderRow(
 
 const CLEAR = "Clear the repository of CORE-1";
 
-// Today's page draws a closed issue's repository as the box and its Clear, both disabled; Details
-// draws the value as wrapped text in the box's place, which left the closed issue no Clear at all
-// (R7). With the option the Clear stands beside the text, disabled, under its name and with its
-// description, and nothing it does can write.
+// `main`'s box (`RepositoryBox`) draws a closed issue's repository with its Clear, both disabled;
+// Details draws the value as wrapped text in the box's place, which left the closed issue no Clear
+// at all (R7). With the option the Clear stands beside the text, disabled, under its name and with
+// its description, and nothing it does can write.
 test("in Details, a closed issue with its own repository draws Clear disabled, with its name, beside the wrapped value", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderRow(
@@ -1157,8 +1157,8 @@ test("in Details, a closed issue with its own repository draws Clear disabled, w
 });
 
 // The option changes nothing where it is not asked for or cannot apply: Details without it, an
-// open issue in Details, and `main`'s page, which draws the box with its Clear whether or not the
-// option is passed.
+// open issue in Details, and `main`'s page, which draws the shared list (`RepositoryList`) and no
+// Clear whether or not the option is passed.
 test("without the option, the control draws as before", async () => {
   // Details without the option: the wrapped text, and no Clear beside it.
   const closed = renderRow({ disabled: true }, { inDetails: true });
@@ -1185,12 +1185,12 @@ test("without the option, the control draws as before", async () => {
     open.unmount();
   }
 
-  // `main`'s page, closed, with the option passed: the box and its one Clear, both disabled.
+  // `main`'s page, closed, with the option passed: the shared list's trigger, disabled, and no
+  // Clear.
   const main = renderRow({ clearWhenClosed: true, disabled: true }, { inDetails: false });
   try {
-    expect(await screen.findByRole("combobox", { name: "Repository of CORE-1" })).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: CLEAR })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: CLEAR })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /^Repository of CORE-1\b/ })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: CLEAR })).toBeNull();
   } finally {
     main.unmount();
   }

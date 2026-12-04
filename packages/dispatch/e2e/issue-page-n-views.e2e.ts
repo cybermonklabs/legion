@@ -795,7 +795,7 @@ async function widestDetails(page: Page): Promise<void> {
 async function pickInMore(page: Page, name: string, at: string): Promise<void> {
   await expect(moreControl(page), `the view row draws no More ${at}`).toBeVisible();
   await moreControl(page).click();
-  const item = openMenu(page).getByRole("menuitemradio", {
+  const item = openMenu(page).getByRole("menuitem", {
     name: new RegExp(`^${name}( |$)`, "u"),
   });
   await expect(item, `More's menu holds no ${name} ${at}`).toBeVisible();

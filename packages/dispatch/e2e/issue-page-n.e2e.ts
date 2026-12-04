@@ -692,10 +692,14 @@ test("an uploaded document is linked from the history and the presets fit every 
   let inMore: string[] = [];
   if (shape === "some toggles in More") {
     await moreControl(page).click();
-    const items = openMenu(page).locator('[role="menuitemradio"]');
+    // Each toggle in it is an item named by its view's word, before the small controls More holds
+    // after them in the row's order (`IssuePresets.tsx`'s `ROW_ORDER`), which are items too.
+    const items = openMenu(page).getByRole("menuitem");
     await expect(items.first(), "More's menu draws no toggle").toBeVisible();
     // The menu was opened above and draws its items at once, so this list is the menu's.
-    inMore = (await items.allTextContents()).map((words) => words.replace(/[●\s]+/gu, " ").trim());
+    inMore = (await items.allTextContents())
+      .map((words) => words.replace(/[●\s]+/gu, " ").trim())
+      .filter((item) => PRESET_ORDER.some((preset) => item.split(" ")[0] === PRESET_NAMES[preset]));
     await page.keyboard.press("Escape");
     await expect(openMenu(page), "Escape leaves More's menu open").toHaveCount(0);
   }
@@ -744,9 +748,9 @@ test("an uploaded document is linked from the history and the presets fit every 
     `the preset control is ${chooserHeight} px tall at 390 px, under the 24 px a touch needs`
   ).toBeGreaterThanOrEqual(24);
   await chooser.click();
-  // Each view's control is a radio item of the menu, the one on checked (part D's
-  // `IssuePresets.tsx`), Documents among them (part N's R4).
-  await expect(page.getByRole("menu").getByRole("menuitemradio")).toHaveCount(PRESET_ORDER.length);
+  // Each view's control is a radio of the shared display menu, the one on checked (part D's
+  // `IssuePresets.tsx`, `DisplayMenu`), Documents among them (part N's R4).
+  await expect(openMenu(page).getByRole("radio")).toHaveCount(PRESET_ORDER.length);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
 
@@ -3015,7 +3019,7 @@ test("round-trips through the filters leave one open document connection and the
     for (const preset of ["spec", "conversation"] as const) {
       await presetChooser(page).click();
       await openMenu(page)
-        .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES[preset]}( |$)`) })
+        .getByRole("radio", { name: new RegExp(`^${PRESET_NAMES[preset]}( |$)`) })
         .click();
       await expectActiveControl(page, preset);
     }

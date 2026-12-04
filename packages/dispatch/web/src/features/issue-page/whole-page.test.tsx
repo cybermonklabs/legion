@@ -392,8 +392,9 @@ async function expectPreset(name: string): Promise<void> {
   });
 }
 
-/** One item of that control's menu, by the filter's name: each is a `menuitemradio` named by
- *  its name and its signal, so the name is matched at the start of it. */
+/** One choice of that control's menu, by the filter's name: each is a radio of the shared display
+ *  menu (`DisplayMenu`), named by its name and its signal, so the name is matched at the start of
+ *  it. */
 function presetItem(name: string): RegExp {
   return new RegExp(`^${name}\\b`, "u");
 }
@@ -403,7 +404,7 @@ async function openPreset(name: string): Promise<void> {
   const user = userEvent.setup();
   const row = await screen.findByTestId("issue-presets");
   await user.click(within(row).getByRole("button"));
-  await user.click(await screen.findByRole("menuitemradio", { name: presetItem(name) }));
+  await user.click(await screen.findByRole("radio", { name: presetItem(name) }));
   await expectPreset(name);
 }
 
