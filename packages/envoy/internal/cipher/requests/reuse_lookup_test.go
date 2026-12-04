@@ -1,9 +1,9 @@
 // reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery, dispatch://INFRA-7767): that it answers the same rows in the same order as
-// main's pre-index statement on every state a broker writer produces, with the one named
-// difference when a grant's own enrollment_id is edited away from its request's, and that its
-// generic, custom and planner-default plans read only the caller's live grants through
-// grants_enrollment_live_expiry, their requests and those requests' names.
+// (reuseLookupQuery): that it answers the same rows in the same order as main's pre-index
+// statement on every state a broker writer produces, with the one named difference when a grant's
+// own enrollment_id is edited away from its request's, and that its generic, custom and
+// planner-default plans read only the caller's live grants through grants_enrollment_live_expiry,
+// their requests and those requests' names.
 package requests
 
 import (
@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainReuseLookupQuery is the statement reuseLiveGrant ran on main before dispatch://INFRA-7767,
-// frozen as a literal with writtenBeforeMigration13("r") and grantUnexpired("g") written out so a
-// later edit of either helper cannot move the oracle.
+// mainReuseLookupQuery is the statement reuseLiveGrant ran on main, frozen as a literal with
+// writtenBeforeMigration13("r") and its expiry test written out so a later edit of a helper cannot
+// move the oracle.
 const mainReuseLookupQuery = `select r.id, g.id::text, array_agg(s.name) from requests r
 		join request_secrets s on s.request_id=r.id
 		join grants g on g.request_id=r.id
@@ -270,14 +270,14 @@ func replaceOnce(t *testing.T, label, sql, old, replacement string) string {
 	return strings.Replace(sql, old, replacement, 1)
 }
 
-// TestReuseLiveGrantLookupMatchesMainsAnswer is the oracle for reuseLiveGrant's lookup
-// (dispatch://INFRA-7767, check cb-same): over a fixture covering every request state, lifetime
-// (including the pre-migration-13 43200s bridge and session-long grants with null expiry), grant
-// state, secret name set (including requests with no request_secrets row), another enrollment and
-// a moved session, reuseLiveGrant's statement answers the same rows in the same order as main's
-// frozen statement. Its second subtest pins the one named difference (a grant whose enrollment_id
-// was updated away from its request's), and its third holds the comparison itself to failing when
-// a statement drops, adds or reorders candidates.
+// TestReuseLiveGrantLookupMatchesMainsAnswer is the oracle for reuseLiveGrant's lookup: over a
+// fixture covering every request state, lifetime (including the pre-migration-13 43200s bridge
+// and session-long grants with null expiry), grant state, secret name set (including requests
+// with no request_secrets row), another enrollment and a moved session, reuseLiveGrant's
+// statement answers the same rows in the same order as main's frozen statement. Its second
+// subtest pins the one named difference (a grant whose enrollment_id was updated away from its
+// request's), and its third holds the comparison itself to failing when a statement drops, adds
+// or reorders candidates.
 func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -410,60 +410,19 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	})
 }
 
-// reuseScanRead is the rows one scan node of an analyzed plan read, counted as
-// loops * (rows + rowsRemovedByFilter + rowsRemovedByIndexRecheck).
-type reuseScanRead struct {
-	relation string
-	node     string
-	rows     float64
-}
-
-// measureReusePlanReads is the rows each scan node of plan read. A Bitmap Index Scan names its
-// index and no relation, so it is counted against the relation of the Bitmap Heap Scan above it,
-// directly or through a BitmapAnd or BitmapOr.
-func measureReusePlanReads(t *testing.T, plan json.RawMessage) []reuseScanRead {
-	t.Helper()
-	var reads []reuseScanRead
-	nodes := explaintest.Nodes(t, plan)
-	for _, node := range nodes {
-		relation := node.Relation
-		if node.Type == "Bitmap Index Scan" {
-			for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
-				relation = nodes[at].Relation
-			}
-		}
-		if relation == "" {
-			continue
-		}
-		rows := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-		reads = append(reads, reuseScanRead{
-			relation: relation,
-			node:     node.String(),
-			rows:     rows,
-		})
-	}
-	return reads
-}
-
-func formatReuseReads(reads []reuseScanRead) string {
-	parts := make([]string, len(reads))
-	for i, r := range reads {
-		parts[i] = fmt.Sprintf("%s [%s]=%.0f", r.relation, r.node, r.rows)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func requireReuseRowBounds(t testing.TB, subject string, plan json.RawMessage, reads []reuseScanRead, bounds map[string]float64) {
+// requireReuseRowBounds fails t where a scan of plan read more rows of a relation bounds names than
+// its bound, or where plan reads no such relation at all; reads is plan's explaintest.ScanReads.
+func requireReuseRowBounds(t testing.TB, subject string, plan json.RawMessage, reads []explaintest.ScanRead, bounds map[string]float64) {
 	t.Helper()
 	seen := map[string]bool{}
 	for _, r := range reads {
-		seen[r.relation] = true
-		limit, ok := bounds[r.relation]
+		seen[r.Relation] = true
+		limit, ok := bounds[r.Relation]
 		if !ok {
 			continue
 		}
-		if r.rows > limit {
-			t.Errorf("%s: %s (relation %s) read %.0f rows, want at most %.0f:\n%s", subject, r.node, r.relation, r.rows, limit, plan)
+		if r.RowsRead > limit {
+			t.Errorf("%s: %s (relation %s) read %.0f rows, want at most %.0f:\n%s", subject, r.Node, r.Relation, r.RowsRead, limit, plan)
 		}
 	}
 	for rel := range bounds {
@@ -473,13 +432,43 @@ func requireReuseRowBounds(t testing.TB, subject string, plan json.RawMessage, r
 	}
 }
 
+// namedPlan is one analyzed plan of a statement, named for the log and for failure messages.
+type namedPlan struct {
+	name string
+	plan json.RawMessage
+}
+
+// analyzedPlans is query run and measured three ways, each named by label and each after the
+// statements of schema: with its values args under sequential scans off, under the generic plan a
+// prepared statement settles on (prepared on conn as preparedName with the parameter types params
+// and run with literals) under sequential scans off, and with args under the planner's own
+// settings. Each runs in a transaction it rolls back, so neither a write nor schema outlasts it.
+func analyzedPlans(t *testing.T, ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn, label, preparedName, query string,
+	params, literals []string, args []any, schema ...string) []namedPlan {
+	t.Helper()
+	seqScanOff := "set local enable_seqscan = off"
+	var custom json.RawMessage
+	if len(schema) == 0 {
+		custom, _ = explaintest.AnalyzedPlan(t, ctx, pool, query, args...)
+	} else {
+		custom = explaintest.AnalyzedPlanUnder(t, ctx, pool, query, append([]string{seqScanOff}, schema...), args...)
+	}
+	generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, params, literals, append([]string{seqScanOff}, schema...)...)
+	planner := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, schema, args...)
+	return []namedPlan{
+		{label + " (AnalyzedPlan, seqscan off)", custom},
+		{label + " (AnalyzedGenericPlan, seqscan off)", generic},
+		{label + " (AnalyzedPlanUnder, planner defaults)", planner},
+	}
+}
+
 // TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex pins reuseLiveGrant's plan and row
-// work (dispatch://INFRA-7767, check cb-plan): on an enrollment holding 10,000 revoked or expired
-// grants beside 3 live grants (plus denied and pending requests, and another enrollment holding
-// live grants), the generic plan has no unkeyed scan and reads grants through
-// grants_enrollment_live_expiry; the analyzed custom, generic and planner-default plans each read
-// at most the 3 live grants, their 3 requests and those requests' 6 secret-name rows; and main's
-// frozen statement fails the same row-bound check on every plan.
+// work: on an enrollment holding 10,000 revoked or expired grants beside 3 live grants (plus
+// denied and pending requests, and another enrollment holding live grants), the generic plan has
+// no unkeyed scan and reads grants through grants_enrollment_live_expiry; the analyzed custom,
+// generic and planner-default plans each read at most the 3 live grants, their 3 requests and
+// those requests' 6 secret-name rows; and main's frozen statement fails the same row-bound check
+// on every plan.
 func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -584,33 +573,17 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		"requests":        liveTotal,
 		"request_secrets": liveSecretNames,
 	}
-	type namedPlan struct {
-		name string
-		plan json.RawMessage
-	}
-	// analyzedPlans is query run and measured with values under sequential scans off, under the
-	// generic plan a prepared statement settles on, and under the planner's own settings.
-	analyzedPlans := func(label, query, preparedName string) []namedPlan {
-		custom, _ := explaintest.AnalyzedPlan(t, ctx, st.Pool, query, caller, 900)
-		generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, params, literals, seqScanOff)
-		planner := explaintest.AnalyzedPlanUnder(t, ctx, st.Pool, query, nil, caller, 900)
-		return []namedPlan{
-			{label + " (AnalyzedPlan, seqscan off)", custom},
-			{label + " (AnalyzedGenericPlan, seqscan off)", generic},
-			{label + " (AnalyzedPlanUnder, planner defaults)", planner},
-		}
-	}
-
-	for _, p := range analyzedPlans("new statement", statement, "reuse_lookup_analyzed_generic") {
-		reads := measureReusePlanReads(t, p.plan)
-		t.Logf("%s reads: %s", p.name, formatReuseReads(reads))
+	args := []any{caller, 900}
+	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "new statement", "reuse_lookup_analyzed_generic", statement, params, literals, args) {
+		reads := explaintest.ScanReads(t, p.plan)
+		t.Logf("%s reads: %v", p.name, reads)
 		requireReuseRowBounds(t, p.name, p.plan, reads, bounds)
 	}
 
 	// Control: main's frozen statement over the same fixture must fail the row bound on every plan.
-	for _, p := range analyzedPlans("main control", mainReuseLookupQuery, "reuse_lookup_main_generic") {
-		reads := measureReusePlanReads(t, p.plan)
-		t.Logf("%s reads: %s", p.name, formatReuseReads(reads))
+	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "main control", "reuse_lookup_main_generic", mainReuseLookupQuery, params, literals, args) {
+		reads := explaintest.ScanReads(t, p.plan)
+		t.Logf("%s reads: %v", p.name, reads)
 		explaintest.RequireControlFails(
 			t,
 			p.name,

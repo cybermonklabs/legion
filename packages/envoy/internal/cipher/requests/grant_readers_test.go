@@ -1,9 +1,10 @@
 // grant_readers_test.go holds the two checks of the statements that read grants for one
-// enrollment, one request or the broker's live grants (grant_readers.go and
-// enrollmentHoldsForItsSession, dispatch://INFRA-7767 R5): that each answers the same rows in the
-// same order as main's statement on every state a broker writer produces, and that each plan reads
-// grants through an index and reads no grant the statement does not answer for, where main's
-// statement reads every expired grant of the enrollment, or every grant of the broker.
+// enrollment, one request or the broker's live grants (liveGrantsQuery, getRequestQuery,
+// grantsForApproverQuery, proxyGrantsOfEnrollmentQuery, withholdReadQuery, withholdWriteQuery
+// and enrollmentHoldsForItsSession): that each answers the same rows in the same order as main's
+// statement on every state a broker writer produces, and that each plan reads grants through an
+// index and reads no grant the statement does not answer for, where main's statement reads every
+// expired grant of the enrollment, or every grant of the broker.
 package requests
 
 import (
@@ -25,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's before dispatch://INFRA-7767 R5, frozen as literals with
-// grantUnexpired("g"), grantAndEnrollmentLive("g", "e"), credentialColumns and
-// holdsForItsSession written out, so a later edit of a helper cannot move the oracle.
+// The statements below are main's, frozen as literals with their expiry tests,
+// grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
+// later edit of a helper cannot move the oracle.
 
 // mainLiveGrantsQuery is LiveGrants' statement on main.
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
@@ -47,8 +48,7 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		order by g.id`
 
 // mainGrantsForApproverQuery is GrantsForApprover's statement on main. grantsForApproverQuery is
-// the same text (grantUnexpired is main's helper), and what R5 changes for it is the index that
-// serves its expiry test (grants_live_expiry).
+// the same text; grants_live_expiry is the index that serves its expiry test.
 const mainGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
 		coalesce(e.projects, '{}'), e.subject, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, coalesce(enr.projects, '{}')
@@ -265,13 +265,13 @@ func placeEveryNamedGrant(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 }
 
 // TestGrantReadersAnswerAsMainDoes is the oracle of the statements that read grants for one
-// enrollment, one request or the broker's live grants (dispatch://INFRA-7767 R5): over grants live
-// until a time and until the session ends, expired, revoked while live and revoked once expired,
-// requests pending, denied, cancelled and expired, grants with and without placeholders, records
-// asked by another enrollment, approvers that are a person, record.AnyoneApprover, a group and
-// none (automatic grants of a service's pod and of a person's pod the calls map and do not map),
-// an ended enrollment, one whose lease lapsed and a moved session, each statement answers the same
-// rows in the same order as main's frozen statement for every argument set. A control per statement
+// enrollment, one request or the broker's live grants: over grants live until a time and until
+// the session ends, expired, revoked while live and revoked once expired, requests pending,
+// denied, cancelled and expired, grants with and without placeholders, records asked by another
+// enrollment, approvers that are a person, record.AnyoneApprover, a group and none (automatic
+// grants of a service's pod and of a person's pod the calls map and do not map), an ended
+// enrollment, one whose lease lapsed and a moved session, each statement answers the same rows in
+// the same order as main's frozen statement for every argument set. A control per statement
 // holds the comparison to failing when the new statement is deliberately wrong. An enrollment
 // reader's control drops its expiry test written literally as grants_enrollment_live_expiry keys
 // it, so a statement that does not write that text fails here as well as in the plan test.
@@ -436,7 +436,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
 		{grantReader{"GrantsForApprover", mainGrantsForApproverQuery, grantsForApproverQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", " and " + grantUnexpired("g"), ""}}, approverCalls},
+			grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
 		{grantReader{"Get", mainGetRequestQuery, getRequestQuery, false,
 			grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
 		{grantReader{"withhold read", mainWithholdReadQuery, withholdReadQuery, true,
@@ -471,45 +471,20 @@ func withholdFrom(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrollm
 	}
 }
 
-// unkeyedGrantsScans names every scan of grants in plan that reads it with no index condition: a
-// Seq Scan, or an index scan carrying no Index Cond. A Bitmap Index Scan names no relation, so it
-// is judged by the relation of the Bitmap Heap Scan above it, as measureReusePlanReads counts it.
-func unkeyedGrantsScans(t *testing.T, plan json.RawMessage) []string {
-	t.Helper()
-	nodes := explaintest.Nodes(t, plan)
-	var unkeyed []string
-	for _, node := range nodes {
-		relation := node.Relation
-		if node.Type == "Bitmap Index Scan" {
-			for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
-				relation = nodes[at].Relation
-			}
-		}
-		if relation != "grants" {
-			continue
-		}
-		indexScan := node.Type == "Index Scan" || node.Type == "Index Only Scan" || node.Type == "Bitmap Index Scan"
-		if node.Type == "Seq Scan" || indexScan && node.IndexCond == "" {
-			unkeyed = append(unkeyed, node.String())
-		}
-	}
-	return unkeyed
-}
-
 // TestGrantReadersReadOnlyTheGrantsTheyAnswerFor pins the plans of the statements that read grants
-// for one enrollment, one request or the broker's live grants (dispatch://INFRA-7767 R5). The
-// caller holds thousands of expired and revoked grants beside 3 live ones, each grant holding the
-// placeholders of the names its live grants hold, and 40 other enrollments hold thousands more
-// expired and revoked grants beside 25 live ones each; every grant's expiry follows its insert
-// order. For each statement the generic plan reads grants through an index condition, and its
-// analyzed custom, generic and planner-default plans read at most the grants the statement answers
-// for: the caller's live grants, the broker's live grants (GrantsForApprover), or the request's one
-// grant (Get). withhold's read and write read at most the live grants' names from request_secrets
-// too. No plan of a read keyed by the enrollment reads through grants_live_expiry, the broker-wide
-// index, LiveGrants' order by expires_at included. Main's frozen statement fails the same bound on
-// every plan; Get's and GrantsForApprover's statements are main's own text, so their controls are
-// that text without the index this change adds for it (grants_request, grants_live_expiry), dropped
-// in the transaction the plan is measured in and rolled back with it. A last control rebuilds
+// for one enrollment, one request or the broker's live grants. The caller holds thousands of
+// expired and revoked grants beside 3 live ones, each grant holding the placeholders of the names
+// its live grants hold, and 40 other enrollments hold thousands more expired and revoked grants
+// beside 25 live ones each; every grant's expiry follows its insert order. For each statement the
+// generic plan reads grants through an index condition, and its analyzed custom, generic and
+// planner-default plans read at most the grants the statement answers for: the caller's live
+// grants, the broker's live grants (GrantsForApprover), or the request's one grant (Get).
+// withhold's read and write read at most the live grants' names from request_secrets too. No
+// plan of a read keyed by the enrollment reads through grants_live_expiry, the broker-wide index,
+// LiveGrants' order by expires_at included. Main's frozen statement fails the same bound on every
+// plan; Get's and GrantsForApprover's statements are main's own text, so their controls are that
+// text without the index this change adds for it (grants_request, grants_live_expiry), dropped in
+// the transaction the plan is measured in and rolled back with it. A last control rebuilds
 // grants_live_expiry on grantUnexpiredIndexed's expression and holds some plan of the enrollment
 // readers to failing its bound under it, so the bounds catch the broker-wide index keyed that way.
 func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
@@ -646,29 +621,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			[]string{"uuid"}, []string{quote(caller)}, []any{caller}, enrollmentLive, nil, true},
 	}
 
-	type namedPlan struct {
-		name string
-		plan json.RawMessage
-	}
-	// analyzedPlans is query run and measured with its values under sequential scans off, under the
-	// generic plan a prepared statement settles on, and with its values under the planner's own
-	// settings, each after the statements of schema. Each runs in a transaction it rolls back, so
-	// neither a write nor schema outlasts it.
-	analyzedPlans := func(label, preparedName, query string, c planCase, schema []string) []namedPlan {
-		var custom json.RawMessage
-		if len(schema) == 0 {
-			custom, _ = explaintest.AnalyzedPlan(t, ctx, pool, query, c.args...)
-		} else {
-			custom = explaintest.AnalyzedPlanUnder(t, ctx, pool, query, append([]string{seqScanOff}, schema...), c.args...)
-		}
-		generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, c.params, c.literals, append([]string{seqScanOff}, schema...)...)
-		planner := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, schema, c.args...)
-		return []namedPlan{
-			{label + " (AnalyzedPlan, seqscan off)", custom},
-			{label + " (AnalyzedGenericPlan, seqscan off)", generic},
-			{label + " (AnalyzedPlanUnder, planner defaults)", planner},
-		}
-	}
 	// requireNotBrokerWide fails t where plan, of a read keyed by the enrollment, reads through
 	// grants_live_expiry.
 	requireNotBrokerWide := func(t *testing.T, subject string, plan json.RawMessage) {
@@ -683,23 +635,23 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	for i, c := range cases {
 		t.Run(strings.NewReplacer(" ", "_", "(", "", ")", "", "'", "").Replace(c.name), func(t *testing.T) {
 			generic := explaintest.GenericPlan(t, ctx, conn, fmt.Sprintf("grant_reader_generic_%d", i), c.statement, c.params, c.literals, seqScanOff)
-			if unkeyed := unkeyedGrantsScans(t, generic); len(unkeyed) > 0 {
+			if unkeyed := explaintest.ScansWithoutIndexCondOf(t, generic, "grants"); len(unkeyed) > 0 {
 				t.Errorf("%s generic plan reads grants with no index condition %v:\n%s", c.name, unkeyed, explaintest.Outline(t, generic))
 			}
 			if c.enrollmentKeyed {
 				requireNotBrokerWide(t, c.name+" generic plan", generic)
 			}
-			for _, p := range analyzedPlans("new "+c.name, fmt.Sprintf("grant_reader_new_%d", i), c.statement, c, nil) {
-				reads := measureReusePlanReads(t, p.plan)
-				t.Logf("%s reads: %s", p.name, formatReuseReads(reads))
+			for _, p := range analyzedPlans(t, ctx, pool, conn, "new "+c.name, fmt.Sprintf("grant_reader_new_%d", i), c.statement, c.params, c.literals, c.args) {
+				reads := explaintest.ScanReads(t, p.plan)
+				t.Logf("%s reads: %v", p.name, reads)
 				requireReuseRowBounds(t, p.name, p.plan, reads, c.bounds)
 				if c.enrollmentKeyed {
 					requireNotBrokerWide(t, p.name, p.plan)
 				}
 			}
-			for _, p := range analyzedPlans("main "+c.name, fmt.Sprintf("grant_reader_main_%d", i), c.main, c, c.mainSchema) {
-				reads := measureReusePlanReads(t, p.plan)
-				t.Logf("%s reads: %s", p.name, formatReuseReads(reads))
+			for _, p := range analyzedPlans(t, ctx, pool, conn, "main "+c.name, fmt.Sprintf("grant_reader_main_%d", i), c.main, c.params, c.literals, c.args, c.mainSchema...) {
+				reads := explaintest.ScanReads(t, p.plan)
+				t.Logf("%s reads: %v", p.name, reads)
 				explaintest.RequireControlFails(t, p.name, "main's statement",
 					"a read of only the grants the statement answers for from a read of every expired or revoked one", p.plan,
 					func(tb testing.TB) { requireReuseRowBounds(tb, p.name, p.plan, reads, c.bounds) })
@@ -726,7 +678,7 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 		type measured struct {
 			name   string
 			plan   json.RawMessage
-			reads  []reuseScanRead
+			reads  []explaintest.ScanRead
 			bounds map[string]float64
 		}
 		var plans []measured
@@ -734,9 +686,9 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			if !c.enrollmentKeyed {
 				continue
 			}
-			for _, p := range analyzedPlans("expression-keyed "+c.name, fmt.Sprintf("grant_reader_expression_%d", i), c.statement, c, nil) {
-				reads := measureReusePlanReads(t, p.plan)
-				t.Logf("%s reads: %s", p.name, formatReuseReads(reads))
+			for _, p := range analyzedPlans(t, ctx, pool, conn, "expression-keyed "+c.name, fmt.Sprintf("grant_reader_expression_%d", i), c.statement, c.params, c.literals, c.args) {
+				reads := explaintest.ScanReads(t, p.plan)
+				t.Logf("%s reads: %v", p.name, reads)
 				plans = append(plans, measured{p.name, p.plan, reads, c.bounds})
 			}
 		}

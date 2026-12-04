@@ -16,8 +16,10 @@ body: |-
   is no longer handed back by the reuse check; its every release already refused it
   (`ErrNotYours`). `grants_enrollment_live` stays: an end's lock and revoke read every unrevoked
   grant of the enrollment, and read fewer pages of it than of an index that keys the expiry too.
-  Migrations 0056 and 0057 build their indexes with a plain `create index`, which holds off
-  inserts, updates and deletes on `grants` until the broker's migration transaction commits.
+  Migrations 0056 and 0057 build their indexes with a plain `create index if not exists`, which
+  holds off inserts, updates and deletes on `grants` until the broker's migration transaction
+  commits; an operator may build each index `CONCURRENTLY` before the deploy, and the migration
+  then skips it.
 time: 2026-12-04T05:22:11Z
 custom:
     Issue: INFRA-7767
