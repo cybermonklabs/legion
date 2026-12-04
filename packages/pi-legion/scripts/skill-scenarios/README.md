@@ -6,6 +6,7 @@
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+A planning case with `world.scan` needs a `legion` that has the credentials form and a platform words file instead (see `world.scan` below).
 The tool sends only `GET` requests to Dispatch, and reads each at the case's time (`at`, at most six fractional digits) in one of two modes:
 
 - By default, set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`. The tool trades a read-only Dispatch token cut at `at`.
@@ -100,6 +101,25 @@ The stand-in makes up every id, version, token and time it answers with (times r
 A later read of what the run wrote is served from its writes, at the cut as at no cut: a filed issue's read, comments, documents and empty lists, an issue read with the documents, comments, fields, claim, children and open approval asks the run wrote laid over its capture, and each read of a document the run uploaded or edited (its artifact, text, blocks, versions and token).
 Its row in `dispatch-reads.jsonl` carries `captured: true` and `from: "writes"`.
 The stand-in makes no near-copy refusal of a filing and no claim refusal, and it answers an approval request's coverage as unread.
+
+Optional `world.scan: "credentials"`, which only a planning case can carry, changes the stage's scan of the bundle (below).
+The default scan is the shared public leak check, which refuses customers' names, private names and private code as well as credentials.
+The bundle goes only to the build bucket, which other builds of the company read, so for such a case the stage refuses credentials and private keys alone.
+It runs `legion leak-check credentials "rebuilt case"` over the same lines as the default scan.
+That form runs gitleaks' own default rule set and nothing else, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
+Its refusal lists the line and the id of each rule that matched, never the text, and the scan's row in `rebuild.jsonl` keeps those ids as `rules`, for example `{"event": "scan", "result": "refused", "rules": ["github-pat"]}`.
+The stage runs the `legion` that `SKILL_REBUILD_LEGION` names, else the first `legion` on `PATH`.
+A `legion` released before this form does not have it and exits 2, so in the pod build one from this checkout and name it: `(cd packages/daemon && go build -o "$TMPDIR/legion" ./cmd/legion)`, then set `SKILL_REBUILD_LEGION="$TMPDIR/legion"`.
+This scan runs no shared check, so it needs no `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+
+Before that scan, the stage holds such a case to the rule `bet-992`.
+Dispatch issue BET-992 names data platforms whose content may stay outside them for at most 7 days, and a staged case can outlive that in the bucket and in its runs' records.
+Set `SKILL_REBUILD_PLATFORM_WORDS_FILE` to a file that holds those platforms' names, one word of letters and digits on each line.
+The repository holds none of those names, so the file comes from the deployment.
+For a case with `world.scan`, the stage refuses to start when the variable is unset, the file holds no word, or a line holds anything but one such word.
+A case whose bundle text names one of the platforms as a whole word, in any case, is not staged: the scan's row is `{"event": "scan", "result": "refused", "rules": ["bet-992"]}` and nothing is uploaded.
+The stage reads the same text as the scan: each key and string, and the decoded JSON and base64 inside them.
+
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -110,10 +130,10 @@ bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records
 
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
-It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
+It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with the rule `bet-992` and then `legion leak-check credentials` (above).
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
-A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
+A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text; a refusal under `world.scan` also records the ids of the rules that matched.
 After the scan, the tool verifies that the patch applies as one commit on top of `commit` before uploading the bundle, and records any refusal in `rebuild.jsonl`.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
 The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.

@@ -1,23 +1,29 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
-import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
+import { DAEMON_MODULE } from "./daemon-pane";
 import {
   captureDispatch,
   type Environment,
   RebuildCase,
   rebuild,
   runStagedCase,
+  scanForCredentials,
   scanWithLeakGuard,
 } from "./rebuild";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
 setDefaultTimeout(fileRowLimit(agentStandIn));
@@ -103,6 +109,10 @@ function fixture(task = "Decide the next action.") {
         });
       },
       scan: async () => "clean" as const,
+      // A case without world.scan never reaches the credentials form: each such row holds that.
+      async scanCredentials(): Promise<never> {
+        throw new Error("the stage ran the credentials form for a case without world.scan");
+      },
       staging: {
         async put(object: string, file: string) {
           uploads.push(object);
@@ -2502,4 +2512,224 @@ test("rebuild makes the Dispatch stand-in's records empty before the agent start
   });
   expect(modes).toEqual({ "dispatch-reads.jsonl": 0o600, "dispatch-writes.jsonl": 0o600 });
   expect(await readFile(path.join(run, "dispatch-reads.jsonl"), "utf8")).toBe("");
+});
+
+/** A planning case that opts into the credentials scan (`world.scan`). */
+const credentialsKase = RebuildCase.parse({
+  ...planningKase,
+  id: "credentials-case",
+  world: { ...planningKase.world, scan: "credentials" },
+});
+
+/** A customer's name in prose, as the stage met one in a real owner's captured comment: the
+ * shared public check refused that comment for it, and gitleaks' default rules pass it. */
+const customerProse = "a reader could make Anthropic refuse every INFRA session";
+
+/** What the public check's stand-in refuses in these rows: the planted token's shape, and the
+ * customer's name, as the shared check refused that comment. */
+const publicRefusal = /ghp_[A-Za-z0-9]{36}|\bAnthropic\b/;
+
+/** A made-up word that the platform words file of these rows names for the rule bet-992. The
+ * real words stay in the deployment's file, and the repository holds none of them. */
+const platformWord = "Quillmarsh";
+
+/** The environment of a stage whose SKILL_REBUILD_PLATFORM_WORDS_FILE names a file of these rows:
+ * the made-up word and another, one a line, around a blank line. */
+async function platformWordsEnv(dir: string): Promise<Environment> {
+  const file = path.join(dir, "platform-words");
+  await writeFile(file, `${platformWord}\n\nMarrowfen\n`, { mode: 0o600 });
+  return { SKILL_REBUILD_PLATFORM_WORDS_FILE: file };
+}
+
+/**
+ * A stand-in of `legion leak-check credentials` that answers as the form answers: for each line of
+ * its input that holds the shape of gitleaks' rule github-pat, a report line `  line <n>:
+ * github-pat` under the form's first line on stderr, and exit 3; nothing printed and exit 0 for any
+ * other input; and exit 2 for any other call. It keeps its input beside it, as credentialScanner's
+ * stand-in of the text form does.
+ */
+async function credentialsForm(dir: string): Promise<string> {
+  const legion = path.join(dir, "legion-credentials");
+  await writeFile(
+    legion,
+    `#!/bin/sh
+[ "$1:$2:$3" = 'leak-check:credentials:rebuilt case' ] || exit 2
+SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
+  const text = await Bun.stdin.text();
+  await Bun.write(process.env.SCAN_INPUT, text);
+  const found = text.split("\\n").flatMap((line, i) => /ghp_[A-Za-z0-9]{36}/.test(line) ? ["  line " + (i + 1) + ": github-pat"] : []);
+  if (found.length > 0) console.error(["LEAK CHECK: refusing rebuilt case: gitleaks\\u0027 default rules match it", ...found].join("\\n"));
+  process.exit(found.length > 0 ? 3 : 0);
+'
+`,
+    { mode: 0o700 }
+  );
+  return legion;
+}
+
+// Catches: a planning case under the credentials scan staged though its captured text holds a
+// credential, its scan row without the id of the rule that refused it, the case sent to the public
+// check in place of the form, the form fed other lines than the public check reads, or world.scan
+// taken at a moment other than planning.
+test("rebuild stages no planning case under the credentials scan whose text holds a credential, naming its rule", async () => {
+  const { dir, deps, uploads } = fixture(`Plan DEMO-21. The token is ${plantedToken}.`);
+  const legion = await credentialsForm(dir);
+  const result = await rebuild(credentialsKase, dir, await platformWordsEnv(dir), {
+    ...deps,
+    scanCredentials: (file) => scanForCredentials(file, legion),
+  }).catch((error: unknown) => error);
+  expect(uploads).toEqual([]);
+  expect(result).toEqual(new Error(`case ${credentialsKase.id} refused by the credential scan`));
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: credentialsKase.id, event: "scan", result: "refused", rules: ["github-pat"] },
+  ]);
+
+  const bundle = path.join(dir, "scan-text.json");
+  const nested = [3, { second: JSON.stringify({ token: plantedToken }) }];
+  await writeFile(bundle, JSON.stringify({ first: "line one\nline two", nested }));
+  const text = await credentialScanner(dir);
+  expect(await scanWithLeakGuard(bundle, text)).toBe("refused");
+  expect(await scanForCredentials(bundle, legion)).toEqual({
+    result: "refused",
+    rules: ["github-pat"],
+  });
+  expect(await readFile(`${legion}.stdin`, "utf8")).toBe(await readFile(`${text}.stdin`, "utf8"));
+
+  expect(() =>
+    RebuildCase.parse({ ...kase, world: { ...kase.world, scan: "credentials" } })
+  ).toThrow("world.scan is only valid at the planning moment");
+});
+
+// Catches: a planning case under the credentials scan whose text names a customer in prose
+// refused, as the public check refuses it, or staged without its scan row, or with rules on a
+// clean scan.
+test("rebuild stages a planning case under the credentials scan whose text names a customer in prose", async () => {
+  const { dir, deps, uploads } = fixture(`Plan DEMO-21: ${customerProse}.`);
+  const legion = await credentialsForm(dir);
+  const text = await credentialScanner(dir, publicRefusal);
+  await rebuild(credentialsKase, dir, await platformWordsEnv(dir), {
+    ...deps,
+    scan: (file) => scanWithLeakGuard(file, text),
+    scanCredentials: (file) => scanForCredentials(file, legion),
+  });
+  expect(uploads).toHaveLength(1);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: credentialsKase.id, event: "scan", result: "clean" },
+    ...["staging", "staged", "deleted"].map((event) => ({
+      case: credentialsKase.id,
+      event,
+      object: uploads[0],
+      sha256: expect.any(String),
+    })),
+  ]);
+  expect(await readFile(`${legion}.stdin`, "utf8")).toContain(customerProse);
+});
+
+// Catches: a planning case under the credentials scan staged though its text names a data
+// platform of BET-992 (in another case than the file writes it), its row without the rule
+// bet-992, the credentials form run on it, a word matched inside another word, or a stage that
+// starts with no platform words file named.
+test("rebuild stages no planning case under the credentials scan whose text names a data platform of BET-992", async () => {
+  const named = fixture(`Plan DEMO-21 from the ${platformWord.toLowerCase()} transcript.`);
+  const legion = await credentialsForm(named.dir);
+  const env = await platformWordsEnv(named.dir);
+  const scanCredentials = (file: string) => scanForCredentials(file, legion);
+  const result = await rebuild(credentialsKase, named.dir, env, {
+    ...named.deps,
+    scanCredentials,
+  }).catch((error: unknown) => error);
+  expect(named.uploads).toEqual([]);
+  expect(result).toEqual(
+    new Error(
+      `case ${credentialsKase.id} refused by the rule bet-992: its text names a data platform of BET-992`
+    )
+  );
+  expect(await jsonl(path.join(named.dir, "rebuild.jsonl"))).toEqual([
+    { case: credentialsKase.id, event: "scan", result: "refused", rules: ["bet-992"] },
+  ]);
+  expect(await stat(`${legion}.stdin`).catch(() => undefined)).toBeUndefined();
+
+  // The control: the word inside another word names no platform, and the case is staged.
+  const inside = fixture(`Plan DEMO-21 beside the ${platformWord}ing ledger.`);
+  await rebuild(credentialsKase, inside.dir, env, { ...inside.deps, scanCredentials });
+  expect(inside.uploads).toHaveLength(1);
+
+  const unnamed = fixture();
+  await expect(rebuild(credentialsKase, unnamed.dir, {}, unnamed.deps)).rejects.toThrow(
+    "SKILL_REBUILD_PLATFORM_WORDS_FILE is required"
+  );
+  expect(unnamed.fetches).toEqual([]);
+});
+
+// Catches: a case without world.scan run through the credentials form, which passes a customer's
+// name, rather than through the public check as INFRA-5581's cases are, or its refusal row given
+// rules.
+test("rebuild refuses a case without world.scan whose text names a customer in prose, by the public check", async () => {
+  const { dir, deps, uploads } = fixture(`Plan DEMO-21: ${customerProse}.`);
+  const legion = await credentialsForm(dir);
+  const text = await credentialScanner(dir, publicRefusal);
+  const result = await rebuild(
+    planningKase,
+    dir,
+    {},
+    {
+      ...deps,
+      scan: (file) => scanWithLeakGuard(file, text),
+      scanCredentials: (file) => scanForCredentials(file, legion),
+    }
+  ).catch((error: unknown) => error);
+  expect(uploads).toEqual([]);
+  expect(result).toEqual(new Error(`case ${planningKase.id} refused by the credential scan`));
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: planningKase.id, event: "scan", result: "refused" },
+  ]);
+});
+
+/** The go build of cmd/legion in packages/daemon: the whole binary, from the build cache the
+ * pi-legion job restores (ci-job-pi-legion.yaml's go-daemon cache) or from none. In an issue pod,
+ * with two jobs, it took 9.6 s from a cache a test build of cmd/legion had warmed, and that test
+ * build, from an empty cache, 3 minutes; 10 minutes is past both, as daemon-standin.test.ts's
+ * GO_BOUND is for the rig's `go run`. */
+const LEGION_BUILD: Wait = { part: "the go build of cmd/legion", boundMs: 600_000 };
+const withGo = hostGate({ programs: ["go"] });
+
+// The stand-in above answers as the credentials form answers; these rows hold that to the form of
+// a legion built from this checkout, once for the file. Their names hold no "rebuild", so a run
+// that selects the stage's rows by that word builds no binary.
+withGo.describe("a legion built from this checkout", () => {
+  const bin = temporaryDirectory("credentials-legion");
+  const legion = path.join(bin, "legion");
+  beforeAll(async () => {
+    if (withGo.missing) return;
+    const build = await spawnWithinAsync(
+      LEGION_BUILD,
+      ["go", "build", "-o", legion, "./cmd/legion"],
+      { cwd: DAEMON_MODULE }
+    );
+    if (build.exitCode !== 0) {
+      throw new Error(`go build of cmd/legion exited ${build.exitCode}: ${build.stderr}`);
+    }
+  }, rowLimit(LEGION_BUILD));
+
+  // Catches: the stage reading the real credentials form otherwise than the form answers: a
+  // planted token's case staged, or refused without the id of gitleaks' rule github-pat, or a
+  // customer's name in prose refused.
+  test("answers the stage's credentials scan: a planted token refused by github-pat, a customer's name staged", async () => {
+    const token = fixture(`Plan DEMO-21. The token is ${plantedToken}.`);
+    const scanCredentials = (file: string) => scanForCredentials(file, legion);
+    const env = await platformWordsEnv(token.dir);
+    const refused = await rebuild(credentialsKase, token.dir, env, {
+      ...token.deps,
+      scanCredentials,
+    }).catch((error: unknown) => error);
+    expect(refused).toEqual(new Error(`case ${credentialsKase.id} refused by the credential scan`));
+    expect(token.uploads).toEqual([]);
+    expect(await jsonl(path.join(token.dir, "rebuild.jsonl"))).toEqual([
+      { case: credentialsKase.id, event: "scan", result: "refused", rules: ["github-pat"] },
+    ]);
+
+    const customer = fixture(`Plan DEMO-21: ${customerProse}.`);
+    await rebuild(credentialsKase, customer.dir, env, { ...customer.deps, scanCredentials });
+    expect(customer.uploads).toHaveLength(1);
+  });
 });

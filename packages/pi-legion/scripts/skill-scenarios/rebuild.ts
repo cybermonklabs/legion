@@ -125,6 +125,10 @@ const CaseWorldFields = z.strictObject({
       message: "world.spareKeys must name each key once",
     })
     .optional(),
+  /** `credentials` has the stage scan a planning case for credentials and private keys alone,
+   * by gitleaks' default rules (`scanForCredentials`), after the rule bet-992 (`platformPattern`);
+   * absent runs the public leak check, as for every other case. */
+  scan: z.literal("credentials").optional(),
   github: z.array(GhRoute),
   dispatch: z
     .array(z.strictObject({ path: ReadPath, body: JsonText }))
@@ -160,12 +164,19 @@ const CaseWorldFields = z.strictObject({
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-).superRefine(({ moment, pull, anchors, filed, spareKeys }, context) => {
+).superRefine(({ moment, pull, anchors, filed, spareKeys, scan }, context) => {
   if (spareKeys?.some((key) => filed?.includes(key))) {
     context.addIssue({
       code: "custom",
       path: ["spareKeys"],
       message: "world.spareKeys must hold no key of world.filed",
+    });
+  }
+  if (scan !== undefined && moment !== "planning") {
+    context.addIssue({
+      code: "custom",
+      path: ["scan"],
+      message: "world.scan is only valid at the planning moment",
     });
   }
   if (moment === "planning") return;
@@ -261,6 +272,9 @@ export type Environment = Readonly<Record<string, string | undefined>>;
 /** Makes a detached checkout of commit in directory, with no remote. */
 type Checkout = (commit: string, directory: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
+/** The credentials form's answer (`scanForCredentials`): on a refusal, the ids of the gitleaks
+ * rules that matched, and never the text they matched. */
+type CredentialScan = { result: ScanResult; rules: readonly string[] };
 type Staging = {
   put: (object: string, file: string) => Promise<void>;
   delete: (object: string) => Promise<void>;
@@ -279,7 +293,10 @@ type RebuildDependencies = {
     follow?: FollowReads
   ) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
+  /** The public leak check, for a case without `world.scan` (`scanWithLeakGuard`). */
   scan: (file: string) => Promise<ScanResult>;
+  /** The credentials form, for a case whose `world.scan` is `credentials` (`scanForCredentials`). */
+  scanCredentials: (file: string) => Promise<CredentialScan>;
   staging: Staging;
   // Return only after all runs have ended, including on failure.
   runJobs: (object: string) => Promise<void>;
@@ -288,7 +305,7 @@ type RebuildDependencies = {
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "patch"; result: "refused"; reason: string }
-  | { event: "scan"; result: ScanResult | "unavailable" }
+  | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 async function append(file: string, row: object): Promise<void> {
@@ -560,6 +577,8 @@ export async function rebuild(
   deps: RebuildDependencies
 ): Promise<void> {
   checkRepository(input.issue.repository);
+  // Set exactly when the case opts into the credentials scan, and read before anything is fetched.
+  const platforms = input.world.scan === "credentials" ? await platformPattern(env) : undefined;
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
@@ -628,14 +647,31 @@ export async function rebuild(
     const contents = `${JSON.stringify(staged)}\n`;
     const file = path.join(scratch, "case.json");
     await writeFile(file, contents, { mode: 0o600 });
+    // The rule bet-992 (platformPattern) comes before the credentials scan: a case that names a
+    // data platform of BET-992 is not staged, whatever the scan would answer.
+    if (platforms !== undefined && namesAPlatform(staged, platforms)) {
+      await record({ event: "scan", result: "refused", rules: [PLATFORM_RULE] });
+      throw new Error(
+        `case ${input.id} refused by the rule ${PLATFORM_RULE}: its text names a data platform of BET-992`
+      );
+    }
     let scan: ScanResult;
+    let rules: readonly string[] | undefined;
     try {
-      scan = await deps.scan(file);
+      if (platforms === undefined) {
+        scan = await deps.scan(file);
+      } else {
+        ({ result: scan, rules } = await deps.scanCredentials(file));
+      }
     } catch (error) {
       await record({ event: "scan", result: "unavailable" });
       throw error;
     }
-    await record({ event: "scan", result: scan });
+    await record({
+      event: "scan",
+      result: scan,
+      ...(scan === "refused" && rules !== undefined ? { rules } : {}),
+    });
     if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
 
     if (input.patch !== undefined) {
@@ -741,18 +777,22 @@ function skipJsonSpace(text: string, start: number): number {
   return at;
 }
 
-export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
-  const lines = scanLines(await Bun.file(file).json());
+/** The bundle's scan lines (`scanLines`) as a stream for a scanner's stdin, read as it reads. */
+function scanInput(bundle: unknown): ReadableStream<Uint8Array> {
+  const lines = scanLines(bundle);
   const encoder = new TextEncoder();
-  const stdin = new ReadableStream({
+  return new ReadableStream({
     pull(controller) {
       const line = lines.next();
       if (line.done) controller.close();
       else controller.enqueue(encoder.encode(line.value));
     },
   });
+}
+
+export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
   const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
-    stdin,
+    stdin: scanInput(await Bun.file(file).json()),
     stdout: "ignore",
     stderr: "ignore",
   });
@@ -765,6 +805,80 @@ export async function scanWithLeakGuard(file: string, legion = "legion"): Promis
     default:
       throw new Error("legion leak-check text could not scan the rebuilt case");
   }
+}
+
+/** One line of the credentials form's report: the line of its input and the gitleaks rule's id. */
+const CREDENTIAL_FINDING = /^ {2}line \d+: ([a-z0-9][a-z0-9._-]*)$/gm;
+
+/**
+ * The scan of a case whose `world.scan` is `credentials`: `<legion> leak-check credentials
+ * "rebuilt case"` over the lines `scanWithLeakGuard` feeds the public check. The form runs
+ * gitleaks' own default rule set alone (packages/daemon/internal/leakguard's CheckCredentials), so
+ * it refuses credentials and private keys and passes a customer's name or a private name, which
+ * may stay in the build bucket; it exits as the text form does. Its refusal prints the line and
+ * the id of each rule that matched and never the text, so its stderr is read for the ids; a line
+ * of it in no other shape is dropped, so nothing else of it reaches the record.
+ */
+export async function scanForCredentials(file: string, legion: string): Promise<CredentialScan> {
+  const proc = Bun.spawn([legion, "leak-check", "credentials", "rebuilt case"], {
+    stdin: scanInput(await Bun.file(file).json()),
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [code, report] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  switch (code) {
+    case 0:
+      return { result: "clean", rules: [] };
+    case 3:
+      return {
+        result: "refused",
+        rules: [...new Set(Array.from(report.matchAll(CREDENTIAL_FINDING), ([, rule]) => rule))],
+      };
+    default:
+      // A legion released before the form answers it as an unknown command, exit 2.
+      throw new Error(
+        `legion leak-check credentials could not scan the rebuilt case (exit ${code}); a legion without the credentials form exits 2, so point SKILL_REBUILD_LEGION at one built from this checkout`
+      );
+  }
+}
+
+/**
+ * The rule bet-992: the content of the data platforms that Dispatch issue BET-992 names may stay
+ * outside those platforms for at most 7 days, and a staged case lives on in the build bucket's
+ * object versions and in its runs' records. So a case whose `world.scan` is `credentials` is not
+ * staged when its text names one of those platforms, and its scan row says `rules: ["bet-992"]`.
+ */
+const PLATFORM_RULE = "bet-992";
+const PLATFORM_WORDS_FILE = "SKILL_REBUILD_PLATFORM_WORDS_FILE";
+
+/**
+ * The pattern of the rule bet-992: each word of the file `SKILL_REBUILD_PLATFORM_WORDS_FILE`
+ * names, one a line, matched whole and in any case. The words stay in that file, outside the
+ * repository, which must hold none of them; no message here prints one.
+ */
+async function platformPattern(env: Environment): Promise<RegExp> {
+  const lines = (await readFile(required(env, PLATFORM_WORDS_FILE), "utf8")).split("\n");
+  const words: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const word = line.trim();
+    if (word === "") continue;
+    if (!/^[A-Za-z0-9]+$/.test(word)) {
+      throw new Error(
+        `line ${index + 1} of the file ${PLATFORM_WORDS_FILE} names holds no single word of letters and digits`
+      );
+    }
+    words.push(word);
+  }
+  if (words.length === 0) throw new Error(`the file ${PLATFORM_WORDS_FILE} names holds no word`);
+  return new RegExp(`\\b(?:${words.join("|")})\\b`, "i");
+}
+
+/** Whether a scan line of the bundle (`scanLines`) names a platform of the rule bet-992. */
+function namesAPlatform(bundle: unknown, platforms: RegExp): boolean {
+  for (const line of scanLines(bundle)) {
+    if (platforms.test(line)) return true;
+  }
+  return false;
 }
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
@@ -1366,6 +1480,10 @@ async function main(): Promise<void> {
       required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
       return scanWithLeakGuard(file);
     },
+    // A legion released before the credentials form has none: a stage in the pod points
+    // SKILL_REBUILD_LEGION at one built from this checkout.
+    scanCredentials: (file) =>
+      scanForCredentials(file, process.env.SKILL_REBUILD_LEGION || "legion"),
     staging: {
       put: (object, file) =>
         checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),
