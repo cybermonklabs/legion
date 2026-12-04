@@ -1293,11 +1293,11 @@ func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map
 // cutIssuerNames splits an account entry's text into its <name>=<account> head and the issuer
 // names it ends with, =<issuer name>[,<issuer name>…], as the entry writes them, "" where it ends
 // with none. A ServiceAccount subject and a Google address hold no "=", so an entry's second "="
-// is where its names begin. named is false for an entry that ends in that "=" and names nothing
+// is where its names begin. ok is false for an entry that ends in that "=" and names nothing
 // after it. BROKER_API_ACCOUNTS, BROKER_SERVICE_LOGINS and BROKER_NATS_SERVICES (parseNATSService)
 // cut their entries here, and the account's own provider reads the names
 // (boot.Settings.EntryIssuers).
-func cutIssuerNames(text string) (head, names string, named bool) {
+func cutIssuerNames(text string) (head, names string, ok bool) {
 	fields := strings.SplitN(text, "=", 3)
 	switch {
 	case len(fields) < 3:

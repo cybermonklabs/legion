@@ -90,8 +90,8 @@ func issuerNames(issuers []oidc.NamedIssuer) string {
 	return strings.Join(names, ", ")
 }
 
-// issuerNamed answers the index in issuers of the issuer named name, and -1 where none has it.
-func issuerNamed(issuers []oidc.NamedIssuer, name string) int {
+// issuerIndex answers the index in issuers of the issuer named name, and -1 where none has it.
+func issuerIndex(issuers []oidc.NamedIssuer, name string) int {
 	return slices.IndexFunc(issuers, func(issuer oidc.NamedIssuer) bool { return issuer.Name == name })
 }
 
@@ -129,7 +129,7 @@ func accountIssuers(setting, text string, names []string, issuers []oidc.NamedIs
 		if slices.Contains(names[:i], name) {
 			return nil, fmt.Errorf("%s names the issuer %q twice, got %q; name it once", setting, name, text)
 		}
-		if issuerNamed(issuers, name) < 0 {
+		if issuerIndex(issuers, name) < 0 {
 			return nil, fmt.Errorf("%s names the issuer %q, which BROKER_K8S_OIDC_ISSUER does not hold, got %q: its issuers are %s", setting, name, text, issuerNames(issuers))
 		}
 	}
@@ -159,11 +159,11 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 	var taken []oidc.NamedIssuer
 	for name := range strings.SplitSeq(value, ",") {
 		name = strings.TrimSpace(name)
-		held := issuerNamed(issuers, name)
+		held := issuerIndex(issuers, name)
 		switch {
 		case name == "":
 			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER must be issuer names of BROKER_K8S_OIDC_ISSUER separated by commas, with none empty, got %q", value)
-		case issuerNamed(taken, name) >= 0:
+		case issuerIndex(taken, name) >= 0:
 			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names the issuer %q twice, got %q; name it once", name, value)
 		case held < 0:
 			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names %q, which BROKER_K8S_OIDC_ISSUER does not hold: its issuers are %s", name, issuerNames(issuers))
@@ -233,7 +233,7 @@ func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names
 		return nil, namesRefused(err)
 	}
 	for _, name := range taken {
-		if issuerNamed(exchangeTakes, name) >= 0 {
+		if issuerIndex(exchangeTakes, name) >= 0 {
 			continue
 		}
 		if names == nil {
@@ -267,7 +267,7 @@ func sessionNamesIssuers(session string, issuers []oidc.NamedIssuer) bool {
 		return false
 	}
 	for name := range strings.SplitSeq(session, ",") {
-		if issuerNamed(issuers, name) < 0 {
+		if issuerIndex(issuers, name) < 0 {
 			return false
 		}
 	}

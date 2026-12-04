@@ -312,12 +312,12 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // must name the operator entry's account, from an issuer that entry names; anything else, every
 // other entry's token and a person's broker token among them, is 403 not_operator. A person's
 // broker token is also every session that person's agents run, so it cannot single out one
-// operator. A token whose check
-// reached no verdict because its issuer's key set could not be read is no refusal: 503
-// issuer_unavailable with Retry-After (operatorCaller). Every route of the
-// class spends its source address's bucket first, the one the account class spends
-// (authenticate), so a flood of forged tokens costs no verification. The handler is given the
-// operator's account, which every row it writes names as its writer.
+// operator. A token whose check reached no verdict because its issuer's discovery document has
+// not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
+// Retry-After (operatorCaller). Every route of the class spends its source address's bucket
+// first, the one the account class spends (authenticate), so a flood of forged tokens costs no
+// verification. The handler is given the operator's account, which every row it writes names as
+// its writer.
 //
 // It is a class of its own rather than a power of accountAuth's because the operator is no caller
 // BROKER_API_ACCOUNTS lists: its authority is the operator entry of the NATS auth service's list,

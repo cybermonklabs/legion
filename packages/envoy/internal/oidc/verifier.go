@@ -1,10 +1,10 @@
 // Package oidc verifies OIDC tokens — a Kubernetes pod's projected service-account
 // token among them — against one issuer and one or more audiences (Verifier,
-// LazyVerifier), as the Dispatch server and the Envoy listener do, or against a
-// set of named issuers that share one list of audiences (IssuerSet), as the
-// secrets broker does for the clusters it trusts, each token checked by the
-// issuer it names. It also signs a person in to Dispatch with the authorization
-// code flow against its sign-in issuer (CodeFlow).
+// LazyVerifier), as the Dispatch server and the Envoy listener do. An IssuerSet
+// holds the verifiers of several named issuers that share one list of audiences,
+// reads each in the background, and answers each issuer's keys (IssuerSet.Key), as
+// the secrets broker needs for the clusters it trusts. It also signs a person in to
+// Dispatch with the authorization code flow against its sign-in issuer (CodeFlow).
 package oidc
 
 import (

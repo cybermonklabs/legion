@@ -11,12 +11,12 @@ package identity
 
 import (
 	"context"
-	"crypto"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // Kind names one identity provider: "kubernetes", "google", "github".
@@ -65,10 +65,7 @@ func (e *NoAccountError) Error() string { return e.Reason }
 
 // KeySource answers the public key a token's header names: *oidc.Keys is one, reading the
 // issuer's published set.
-type KeySource interface {
-	// Key is the public key a token naming kid and signed with alg is checked against.
-	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
-}
+type KeySource = oidc.KeySource
 
 // Launcher says what launcher credential a trade of a token type mints beside its access token.
 type Launcher int

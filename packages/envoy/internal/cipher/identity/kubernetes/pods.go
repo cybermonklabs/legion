@@ -200,10 +200,8 @@ func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
 		return issuers[0].Name, true
 	}
 	iss, _ := token["iss"].(string)
-	for _, issuer := range issuers {
-		if issuer.URL == iss {
-			return issuer.Name, true
-		}
+	if name, ok := oidc.IssuerName(issuers, &iss); ok {
+		return name, true
 	}
 	return iss, false
 }

@@ -115,7 +115,7 @@ func (r *issuerReads) note(ctx context.Context, issuer oidc.NamedIssuer, err err
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		// Of the tokens a burst answers at once, one alone swaps false for true, so the burst
 		// writes one line.
-		if !unreadable.Swap(true) {
+		if unreadable.CompareAndSwap(false, true) {
 			slog.Warn(issuerUnreadableMessage, append(issuerAttrs(issuer), "error", err)...)
 		}
 	case err == nil:
@@ -135,8 +135,7 @@ func (r *issuerReads) readable(issuer oidc.NamedIssuer) {
 // reads and the background read, which can find one recovery at once, one alone swaps true for
 // false, so the recovery writes one line.
 func markReadable(issuer oidc.NamedIssuer, unreadable *atomic.Bool) {
-	// Loaded before it is swapped, so a key of an issuer that can be read writes nothing.
-	if unreadable.Load() && unreadable.Swap(false) {
+	if unreadable.CompareAndSwap(true, false) {
 		slog.Info(issuerReadableMessage, issuerAttrs(issuer)...)
 	}
 }

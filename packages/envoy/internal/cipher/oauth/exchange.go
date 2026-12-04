@@ -348,8 +348,10 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 		oauthwire.TokenTypeProxyPlaceholder: &rfc8693.DefaultTokenType{Name: oauthwire.TokenTypeProxyPlaceholder},
 	}
 	for _, tt := range c.Registry.TokenTypes() {
-		validate := issuersKeyFunc(ctx, tt.Issuers)
-		if len(tt.Issuers) == 0 {
+		var validate jwt.Keyfunc
+		if len(tt.Issuers) > 0 {
+			validate = issuersKeyFunc(ctx, tt.Issuers)
+		} else {
 			validate = keyFunc(ctx, tt.Keys)
 		}
 		types[tt.Name] = &rfc8693.JWTType{

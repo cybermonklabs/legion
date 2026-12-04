@@ -1,3 +1,5 @@
+// Package exchange holds the rules the RFC 8693 token exchange decides a trade with.
+//
 // The principal is the caller's standing identity, never the instance asking: the listed account
 // for a pod, the listed workflow for a run, the listed Google account for a machine, the person
 // for a sign-in and for a dev box. A session name belongs to one principal, so a pod's
