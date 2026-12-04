@@ -20,7 +20,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -184,24 +183,12 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
 }
 
 const SendControls = createContext<SessionSends | null>(null);
-const SendShrinkObserver = createContext<(() => void) | null>(null);
-
-/** Sample after React removes this part of the held row, before another commit can grow it. */
-function useObserveSendRemoval(visible: boolean): void {
-  const observeShrink = useContext(SendShrinkObserver);
-  const wasVisible = useRef(visible);
-  useLayoutEffect(() => {
-    if (wasVisible.current && !visible) observeShrink?.();
-    wasVisible.current = visible;
-  }, [observeShrink, visible]);
-}
 
 function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
   const sends = useContext(SendControls);
   if (sends === null) throw new Error("A held Send row needs SendControls");
   // The write can settle before the runtime publishes the updated marks for this row.
   const held = sends.pending.find((send) => send.rowKey === rowKey);
-  useObserveSendRemoval(held !== undefined);
   return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
 }
 
@@ -228,7 +215,6 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
   const held = heldSendRowKey !== undefined;
-  useObserveSendRemoval(held);
   if (actor !== undefined) {
     return (
       <div
@@ -781,10 +767,12 @@ export function AgentThread({
               `[overflow-anchor:none]` (the sidebar's precedent in `app.tsx`) leaves the hook's
               own compensation the only one there is: the browser's anchoring would adjust a
               rebuild a frame after the hook already had, hiding that compensation and arriving
-              as a scroll event nothing can tell from the reader's own. */}
+              as a scroll event nothing can tell from the reader's own. While following, the
+              invisible `::after` keeps a minimum scroll range until the hook reconciles the
+              real end, without becoming part of the transcript layout or taking any input. */}
           <ThreadPrimitive.Viewport
             autoScroll={false}
-            className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
             // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
             data-live-thread=""
             data-testid="agent-thread"
@@ -796,9 +784,9 @@ export function AgentThread({
             scrollToBottomOnRunStart={false}
             scrollToBottomOnThreadSwitch={false}
           >
-            {/* One wrapper around everything the viewport scrolls: the hook's `ResizeObserver`
-                measures the viewport's first element child as the transcript's height. */}
-            <div>
+            {/* Contain the turns' margins so the first child's height measures the whole
+                transcript. The viewport pseudo-element is not part of this wrapper. */}
+            <div className="flow-root">
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
@@ -807,11 +795,9 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <SendShrinkObserver.Provider value={follow.observeSendShrink}>
-                <SendControls.Provider value={sends}>
-                  <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
-                </SendControls.Provider>
-              </SendShrinkObserver.Provider>
+              <SendControls.Provider value={sends}>
+                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              </SendControls.Provider>
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (

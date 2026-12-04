@@ -1,24 +1,22 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
-import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
-import { type LiveFollowControl, useLiveFollow } from "./use-live-follow";
+import { LIVE_SCROLL_FLOOR, type LiveFollowControl, useLiveFollow } from "./use-live-follow";
 
 // happy-dom has no layout engine, no ResizeObserver and no hit testing, so the harness is the
-// geometry: the viewport is `VIEWPORT_HEIGHT` tall with its top edge at `VIEWPORT_TOP` on the
-// screen, every turn is `TURN_HEIGHT` tall, and the content is as tall as the turns it holds plus
-// whatever a streaming turn or a collapsing fold has added (`extraHeight`). The layout helpers
-// keep the browser's clamped position so later growth cannot undo it.
+// geometry: the viewport starts `VIEWPORT_HEIGHT` tall with its top edge at `VIEWPORT_TOP`,
+// every turn is `TURN_HEIGHT` tall, and `extraHeight` models growth or shrinkage of the content.
+// The viewport's scroll range, unlike the wrapper's height, includes the CSS reservation.
 const TURN_HEIGHT = 100;
 const TURN_SELECTOR = "[data-message-id]";
 const VIEWPORT_HEIGHT = 300;
 const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
-const SEND_CONTROLS_HEIGHT = 36;
 
 interface Geometry {
   /** Content beyond the rendered turns: the text a turn is streaming, or a fold collapsing when
@@ -26,6 +24,7 @@ interface Geometry {
   extraHeight: number;
   /** What the element stores, before a read clamps it. */
   scrollTop: number;
+  viewportHeight: number;
 }
 
 interface Props {
@@ -41,8 +40,6 @@ interface Props {
   /** The turns the DOM actually holds, where they lag the ids the way assistant-ui's runtime
    *  does; `null` renders `contentIds` itself. */
   renderedIds: string[] | null;
-  /** Whether the pending Send controls have been removed. */
-  sendStored: boolean;
   /** Whether the first Dispatch read still has not answered. */
   storedPending: boolean;
   /** Changing it remounts the viewport element, as the view's error boundary does when a reset
@@ -64,26 +61,38 @@ function box(top: number, height: number): DOMRect {
   };
 }
 
+function transcriptHeight(node: HTMLElement, geometry: Geometry): number {
+  return Math.max(
+    0,
+    node.querySelectorAll(TURN_SELECTOR).length * TURN_HEIGHT + geometry.extraHeight
+  );
+}
+
 function installGeometry(node: HTMLElement, geometry: Geometry): void {
   // Every element starts at the top of its content, so a node that replaces another carries
   // none of its position - which is the whole difficulty a replaced viewport makes.
   geometry.scrollTop = 0;
-  const contentHeight = () =>
-    node.querySelectorAll(TURN_SELECTOR).length * TURN_HEIGHT +
-    geometry.extraHeight -
-    (node.hasAttribute("data-send-stored") ? SEND_CONTROLS_HEIGHT : 0);
-  Object.defineProperty(node, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
-  Object.defineProperty(node, "scrollHeight", { configurable: true, get: contentHeight });
+  const scrollHeight = () => {
+    const floor = Number.parseFloat(node.style.getPropertyValue(LIVE_SCROLL_FLOOR)) || 0;
+    return Math.max(transcriptHeight(node, geometry), geometry.viewportHeight + floor);
+  };
+  const clamp = (top: number) =>
+    Math.max(0, Math.min(top, scrollHeight() - geometry.viewportHeight));
+  Object.defineProperty(node, "clientHeight", {
+    configurable: true,
+    get: () => geometry.viewportHeight,
+  });
+  Object.defineProperty(node, "scrollHeight", { configurable: true, get: scrollHeight });
   Object.defineProperty(node, "scrollTop", {
     configurable: true,
-    get: () => Math.max(0, Math.min(geometry.scrollTop, contentHeight() - VIEWPORT_HEIGHT)),
+    get: () => clamp(geometry.scrollTop),
     set: (value: number) => {
-      geometry.scrollTop = value;
+      geometry.scrollTop = clamp(value);
     },
   });
 }
 
-function installRects(): () => void {
+function installRects(geometry: Geometry): () => void {
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -92,7 +101,10 @@ function installRects(): () => void {
       return box(0, 0);
     }
     if (viewport === this) {
-      return box(VIEWPORT_TOP, VIEWPORT_HEIGHT);
+      return box(VIEWPORT_TOP, geometry.viewportHeight);
+    }
+    if (viewport.firstElementChild === this) {
+      return box(VIEWPORT_TOP - viewport.scrollTop, transcriptHeight(viewport, geometry));
     }
     const index = [...viewport.querySelectorAll(TURN_SELECTOR)].indexOf(this);
     return index === -1
@@ -105,10 +117,10 @@ function installRects(): () => void {
 /** The hit test the hook probes the reader's turn with, over the same geometry `installRects`
  *  draws: happy-dom answers every point with null, which would leave the hook its "nothing can
  *  be hit-tested" fallback and no row about where the reader actually is. */
-function installHitTest(): () => void {
+function installHitTest(geometry: Geometry): () => void {
   const spy = spyOn(document, "elementFromPoint").mockImplementation((_x: number, y: number) => {
     const viewport = document.querySelector<HTMLElement>(`[data-testid="${VIEWPORT_TESTID}"]`);
-    if (viewport === null || y < VIEWPORT_TOP || y > VIEWPORT_TOP + VIEWPORT_HEIGHT) {
+    if (viewport === null || y < VIEWPORT_TOP || y > VIEWPORT_TOP + geometry.viewportHeight) {
       return null;
     }
     const turns = [...viewport.querySelectorAll<HTMLElement>(TURN_SELECTOR)];
@@ -127,7 +139,6 @@ function Harness({
   places,
   renderedIds,
   replayCount,
-  sendStored,
   storedPending,
   viewportKey,
 }: Props & {
@@ -163,20 +174,8 @@ function Harness({
     storedPending,
     viewport,
   });
-  const { observeSendShrink } = control.current;
-  useLayoutEffect(() => {
-    if (sendStored && viewport !== null) {
-      geometry.scrollTop = viewport.scrollTop;
-      observeSendShrink();
-    }
-  }, [geometry, observeSendShrink, sendStored, viewport]);
   return (
-    <div
-      data-send-stored={sendStored ? "" : undefined}
-      data-testid={VIEWPORT_TESTID}
-      key={viewportKey}
-      ref={attach}
-    >
+    <div data-testid={VIEWPORT_TESTID} key={viewportKey} ref={attach}>
       {/* The content wrapper, whose height is the transcript's: the hook observes it too. */}
       <div>
         {(renderedIds ?? contentIds).map((id) => (
@@ -218,11 +217,11 @@ function startHarness(
   initialPlace: LivePlace | null = null,
   storedPending = false
 ): LiveFollowHarness {
-  const geometry: Geometry = { extraHeight: 0, scrollTop: 0 };
+  const geometry: Geometry = { extraHeight: 0, scrollTop: 0, viewportHeight: VIEWPORT_HEIGHT };
   const control: { current: LiveFollowControl | null } = { current: null };
   const places: (LivePlace | null)[] = [];
-  const restoreRects = installRects();
-  const restoreHitTest = installHitTest();
+  const restoreRects = installRects(geometry);
+  const restoreHitTest = installHitTest(geometry);
   const sizes = installResizeObserver();
   let props: Props = {
     contentIds,
@@ -232,7 +231,6 @@ function startHarness(
     places,
     renderedIds: null,
     replayCount: 0,
-    sendStored: false,
     storedPending,
     viewportKey: "first",
   };
@@ -343,45 +341,48 @@ test("a scroll back stops following even though the content grew in the same eve
   }
 });
 
-test("the clamp that follows a shrink does not stop following", () => {
-  const live = startHarness([...SIX]);
-
-  try {
-    // A fold collapses: 200 px of content goes, and the reader's position, which was the live
-    // end, is past the end of what is left, so the browser clamps it. No reader acted, and the
-    // clamp is the live end itself, so following survives it.
-    live.scroll({ extraHeight: -200 });
-
-    expect(live.atEnd()).toBe(true);
-    expect(live.position()).toBe(100);
-
-    live.resize();
-
-    expect(live.position()).toBe(100);
-    expect(live.atEnd()).toBe(true);
-  } finally {
-    live.stop();
-  }
-});
-
-test.each(["without input", "after a wheel that did not scroll"] as const)(
-  "a verified Send clamp followed by growth before its scroll event keeps following %s",
-  (input) => {
+test.each([100, 0])(
+  "a rendered shrink releases the old range and follows the new end %i",
+  (end) => {
     const live = startHarness([...SIX]);
 
     try {
-      if (input === "after a wheel that did not scroll") {
-        live.viewport().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 }));
-      }
-      live.update({ sendStored: true });
-      expect(live.position()).toBe(264);
+      live.layout({ extraHeight: end - 300 });
+      expect(live.position()).toBe(300);
 
-      // The layout commit saw the clamp at the end. By the time its scroll event fires,
-      // there are 46 more pixels below it.
-      live.scroll({ extraHeight: 46 });
-      expect(live.position()).toBe(264);
+      // ResizeObserver runs before paint. Keep following, but leave no extra range to scroll into.
+      live.resize();
+      const viewport = live.viewport();
+      expect(viewport.scrollHeight - viewport.clientHeight).toBe(end);
+      expect(live.position()).toBe(end);
       expect(live.atEnd()).toBe(true);
 
+      live.scroll();
+      expect(live.atEnd()).toBe(true);
+
+      live.layout({ extraHeight: 10 });
+      expect(live.position()).toBe(end);
+      live.resize();
+      expect(live.position()).toBe(310);
+      expect(live.atEnd()).toBe(true);
+    } finally {
+      live.stop();
+    }
+  }
+);
+
+test.each(["content shrinks", "viewport grows"] as const)(
+  "an intermediate layout that %s cannot clamp the viewport before growth",
+  (change) => {
+    const live = startHarness([...SIX]);
+
+    try {
+      live.layout(change === "content shrinks" ? { extraHeight: -36 } : { viewportHeight: 336 });
+      expect(live.position()).toBe(300);
+
+      // Neither layout has been reported to the hook yet.
+      live.layout({ extraHeight: 10, viewportHeight: VIEWPORT_HEIGHT });
+      expect(live.position()).toBe(300);
       live.resize();
 
       expect(live.position()).toBe(310);
@@ -399,7 +400,7 @@ test.each(["before scroll", "after scroll", "with resize before scroll"] as cons
 
     try {
       expect(live.atEnd()).toBe(true);
-      // Same position as the clamp case, but no smaller bound was observed.
+      // A real scroll can precede the observer as well as its own scroll event.
       live.viewport().scrollTop = 264;
       if (order !== "after scroll") live.layout({ extraHeight: 10 });
       if (order === "with resize before scroll") live.resize();
@@ -416,32 +417,45 @@ test.each(["before scroll", "after scroll", "with resize before scroll"] as cons
   }
 );
 
-test("removing Send controls does not excuse a fall below the smaller bound", () => {
-  const live = startHarness([...SIX]);
+test.each(["scroll first", "resize first"] as const)(
+  "a programmatic departure to the exact smaller bound stays put: %s",
+  (order) => {
+    const live = startHarness([...SIX]);
 
-  try {
-    live.viewport().scrollTop = 263.5;
-    live.update({ sendStored: true });
-    live.scroll({ extraHeight: 46 });
-    live.resize();
+    try {
+      live.layout({ extraHeight: -36 });
+      // No input event, and no way to tell from these coordinates alone that this was a move.
+      live.viewport().scrollTop = 264;
+      if (order === "resize first") live.resize();
+      live.scroll();
+      live.resize();
 
-    expect(live.position()).toBe(263.5);
-    expect(live.atEnd()).toBe(false);
-  } finally {
-    live.stop();
+      expect(live.position()).toBe(264);
+      expect(live.atEnd()).toBe(false);
+      expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
+
+      live.update({ contentIds: [...SIX] });
+      live.layout({ extraHeight: 10 });
+      live.resize();
+
+      expect(live.position()).toBe(264);
+      expect(live.atEnd()).toBe(false);
+    } finally {
+      live.stop();
+    }
   }
-});
+);
 
-test("an unexplained subpixel fall after a verified clamp stops following", () => {
+test("a subpixel departure stops following even within the end tolerance", () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.update({ sendStored: true });
-    expect(live.position()).toBe(264);
-    live.scroll({ extraHeight: 46, scrollTop: 263.5 });
-    live.resize();
+    live.scroll({ scrollTop: 299.5 });
+    expect(live.atEnd()).toBe(false);
 
-    expect(live.position()).toBe(263.5);
+    live.layout({ extraHeight: 10 });
+    live.resize();
+    expect(live.position()).toBe(299.5);
     expect(live.atEnd()).toBe(false);
   } finally {
     live.stop();
@@ -485,6 +499,7 @@ test("scrolling back to the live end clears the count and resumes following", ()
     expect(live.atEnd()).toBe(true);
     expect(live.count()).toBe(0);
     expect(live.position()).toBe(400);
+    expect(thePageLeftItThere(live.viewport())).toBe(false);
   } finally {
     live.stop();
   }
@@ -529,9 +544,9 @@ test("an own send forces the live end", () => {
     expect(live.position()).toBe(300);
     expect(live.atEnd()).toBe(true);
 
-    // Storing that Send does not force the end again after the reader has scrolled away.
+    // A later layout change is not another acceptance and does not force a second jump.
     live.scroll({ scrollTop: 100 });
-    live.update({ sendStored: true });
+    live.layout({ extraHeight: -36 });
     live.resize();
     expect(live.position()).toBe(100);
     expect(live.atEnd()).toBe(false);
@@ -603,9 +618,10 @@ test("a reader's scroll back after a shrink they did not cause still stops follo
   const live = startHarness([...SIX]);
 
   try {
-    // The viewport widens, which makes the transcript shorter, and the clamp that follows is no
-    // reader: the hook keeps following and stays at the live end.
-    live.scroll({ extraHeight: -200 });
+    // The transcript reflows to fit its wider viewport. Only the observer moves the viewport
+    // to the shorter end; it keeps following.
+    live.layout({ extraHeight: -200 });
+    live.resize();
     expect(live.atEnd()).toBe(true);
     expect(live.position()).toBe(100);
 
@@ -637,8 +653,9 @@ test("a replaced viewport element still answers the reader's scroll", () => {
     act(() => {
       oldViewport.dispatchEvent(new Event("scroll"));
     });
-    live.update({ sendStored: true });
-    live.scroll({ extraHeight: 36 });
+    live.layout({ extraHeight: -36 });
+    expect(live.position()).toBe(300);
+    live.layout({ extraHeight: 0 });
     live.resize();
     expect(live.position()).toBe(300);
     expect(live.atEnd()).toBe(true);
@@ -900,6 +917,26 @@ test("a view left behind the one in front keeps its place through the shell's ow
     live.update({ front: true });
     expect(live.position()).toBe(150);
     expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a following view reserves no range behind the front view and takes the real end on return", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.update({ front: false });
+    live.scroll({ extraHeight: -36 });
+    live.resize();
+    expect(live.position()).toBe(264);
+    expect(live.atEnd()).toBe(true);
+
+    live.layout({ extraHeight: 10 });
+    live.update({ front: true });
+    expect(live.position()).toBe(310);
+    live.layout({ extraHeight: -36 });
+    expect(live.position()).toBe(310);
   } finally {
     live.stop();
   }
