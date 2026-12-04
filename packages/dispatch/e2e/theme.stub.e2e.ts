@@ -1,20 +1,16 @@
 /** Every registered palette token read off the live elements of the Inbox, a spec and a
  *  Conversation, in light and in dark: a computed colour is the browser's answer and not the
- *  server's, so it runs against a recording (packages/dispatch/README.md, "The stubbed layer").
+ *  server's, so it runs against typed answers from the builders in `e2e/stub/answers/`
+ *  (packages/dispatch/README.md, "The stubbed layer").
  */
 import { expect, type Locator } from "@playwright/test";
 
 import * as C from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
 import type { Swatch } from "../web/src/theme/palette";
-import { createAsk, createComment, createIssue, createProject } from "./api";
 import { conversationThreadScope } from "./editor";
+import type { ThemeScene } from "./stub/answers/states/theme";
 import { stubbed } from "./stub/stub-test";
-
-const session = {
-  actor: { kind: "session" as const, id: "e2e-theme" },
-  as: "agent" as const,
-};
 
 // Chromium serializes `getComputedStyle` colors in the color space they were declared in —
 // Tailwind v4's default palette is `oklch()`, so `backgroundColor`/`color`/`borderBottomColor`
@@ -77,32 +73,7 @@ async function expectBorderColor(locator: Locator, swatch: Swatch): Promise<void
 // upload carries and nobody reads, and the shots that are compared are the visual review's
 // (e2e/visual.e2e.ts), against committed baselines.
 
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Decide the rollout plan.",
-    title: "Roll out the new pipeline",
-  });
-  const ask = await createAsk(
-    issue.key,
-    { anchor: { artifact: "spec", quote: "Decide" }, question: "Ship this week?" },
-    session
-  );
-  const comment = await createComment(
-    issue.key,
-    { body: "See [the plan](https://example.com/plan)." },
-    session
-  );
-  // Anchored on the spec, so the margin has a card and the review panel something to show: the
-  // sheet renders empty-handed otherwise, and an empty sheet is not the surface under test.
-  await createComment(
-    issue.key,
-    { anchor: { artifact: "spec", quote: "Decide" }, body: "left a note" },
-    session
-  );
-  return { ask: ask.id, comment: comment.id, issue: issue.key, title: issue.title };
-});
+const test = stubbed<ThemeScene>();
 
 // THE ONE COMPUTED-COLOUR ROW OF THIS SUITE, and why one is kept while a whole visual layer
 // exists. That layer compares 18 pages against committed baselines in both schemes
@@ -115,8 +86,10 @@ const test = stubbed(async () => {
 // untagged, so the pass reaches every pull request, where the visual review, which is the
 // full lane's alone (.github/workflows/dispatch-browser.yaml), does not run at all.
 //
-// Every token it reads is what the browser draws from one fixed answer, so it runs against a
-// recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
+// Every token it reads is what the browser draws from one fixed answer, so it runs against typed
+// answers from the builders rather than against a harness (packages/dispatch/README.md, "The
+// stubbed layer"). The reader already holds the spec's read mark and the issue's read mark in
+// this row's state, so the page sends neither.
 // SLOW(>=2s): 7.5 s on replay - three pages read in both schemes, and two states no baseline
 // holds, an expanded thread and the phone margin sheet, opened and read in both schemes too.
 // Each scheme switch is a 150 ms ease this row polls through.
