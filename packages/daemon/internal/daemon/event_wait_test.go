@@ -318,13 +318,14 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 	return token, machine
 }
 
-// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20, with E19 to E19d
-// covering a notice behind an earlier notice's finish, refused finish and delete), and the waits
-// main's reviewer rules added after the plan (E21 and E22, reviewerAtRecordedHead; E23,
-// deliverHeld's hold of a reviewer in a pod below the contract floor), makes its row wait for that
-// event's key on the capped backoff, and the event makes the row due at once, at its first outbox
-// run after it; each wait whose end the daemon does not record (O1 to O7) keeps the outbox's
-// backoff (record.RetryBackoff) or the moment it names (dispatch://INFRA-4131/spec#b-r-wait-event).
+// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20, with E6 and E6b
+// covering both waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier
+// notice's finish, refused finish and delete), and the waits main's reviewer rules added after the
+// plan (E21 and E22, reviewerAtRecordedHead; E23, deliverHeld's hold of a reviewer in a pod below
+// the contract floor), makes its row wait for that event's key on the capped backoff, and the event
+// makes the row due at once, at its first outbox run after it; each wait whose end the daemon does
+// not record (O1 to O7) keeps the outbox's backoff (record.RetryBackoff) or the moment it names
+// (dispatch://INFRA-4131/spec#b-r-wait-event).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -333,6 +334,7 @@ func TestEventWaitListed(t *testing.T) {
 	}{
 		{"E5 a start waits for its issue's claim still running in another tree", eventWaitStopElsewhere},
 		{"E6 a stop of a tree the issue left waits for the claim still running there", eventWaitStopInLeftTree},
+		{"E6b a stop of a tree the issue left waits for the machine of a stored claim that may still run there", eventWaitStopInLeftTreeMachine},
 		{"E7 a stop waits for the machine of its stored claim", eventWaitStopWithoutMachine},
 		{"E8 a workspace removal waits for the tree's close to retire a claim", eventWaitWorkspaceRemoval},
 		{"E9 a reserved tree cleanup waits for the tree's claims to retire", eventWaitTreeCleanup},
@@ -398,6 +400,52 @@ func eventWaitStopInLeftTree(t *testing.T) {
 
 	stop.waitsOnToTheCap(record.WaitForClaim(implementer))
 	stop.dueAtItsEvent(func() { endTurn(h.ctx, t, machine, implementer) })
+}
+
+// E6b: E6's other wait. A suspend of the tree the issue has left finds no machine for a stored
+// claim that may still run in that tree (stopInLeftTree, StoredClaimMayRunIn), and waits for the
+// claim's machine (record.WaitForClaim); the supervisor publishing it (supervisor.Create) makes
+// the row due at once. It runs for the role's own claim and for a claim the row names (ClaimOf, an
+// agent's slot).
+func eventWaitStopInLeftTreeMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+	}{
+		{name: "the role's own claim"},
+		{name: "a claim the row names", agent: "implementer-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newEventWaitHarness(t, "LEGION-208", "LEGION-209")
+			h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+			h.issue("LEGION-209", phase.Implementing, "in_progress", func(issue *record.Issue) { issue.Generation, issue.HandedOver = 2, true })
+			token := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
+			var named claim.Token
+			if tc.agent != "" {
+				named = agentClaimToken(t, "LEGION-209", tc.agent)
+				token = named
+			}
+			locator, err := h.rt.Spawn(h.ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleImplementer})
+			if err != nil {
+				t.Fatalf("mint a locator: %v", err)
+			}
+			stored := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1, Issue: "LEGION-209", Role: claim.RoleImplementer,
+				Generation: 1, ServingGeneration: 1, State: supervise.StateWorking, Locator: &locator, Session: "ses-implementer", SessionFile: t.TempDir() + "/session.jsonl"}
+			if err := h.trees.PutClaim(h.ctx, stored); err != nil {
+				t.Fatalf("store the implementer's claim: %v", err)
+			}
+			stop := h.queue("LEGION-209", record.SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: named, Generation: 1,
+				Reason: "the tree of LEGION-208 lingers"}, h.clock.Now())
+
+			stop.waitsOnToTheCap(record.WaitForClaim(token))
+			stop.dueAtItsEvent(func() {
+				if _, _, err := h.sup.Create(h.ctx, stored, ""); err != nil {
+					t.Fatalf("supervise the stored implementer: %v", err)
+				}
+			})
+		})
+	}
 }
 
 // E7: a suspend that finds no machine for a stored claim that may still run waits for the claim's
