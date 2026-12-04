@@ -1606,9 +1606,11 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: a refusal of a held prompt the daemon released names no later send of the task; it is dropped` is Oh My Pi's refusal of a prompt whose hold ended with `the agent in no prompt`, which reached the daemon after that release.
   It names the refused prompt by its `request` ID, which is not the ID of the send that went after the release, so it charges nothing, moves no delivery ID and sends nothing.
+  This holds for a refusal that reaches the daemon after the send again is written.
+  Where the shim still holds the released prompt when the send again comes under the same delivery ID, the shim answers that send with the prompt's refusal, and the daemon charges it once, as that send's own answer.
 
 - `supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back` is a daemon start, or a claim's rebuild after the store refused a write of it, that read a confirmation marked as resting on held prompts alone or on a send with no answer.
-  The new machine holds neither that prompt nor that send, so the task is unconfirmed again and goes again under its delivery ID.
+  The new machine holds neither that prompt nor that send, so the task is unconfirmed again, and the claim asks the agent before it sends the task again under its delivery ID.
 
 Compare the time of the commit with these lines.
 An adoption line for another role of the issue just before the commit shows that the adoption moved the author.
