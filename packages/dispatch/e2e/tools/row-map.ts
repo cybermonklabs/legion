@@ -25,9 +25,6 @@
  *  - **A row that left the pull-request lane** is a row with no `@pr` tag. It runs on the full
  *    lane, which the merge queue and the nightly run, so it still gates `main`.
  *
- *  `e2e/stub/stack-declaration.ts` reads both choices and refuses a faulty declaration before
- *  the generation lists any rows.
- *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
  *  in its own recording is reading back something the server wrote rather than something the

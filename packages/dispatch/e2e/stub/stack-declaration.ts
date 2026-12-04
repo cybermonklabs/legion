@@ -11,9 +11,8 @@
  *  (e2e/playwright.config.ts), so the reader refuses a choice the name does not agree with, and a
  *  file cannot run in one layer while it declares the other.
  *
- *  `e2e/tools/row-map.ts` reads every declaration through `stackDeclarations` before it lists a
- *  row. `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as
- *  JSON, each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
+ *  `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON,
+ *  each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
