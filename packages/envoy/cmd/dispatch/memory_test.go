@@ -411,18 +411,23 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 // lines held over 500 MiB.
 func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
-	setup := memory.start(t)
-	created := setup.send(t, http.MethodPost, "/api/v1/issues", "application/json",
-		strings.NewReader(`{"project":"MEM","title":"Quotes","spec":"Before.\n"}`), http.Header{"X-Dispatch-User": {"alice"}})
-	var issue struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	if created.status != http.StatusCreated || json.Unmarshal(created.body, &issue) != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("create the quoted issue: status %d body %.300s", created.status, created.body)
-	}
-	setup.stop(t)
+	requireMemoryLinux(t)
+	seed := seededMemoryTemplate(t)
+	quoted := memorySnapshot(t, "quoted issue", &seed, func(t *testing.T, h *memoryHarness) createdIssue {
+		var issue createdIssue
+		err := withMemorySeedRouter(t, h.database, func(handler http.Handler) error {
+			created := postMemorySeed(handler, "/api/v1/issues", `{"project":"MEM","title":"Quotes","spec":"Before.\n"}`)
+			if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &issue) != nil || issue.PrimaryArtifactID == "" {
+				return fmt.Errorf("create the quoted issue: status %d body %.300s", created.Code, created.Body.Bytes())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	})
+	memory, issue := quoted.open(t)
 	routes := []struct {
 		name, path string
 		body       func(quote string) map[string]any

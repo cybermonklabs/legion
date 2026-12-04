@@ -64,6 +64,7 @@ import (
 // reserves both before its first start (dispatchSlots.reserve).
 
 const memoryTestToken = "memory-test-token"
+const memoryTestSigningKey = "memory-test-signing-key"
 
 // memoryHarness is the database and the issue the memory tests' servers share.
 type memoryHarness struct {
@@ -74,29 +75,20 @@ type memoryHarness struct {
 	env []string
 }
 
+// newMemoryHarness clones the seeded database without starting a server.
 func newMemoryHarness(t *testing.T) *memoryHarness {
+	t.Helper()
+	requireMemoryLinux(t)
+	database := storetest.OpenBuilt(t, seededMemoryTemplate(t))
+	return &memoryHarness{t: t, database: database, issue: seededMemoryIssue}
+}
+
+// requireMemoryLinux keeps the process memory tests on hosts with Linux's /proc.
+func requireMemoryLinux(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the memory tests read a server's resident memory from /proc")
 	}
-	harness := &memoryHarness{t: t, database: storetest.Open(t)}
-	server := harness.start(t)
-	for _, request := range []struct{ path, body string }{
-		{"/api/v1/projects", `{"key":"MEM","name":"Memory"}`},
-		{"/api/v1/issues", `{"project":"MEM","title":"Memory bound"}`},
-	} {
-		response := server.send(t, http.MethodPost, request.path, "application/json", strings.NewReader(request.body), http.Header{"X-Dispatch-User": {"alice"}})
-		if response.status != http.StatusCreated {
-			t.Fatalf("POST %s: status %d body %s", request.path, response.status, response.body)
-		}
-		var created struct{ Key string }
-		if err := json.Unmarshal(response.body, &created); err != nil {
-			t.Fatalf("decode %s: %v", request.path, err)
-		}
-		harness.issue = created.Key
-	}
-	server.stop(t)
-	return harness
 }
 
 // waitForSettlement waits until the document a stored upload wrote has settled.
@@ -210,7 +202,7 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 		memoryTestServeEnv + "=1",
 		"DATABASE_URL=" + databaseURL,
 		"DISPATCH_AGENT_TOKEN=" + memoryTestToken,
-		"DISPATCH_SIGNING_KEY=memory-test-signing-key",
+		"DISPATCH_SIGNING_KEY=" + memoryTestSigningKey,
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_NATS_DISABLED=1",
