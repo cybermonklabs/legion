@@ -159,6 +159,9 @@ func (state *startupState) serve() {
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
+	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
+	// loop this process did not start, for want of NATS or of the App's private key, is a read it
+	// does not run.
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{

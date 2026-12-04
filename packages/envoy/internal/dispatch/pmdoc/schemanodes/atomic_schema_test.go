@@ -28,9 +28,12 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// serverMain is where the server registers the schema channel. The test reads it, because what
-// makes the reinstall safe is that the registration is a Wake and not a Handle.
-const serverMain = "../../../../cmd/dispatch/main.go"
+// serverWakeFile and serverInstallerFile keep this check on the two startup stages that register
+// the schema channel and install a changed schema.
+const (
+	serverWakeFile      = "../../../../cmd/dispatch/startup_wakes.go"
+	serverInstallerFile = "../../../../cmd/dispatch/startup_store_loops.go"
+)
 
 // TestTheInstalledSchemaIsOneAtomicValue proves the installed schema is one immutable value
 // behind one pointer: it is reinstalled from the store while many goroutines read it, every
@@ -98,17 +101,17 @@ func requireTheRegistrationIsAWake(t *testing.T) {
 		t.Errorf("this package makes %d Wake and %d Handle registrations, want one Wake and no Handle: a reinstall reads the store and a handler must not block", wakes, handles)
 	}
 
-	server, err := os.ReadFile(serverMain)
+	server, err := os.ReadFile(serverWakeFile)
 	if err != nil {
-		t.Fatalf("read %s: %v", serverMain, err)
+		t.Fatalf("read %s: %v", serverWakeFile, err)
 	}
 	source := string(server)
 	if !strings.Contains(source, "schemanodes.RegisterWake(listenerHub)") {
-		t.Errorf("%s does not register the schema channel through schemanodes.RegisterWake", serverMain)
+		t.Errorf("%s does not register the schema channel through schemanodes.RegisterWake", serverWakeFile)
 	}
 	for _, handler := range []string{"Handle(schemanodes.Channel", "Handle(\"" + Channel + "\""} {
 		if strings.Contains(source, handler) {
-			t.Errorf("%s registers the schema channel as a notification handler (%s); the reinstall would then run on the hub's goroutine", serverMain, handler)
+			t.Errorf("%s registers the schema channel as a notification handler (%s); the reinstall would then run on the hub's goroutine", serverWakeFile, handler)
 		}
 	}
 }
@@ -120,9 +123,9 @@ func requireTheRegistrationIsAWake(t *testing.T) {
 func requireTheServerClosesItsSocketsOnASwitch(t *testing.T) {
 	t.Helper()
 	fileSet := token.NewFileSet()
-	parsed, err := parser.ParseFile(fileSet, serverMain, nil, 0)
+	parsed, err := parser.ParseFile(fileSet, serverInstallerFile, nil, 0)
 	if err != nil {
-		t.Fatalf("read %s: %v", serverMain, err)
+		t.Fatalf("read %s: %v", serverInstallerFile, err)
 	}
 	installers, closing := 0, 0
 	ast.Inspect(parsed, func(node ast.Node) bool {
@@ -159,7 +162,7 @@ func requireTheServerClosesItsSocketsOnASwitch(t *testing.T) {
 	})
 	if installers != 1 || closing != 1 {
 		t.Errorf("%s builds %d schemanodes.Installer values, %d of them with an OnSwitch that calls CloseDocumentSockets; want one installer that closes the document sockets when the schema it serves moves",
-			serverMain, installers, closing)
+			serverInstallerFile, installers, closing)
 	}
 }
 
