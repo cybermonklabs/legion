@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseInstant } from "./production-dispatch";
 import { RebuildCase } from "./rebuild";
-import { nonEmpty, OwnWorkCheck, OwnWorkEvidence } from "./scored-runs-contracts";
+import { nonEmpty, OwnWorkCheck, type OwnWorkEvidence } from "./scored-runs-contracts";
 
 export const repository = "cybermonklabs/legion";
 const dayMs = 86_400_000;
@@ -119,13 +119,20 @@ export function recorder(result: Result) {
   return !actor || (actor.kind === "session" && actor.id === session) ? session : undefined;
 }
 
+// Dispatch's rule (model.CheckBranchSet.Matches): a bare entry names the branch in every
+// repository, and `<owner>/<repo>:<branch>` names it in that repository, compared without case.
 export function beforeMergeChecks(checks: readonly Check[], branch: string) {
   return checks.filter(
     ({ when, branches }) =>
       when === "before_merge" &&
       (!branches?.length ||
-        branches.includes(branch) ||
-        branches.includes(`${repository}:${branch}`))
+        branches.some((entry) => {
+          const split = entry.indexOf(":");
+          return split < 0
+            ? entry === branch
+            : entry.slice(0, split).toLowerCase() === repository &&
+                entry.slice(split + 1) === branch;
+        }))
   );
 }
 
@@ -222,28 +229,9 @@ export type Case = Omit<RebuildCase, "world"> & {
   };
 };
 
-export function validateCase(input: Case) {
-  const { ownWork, ...evidence } = input.world.evidence;
-  OwnWorkEvidence.parse(ownWork);
-  const tester = input.world.role === "tester";
-  if (
-    (input.world.moment === "testing") !== tester ||
-    input.commit !== ownWork.head ||
-    (ownWork.kind === "own-work-3") !== tester
-  ) {
-    throw new Error(`Role, moment, head or kind differs for ${input.id}`);
-  }
-  // The upstream checker does not yet accept tester, testing or evidence.ownWork.
-  RebuildCase.parse({
-    ...input,
-    world: {
-      ...input.world,
-      evidence,
-      role: tester ? "reviewer" : input.world.role,
-      moment: tester ? "reviewing" : input.world.moment,
-    },
-  });
-  return input;
+export function validateCase(input: Case): Case {
+  // RebuildCase validates the shared wire fields and preserves this input's narrower case type.
+  return RebuildCase.parse(input) as Case;
 }
 
 export const KindJudgment = z.strictObject({

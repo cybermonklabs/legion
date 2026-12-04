@@ -63,12 +63,16 @@ export function recordedSuggestionPatch(
  * findings must point to files the replacement did not modify. */
 export async function reviewerVariant(
   sources: Sources,
-  file: string,
+  input: string | Case,
   remaining: Readonly<Partial<Record<ReviewerKind, number>>>,
-  onUnavailable: (message: string) => void
+  onUnavailable: (message: string) => void,
+  recordedFinding?: number
 ) {
   if (!(remaining["own-work-1"] || remaining["own-work-2"])) return undefined;
-  const original = validateCase(JSON.parse(await readFile(file, "utf8")) as Case);
+  const original =
+    typeof input === "string"
+      ? validateCase(JSON.parse(await readFile(input, "utf8")) as Case)
+      : input;
   const evidence = original.world.evidence.ownWork;
   if (
     (evidence.kind !== "own-work-1" && evidence.kind !== "own-work-2") ||
@@ -80,6 +84,7 @@ export async function reviewerVariant(
     `pulls/${original.world.pull.number}/comments?per_page=100`
   );
   for (const [index, finding] of evidence.findings.entries()) {
+    if (recordedFinding !== undefined && recordedFinding !== index + 1) continue;
     const findings = evidence.findings.filter((_, i) => i !== index);
     if (findings.some(({ path }) => path === finding.path)) continue;
     const kind: ReviewerKind = findings.some(({ behavior }) => behavior)
@@ -149,6 +154,7 @@ export async function reviewerVariant(
     return {
       kase,
       kind,
+      finding: index + 1,
       change: `Applied review comment ${comment.id}'s exact suggestion for finding ${index + 1} in ${finding.path}; the other findings point to untouched files.`,
     };
   }

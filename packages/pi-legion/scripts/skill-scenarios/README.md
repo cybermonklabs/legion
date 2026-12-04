@@ -8,7 +8,8 @@
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
 Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
 The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, and requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`.
-It refuses a case if the issue returns 404, but keeps a 404 for any other read. It records outages as `unavailable` and refuses other unsuccessful statuses.
+It refuses a case if the issue returns 404, but keeps a 404 for any other read.
+It records outages as `unavailable` and refuses other unsuccessful statuses.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.
@@ -61,12 +62,15 @@ The staging command checks that both session-store file variables are set before
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
 It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
-This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
+This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output.
+The scan also reads base64 bodies as UTF-8 text.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
 After the scan, the tool verifies that the patch applies as one commit on top of `commit` before uploading the bundle, and records any refusal in `rebuild.jsonl`.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
-The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
-The staging command then deletes that one object and records its deletion. It also attempts deletion after a failed upload because the object may already exist.
+The command after `--` is the trusted Job submitter:
+it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
+The staging command then deletes that one object and records its deletion.
+It also attempts deletion after a failed upload because the object may already exist.
 If the staging process is stopped by a signal or forcibly killed, check whether that object exists and delete it after confirming that its Jobs have ended.
 
 In the build Job, download the object in the trusted setup step, then run:
@@ -76,35 +80,74 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 ```
 
 The launcher runs in a detached checkout whose `origin` is a bare repository (`remote.git`) in the run's record directory.
-The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links. It unlinks that copy before starting the launcher. The agent gets the task that the head's label daemon writes for the case's moment.
+The stored task is for the Job's trusted step to check the case's role and moment against its row.
+`rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links.
+It unlinks that copy before starting the launcher.
+The agent gets the task that the head's label daemon writes for the case's moment.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
-Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
+Use the Job's isolated agent launcher and restrict agent egress to the model route it needs;
+the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
 The stand-ins log Dispatch, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, the rig's `gh` stand-in logs CLI calls to `calls.jsonl`, and `remote.git`'s hook logs each pushed ref to `pushes.log` without sending it anywhere.
 Writes do not update the historical reads or reach upstream services.
 `rebuilt-from.json` names the case before checkout and records the run's `head` once checkout and any patch finish, alongside the digest of the exact case bundle it received.
-Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
+Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout);
+a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
 
 ## Search real reviewer and tester cases
 
 `own-work-search.ts` finds the real cases of `v-own-work` (three kinds) and `c-own-pass` in cybermonklabs/legion, and writes each as a case file for `rebuild.ts`.
-`rebuild.ts` stages none of them yet: its `RebuildCase` has no `tester` role, no testing moment and no `world.evidence.ownWork`, which INFRA-5581's C4 adds.
-It reads whole UTC days back from the date it is given (today by default), until each kind holds at least ten cases or 90 days are read, and takes every case of each day it reads.
+`rebuild.ts stage` accepts reviewer cases at the reviewing moment and tester cases at the testing moment, with the scorer's `world.evidence.ownWork`.
+It captures the issue's spec, Verification text, and other listed Dispatch reads at the case cut.
+The case also carries the handoff versions that already existed at the cut, because Dispatch's handoff routes do not accept a cut.
+The search reads whole UTC days back from the date it is given (today by default), until each kind holds at least ten cases or 90 days are read.
+It takes every case of each day it reads.
 The output directory must be a new private directory of `mktemp -d` under `$TMPDIR` whose name starts with `own-work-search.`:
 
 ```sh
 out=$(mktemp -d "$TMPDIR/own-work-search.XXXXXX")
-OWN_WORK_SESSION_STORE_READER=/path/to/session-store-read \
+OWN_WORK_SESSION_STORES=service-a,service-b \
+SKILL_REBUILD_PG_SERVICE_FILE=/path/to/pg_service.conf \
+SKILL_REBUILD_PG_PASS_FILE=/path/to/pgpass \
   bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --date <YYYY-MM-DD>
 ```
 
-It reads GitHub with the pod's `gh` (REST, and one GraphQL read of each pull request's body edits), Dispatch with the pod's `dispatch`, and the session stores through the read-only adapter that `OWN_WORK_SESSION_STORE_READER` names: one database name as its argument, SQL on standard input, `psql -At` rows out.
-The deployment provides that adapter, and the repository holds none: every session-store read goes through it.
+`OWN_WORK_SESSION_STORES` is required and has no default.
+List the libpq service names to search, in lookup order, separated by commas.
+The search uses the same read-only `psql` path as `rebuild.ts`.
+Set `SKILL_REBUILD_PG_SERVICE_FILE` and `SKILL_REBUILD_PG_PASS_FILE` to the libpq files for the read-only account.
+It reads Dispatch with `dispatch` and GitHub with `gh`, paging pull comparisons, check runs, and statuses.
+Replay records the head's CI at the cut and the diff between the recorded base and head.
+Base rules and protection come from the recorded turn when available.
+Otherwise the search reads current policy and marks it as such in `case-facts.jsonl` and the record counts.
 A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
-The judge is a headless `omp --print` run whose one subagent reads only that rubric and the turn's `judge-input.md`, on the model `OWN_WORK_JUDGE_MODEL` names (default `openai/gpt-6.2-sol`).
-The output directory holds `record.md` (the days read, the count and the cases of each kind, and each case rebuilt where a kind has fewer than ten), `cases/`, `drops.jsonl` (each input it could not read, with why), `queries.jsonl` (each read attempt with its time, including up to five retries of a transient failure), `matched-turns.jsonl` and `case-facts.jsonl` (each candidate turn and what was read for it), `judges/<name>/` (each judge's input, which quotes reviews, and its judgment), and `read-cache/`.
-Keep that directory outside the checkout: its files quote real sessions.
+The judge runs `omp --print` without tools, with a fresh temporary HOME and only the selected provider's environment variables and runtime paths.
+Give it a model credential through the provider's environment (such as `OPENAI_API_KEY`), not the caller's OMP profile.
+Where the model is reached through a gateway, set `OWN_WORK_JUDGE_MODELS` to an Oh My Pi `models.yml` that names the provider's base URL and key command: Oh My Pi reads those from that file, not from the environment, and the search copies it into each judge's fresh HOME.
+`OWN_WORK_JUDGE_MODEL` defaults to `openai/gpt-6.2-sol`.
+An invalid or failed judgment is tried three times, then counted as a `judge` drop.
+A saved judgment for the same input and rubric is reused.
+`record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
+The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
+`queries.jsonl` records the reads, `drops.jsonl` records reasons for missing inputs, and `matched-turns.jsonl` indexes candidate turns.
+Keep the output directory outside the checkout: its private files can quote real sessions.
+
+To rebuild the cases listed in a saved record without using a model, run with the same libpq settings and a new output directory:
+
+```sh
+out=$(mktemp -d "$TMPDIR/own-work-search.XXXXXX")
+bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/record.md
+```
+
+The command reads the case identifiers and verdicts, then compares each rebuilt file's SHA-256 with the recorded hash.
+Run only the files in `cases/`: `rebuild-check.jsonl` names every match, mismatch, or case that could not be rebuilt.
+Files with a different hash go in `not-to-run/`.
+
+To write the next version of the record, give the same command `--date YYYY-MM-DD`.
+It rereads the complete UTC day **before** that date, keeps listed verdicts, and judges only cases it discovers that were not listed.
+It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
+Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 
 ## Score rebuilt reviewer and tester runs
 

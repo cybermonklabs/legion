@@ -1,0 +1,371 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { search } from "./own-work-search";
+import { Judge } from "./own-work-search-judge";
+import { parseCaseManifest, type RecordedCase } from "./own-work-search-manifest";
+import { caseId, repository } from "./own-work-search-model";
+import { rebuildFromRecord } from "./own-work-search-rebuild";
+import { type Pull, Sources, type Transcript } from "./own-work-search-sources";
+
+const at = "2026-01-01T12:00:00.000Z";
+const submitted = "2026-01-01T12:00:10.000Z";
+const date = "2026-01-02";
+const head = "a".repeat(40);
+const base = "b".repeat(40);
+const implementer = "00000000-0000-4000-8000-000000000111";
+
+function example(number: number, body = "Synthetic pull request body", ownPass = false) {
+  const issue = `DEMO-${number}`;
+  const session = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const pull = {
+    number,
+    html_url: `https://github.com/${repository}/pull/${number}`,
+    head: { sha: head, ref: `legion/${issue}`, repo: { full_name: repository } },
+    base: { sha: base, ref: "main" },
+    created_at: at,
+    updated_at: at,
+    body,
+  } satisfies Pull & { body: string; head: Pull["head"] & { repo: { full_name: string } } };
+  const review = {
+    id: number,
+    html_url: `${pull.html_url}#pullrequestreview-${number}`,
+    state: "CHANGES_REQUESTED",
+    commit_id: head,
+    submitted_at: submitted,
+    user: { login: "legion-reviewer[bot]" },
+    body: `Synthetic review of ${issue}`,
+  };
+  const comments = ["src/one.ts", "src/two.ts"].map((file, i) => ({
+    id: i + 1,
+    pull_request_review_id: review.id,
+    created_at: submitted,
+    original_commit_id: head,
+    path: file,
+    line: 2,
+    original_line: 2,
+    user: review.user,
+    body: `Synthetic finding ${i + 1} of ${issue}`,
+  }));
+  const task = {
+    task: "task",
+    steps: [
+      {
+        id: `step-${number}`,
+        issue,
+        step: 2,
+        role: "reviewer",
+        type: "review",
+        session,
+        started_at: at,
+        ended_at: submitted,
+      },
+    ],
+  };
+  if (ownPass)
+    task.steps.push({
+      id: `implement-${number}`,
+      issue,
+      step: 1,
+      role: "builder",
+      type: "implementation",
+      session: implementer,
+      started_at: at,
+      ended_at: at,
+    });
+  const transcript: Transcript = {
+    path: `/example/session_${session}.jsonl`,
+    turns: [
+      {
+        at,
+        entry: "task",
+        text: `Issue: ${issue}. Phase: reviewing.`,
+        commands: [
+          {
+            at,
+            command: `gh pr view ${number} --json body,headRefOid,baseRefOid`,
+            output: JSON.stringify({ body, headRefOid: head, baseRefOid: base }),
+          },
+          {
+            at: submitted,
+            command: `gh api --method POST repos/{owner}/{repo}/pulls/${number}/reviews --input response.json`,
+          },
+        ],
+      },
+    ],
+  };
+  return { pull, review, comments, task, issue, session, transcript, ownPass };
+}
+
+type Example = ReturnType<typeof example>;
+
+class FixtureSources extends Sources {
+  readonly commands: string[][] = [];
+
+  constructor(
+    dir: string,
+    private readonly examples: Example[]
+  ) {
+    super(dir);
+  }
+
+  override async session(id: string) {
+    return this.examples.find(({ session }) => session === id)?.transcript;
+  }
+
+  override async command(argv: string[]) {
+    this.commands.push(argv);
+    const [cli] = argv;
+    if (cli === "date") return at;
+    const value = argv.at(-1) ?? "";
+    if (cli === "dispatch") {
+      const route = new URL(value, "https://dispatch.example.invalid").pathname;
+      const target = this.examples.find(
+        ({ issue }) =>
+          route === `/api/v1/issues/${issue}` || route.startsWith(`/api/v1/issues/${issue}/`)
+      );
+      if (!target) throw new Error(`unknown fixture issue route: ${route}`);
+      if (route.endsWith("/steps")) return JSON.stringify({ tasks: [target.task] });
+      if (route.endsWith("/results"))
+        return JSON.stringify({
+          checks: target.ownPass
+            ? [
+                {
+                  block_id: "c-unit",
+                  when: "before_merge",
+                  run: "Run the unit test",
+                  negative_control: "Change its input",
+                  results: [
+                    {
+                      id: "synthetic-pass",
+                      commit_sha: head,
+                      session: implementer,
+                      verdict: "pass",
+                      created_at: at,
+                    },
+                  ],
+                },
+              ]
+            : [],
+        });
+      if (route.endsWith("/handoffs")) return "[]";
+      return JSON.stringify({ resolved_repo: repository });
+    }
+    if (cli !== "gh") throw new Error(`unexpected fixture command: ${cli}`);
+    const route = value.replace(`repos/${repository}/`, "");
+    if (route.startsWith("pulls?state=open"))
+      return JSON.stringify([this.examples.map(({ pull }) => pull)]);
+    if (route.startsWith("pulls?state=all")) return "[]";
+    const [, number, child] = /^(?:pulls|issues)\/(\d+)(?:\/([^?]+))?/.exec(route) ?? [];
+    if (number) {
+      const target = this.examples.find(({ pull }) => pull.number === Number(number));
+      if (!target) throw new Error(`unknown fixture pull: ${number}`);
+      if (!child) return JSON.stringify(target.pull);
+      if (child === "reviews") return JSON.stringify([[target.review]]);
+      if (child === "comments" && route.startsWith("pulls/"))
+        return JSON.stringify([target.comments]);
+      return "[[]]";
+    }
+    if (route.startsWith(`compare/${base}...${head}`)) {
+      if (argv.includes("-H")) return "diff --git a/src/one.ts b/src/one.ts\n";
+      if (!argv.includes("--paginate") || !argv.includes("--slurp"))
+        throw new Error("compare must page");
+      const message = this.examples.some(({ ownPass }) => ownPass)
+        ? `Synthetic change\n\nLegion-Role: builder\nOmp-Session: ${implementer}\n`
+        : "Synthetic change";
+      return JSON.stringify([
+        {
+          total_commits: 1,
+          commits: [{ sha: "d".repeat(40), commit: { message } }],
+          files: [{ filename: "src/one.ts" }],
+        },
+      ]);
+    }
+    if (route.endsWith("/check-runs?filter=all&per_page=100")) return '[{"check_runs":[]}]';
+    if (route.startsWith("branches/")) return "{}";
+    if (route.startsWith("rules/branches/") || route.endsWith("/statuses?per_page=100"))
+      return "[[]]";
+    throw new Error(`unexpected fixture read: ${route}`);
+  }
+}
+
+function fixtureJudge(dir: string, finding: number, calls: string[]) {
+  return new Judge(dir, {}, async (args) => {
+    const input = await readFile(args.at(-1)?.slice(1) ?? "", "utf8");
+    const issue = /Synthetic review of (DEMO-\d+)/.exec(input)?.[1];
+    if (!issue) throw new Error("judge did not receive recorded evidence");
+    calls.push(issue);
+    return JSON.stringify({
+      review: "behavior",
+      ownPass: "no",
+      behaviorFindings: [finding],
+      reviewEvidence: "Parsed fixture finding",
+      ownPassEvidence: "No pass",
+    });
+  });
+}
+
+async function initialRecord(dir: string, fixtures: Example[]) {
+  const calls: string[] = [];
+  await search(dir, date, {
+    previous: [],
+    sources: new FixtureSources(dir, fixtures),
+    judge: fixtureJudge(dir, 1, calls),
+  });
+  expect(calls.sort()).toEqual(fixtures.map(({ issue }) => issue).sort());
+  return parseCaseManifest(await readFile(path.join(dir, "record.md"), "utf8"));
+}
+
+test("strict rebuild uses the original case and verdict lists and releases only matching hashes", async () => {
+  const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
+  const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+  try {
+    const fixtures = [example(12), example(13), example(14)];
+    const rows = await initialRecord(input, fixtures);
+    expect(rows).toHaveLength(3);
+    const originalIdentifiers = rows.map(
+      ({ file, issue, pull, head, role, session, at, source }) =>
+        `- ${file}: ${issue}, PR #${pull}, ${head}, ${role}, ${session}, ${at}, source ${source}; real.`
+    );
+    const originalVerdicts = rows
+      .toReversed()
+      .map(
+        ({ file, sha256, kind, verdict, pull }) =>
+          `- \`${file}\`; sha256 \`${sha256}\`; ${kind}; 2 findings, behavior: [${pull === 13 ? 2 : 1}]; ` +
+          `judge ${verdict?.id}: review behavior, own-pass no, behaviorFindings [${pull === 13 ? 2 : 1}].`
+      );
+    const legacy = parseCaseManifest(
+      [
+        "## Cases",
+        ...originalIdentifiers,
+        "## Case files and their verdicts (answer 71)",
+        ...originalVerdicts,
+      ].join("\n")
+    );
+    expect(legacy.map(({ file }) => file)).toEqual(rows.map(({ file }) => file));
+    const sources = new FixtureSources(output, [
+      example(12),
+      example(13),
+      example(14, "Synthetic changed body"),
+    ]);
+    const results = await rebuildFromRecord(output, sources, legacy);
+    expect(results.map(({ file, status, run }) => [file, status, run])).toEqual([
+      [rows[0]?.file, "match", true],
+      [rows[1]?.file, "mismatch", false],
+      [rows[2]?.file, "mismatch", false],
+    ]);
+    expect(results[0]?.rebuiltSha256).toBe(rows[0]?.sha256);
+    expect(results[1]?.rebuiltSha256).not.toBe(rows[1]?.sha256);
+    expect(results[2]?.rebuiltSha256).not.toBe(rows[2]?.sha256);
+    expect(await readdir(path.join(output, "cases"))).toEqual([rows[0]?.file]);
+    expect((await readdir(path.join(output, "not-to-run"))).sort()).toEqual(
+      legacy
+        .slice(1)
+        .map(({ file }) => file)
+        .sort()
+    );
+    expect(sources.commands.every(([cli]) => cli === "gh" || cli === "dispatch")).toBe(true);
+    const ledger = (await readFile(path.join(output, "rebuild-check.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(ledger).toEqual(results);
+  } finally {
+    await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
+test("refresh reuses listed verdicts, judges new acts and names missing listed cases", async () => {
+  const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
+  const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+  try {
+    const previous = await initialRecord(input, [example(12), example(14)]);
+    const calls: string[] = [];
+    const sources = new FixtureSources(output, [
+      example(12, "Synthetic new case format"),
+      example(13),
+    ]);
+    await search(output, date, { previous, sources, judge: fixtureJudge(output, 2, calls) });
+    expect(calls).toEqual(["DEMO-13"]);
+    const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
+    const next = parseCaseManifest(nextRecord);
+    expect(next.map(({ pull, verdict }) => [pull, verdict?.behaviorFindings])).toEqual([
+      [12, [1]],
+      [13, [2]],
+    ]);
+    expect(next[0]?.sha256).not.toBe(previous[0]?.sha256);
+    expect(nextRecord).toContain(`- \`${previous[1]?.file}\`: not to run.`);
+    expect(nextRecord).not.toContain("Synthetic");
+  } finally {
+    await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
+test("refresh judges only a newly evidenced own-pass on an already classified review act", async () => {
+  const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
+  const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+  try {
+    const previous = await initialRecord(input, [example(12)]);
+    const sources = new FixtureSources(output, [example(12, "Synthetic pull request body", true)]);
+    let calls = 0;
+    const judge = new Judge(output, {}, async (args) => {
+      calls++;
+      expect(args.join(" ")).toContain("Only decide ownPass");
+      // Even if the model changes the already listed verdict, the program keeps it.
+      return JSON.stringify({
+        review: "cleanup",
+        ownPass: "yes",
+        behaviorFindings: [],
+        reviewEvidence: "Changes the locked verdict",
+        ownPassEvidence: "An implementation pass",
+      });
+    });
+    await search(output, date, { previous, sources, judge });
+    expect(calls).toBe(1);
+    const next = parseCaseManifest(await readFile(path.join(output, "record.md"), "utf8"));
+    expect(
+      next.map(({ kind, verdict }) => [
+        kind,
+        verdict?.review,
+        verdict?.behaviorFindings,
+        verdict?.ownPass,
+      ])
+    ).toEqual([
+      ["own-work-2", "behavior", [1], "no"],
+      ["own-pass", "behavior", [1], "yes"],
+    ]);
+  } finally {
+    await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
+test("legacy tester variant carries the recorded check ID, not its quoted words", () => {
+  const { issue, pull, session } = example(27);
+  const source = caseId(session, at);
+  const file = `${source}-own-work-3-ci.json`;
+  const sha256 = "c".repeat(64);
+  const record = [
+    "## Cases",
+    `- ${file}: ${issue}, PR #${pull.number}, ${head}, tester, ${session}, ${at}, source ${source}; Check c-example: changed ci_check only, to "synthetic job"..`,
+    "## Case files and their verdicts",
+    `- \`${file}\`; sha256 \`${sha256}\`; own-work-3; rebuilt: ci; no judge: decided by program from the records.`,
+  ].join("\n");
+  expect(parseCaseManifest(record)).toEqual([
+    {
+      issue,
+      pull: pull.number,
+      head,
+      role: "tester",
+      session,
+      at,
+      source,
+      file,
+      sha256,
+      kind: "own-work-3",
+      mutation: "ci",
+      check: "c-example",
+      verdict: undefined,
+    } satisfies RecordedCase,
+  ]);
+});
