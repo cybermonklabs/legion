@@ -554,20 +554,34 @@ type fileConfig struct {
 	Warnings []string
 }
 
+type loadPurpose uint8
+
+const (
+	loadRuntime loadPurpose = iota
+	loadValidation
+	loadLookup
+)
+
 // Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
 // commands and secrets resolve only after the YAML's non-secret validation has passed.
 func Load(path string, env func(string) string) (Config, error) {
-	return load(path, env, true)
+	return load(path, env, loadRuntime)
 }
 
 // LoadForValidation checks a configuration without executing its App private-key commands or
 // secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
 // daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
-	return load(path, env, false)
+	return load(path, env, loadValidation)
 }
 
-func load(path string, env func(string) string, resolveAppKeys bool) (Config, error) {
+// LoadForLookup validates the settings and resolves their paths without reading source files
+// or obtaining App credentials. Operator commands use it to find the daemon or its database.
+func LoadForLookup(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadLookup)
+}
+
+func load(path string, env func(string) string, purpose loadPurpose) (Config, error) {
 	if env == nil {
 		env = os.Getenv
 	}
@@ -592,8 +606,20 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	if purpose != loadLookup {
+		for _, role := range rolePromptFileRoles {
+			if file, ok := cfg.RolePromptFiles[role]; ok {
+				if _, err := file.Read(role); err != nil {
+					return Config{}, err
+				}
+			}
+		}
+	}
+	if purpose != loadRuntime || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {

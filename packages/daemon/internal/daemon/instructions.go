@@ -106,15 +106,13 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 		}
 	}
 	for _, prompt := range reads.rolePrompts {
+		name, stateDir := prompt.name, cfg.StateDir
 		if err := keep(instructionsCopy{
 			source:   prompt.source,
-			contents: []byte(prompt.words),
-			read: func() ([]byte, error) {
-				words, err := prompt.read()
-				return []byte(words), err
-			},
+			contents: prompt.words,
+			read:     prompt.read,
 			write: func(contents []byte) error {
-				return config.WriteRolePrompt(contents, cfg.StateDir, prompt.name)
+				return config.WriteRolePrompt(contents, stateDir, name)
 			},
 		}); err != nil {
 			return nil, "", err
@@ -125,10 +123,10 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 
 // refresh reads each operator's file again and replaces the copy of each one that changed, so the
 // launch about to be built carries what the files hold now; SpawnSpec calls it first. Each edit it
-// reads is logged once, at INFO, naming the file. A file that no longer reads, which boot would
-// refuse (missing, unreadable or blank), keeps the copy last read: a mistake in an edit stops no
-// launch, and the daemon says so once for each refusal, at WARN, naming the file and the refusal;
-// a copy it cannot replace is the same, at ERROR. A file that reads again after a refusal is
+// reads is logged once, at INFO, naming the file. A file that boot would refuse (for example,
+// one that is missing or blank) keeps the copy last read. A mistake in an edit stops no launch,
+// and the daemon warns once for each refusal, naming the file and the refusal.
+// A copy it cannot replace is the same, at ERROR. A file that reads again after a refusal is
 // logged once at INFO, whether or not its text changed. A nil c, a test's specs literal,
 // refreshes nothing.
 func (c *instructionsCopies) refresh(ctx context.Context) {

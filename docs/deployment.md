@@ -878,7 +878,8 @@ role_prompt_files:
   reviewer: prompts/reviewer.md
 ```
 
-The loader and `legion config check` reject other roles, empty paths, and missing, unreadable or blank files.
+The loader and `legion config check` reject other roles and empty paths.
+Each source must be a readable, nonblank regular file.
 The daemon's state shows the configured `settings.role_prompt_files` paths, not their contents.
 If a path looks like a credential, the state shows its setting key instead.
 
@@ -890,12 +891,15 @@ A launch of a configured role reads these parts in order:
 4. `go/worker-common.md`
 
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
+If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
 This setting does not change sub-owner prompts or plan validation.
 
 At boot, the daemon copies each prompt file below its state directory.
-An edit reaches the next launch without a restart.
-If the file becomes missing, unreadable or blank, the daemon keeps the last valid copy and warns once for the repeated refusal.
+Do not use a built-in or deployment-defined role's prompt copy as the source for this setting. Boot and `legion config check` reject it.
+Once an edit is visible to the daemon, the next launch reads it without a restart.
+If the source is in a Kubernetes ConfigMap, mount the directory: Kubernetes does not refresh a file mounted with `subPath`.
+If the source becomes missing, unreadable, blank or not a regular file, the daemon keeps the last valid copy and warns once for the repeated refusal.
 Restart the daemon to change which files `legion.yaml` names.
 
 ## Roles the deployment defines

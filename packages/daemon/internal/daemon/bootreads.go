@@ -56,8 +56,8 @@ type variantInstructions struct {
 type rolePrompt struct {
 	name   claim.Role
 	source string
-	words  string
-	read   func() (string, error)
+	words  []byte
+	read   func() ([]byte, error)
 }
 
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
@@ -132,6 +132,9 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if r.nats, err = chooseNATSConnection(natsCredential, r.paneNatsUser); err != nil {
 		return bootReads{}, err
 	}
+	if err := cfg.CheckRolePromptCopies(); err != nil {
+		return bootReads{}, err
+	}
 	if cfg.InstructionsPath != "" {
 		if r.instructions, err = cfg.ReadInstructions(); err != nil {
 			return bootReads{}, err
@@ -165,7 +168,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		}
 		r.rolePrompts = append(r.rolePrompts, rolePrompt{
 			name: role.Name, source: role.PromptFile, words: words,
-			read: func() (string, error) { return config.ReadRolePrompt(role) },
+			read: func() ([]byte, error) { return config.ReadRolePrompt(role) },
 		})
 	}
 	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
@@ -176,7 +179,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 		}
 		r.rolePrompts = append(r.rolePrompts, rolePrompt{
 			name: role, source: file.PathShown(role), words: words,
-			read: func() (string, error) { return file.Read(role) },
+			read: func() ([]byte, error) { return file.Read(role) },
 		})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The lines the daemon logs when a launch reads an instructions file again (instructionsCopies).
@@ -427,17 +430,28 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	daemon := func(part string) string { return filepath.Join(cfg.StateDir, "prompts", "go", part) }
 	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {
 		t.Helper()
-		spec, err := launchOf(t, s, issue, role)
-		if err != nil {
-			t.Fatalf("build the %s launch on %s: %v", role, issue, err)
-		}
-		if !slices.Equal(spec.Prompt.RolePromptPaths, wantPaths) {
-			t.Fatalf("%s role prompt parts = %q, want %q", role, spec.Prompt.RolePromptPaths, wantPaths)
-		}
-		spec.Claim, err = claim.NewToken(s.project, issue, role)
+		token, err := claim.NewToken(s.project, issue, role)
 		if err != nil {
 			t.Fatal(err)
 		}
+		type result struct {
+			spec runtime.SpawnSpec
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			spec, err := s.SpawnSpec(t.Context(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+			done <- result{spec, err}
+		}()
+		built := testwait.Receive(t, "launch of "+issue+" "+string(role), done)
+		if built.err != nil {
+			t.Fatalf("build the %s launch on %s: %v", role, issue, built.err)
+		}
+		spec := built.spec
+		if !slices.Equal(spec.Prompt.RolePromptPaths, wantPaths) {
+			t.Fatalf("%s role prompt parts = %q, want %q", role, spec.Prompt.RolePromptPaths, wantPaths)
+		}
+		spec.Claim = token
 		if _, err := rt.Spawn(t.Context(), spec); err != nil {
 			t.Fatalf("capture the %s launch on %s: %v", role, issue, err)
 		}
@@ -496,15 +510,98 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	}
 	checkEdit("S1-8")
 	checkEdit("S1-9")
+	if err := syscall.Mkfifo(source, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkEdit("S1-14")
+	checkEdit("S1-15")
 
 	lines := loggedLines(t, logs.String(), instructionsKeptLine)
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("got %d warnings, want one per distinct refusal: %v", len(lines), lines)
 	}
-	for i, reason := range []string{"is empty", "could not be read"} {
+	for i, reason := range []string{"is empty", "could not be read", "not a regular file"} {
 		message, _ := lines[i]["error"].(string)
 		if lines[i]["level"] != "WARN" || lines[i]["file"] != source || !strings.Contains(message, reason) {
 			t.Errorf("warning = %v, want WARN for %s with reason %q", lines[i], source, reason)
 		}
+	}
+}
+
+func TestRolePromptFileCopyConflictRefusesBootBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, settings, sourceKey, copyKey string
+		linkTo                             claim.Role
+	}{
+		{
+			name:      "built-in source names its own copy",
+			settings:  "role_prompt_files: {planner: state/./role-prompts/planner.md}\n",
+			sourceKey: "role_prompt_files.planner",
+			copyKey:   "role_prompt_files.planner",
+		},
+		{
+			name:      "built-in source links to a defined role copy",
+			settings:  "role_prompt_files: {planner: linked.md}\nroles: {checker: {type: testing, prompt_file: job.md}}\n",
+			sourceKey: "role_prompt_files.planner",
+			copyKey:   "roles.checker.prompt_file",
+			linkTo:    "checker",
+		},
+		{
+			name:      "defined role source names a built-in copy",
+			settings:  "role_prompt_files: {planner: job.md}\nroles: {checker: {type: testing, prompt_file: state/role-prompts/planner.md}}\n",
+			sourceKey: "roles.checker.prompt_file",
+			copyKey:   "role_prompt_files.planner",
+		},
+		{
+			name:      "deployment instructions name a built-in copy",
+			settings:  "role_prompt_files: {planner: job.md}\ninstructions: state/role-prompts/planner.md\n",
+			sourceKey: "instructions",
+			copyKey:   "role_prompt_files.planner",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state")
+			planner := config.RolePromptCopy(state, claim.RolePlanner)
+			checker := config.RolePromptCopy(state, "checker")
+			if err := os.MkdirAll(filepath.Dir(planner), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const before = "Existing file; do not replace.\n"
+			paths := []string{planner, checker, config.DeploymentInstructionsCopy(state), filepath.Join(dir, "job.md")}
+			for _, path := range paths {
+				writeInstructions(t, path, before)
+			}
+			if tc.linkTo != "" {
+				target := config.RolePromptCopy(state, tc.linkTo)
+				if err := os.Symlink(target, filepath.Join(dir, "linked.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeInstructions(t, filepath.Join(dir, "operator-token"), testOperatorToken+"\n")
+			path := filepath.Join(dir, "legion.yaml")
+			writeInstructions(t, path, `project: S1
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+state_dir: state
+operator_token_file: operator-token
+`+tc.settings)
+			cfg, err := config.Load(path, func(string) string { return "" })
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := fakeRuntime(newComposingRuntime(t), &built{})
+			o.environ = []string{}
+			_, err = prepare(cfg, quietLogger(), o)
+			want := tc.sourceKey + " points to the daemon's prompt copy for " + tc.copyKey
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), strings.TrimSpace(before)) {
+				t.Fatalf("prepare: %v, want a refusal naming %q, not the file contents", err, want)
+			}
+			for _, path := range paths {
+				if text, err := os.ReadFile(path); err != nil || string(text) != before {
+					t.Errorf("%s after refused boot = %q, %v, want %q", path, text, err, before)
+				}
+			}
+		})
 	}
 }
