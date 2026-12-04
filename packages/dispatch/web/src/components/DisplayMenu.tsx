@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas, textMutedOnSelectedCard } from "../theme/classes";
+import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
 import {
   focusVisibleRing,
   textSecondaryOnCanvas,
@@ -12,12 +12,11 @@ import { PanelTrigger } from "./PanelTrigger";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
-  /** How many rows the choice stands for, drawn at the row's end and read with its words as its
-   *  name ("Failed 12"); none where the choice counts nothing. */
-  readonly count?: number;
-  /** What the choice draws right after its words, in a look of the host's own, and reads with
-   *  them as its name: the new issue page's view chooser draws each view's count as its view row
-   *  does ("Verification 3"); none where the choice draws its words alone. */
+  /** What the choice draws after its words, in a look of the host's own, and reads with them as
+   *  its name: the new issue page's view chooser draws each view's count as its view row does
+   *  ("Verification 3"), and its Filter menu each state's count ("Failed 12"); none where the
+   *  choice draws its words alone. It stands right after the words, or at the row's end where the
+   *  menu says so (`detailAtEnd`). */
   readonly detail?: ReactNode;
   /** A shape drawn before its words that repeats what they say (a state's), hidden from
    *  assistive technology since the words already name the choice. */
@@ -57,6 +56,11 @@ export interface DisplayMenuProps {
    *  `pressClosesToTrigger`). Off, it opens on its first control, a choice leaves it open, and
    *  Enter on a choice does nothing, as on any radio. */
   readonly closeOnChoice?: boolean;
+  /** Whether each choice's `detail` stands at the end of its row rather than right after its
+   *  words, so the details of every row stand in one column at the menu's edge: the new issue
+   *  page's Filter menu, whose counts line up at the right (design part 5). The detail is still
+   *  read after the words, in the choice's name ("Failed 12"). Off, it follows the words. */
+  readonly detailAtEnd?: boolean;
   /** What the panel draws above its sections, as a page's filter draws its words box. */
   readonly head?: ReactNode;
   /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
@@ -90,9 +94,9 @@ export interface DisplayMenuProps {
  *  arrow keys walk it. The whole row is the label, which gives it its target, 44 px tall unless
  *  the host's `optionClassName` gives another height. */
 function Choice({
+  atEnd,
   chosen,
   close,
-  count,
   detail,
   glyph,
   group,
@@ -102,10 +106,11 @@ function Choice({
   onChosenPress,
   value,
 }: {
+  /** Whether `detail` stands at the row's end (`detailAtEnd`). */
+  atEnd: boolean;
   chosen: boolean;
   /** The panel's close where a choice ends the menu (`closeOnChoice`), else undefined. */
   close: (() => void) | undefined;
-  count: number | undefined;
   detail: ReactNode;
   glyph: ReactNode;
   /** The radio group this choice belongs to. */
@@ -178,16 +183,15 @@ function Choice({
         </span>
       )}
       {label}
-      {detail === undefined ? null : <> {detail}</>}
-      {/* The count keeps one shade on the row's resting surface and on its chosen fill
-          (`classes.ts`'s stronger muted shade, which clears AA on both). */}
-      {count === undefined ? null : (
+      {detail === undefined ? null : atEnd ? (
+        // At the row's end the detail stands in a flex box of its own, which takes the detail's
+        // height and no line of the row's text size, so the detail sits as the row's own item.
         <>
           {" "}
-          <span className={`ml-auto shrink-0 text-xs font-medium ${textMutedOnSelectedCard}`}>
-            {count}
-          </span>
+          <span className="ml-auto flex shrink-0">{detail}</span>
         </>
+      ) : (
+        <> {detail}</>
       )}
     </label>
   );
@@ -212,14 +216,16 @@ function Choice({
  * narrows the value it is handed back.
  *
  * A page's filter draws its narrowing in the same menu (the new issue page's Filter control):
- * the words box above the sections (`head`), each choice's count and shape beside its words, a
- * lone choice with no heading that stands for the rest ("All"), and its own trigger and row
- * heights, each a prop of this one menu rather than a menu of its own.
+ * the words box above the sections (`head`), each choice's shape before its words (`glyph`) and
+ * its count in one column at the rows' end (`detail`, `detailAtEnd`), a lone choice with no
+ * heading that stands for the rest ("All"), and its own trigger and row heights, each a prop of
+ * this one menu rather than a menu of its own.
  */
 export function DisplayMenu({
   align,
   ariaLabel,
   closeOnChoice = false,
+  detailAtEnd = false,
   head,
   label,
   lengthens = false,
@@ -264,9 +270,9 @@ export function DisplayMenu({
               )}
               {section.options.map((option) => (
                 <Choice
+                  atEnd={detailAtEnd}
                   chosen={option.value === section.value}
                   close={closeOnChoice ? close : undefined}
-                  count={option.count}
                   detail={option.detail}
                   glyph={option.glyph}
                   group={`${id}-${section.id}`}

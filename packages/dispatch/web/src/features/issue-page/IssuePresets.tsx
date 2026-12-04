@@ -20,6 +20,7 @@ import {
   pageListLine,
   pagePaperBg,
   pageSmallControl,
+  textMutedOnSelectedCard,
 } from "../../theme/classes";
 import {
   borderTransparent,
@@ -598,7 +599,7 @@ function FilterControl({
           {
             id: "all",
             onChange: choose,
-            options: [{ count: states.all, label: VERIFICATION_WORDS.all, value: "" }],
+            options: [{ detail: stateCount(states.all), label: VERIFICATION_WORDS.all, value: "" }],
             value: chosen === undefined ? "" : NONE_OF_THESE,
           },
           ...states.groups.map(
@@ -607,7 +608,7 @@ function FilterControl({
               label: group.heading,
               onChange: choose,
               options: group.states.map((state) => ({
-                count: state.count,
+                detail: stateCount(state.count),
                 glyph:
                   state.glyph === undefined ? undefined : (
                     <NodeGlyph className={`size-3 ${state.glyph.tone}`} token={state.glyph.token} />
@@ -633,6 +634,7 @@ function FilterControl({
               : `${CONTROL_LABELS.filter}: ${word}`
             : undefined
         }
+        detailAtEnd
         head={
           <div className="p-1">
             <WordsFilter filter={filter} onFilterChange={onFilterChange} />
@@ -670,6 +672,17 @@ function FilterControl({
         widens
       />
     </span>
+  );
+}
+
+/** A count of the Filter menu, "All"'s or a state's, as its line draws it after its word: at the
+ *  line's end, in one column with the other lines' (`DisplayMenu`'s `detailAtEnd`), in the small
+ *  type and the one shade that holds on the line's resting surface and on its chosen fill
+ *  (`classes.ts`' stronger muted shade, which clears AA on both). None where the count is
+ *  undefined, while the view's reads cannot count it yet. */
+function stateCount(count: number | undefined): ReactNode {
+  return count === undefined ? undefined : (
+    <span className={`text-xs font-medium ${textMutedOnSelectedCard}`}>{count}</span>
   );
 }
 
