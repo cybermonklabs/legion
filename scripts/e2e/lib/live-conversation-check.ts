@@ -6,6 +6,7 @@ import {
   fields,
   fixturePng,
   type Journal,
+  piInstructionMarker,
   piLongTail,
   piRawMarker,
   readObject,
@@ -15,7 +16,7 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-export type Baseline = "shown" | "missing" | "wrong source";
+export type Baseline = "shown" | "missing" | "wrong source" | "withheld";
 export type HookWitness = {
   kind: "context hook";
   session: string;
@@ -36,6 +37,7 @@ export type Check = {
   select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
   hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
   id?: string | ((row: TranscriptRow) => string);
+  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
   eventBody?: (row: TranscriptRow) => string[] | undefined;
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
   source?: string;
@@ -72,6 +74,9 @@ const excludedMarkers = [
   "<irc>",
   "<local-command-stdout>",
   "<local-command-stderr>",
+  "/conversation-typed ",
+  "/conversation-controller-start ",
+  "/conversation-claim",
 ];
 const eventOnlyMarkers = [
   "<dispatch-first-skill>",
@@ -128,6 +133,7 @@ function assess(
     return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
   }
   const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
+  const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
   const event = check.source !== undefined;
   const styledEvent = event && !baseline;
   const uuid = text(row?.uuid);
@@ -144,9 +150,13 @@ function assess(
     }
     if (
       (nativeId !== undefined && message.id === nativeId) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
       (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
       (expected === "missing" && label !== undefined && parts[0]?.text === label) ||
-      (dispatch && message.dispatchMessageId === dispatch.id)
+      (dispatch &&
+        (message.dispatchMessageId === dispatch.id ||
+          (message.role === "user" &&
+            parts.some((part) => part.type === "text" && part.text === dispatch.body))))
     ) {
       return true;
     }
@@ -178,9 +188,10 @@ function assess(
       return [index];
     }
     if (
-      marker !== undefined &&
-      ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
-        (event && shown.event.body?.includes(marker)))
+      (marker !== undefined &&
+        ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
+          (event && shown.event.body?.includes(marker)))) ||
+      (dispatch !== undefined && shown.event.body === dispatch.body)
     ) {
       return [index];
     }
@@ -251,6 +262,17 @@ function assess(
             displayBody.length > 16000 &&
             displayBody.endsWith(piLongTail) &&
             openedFromFolded));
+    } else if (baselinePersonId && row) {
+      source =
+        message.role === "user" &&
+        message.dispatchMessageId === undefined &&
+        message.id === baselinePersonId(row, message.at) &&
+        dom.id === message.id &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
+        body?.length === 1 &&
+        first === body[0] &&
+        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
     } else if (expected === "wrong source") {
       const actualFirst = parts[0]?.type === "text" ? first : undefined;
       source =
@@ -264,7 +286,8 @@ function assess(
       source =
         message.role === "user" &&
         message.dispatchMessageId === dispatch.id &&
-        wireText.length === 1 &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
         first === dispatch.body &&
         dom.id === `dispatch:${dispatch.id}` &&
         domText.join(" ") === normalize(dispatch.body);
@@ -347,7 +370,7 @@ export type Report = {
   bodyWitness?: NativeWitness;
   hook?: HookWitness;
   baseline: Baseline;
-  verdict?: "shown" | "omission witnessed" | "misattribution witnessed";
+  verdict?: "shown" | "omission witnessed" | "misattribution witnessed" | "withheld";
   beforeReload?: Result;
   afterReload?: Result;
   witness?: NativeWitness | HookWitness;
@@ -357,10 +380,13 @@ export type Report = {
 };
 
 function problems(observed: Result, expected: Baseline): string[] {
-  if (expected === "missing") {
-    return observed.count === 0 && !observed.transport
-      ? []
-      : ["the baseline was expected to omit this native event"];
+  if (expected === "missing" || expected === "withheld") {
+    if (observed.count === 0 && !observed.transport) return [];
+    return [
+      expected === "withheld"
+        ? "the protected notice reached the conversation"
+        : "the baseline was expected to omit this native event",
+    ];
   }
   const failures: string[] = [];
   if (!observed.transport) failures.push("no matching frame");
@@ -368,7 +394,7 @@ function problems(observed: Result, expected: Baseline): string[] {
   if (observed.count > 0 && !observed.source) {
     failures.push(
       expected === "wrong source"
-        ? "expected the native task text under the old user attribution"
+        ? "expected the exact native text under the old user attribution"
         : "wrong frame shape, source or rendered content"
     );
   }
@@ -393,7 +419,10 @@ export async function checkPhase({
   mode: Wire["mode"];
   baseline: boolean;
 }): Promise<Report[]> {
-  const expected = cases.map((check) => (baseline ? check.baseline : "shown"));
+  const expected = cases.map((check) =>
+    baseline || check.baseline === "withheld" ? check.baseline : "shown"
+  );
+  const observesAbsence = expected.includes("missing") || expected.includes("withheld");
   let selected: Selected[] = [];
   let excludedIds = new Set<string>();
   try {
@@ -483,24 +512,25 @@ export async function checkPhase({
           results = cases.map((check, index) =>
             assess(check, selected[index] ?? {}, rows, frames, expected[index] ?? "shown", baseline)
           );
-          // A model can quote its context. Only inspect the user-facing input.
-          exposed ||= rows.some(
-            (row) =>
+          // The section notice must be absent everywhere. The other input guards still
+          // allow a model to quote context in its own reply.
+          exposed ||= rows.some((row) => {
+            const value = [row.event.source, row.event.body, ...row.text].join("\n");
+            if (value.includes(piInstructionMarker)) return true;
+            return (
               (row.testId === personRow ||
                 row.testId === "agent-message-other" ||
                 row.testId === eventRow) &&
-              exposes(
-                row.id,
-                [row.event.source, row.event.body, ...row.text].join("\n"),
-                row.testId === eventRow
-              )
-          );
+              exposes(row.id, value, row.testId === eventRow)
+            );
+          });
           exposed ||= view.frames.some(({ frame }) => {
-            if (frame.kind !== "message") return false;
+            if (frame.kind !== "message")
+              return JSON.stringify(frame).includes(piInstructionMarker);
             const message = fields(frame.message);
             const id = text(message.id);
             const raw = JSON.stringify(message);
-            if (raw.includes(fixturePng)) return true;
+            if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
             return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
           });
           if (
@@ -522,7 +552,7 @@ export async function checkPhase({
           if (settledAt === undefined || projection !== previous) {
             settledAt = now;
             previous = projection;
-          } else if (!expected.includes("missing") || now - settledAt >= 900) {
+          } else if (!observesAbsence || now - settledAt >= 900) {
             return true;
           }
           return undefined;
@@ -646,7 +676,9 @@ export async function checkPhase({
           ? "omission witnessed"
           : wants === "wrong source"
             ? "misattribution witnessed"
-            : "shown";
+            : wants === "withheld"
+              ? "withheld"
+              : "shown";
     }
   }
   return reports;

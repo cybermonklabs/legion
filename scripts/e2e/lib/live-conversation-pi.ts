@@ -2,11 +2,15 @@ import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent";
 import type { PiApi } from "../../../packages/pi-shared/src/pi-types";
+import { claimEnvoyRole } from "../../../packages/pi-shared/src/role-claim-bridge";
+import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
 import {
   blocks,
   fields,
+  piCollabSender,
   piCustomKinds,
   piCustomWords,
+  piInstructionMarker,
   piIrcSender,
   piRawMarker,
   text,
@@ -71,6 +75,28 @@ export default function liveConversation(pi: PiApi): void {
       await Bun.write(join(ctx.cwd, "conversation-mention.txt"), `${marker}-FILE`);
     },
   });
+  pi.registerCommand("conversation-claim", {
+    description: "Make this fixture session Legion-managed through Envoy's role claim",
+    handler: async (_args, ctx) => {
+      await claimEnvoyRole(ctx.sessionManager.getSessionId(), "conversation-fixture");
+      await ctx.sessionManager.ensureOnDisk();
+    },
+  });
+  pi.registerCommand("conversation-typed", {
+    description: "Submit a person prompt through the native typed-input API",
+    handler: async (prompt) => {
+      const result = await pi.sendUserInput?.(prompt, { origin: "outside" });
+      if (result?.handled !== "prompt") throw new Error("Pi did not run the typed fixture prompt");
+    },
+  });
+  pi.registerCommand("conversation-controller-start", {
+    description: "Submit a tagged controller turn through the native typed-input API",
+    handler: async (prompt) => {
+      const result = await pi.sendUserInput?.(prompt, { tag: CONTROLLER_START_TAG });
+      if (result?.handled !== "prompt")
+        throw new Error("Pi did not run the tagged controller turn");
+    },
+  });
   pi.registerCommand("conversation-custom-events", {
     description: "Send the fixture's recorded kinds through the native custom-message API",
     handler: async () => {
@@ -78,7 +104,7 @@ export default function liveConversation(pi: PiApi): void {
         const words = piCustomWords(customType);
         const rawFixture = `${piRawMarker}${customType}`;
         const message = {
-          attribution: "agent" as const,
+          attribution: customType === "collab-prompt" ? ("user" as const) : ("agent" as const),
           content:
             customType === "irc:incoming"
               ? `<irc>\nIncoming IRC message from agent \`${piIrcSender}\`:\n\n${words[0]}\n</irc>`
@@ -87,11 +113,21 @@ export default function liveConversation(pi: PiApi): void {
           details:
             customType === "irc:incoming"
               ? { from: piIrcSender, message: words[0], id: rawFixture }
-              : { rawFixture },
-          display: customType === "irc:incoming",
+              : customType === "collab-prompt"
+                ? { from: piCollabSender, rawFixture }
+                : { rawFixture },
+          display: customType === "irc:incoming" || customType === "collab-prompt",
         };
         pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
       }
+      pi.sendMessage(
+        {
+          content: piInstructionMarker,
+          customType: "instruction-section-notice",
+          display: false,
+        },
+        { deliverAs: "nextTurn", triggerTurn: false }
+      );
     },
   });
   pi.registerTool({

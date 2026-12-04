@@ -286,6 +286,8 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi continued-turn reminder";
     case "irc:incoming":
       return text(fields(message.details)?.from) ?? "Oh My Pi IRC message";
+    case "collab-prompt":
+      return text(fields(message.details)?.from) ?? "Oh My Pi collaborator";
     case "mid-run-todo-nudge":
       return "Oh My Pi mid-run todo nudge";
     case "eval-state-context":
@@ -348,6 +350,35 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Legion cyber policy retry";
     case "legion-stall-restart":
       return "Legion stall restart";
+    case "legion-watched-workflows":
+      return "Legion watched workflows";
+    case "anthropic-usage-wrap-up":
+    case "autolearn-nudge":
+    case "background-tan-dispatch":
+    case "checkpoint-active-reminder":
+    case "collab-entry-too-large":
+    case "eager-task-prelude":
+    case "eager-todo-prelude":
+    case "eval-prelude-notice":
+    case "experimental-context-notes-reminder":
+    case "goal-budget-limit":
+    case "image-attachment-description":
+    case "interrupted-thinking":
+    case "per-call-model-notice":
+    case "plan-mode-context":
+    case "plan-mode-reference":
+    case "plan-yolo-handoff":
+    case "prewalk-checklist":
+    case "prewalk-continue":
+    case "prewalk-plan":
+    case "session-agent-notice":
+    case "skillful-notice":
+    case "streaming-edit-recovery":
+    case "task-agent-notice":
+    case "unavailable-custom-tools":
+    case "vibe-mode-context":
+    case "video-attachment":
+      return "Oh My Pi runtime";
     default:
       return "Oh My Pi plug-in or hook context";
   }

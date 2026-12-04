@@ -18131,6 +18131,22 @@ console.log(JSON.stringify(args));
           customType: "tool-roster-notice",
           id: "99327c11",
         },
+        {
+          content: "Keep the guest's <fixture> and &lt; literally.",
+          customType: "collab-prompt",
+          details: { from: "FixtureCollaborator" },
+          id: "3c5e6d7a",
+        },
+        {
+          content: "This message was too large for the guest.",
+          customType: "collab-entry-too-large",
+          id: "3c5e6d7b",
+        },
+        {
+          content: "The workflow has completed.",
+          customType: "legion-watched-workflows",
+          id: "3c5e6d7c",
+        },
       ]) {
         const { id, ...custom } = item;
         const input = { ...custom, display: true };
@@ -18225,6 +18241,12 @@ console.log(JSON.stringify(args));
         ["e:omp:21c4a3d5", ["Oh My Pi background result:", "Background job finished.", "[image]"]],
         ["e:omp:1a503345", ["Legion workspace notice:", "The workspace was recreated."]],
         ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
+        [
+          "e:omp:3c5e6d7a",
+          ["FixtureCollaborator:", "Keep the guest's <fixture> and &lt; literally."],
+        ],
+        ["e:omp:3c5e6d7b", ["Oh My Pi runtime:", "This message was too large for the guest."]],
+        ["e:omp:3c5e6d7c", ["Legion watched workflows:", "The workflow has completed."]],
         ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
         [
           "e:omp:11e8e2c3",

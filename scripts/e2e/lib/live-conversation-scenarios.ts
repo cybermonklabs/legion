@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
+import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import {
   type Check,
@@ -17,8 +18,10 @@ import {
   fixturePng,
   Journal,
   legacySession,
+  piCollabSender,
   piCustomKinds,
   piCustomWords,
+  piInstructionMarker,
   piIrcSender,
   piRawMarker,
   type Rig,
@@ -36,6 +39,15 @@ const user = "agent-message-user";
 const assistant = "agent-message-assistant";
 const piSource = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
+const piPersonId = (row: TranscriptRow) => {
+  const { timestamp, tag } = fields(row.message);
+  return typeof timestamp === "number"
+    ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
+    : "";
+};
+// The old mod stamps its user row when it receives the append, not with the journal time.
+const oldClaudePersonId = (row: TranscriptRow, at: unknown) =>
+  typeof at === "number" && typeof row.uuid === "string" ? `u${at}:${row.uuid}` : "";
 const envoySource = "Envoy message from conversation-driver";
 const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "irc:incoming": piIrcSender,
@@ -49,6 +61,63 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "session-persistence-error": "Oh My Pi session persistence error",
   "skill-prompt": "Oh My Pi skill prompt",
   "legion-phase-reminder": "Legion phase reminder",
+  advisor: "Oh My Pi advisor",
+  "autoresearch-resume": "Oh My Pi autoresearch",
+  "chillax-notice": "Oh My Pi chillax keyword",
+  "gemini-tool-call-reminder": "Oh My Pi Gemini stream guard",
+  "goal-continuation": "Oh My Pi goal mode",
+  "goal-mode-context": "Oh My Pi goal mode",
+  "image-attachment": "Oh My Pi image attachment notice",
+  "legion-cyber-policy-retry": "Legion cyber policy retry",
+  "legion-stall-restart": "Legion stall restart",
+  "live-delegation": "Oh My Pi live voice delegation",
+  "memory-recall": "Oh My Pi memory",
+  "memory-recall-changes": "Oh My Pi memory",
+  "model-fallback-notice": "Oh My Pi turn recovery",
+  "orchestrate-notice": "Oh My Pi orchestrate keyword",
+  "resolve-reminder": "Oh My Pi preview resolution",
+  "session-transfer": "Oh My Pi session transfer",
+  "settings-notice": "Oh My Pi settings notice",
+  "thinking-loop-redirect": "Oh My Pi thinking-loop redirect",
+  "todo-error-reminder": "Oh My Pi todo error reminder",
+  "ttsr-injection": "Oh My Pi time-traveling stream rules",
+  "workflow-notice": "Oh My Pi workflowz keyword",
+  "xdev-mount-notice": "Oh My Pi xdev mount notice",
+  "inbox-message": "Oh My Pi plug-in or hook context",
+  "post-compaction-reminder": "Oh My Pi plug-in or hook context",
+  "post-compaction-stream-goals": "Oh My Pi plug-in or hook context",
+  "post-compaction-subagent-reminder": "Oh My Pi plug-in or hook context",
+  "rules-refresh": "Oh My Pi plug-in or hook context",
+  "served-model-notice": "Oh My Pi plug-in or hook context",
+  "native-legacy-probe": "Oh My Pi plug-in or hook context",
+  "anthropic-usage-wrap-up": "Oh My Pi runtime",
+  "autolearn-nudge": "Oh My Pi runtime",
+  "background-tan-dispatch": "Oh My Pi runtime",
+  "checkpoint-active-reminder": "Oh My Pi runtime",
+  "collab-entry-too-large": "Oh My Pi runtime",
+  "collab-prompt": piCollabSender,
+  "eager-task-prelude": "Oh My Pi runtime",
+  "eager-todo-prelude": "Oh My Pi runtime",
+  "eval-prelude-notice": "Oh My Pi runtime",
+  "experimental-context-notes-reminder": "Oh My Pi runtime",
+  "goal-budget-limit": "Oh My Pi runtime",
+  "image-attachment-description": "Oh My Pi runtime",
+  "interrupted-thinking": "Oh My Pi runtime",
+  "legion-watched-workflows": "Legion watched workflows",
+  "per-call-model-notice": "Oh My Pi runtime",
+  "plan-mode-context": "Oh My Pi runtime",
+  "plan-mode-reference": "Oh My Pi runtime",
+  "plan-yolo-handoff": "Oh My Pi runtime",
+  "prewalk-checklist": "Oh My Pi runtime",
+  "prewalk-continue": "Oh My Pi runtime",
+  "prewalk-plan": "Oh My Pi runtime",
+  "session-agent-notice": "Oh My Pi runtime",
+  "skillful-notice": "Oh My Pi runtime",
+  "streaming-edit-recovery": "Oh My Pi runtime",
+  "task-agent-notice": "Oh My Pi runtime",
+  "unavailable-custom-tools": "Oh My Pi runtime",
+  "vibe-mode-context": "Oh My Pi runtime",
+  "video-attachment": "Oh My Pi runtime",
 };
 const includes = (row: TranscriptRow, marker: string) =>
   render(row.message ?? row.content).includes(marker);
@@ -152,6 +221,38 @@ function words(
     role,
     select: (rows) => rows.find(select),
     testId: role === "assistant" ? assistant : user,
+  };
+}
+
+function exactUserText(row: TranscriptRow, input: string): boolean {
+  if ((row.type !== "message" && row.type !== "user") || roleOf(row) !== "user") return false;
+  const content = fields(row.message).content;
+  if (typeof content === "string") return content === input;
+  const parts = blocks(content);
+  return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === input;
+}
+
+function promptEvent(
+  kind: string,
+  operation: string,
+  source: string,
+  input: string,
+  runtime: "pi" | "cc",
+  admitted: Selector
+): Check {
+  return {
+    ...event(
+      kind,
+      operation,
+      source,
+      (row) => exactUserText(row, input) && admitted(row),
+      messageBody,
+      runtime === "pi" ? piSource : claudeSource
+    ),
+    baseline: "wrong source",
+    baselinePersonId: runtime === "pi" ? piPersonId : oldClaudePersonId,
+    marker: input,
+    role: "user",
   };
 }
 
@@ -398,7 +499,10 @@ export async function scenarios(
         operation,
         "user",
         marker,
-        (row) => stored !== undefined && textFrom("user", stored.body)(row)
+        (row) =>
+          stored !== undefined &&
+          exactUserText(row, stored.body) &&
+          (runtimeName !== "pi" || fields(row.message).tag === stored.id)
       ),
       dispatch: stored,
     };
@@ -844,6 +948,12 @@ export async function scenarios(
     }
     await piPrompt(skillCommand);
   });
+  const typedOperation = "Pi native typed input";
+  const typedInput = "Reply CONVERSATION-PI-TYPED-ACK only. Do not call tools.";
+  await attempt(typedOperation, async () => {
+    await piPrompt(`/conversation-typed ${typedInput}`);
+    await idle(rig.pi);
+  });
   await check([
     ...piCustomKinds.map((kind) => {
       const expected = piCustomWords(kind);
@@ -868,6 +978,8 @@ export async function scenarios(
             return (
               details.rawFixture === rawFixture &&
               (kind !== "skill-prompt" || message.attribution === "agent") &&
+              (kind !== "collab-prompt" ||
+                (message.attribution === "user" && details.from === piCollabSender)) &&
               JSON.stringify(customBody(row)) === JSON.stringify(expected)
             );
           },
@@ -878,6 +990,22 @@ export async function scenarios(
         role: "user" as const,
       };
     }),
+    {
+      ...words(
+        "instruction-section-notice",
+        customOperation,
+        "user",
+        piInstructionMarker,
+        (row) =>
+          custom("instruction-section-notice")(row) &&
+          row.type === "custom_message" &&
+          row.display === false &&
+          row.content === piInstructionMarker &&
+          text(row.id) !== ""
+      ),
+      baseline: "withheld",
+      id: piSource,
+    },
     {
       ...words("skill-prompt (person)", skillOperation, "user", skillArgs, (row) => {
         const message = row.type === "custom_message" ? row : fields(row.message);
@@ -893,6 +1021,56 @@ export async function scenarios(
       id: (row) => `u:omp:${text(row.id)}`,
       personText: skillCommand,
     },
+    {
+      ...words("person typed prompt", typedOperation, "user", typedInput, (row) =>
+        exactUserText(row, typedInput)
+      ),
+      id: piPersonId,
+      personText: typedInput,
+    },
+  ]);
+
+  await arm("Oh My Pi Legion-managed inputs");
+  const daemonOperation = "Pi managed RPC prompt";
+  const daemonInput = "Reply CONVERSATION-PI-DAEMON-ACK only. Do not call tools.";
+  const managedSendOperation = "Dispatch Send to managed Pi";
+  const managedSendMarker = "CONVERSATION-PI-MANAGED-SEND";
+  const controllerOperation = "Pi tagged controller start";
+  const controllerInput = "Reply CONVERSATION-PI-CONTROLLER-ACK only. Do not call tools.";
+  await attempt(daemonOperation, async () => {
+    await piPrompt("/conversation-claim");
+    await seen(
+      "the Legion-managed session marker from the role claim",
+      (row) =>
+        row.type === "custom" &&
+        row.customType === "legion-managed-session" &&
+        fields(row.data).session_id === rig.pi.id
+    );
+    await piPrompt(daemonInput);
+  });
+  await attempt(managedSendOperation, () => send(managedSendMarker));
+  await attempt(controllerOperation, async () => {
+    await piPrompt(`/conversation-controller-start ${controllerInput}`);
+    await idle(rig.pi);
+  });
+  await check([
+    promptEvent(
+      "daemon task",
+      daemonOperation,
+      "Legion daemon",
+      daemonInput,
+      "pi",
+      (row) => fields(row.message).tag === undefined
+    ),
+    dispatchSend(managedSendOperation, managedSendMarker),
+    promptEvent(
+      "controller start",
+      controllerOperation,
+      "Legion controller",
+      controllerInput,
+      "pi",
+      (row) => fields(row.message).tag === CONTROLLER_START_TAG
+    ),
   ]);
 
   runtime = await legacySession(rig.pi);
@@ -1091,13 +1269,18 @@ export async function scenarios(
     claudeSource
   );
   await check([
-    words(
-      "ordinary prompt",
-      ccFg,
-      "user",
-      "CONVERSATION-CLAUDE-TOOL-RESULT",
-      textFrom("user", ccFgInput)
-    ),
+    {
+      ...promptEvent(
+        "bridge RPC prompt",
+        ccFg,
+        "Legion",
+        ccFgInput,
+        "cc",
+        (row) => typeof row.uuid === "string" && row.isMeta !== true
+      ),
+      // The old person bubble renders Markdown, so its inline code has no delimiters.
+      personText: ccFgInput.replaceAll("`", ""),
+    },
     picture("Claude Code image input", ccImage),
     {
       ...words("answer", ccFg, "assistant", "CONVERSATION-CLAUDE-REPLY"),

@@ -4630,9 +4630,30 @@ Neither command switches branches or replaces the checkout's `web/dist`.
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
-The Oh My Pi extension calls `pi.sendMessage` for the custom kinds, including an IRC card whose sender and words are separate from the runtime envelope.
-Only this fixture run discovers `conversation-test-fixture`.
-A real `/skill:conversation-test-fixture` prompt exercises the person's own row, separately from the agent-origin `skill-prompt`.
+The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
+The fixture uses `pi.sendMessage` for kinds without a dedicated runtime case.
+The host writes those messages to its journal and the driver uses their native entry IDs.
+The IRC case checks the sender and words separately from the runtime envelope.
+The collaboration case checks the guest's exact name and literal punctuation, including a backslash and a literal entity.
+Kinds with unknown producers keep the generic plug-in heading.
+
+The instruction-section notice is a privacy control, not a visible event.
+The extension sends a unique synthetic marker and the check requires its journal entry.
+The marker must be absent from the wire and rendered thread both live and after reload.
+A separate hidden custom notice must still appear on the head.
+The fixture does not emit terminal-only `irc:relay` or `irc:workpool` observations.
+It does not turn `source_session_init` or `task-launch-discarded` bookkeeping into messages.
+
+An ordinary Pi prompt enters through the host's typed-input API.
+The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.
+After the unmanaged cases, the fixture claims a Legion role through Envoy.
+Native RPC input appears under `Legion daemon`.
+Native typed input with the controller tag appears under `Legion controller`.
+The real composer sends different words into that same managed session, where they retain the stored Dispatch ID and person style.
+The consumed fixture commands do not become their own conversation rows.
+
+The Claude foreground Bash prompt enters through the native bridge and appears under `Legion`.
+The real Claude composer Send remains a separate person row with its stored Dispatch ID.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
 It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
@@ -4660,9 +4681,12 @@ The exclusions are the synthetic raw metadata, complete system prompt, image byt
 New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
-Exit 1 proves the baseline: every expected omission and the old task notification attribution was observed both before and after reload, and every ordinary check passed.
+Exit 1 proves the baseline: the expected omissions, old user attribution, and ordinary checks hold live and after reload.
+The old user attribution checks include the task notification, both Pi Legion turns, and the Claude bridge prompt.
+The pinned release must show their native text as a person message, not omit it.
+The head must show the exact event heading and journal-derived ID for each.
 Exit 2 means the proof failed.
-A missing witness, a correctly labeled task notification on the baseline, a browser or stack error, and a failed head assertion all produce exit 2.
+A missing witness, an unexpected attribution, a browser or stack error, and a failed head assertion all produce exit 2.
 The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.

@@ -44,7 +44,7 @@ export function render(value: unknown): string {
 export const fixturePng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6YsAAAAASUVORK5CYII=";
 
-/** A local input to the Pi extension, not a journal or stream fixture. */
+// Indexed kinds not already covered by the dedicated native runtime and delivery cases.
 export const piCustomKinds = [
   "irc:incoming",
   "mid-run-todo-nudge",
@@ -57,13 +57,77 @@ export const piCustomKinds = [
   "session-persistence-error",
   "skill-prompt",
   "legion-phase-reminder",
+  "advisor",
+  "autoresearch-resume",
+  "chillax-notice",
+  "gemini-tool-call-reminder",
+  "goal-continuation",
+  "goal-mode-context",
+  "image-attachment",
+  "legion-cyber-policy-retry",
+  "legion-stall-restart",
+  "live-delegation",
+  "memory-recall",
+  "memory-recall-changes",
+  "model-fallback-notice",
+  "orchestrate-notice",
+  "resolve-reminder",
+  "session-transfer",
+  "settings-notice",
+  "thinking-loop-redirect",
+  "todo-error-reminder",
+  "ttsr-injection",
+  "workflow-notice",
+  "xdev-mount-notice",
+  // Historical messages with no proven producer.
+  "inbox-message",
+  "post-compaction-reminder",
+  "post-compaction-stream-goals",
+  "post-compaction-subagent-reminder",
+  "rules-refresh",
+  "served-model-notice",
+  "native-legacy-probe",
+  // Additional messages written by the pinned runtime or in-tree plug-ins.
+  "anthropic-usage-wrap-up",
+  "autolearn-nudge",
+  "background-tan-dispatch",
+  "checkpoint-active-reminder",
+  "collab-entry-too-large",
+  "collab-prompt",
+  "eager-task-prelude",
+  "eager-todo-prelude",
+  "eval-prelude-notice",
+  "experimental-context-notes-reminder",
+  "goal-budget-limit",
+  "image-attachment-description",
+  "interrupted-thinking",
+  "legion-watched-workflows",
+  "per-call-model-notice",
+  "plan-mode-context",
+  "plan-mode-reference",
+  "plan-yolo-handoff",
+  "prewalk-checklist",
+  "prewalk-continue",
+  "prewalk-plan",
+  "session-agent-notice",
+  "skillful-notice",
+  "streaming-edit-recovery",
+  "task-agent-notice",
+  "unavailable-custom-tools",
+  "vibe-mode-context",
+  "video-attachment",
 ] as const;
 export const piIrcSender = "ConversationPeer";
+export const piCollabSender = "FixtureCollaborator";
+export const piInstructionMarker = "CONVERSATION-PRIVATE-INSTRUCTION-SECTION";
 export const piRawMarker = "CONVERSATION-RAW-METADATA-";
 export const piLongTail = "The last words are violet paper boats.";
 
 export function piCustomWords(kind: (typeof piCustomKinds)[number]): string[] {
   if (kind === "irc:incoming") return ["Please count the blue kites.\n  Leave the red ones alone."];
+  if (kind === "collab-prompt") {
+    return ["A collaborator wrote <fixture> & `literal`.\n  Keep \\ and &lt; as written."];
+  }
   if (kind === "eval-state-context") {
     const lines = Array.from(
       { length: 500 },
