@@ -66,7 +66,7 @@ func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 		if err != nil {
 			return err
 		}
-		reviewer, err := engine.phaseRow(ctx, tx, key, claim.RoleReviewer)
+		reviewer, err := engine.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 		if err != nil {
 			return err
 		}
@@ -108,13 +108,17 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 	return stored.Tasks[0]
 }
 
-// roleRowOf is role's phases row of key as the store holds it now.
+// roleRowOf is role's phases row of key as the engine reads it now, where its task stands
+// (Engine.phaseRow).
 func roleRowOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		row, err = engine.phaseRow(ctx, tx, key, role)
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		row, err = engine.phaseRow(ctx, tx, *issue, role)
 		return err
 	})
 
