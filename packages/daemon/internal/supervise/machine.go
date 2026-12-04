@@ -2531,10 +2531,12 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // once at Info (AwaitsResultLine), naming the delivery and event, the build's caller: "daemon
 // restart" for NewMachine, "refused claim write" for the read after a refused write (rebuild). A
 // delivery that holds Ran is backed by its result, and the turn's end retires it. In any other
-// state the build records no doubt and logs no line: no live process can send a prompt's result
-// there (resultPending is false), and no such row holds a confirmation still waiting on one, since
-// every let-go takes an unproven confirmation back (sendUnproven) and a dead turn's take-back
-// clears the confirmation before the relaunch (interrupted).
+// state the build records no doubt and logs no line: a let-go leaves a confirmation standing only
+// where an acknowledged prompt backs it (otherwise sendUnproven takes it back, and a dead turn's
+// take-back clears the confirmation before the relaunch in interrupted), so any confirmed delivery
+// a row holds there is not in doubt (its turn is that prompt's, and the let-go's recordEnd already
+// gave back what it told), and outside ready, idle and working nothing waits for a result
+// (resultPending is false), so settle retires it.
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))

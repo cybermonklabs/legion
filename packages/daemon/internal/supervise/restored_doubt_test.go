@@ -2642,14 +2642,12 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		if err := h.handle(lookTask); !errors.Is(err, owed) {
 			t.Fatalf("delivering over the left-phase task while its retirement fails = %v, want the store's failure", err)
 		}
-		h.m.mu.Lock()
-		retire := ""
-		if h.m.owedWrite != nil {
-			retire = h.m.owedWrite.retire
-		}
-		h.m.mu.Unlock()
-		if p := h.claim().Pending; retire != doubt || p != nil {
-			t.Fatalf("control: the failed retirement left %q owed and the claim holding %+v, want %s owed and nothing pending", retire, p, doubt)
+		// Seen from outside the machine, an owed retirement is the claim letting go of the task while
+		// the store still holds it.
+		stored, held := h.store.delivery(h.token)
+		if p := h.claim().Pending; p != nil || !held || stored.ID != doubt {
+			t.Fatalf("control: after the failed retirement the claim holds %+v and the store %+v (held %t), want nothing pending and %s still stored",
+				p, stored, held, doubt)
 		}
 
 		// The repair at the head of the retry fails again, so the row still holds the task whose
