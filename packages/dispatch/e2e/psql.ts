@@ -13,9 +13,7 @@ import { splitDatabaseUrl } from "./pg-url";
 const execFileAsync = promisify(execFile);
 
 /** The name every psql of the harness gives PostgreSQL (`application_name`, through libpq's
- *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. The reset ends
- *  every other backend of its database under this name before it locks a table; the comment above
- *  `resetDatabaseOnce` (e2e/seed.ts) says why. */
+ *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. */
 export const harnessApplicationName = "dispatch-e2e-harness";
 
 /** The arguments and environment of a psql against `url`: the URL without its password first,
@@ -155,9 +153,8 @@ const messageLine = /^(?:WARNING|NOTICE): /;
 /** Copies each message line psql writes on `stream` to this process's stderr the moment its line
  *  is whole, beside `markedStream`'s own reading of the same stream, which still hands the line to
  *  the statement's caller, unless `muted` answers true when the line is whole. psql prints a
- *  message as it arrives, so a statement that never ends - a reset its row gave up on (the comment
- *  above `resetDatabaseOnce`, e2e/seed.ts) - has said all it said by then, and a Playwright
- *  worker's stderr is the failed row's own output. */
+ *  message as it arrives, so a statement that never ends has said all it said by then, and a
+ *  Playwright worker's stderr is the failed row's own output. */
 function forwardMessages(stream: Readable, muted: () => boolean): void {
   let partial = "";
   stream.on("data", (chunk: string) => {
@@ -231,8 +228,7 @@ function startSession(): Session {
 
 /** A psql of its own on this run's database, reading statements from its stdin, named
  *  `applicationName` on the server (`harnessApplicationName` unless the caller names another).
- *  For a row that stands a session of its own beside this process's: e2e/reset.e2e.ts starts one as
- *  the reset its row gave up on, and another that is no harness psql at all. */
+ *  For a caller that stands a session of its own beside this process's. */
 export function spawnPsql(
   applicationName: string = harnessApplicationName
 ): ChildProcessWithoutNullStreams {

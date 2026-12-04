@@ -22,7 +22,7 @@ import {
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
-import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { type DispatchProcess, harnessProcessCount, pinnedTo } from "./harness-processes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
@@ -137,8 +137,9 @@ export function devSignInError(login: string, status: number, responseText: stri
   return new Error(`dev sign-in as ${login} failed: ${status} ${responseText}`);
 }
 
-/** The people the reset re-creates, each with a `user_sessions` row at generation 0
- *  (`resetDatabaseOnce`, e2e/seed.ts): the only logins whose session cookie outlives a reset. */
+/** The people the reset leaves, each with a `user_sessions` row at generation 0, as
+ *  `resetTestDatabase` asks the server for them: the only logins whose session cookie outlives a
+ *  reset. */
 export const resetLogins: readonly string[] = ["alice", "bob"];
 
 /** One cached session cookie, of one login signed in at one process. */
@@ -221,12 +222,13 @@ export function reusableSessionCookie(login: string): Promise<Cookie> | undefine
  *  `resetDatabase` calls it after emptying the tables.
  *
  *  The cookies of `resetLogins`, alice and bob, are kept: the reset re-inserts their people rows
- *  and their `user_sessions` rows at generation 0 (e2e/seed.ts), the generation a cookie minted
- *  after the previous reset names, so those two cookies authenticate again and the next row pays
- *  no sign-in for them. Every other login's cookie is forgotten, since the reset re-creates no
- *  other person, and so is a kept login's cookie minted at a later generation, which a sign-out
- *  in the row just ended leaves behind. A kept cookie carries no state of its row into the next
- *  one: it names a login and a generation, both of which the emptied database holds again. */
+ *  and their `user_sessions` rows at generation 0 (`resetTestDatabase`), the generation a cookie
+ *  minted after the previous reset names, so those two cookies authenticate again and the next
+ *  row pays no sign-in for them. Every other login's cookie is forgotten, since the reset
+ *  re-creates no other person, and so is a kept login's cookie minted at a later generation,
+ *  which a sign-out in the row just ended leaves behind. A kept cookie carries no state of its
+ *  row into the next one: it names a login and a generation, both of which the emptied database
+ *  holds again. */
 export function forgetSessions(): void {
   for (const [key, session] of sessionCookies) {
     if (!resetLogins.includes(session.login) || !session.atGenerationZero) {
@@ -247,6 +249,9 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** Whether `path` is a test hook's, which has `_test` for a path segment. */
+const testHookPath = /\/_test(?:[/?]|$)/;
+
 async function request<T>(
   path: string,
   method: string,
@@ -255,10 +260,12 @@ async function request<T>(
 ): Promise<T> {
   const as = options.as ?? "user";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
+  // No test hook's body declares `actor`, and the server refuses a member a hook does not declare
+  // (`decodeJSONTestHook`), so a hook is sent the body its caller wrote and no actor.
   const payload =
     body === undefined
       ? undefined
-      : as === "agent"
+      : as === "agent" && !testHookPath.test(path)
         ? { ...body, actor: options.actor ?? seedActor }
         : body;
 
@@ -405,6 +412,32 @@ function postHook<P extends HookPathsOf<"post">>(
   options: ApiOptions = {}
 ): Promise<Answer<HookOp<P, "post">>> {
   return send(pattern, "POST", args, options);
+}
+
+function getHook<P extends HookPathsOf<"get">>(
+  pattern: P,
+  args: ArgsOf<HookOp<P, "get">>,
+  options: ApiOptions = {}
+): Promise<Answer<HookOp<P, "get">>> {
+  return send(pattern, "GET", args, options);
+}
+
+export function delHook<P extends HookPathsOf<"delete">>(
+  pattern: P,
+  args: ArgsOf<HookOp<P, "delete">>,
+  options: ApiOptions = {}
+): Promise<Answer<HookOp<P, "delete">>> {
+  return send(pattern, "DELETE", args, options);
+}
+
+/** The options of a hook that acts on the database every process of the stack shares, and not on
+ *  the memory of the process that serves it: the agent bearer, which needs no signed-in person
+ *  (the rows that start from a cold OIDC sign-in have no dev sign-in route), and, in two-process
+ *  mode, Dispatch A, which the round-robin proxy then sends the call to alone
+ *  (e2e/round-robin-proxy.ts). A is always this tree's dispatchd-test, whereas B may be a build
+ *  that does not have the hook. A caller's own `options` replace each of them. */
+function databaseHookOptions(options: ApiOptions = {}): ApiOptions {
+  return { as: "agent", process: harnessProcessCount === 2 ? "a" : undefined, ...options };
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -1412,6 +1445,25 @@ export function getMyState(login = "alice") {
 }
 
 /**
+ * `POST /api/v1/_test/reset`: puts the database the server runs on back to what the migrations,
+ * the servers' boot and the harness's people leave (`resetLogins`, each a person with a session
+ * at generation 0), and every event reader and cache of the server back to what that database
+ * leaves them. The server does it whole, before it answers: it closes every live document on
+ * every process and finishes the settlements in flight, empties every table the migrations and
+ * the boot do not keep in one transaction, restarts their sequences, and then resets the readers
+ * and caches of every process of its build. A test hook, which dispatchd-test serves
+ * (run-server.sh builds it); `resetDatabase` (e2e/seed.ts) is its caller, with the resets of the
+ * fakes beside it.
+ */
+export function resetTestDatabase(options: ApiOptions = {}) {
+  return postHook(
+    "/api/v1/_test/reset",
+    { body: { logins: [...resetLogins] } },
+    databaseHookOptions(options)
+  );
+}
+
+/**
  * Forces every open live socket on the server closed, as if it had restarted.
  * A test hook, which dispatchd-test serves (run-server.sh builds it), that proves the page
  * resumes every subscription after an unplanned gap, on demand.
@@ -1423,16 +1475,6 @@ export function disconnectLiveSockets(options: ApiOptions = {}) {
 /** Forces every open live socket closed with 4001, as its bounded age does. */
 export function rotateLiveSockets(options: ApiOptions = {}) {
   return postHook("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
-}
-
-/**
- * Closes every live document on the server and waits for the settlements in flight, leaving it
- * able to load documents again. A test hook, which dispatchd-test serves (run-server.sh builds
- * it), that resetDatabase uses so its TRUNCATE cannot cross lock order with a settlement still
- * running from the scenario before it.
- */
-export function quiesceDocuments(options: ApiOptions = {}) {
-  return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
 /**
@@ -1466,8 +1508,7 @@ export function slowWrites(
  * database reset does not clear them, so a row reads its own message's (`queuedEnvelopesOf`).
  */
 export function listQueuedMessages(options: ApiOptions = {}) {
-  const pattern = "/api/v1/messages/_test/queued" satisfies HookPathsOf<"get">;
-  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
+  return getHook("/api/v1/messages/_test/queued", {}, options);
 }
 
 /** The envelopes the server queued for the message `messageId` (`listQueuedMessages`), oldest

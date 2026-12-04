@@ -331,15 +331,11 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who")).toBe("b");
   });
 
-  test("a /_test/ request goes to both processes and answers A's, or a non-2xx of either", async () => {
-    const hook = (headers: Record<string, string> = {}) =>
-      Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, {
-        body: "payload",
-        headers,
-        method: "POST",
-      });
-    const pinned = await hook({ "X-Dispatch-E2E-Process": "b" });
-    expect([pinned.status, await pinned.text()]).toEqual([200, "hook on a"]);
+  test("an unpinned /_test/ request goes to both processes and answers A's, or a non-2xx of either", async () => {
+    const hook = () =>
+      Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { body: "payload", method: "POST" });
+    const unpinned = await hook();
+    expect([unpinned.status, await unpinned.text()]).toEqual([200, "hook on a"]);
     for (const upstream of [a, b]) {
       expect(upstream.seen.map((seen) => [seen.method, seen.path, seen.body])).toEqual([
         ["POST", "/api/v1/live/_test/disconnect", "payload"],
@@ -359,6 +355,44 @@ describe("round-robin proxy", () => {
     expect([aFailed.status, await aFailed.text()]).toEqual([404, "hook on a"]);
     // A fan-out took no turn either.
     expect(await answeredBy("/who")).toBe("a");
+  });
+
+  test("a pinned /_test/ request goes only to the process it names, which answers alone, and takes no turn", async () => {
+    // The database-level hooks (`POST /api/v1/_test/reset` among them) write the one database both
+    // processes share, so a copy that reached the other process would run the hook twice, and a
+    // process of an older build that does not know the hook would fail it.
+    const hook = (headers: Record<string, string>) =>
+      Bun.fetch(`${origin}/api/v1/_test/reset`, { body: "{}", headers, method: "POST" });
+    const seenBy = (upstream: typeof a) =>
+      upstream.seen.map((seen) => [seen.method, seen.path, seen.body, seen.pin]);
+    const onlyA = ["POST", "/api/v1/_test/reset", "{}", null];
+
+    const pinnedToA = await hook({ "X-Dispatch-E2E-Process": "a" });
+    expect([pinnedToA.status, await pinnedToA.text()]).toEqual([200, "hook on a"]);
+    expect(seenBy(a)).toEqual([onlyA]);
+    expect(seenBy(b)).toEqual([]);
+    expect(await proxyRequests()).toEqual([
+      { method: "POST", path: "/api/v1/_test/reset", upstream: "a" },
+    ]);
+
+    // Pinned to B, it is B's answer alone, a refusal included, and A is not asked.
+    b.hookStatus = 500;
+    const pinnedToB = await hook({ "X-Dispatch-E2E-Process": "b" });
+    expect([pinnedToB.status, await pinnedToB.text()]).toEqual([500, "hook on b"]);
+    expect(seenBy(a)).toEqual([onlyA]);
+    expect(seenBy(b)).toEqual([onlyA]);
+    b.hookStatus = 200;
+
+    // A cookie pins a request as the header does, so a browser context pinned to B reaches B alone.
+    const cookiePinned = await hook({ Cookie: "dispatch-e2e-process=b" });
+    expect([cookiePinned.status, await cookiePinned.text()]).toEqual([200, "hook on b"]);
+    expect(seenBy(a)).toEqual([onlyA]);
+    expect(seenBy(b)).toEqual([onlyA, onlyA]);
+    expect((await proxyRequests()).map((entry) => entry.upstream)).toEqual(["a", "b", "b"]);
+
+    // None of them took a turn.
+    expect(await answeredBy("/who")).toBe("a");
+    expect(await answeredBy("/who")).toBe("b");
   });
 
   test("a /_proxy/ path is answered by the proxy and never forwarded", async () => {

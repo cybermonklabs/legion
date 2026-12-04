@@ -18,9 +18,13 @@
  *    them is refused (400), never read as no pin. A pinned request takes no turn from the
  *    alternation.
  *  - An HTTP request whose path contains `/_test/` (a test hook's route, which dispatchd-test
- *    serves: close every live socket, quiesce every document) goes to both processes whatever its
- *    pin, since each holds its own connections and rooms. The answer is A's, or the first non-2xx
- *    of A's and B's.
+ *    serves) that carries no pin goes to both processes, since a hook of process-local state
+ *    (close every live socket, quiesce every document) must reach each process's own
+ *    connections and rooms. The answer is A's, or the first non-2xx of A's and B's. One that
+ *    carries a pin goes to the process it names alone, and that process's answer is the answer.
+ *    The hooks that act on the database both processes share (`POST /api/v1/_test/reset` among
+ *    them) are pinned to A by e2e/api.ts: a copy sent to B would act on that database a second
+ *    time, and B may be a build that does not have the hook at all (the cross-build rows).
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
@@ -231,7 +235,7 @@ const listener = Bun.serve<RoundRobinSocket>({
         : new Response("WebSocket upgrade failed", { status: 400 });
     }
     const body = await requestBody(request);
-    if (!pathname.includes("/_test/")) {
+    if (!pathname.includes("/_test/") || pin !== undefined) {
       return forward(request, pin ?? takeTurn("http"), headers, body);
     }
     const [a, b] = await Promise.all([

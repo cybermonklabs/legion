@@ -1,125 +1,10 @@
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import { forgetSessions, resetTestDatabase } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { measured } from "./measure";
-import { harnessApplicationName, sql } from "./psql";
-
-// The dashboard tables (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136)
-// are not on this list, and no foreign key ties them to a table on it, so the deletes below never
-// reach them: every server process publishes its build's assets there once, at boot, and in
-// two-process mode each answers the other build's chunks from there. A reset between scenarios
-// must not delete what both processes published when they started. The registry of live server
-// processes (server_processes, migration 0135) stays off it too: a process registers once, at
-// boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it.
-const tables = [
-  "agent_tokens",
-  // The read-only personal tokens (migration 20261120023712), a table of their own beside
-  // agent_tokens that no foreign key reaches.
-  "agent_read_tokens",
-  "architecture_sources",
-  "legion_current",
-  "legion_observations",
-  "legion_reads",
-  "legion_settings",
-  "delivery_settings",
-  "delivery_changes",
-  // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into
-  // delivery_changes: a row a scenario left pending would land in the next scenario's log.
-  "delivery_changes_pending",
-  "delivery_session_group_members",
-  "delivery_session_groups",
-  "delivery_run_jobs",
-  "delivery_runs",
-  "delivery_pull_requests",
-  // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
-  "branch_commits",
-  "user_issue_state",
-  "user_agent_state",
-  // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
-  // key reaches: a pin a row leaves behind would order the next row's Agents list and put its
-  // sessions in the next row's sidebar.
-  "user_agent_pin",
-  "user_agent_read",
-  "user_agent_reply_read",
-  "user_agent_thread_dismissed",
-  "user_threads",
-  "events",
-  // Each session's stored title (migration 20261117100008), which a trigger on events writes. No
-  // foreign key reaches it, so the closure below does not find it: a title a row stored would
-  // otherwise name a session of the same id in the next row's Delivery and Pipeline pages.
-  "session_titles",
-  // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
-  // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
-  // the closure below does not find them: a row a scenario stored would show its issue's facts on
-  // the board of a later scenario whose issue takes the same key. Each Legion filing
-  // (20261117100007) goes with its project too; it is named here beside them.
-  "issue_facts",
-  "issue_facts_cursor",
-  "issue_facts_computed",
-  "issue_filings",
-  "refs",
-  "messages",
-  "broadcasts",
-  "comment_fallback_copies",
-  "comments",
-  "asks",
-  "doc_checkpoints",
-  "doc_snapshots",
-  "doc_updates",
-  "artifact_versions",
-  "artifacts",
-  "issue_external_links",
-  "issues",
-  "projects",
-  "people",
-  // The cross-project priority and its tuple log (INFRA-2947, migration
-  // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
-  // does not find them and they are named here: a priority a row wrote would otherwise stand
-  // in the next row's rail count, and its id would already be taken, since a priority is ended
-  // by its state and its node row stays.
-  "priority_tuples",
-  "priority_nodes",
-  // The step records Legion's daemon writes of an issue, and their tuple log (the
-  // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
-  // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
-  // the issue key the next row's issue takes again.
-  "workflow_tuples",
-  "workflow_nodes",
-  // The keyword table of each past version of the searchable text, and its fill's cursor row
-  // (the `search_text_versions` migration). No foreign key reaches either table, so the closure
-  // below does not find them: a row's versions would otherwise answer the next row's search at a
-  // past time, under the issue keys the next row's issues take again, and the fill's cursor would
-  // name a position in the log this reset emptied.
-  "search_text_versions",
-  "search_text_versions_fill",
-  "user_sessions",
-];
-
-// The node and tuple store (migration 20261109013400), which the closure above never reaches:
-// it walks foreign keys from a named table to the tables that reference it, and the key runs the
-// other way - `comments`, `document_blocks` and `block_refs` carry it into `graph_nodes` - so
-// naming them empties the rows and leaves the nodes those rows project. A reseeded database then
-// holds nodes whose rows are gone, which `envoy-dispatch census --store` reads as "a live node no
-// row projects". `graph_tuples` carries no foreign key at all. So the two are emptied here
-// instead, by a delete of their own, and locked beside the closure's tables so the reset still
-// holds every table it empties.
-//
-// The schema's own nodes stay: migration 20261109051232 seeds one `supertag` node per block type
-// and one `attribute` node per attribute, with their base-attribute and `attribute_of` tuples,
-// and nothing writes them again until a migration runs. They are the block schema the server
-// installs (pmdoc/schemanodes) and the targets `block_pointer_targets` reads for `graph_edges`,
-// so a reset that took them would leave the instance with no block type at all. `source_event`
-// tells them apart for nothing: the kind does, and that is what these predicates keep.
-//
-// Each entry's `rows` is the one text of the rows the reset takes from its table, which the probe
-// counts and the delete takes, so "rows at the start" counts exactly what the delete removes.
-const storeDeletes = [
-  { table: "graph_tuples", keep: "from_kind IN ('supertag', 'attribute')" },
-  { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+import { sql } from "./psql";
 
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
  *  variable inside a quoted literal, so text reaches Postgres as written. */
@@ -189,16 +74,17 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 }
 
 /** The table `retireTheServedBuild` keeps the served build's own dashboard_builds values in until
- *  a reset puts them back (`restoreRetiredBuildsBlock`). A table in the stack's database rather
- *  than values in the row's memory, so a row that times out, or whose worker dies, before its
- *  `finally` still leaves them where the next row's reset reads them, in whichever worker it runs;
- *  and written only when it is not there yet, so a retry that retires the build again keeps the
- *  values the build had before the first retire, not the retired ones. */
+ *  a reset puts them back (the server's, `resetTestDatabase`, or `restoreRetiredBuilds`). A table
+ *  in the stack's database rather than values in the row's memory, so a row that times out, or
+ *  whose worker dies, before its `finally` still leaves them where the next row's reset reads
+ *  them, in whichever worker it runs; and written only when it is not there yet, so a retry that
+ *  retires the build again keeps the values the build had before the first retire, not the
+ *  retired ones. */
 const retiredBuildsTable = "e2e_retired_builds";
 
 /** PL/pgSQL that puts back every dashboard_builds value `retireTheServedBuild` changed and drops
- *  the table that kept them, where there is one. Every reset runs it (`resetDatabaseOnce`), and a
- *  row that retired the build runs it again in its `finally` (`restoreRetiredBuilds`). */
+ *  the table that kept them, where there is one. The server's reset does the same, and a row that
+ *  retired the build runs this in its `finally` (`restoreRetiredBuilds`). */
 const restoreRetiredBuildsBlock = `
         IF to_regclass('public.${retiredBuildsTable}') IS NOT NULL THEN
           UPDATE dashboard_builds b SET entry = kept.entry, first_started_at = kept.first_started_at
@@ -236,319 +122,28 @@ export async function restoreRetiredBuilds(): Promise<void> {
   await sql(`DO $$ BEGIN ${restoreRetiredBuildsBlock} END $$`);
 }
 
-// The reset's delete locks its tables one at a time, in its own order, waiting for each while it
-// holds the ones before it. A transaction that reads two of those tables in another order can
-// close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
-// user_issue_state), and PostgreSQL breaks the cycle by aborting one side: the reset, or a server
-// request or sweep. Such a transaction can start at any moment: a page an earlier scenario left
-// open refetches whenever the live stream tells it to, and the server runs its own sweeps on
-// timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it can empty: the
-// tables it names, and every table whose foreign keys reach them, which a cascading delete empties
-// too. It never waits while it holds one of those locks. Each try takes them all with NOWAIT; when
-// one is held, the try lets go of every lock it took and names that table's holders, and the next
-// try first waits for that one table while it holds none, so the wait cannot close a cycle. Once
-// it holds them all, nothing else touches those tables until the block commits; the reset's other
-// locks are on the tables' own sequences, which only an insert into one of those tables advances.
-// The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
-// ends the row at the row's own deadline, and the line naming its holders is the reset's last.
-//
-// A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
-// row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
-// and PostgreSQL does not see a client that left while one of its statements runs, so that
-// statement - the reset's own DO block - runs on, holding every table it locked, and the next
-// row's reset meets those locks. So each reset first ends every other backend of its database
-// that a harness psql opened (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a
-// time and the reset is its row's first statement, so each such backend is one an earlier row left
-// running. A backend under any other name - the Dispatch server's, a person's session - is not
-// the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
-// The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
-// a try that meets one of them waits for that table, and holds none while it does. This is the
-// one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
-// one up, e2e/reset.e2e.ts, point here.
-//
-// The deletes check foreign keys one row at a time: each row the graph_nodes delete takes is
-// looked up in document_blocks, block_refs and comments, one query per row and key. A session
-// plans such a query and, from its sixth run, keeps one generic plan for it until something
-// invalidates that plan, such as an ANALYZE of the table the query reads. A worker's psql is one
-// session for the whole run, so the plan it keeps was made at an earlier reset, when those tables
-// held a few rows and a sequential scan was the cheaper plan. The reset after the largest copy
-// (e2e/issue-page-n-header.e2e.ts, 45,738 blocks) then reads all of document_blocks once for each
-// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
-// block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
-// again for the tables as the reset finds them.
-//
-// The block keeps a record of itself, which nothing but the shard record reads back
-// (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
-// `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
-// empties held at its start; a login that may not load auto_explain (below) adds one more, `reset:
-// no statement plans: …`. Those lines are raised at LOG, which the server writes to its log (a
-// stack's `postgres.log`, which the shard record keeps) at the default `log_min_messages` and does
-// not send to psql at the default `client_min_messages`, so the job's log stays lean. The server
-// would also write the whole block after each of them, as the `STATEMENT:` of a message it ranks
-// at `log_min_error_statement` (ERROR, by default) or above, which LOG is in its log's ranking; the
-// block sets that to PANIC for its own transaction where the login may (the harness's own Postgres
-// signs in as its superuser), and a login that may not keeps the copies. The lines a reader of a
-// row that hangs in its reset needs - the backends it ended or may not end, the table it waits for
-// and who holds it - are raised at WARNING, which the server writes to its log and sends to psql as
-// it is raised, and e2e/psql.ts copies to the worker's stderr. Where the login may load
-// auto_explain, the block loads it, and a statement of the block that runs longer than
-// `slowStatementMs` writes its plan, with each trigger's time and calls, into the server's log.
-
-/** How long a statement of the reset runs before auto_explain writes its plan into the server's
- *  log: well past what the statements of a reset after an ordinary row take, which is tens of
- *  milliseconds for the whole block, so only a slow statement is written. A record's threshold,
- *  not a wait: nothing waits for it and no verdict reads it. */
-const slowStatementMs = 1000;
-
-/** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
-const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
-
-// One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
-// the delete's own transaction makes, and the reset pays psql one round trip rather than the five
-// a BEGIN, the block, each insert and a COMMIT paid.
-async function resetDatabaseOnce(): Promise<void> {
-  await sql(
-    `DO $$
-      DECLARE
-        targets regclass[];
-        locked regclass[];
-        target regclass;
-        logging regclass[];
-        refilled boolean;
-        emptied regclass[] := '{}';
-        passes int := 0;
-        deletes text[];
-        sequence_name text;
-        holds_rows boolean;
-        held bigint;
-        counts text[] := '{}';
-        contended regclass;
-        holders text;
-        others int[];
-        other int;
-        ended int[] := '{}';
-        tries int := 0;
-        restarted int := 0;
-        reset_start timestamptz := clock_timestamp();
-        phase_start timestamptz := clock_timestamp();
-      BEGIN
-        -- No copy of this block after each of its LOG lines (the comment above this function).
-        -- set_config's third argument makes the setting this transaction's alone, and the block
-        -- is one transaction, so the next statement on the session logs as it did before.
-        BEGIN
-          PERFORM set_config('log_min_error_statement', 'panic', true);
-        EXCEPTION WHEN insufficient_privilege THEN
-          NULL;
-        END;
-        -- No wait of this block has a bound of its own, whatever the session set.
-        PERFORM set_config('lock_timeout', '0', true);
-        -- The foreign-key checks below are planned for the tables as they are now, not run on a
-        -- plan an earlier reset left in this session (the comment above this function).
-        EXECUTE 'DISCARD PLANS';
-        BEGIN
-          EXECUTE 'LOAD ''auto_explain''';
-          PERFORM set_config('auto_explain.log_min_duration', '${slowStatementMs}', true);
-          PERFORM set_config('auto_explain.log_nested_statements', 'on', true);
-          PERFORM set_config('auto_explain.log_analyze', 'on', true);
-          PERFORM set_config('auto_explain.log_triggers', 'on', true);
-        EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
-          RAISE LOG 'reset: no statement plans: %', SQLERRM;
-        END;
-        -- The backends an earlier row left running (the comment above this function).
-        SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
-          WHERE datname = current_database() AND pid <> pg_backend_pid()
-            AND application_name = ${sqlLiteral(harnessApplicationName)};
-        FOREACH other IN ARRAY others LOOP
-          BEGIN
-            -- False for a pid that ended on its own before the terminate reached it.
-            IF pg_terminate_backend(other) THEN
-              ended := ended || other;
-            END IF;
-          EXCEPTION WHEN insufficient_privilege THEN
-            -- Another login's backend under this name: the lock loop names it if it holds a table.
-            RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
-          END;
-        END LOOP;
-        IF cardinality(ended) > 0 THEN
-          RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
-        END IF;
-        -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
-        -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
-        -- (reachedByForeignKeys) walks the same closure for a migration's truncate.
-        WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[])
-          UNION
-          SELECT c.conrelid::regclass
-            FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
-            WHERE c.contype = 'f'
-        )
-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two: the
-        -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
-        -- tuple between the projection's delete and theirs.
-        locked := targets || ARRAY[${storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
-        LOOP
-          tries := tries + 1;
-          -- A failed try rolls back this block, releasing every lock it took.
-          BEGIN
-            IF contended IS NOT NULL THEN
-              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
-              -- this wait holds none of the tables' locks, so no cycle can run through it.
-              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
-            END IF;
-            FOREACH target IN ARRAY locked LOOP
-              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
-            END LOOP;
-            EXIT;
-          EXCEPTION WHEN lock_not_available THEN
-            contended := target;
-          END;
-          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
-          -- try met is one that blocked it. A relation's oid names it within its database alone.
-          SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
-                   left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
-                   coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
-            INTO holders
-            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-            WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
-              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
-          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
-            coalesce(holders, 'a transaction that ended before this read');
-        END LOOP;
-        RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
-        phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
-        -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
-        -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
-        -- trigger, so the second pass ends it. Nothing else in this schema deletes into another
-        -- table, so a reset of rows no delivery spec wrote pays one pass.
-        SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
-          FROM pg_trigger t
-          WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
-        LOOP
-          -- Almost every row dirties a handful of the closure's tables, and emptying the ones that
-          -- hold no rows is most of what a TRUNCATE of all of them cost. Each table is probed
-          -- instead, and only the ones holding rows are emptied; on the first pass each of those
-          -- is counted as well, for the record.
-          deletes := '{}';
-          refilled := false;
-          FOREACH target IN ARRAY targets LOOP
-            EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
-            IF holds_rows THEN
-              IF passes = 0 THEN
-                EXECUTE format('SELECT count(*) FROM %s', target) INTO held;
-                counts := counts || format('%s=%s', target, held);
-              END IF;
-              emptied := emptied || target;
-              deletes := deletes || format('d%s AS (DELETE FROM %s)', cardinality(deletes), target);
-              refilled := refilled OR target = ANY (logging);
-            END IF;
-          END LOOP;
-          IF passes = 0 THEN
-${storeDeletes
-  .map(
-    (entry) =>
-      `            SELECT count(*) INTO held FROM ${entry.rows};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
-  )
-  .join("\n")}
-            RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
-              coalesce(nullif(array_to_string(counts, ' '), ''), 'none');
-            phase_start := clock_timestamp();
-          END IF;
-          EXIT WHEN cardinality(deletes) = 0;
-          -- One statement, because this schema's foreign keys that are neither CASCADE nor SET
-          -- NULL are NO ACTION (none is RESTRICT), and a NO ACTION reference is checked at the
-          -- end of the statement: every delete is done by then, so no order among them is needed
-          -- and a referenced row emptied after its referrers is still fine. Every CTE of a
-          -- data-modifying WITH runs, whether the main query reads it or not.
-          EXECUTE 'WITH ' || array_to_string(deletes, ', ') || ' SELECT 1';
-          RAISE LOG 'reset: delete pass % % ms, % tables', passes + 1, ${elapsedMs},
-            cardinality(deletes);
-          phase_start := clock_timestamp();
-          EXIT WHEN NOT refilled;
-          passes := passes + 1;
-          IF passes > 3 THEN
-            RAISE EXCEPTION 'tables still held rows after % delete passes: %', passes, deletes;
-          END IF;
-        END LOOP;
-        -- The store, after the projections it holds: a node may go only once the rows whose
-        -- foreign key names it are gone, which the loop above did. Each delete keeps the rows
-        -- the schema migration seeded and takes every row a scenario wrote.
-${storeDeletes
-  .map(
-    (entry) =>
-      `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
-  )
-  .join("\n")}
-        -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
-        -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
-        -- them where they stood, and the next insert would then collide with a row a trigger
-        -- logged under a seq this reset gave back (delivery_changes), so this is not optional.
-        FOR sequence_name IN
-          SELECT DISTINCT s.oid::regclass::text
-            FROM pg_class s
-            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
-              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-            WHERE s.relkind = 'S' AND d.refobjid = ANY (emptied::oid[])
-        LOOP
-          EXECUTE format('ALTER SEQUENCE %s RESTART', sequence_name);
-          restarted := restarted + 1;
-        END LOOP;
-        RAISE LOG 'reset: sequences % ms, % restarted', ${elapsedMs}, restarted;
-        phase_start := clock_timestamp();
-        -- The people the scenarios act as, as if each had signed in: the only assignable names.
-        INSERT INTO people (email) VALUES ${resetLogins.map((login) => `(${sqlLiteral(login)})`).join(", ")};
-        -- And the session a sign-in of each would have created (PgSessionStore.EnsureSession
-        -- inserts the row, whose generation column defaults to 0, and only RevokeSessions
-        -- advances it), at that same generation 0. The delete above took every \`user_sessions\`
-        -- row with it, and the server admits a cookie only at its login's current generation
-        -- (identity.CookieIdentity.Login), so without this row a cookie minted before the reset
-        -- would meet none and be refused; with it, the cookie e2e/api.ts kept for alice or bob
-        -- authenticates again and this scenario pays no sign-in for them (forgetSessions).
-        INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
-          .map((login) => `(${sqlLiteral(login)}, 0)`)
-          .join(", ")};
-        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
-        -- what puts it back after a row that never reached its own finally.
-        ${restoreRetiredBuildsBlock}
-        -- The reset's last line, one per reset that ended, which
-        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
-        -- lines of these words as the resets and orders them by the block's time, so a change of
-        -- the words is a change of that script. (This comment does not spell the line the script
-        -- matches, so a copy of the block the server writes cannot match it either.)
-        RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
-          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
-      END
-    $$`
-  );
-}
-
 /**
- * Empties every table, after the server has closed every live document and finished the
- * settlements in flight, so the documents the previous scenario had open finish writing before
- * the delete rather than failing against the emptied tables after it. The delete cannot
- * deadlock with whatever else still reaches the database (the comment above resetDatabaseOnce).
- * It also clears the fake Envoy, whose
- * process-local subscriptions outlive an emptied database and otherwise match recycled issue keys,
- * the fake broker, whose seeded credential requests would otherwise reach every later row's
- * Inbox, the fake GitHub, whose installations would otherwise let a later row's reconcile
- * succeed against repositories it never seeded, and the fake embedder, whose counted calls and
- * seeded markers belong to the row that made them; those resets wait on nothing in the database,
- * so they run beside the quiesce and delete, which keep their order. All settle before this
- * returns, a failed one included, so a reset that fails never leaves another running into the
- * next test's.
- * The delete takes `user_sessions` with it and the inserts above put alice's and bob's rows back
- * at generation 0, so their cookies authenticate again and e2e/api.ts keeps those two
- * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
- * last reset); a context signing in as one of them carries the kept cookie instead of minting
- * (e2e/users.ts).
+ * Empties the database through the server's reset hook (`resetTestDatabase`, e2e/api.ts), which
+ * closes every live document and finishes the settlements in flight before it empties the tables,
+ * and, beside it, the fakes: the fake Envoy, whose process-local subscriptions outlive an emptied
+ * database and otherwise match recycled issue keys, the fake broker, whose seeded credential
+ * requests would otherwise reach every later row's Inbox, the fake GitHub, whose installations
+ * would otherwise let a later row's reconcile succeed against repositories it never seeded, and
+ * the fake embedder, whose counted calls and seeded markers belong to the row that made them.
+ * Those resets wait on nothing in the database, so they run beside the server's. All settle
+ * before this returns, a failed one included, so a reset that fails never leaves another running
+ * into the next test's.
+ * The reset leaves alice and bob as people with a session at generation 0, so their cookies
+ * authenticate again and e2e/api.ts keeps those two (`forgetSessions`, which also forgets every
+ * other login's and every browser sign-in since the last reset); a context signing in as one of
+ * them carries the kept cookie instead of minting (e2e/users.ts).
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
 export async function resetDatabase(): Promise<void> {
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () => resetTestDatabase()),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
