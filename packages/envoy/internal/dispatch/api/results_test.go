@@ -167,10 +167,10 @@ func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	tok := "legion-acme-" + strings.ToLower(issue) + "-tester"
+	tok := claimTokenOf(issue, "tester")
 	// Two sessions hold the tester: ses-keyed works the step, the fold's winner; ses-own does not,
 	// the session the fold drops.
-	publishRoleHolderSet(t, handler, issue, []issueRoleHolderSetEntry{
+	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 		{Role: "tester", Session: "ses-keyed", Claim: tok, WorksStep: true},
 		{Role: "tester", Session: "ses-own"},
 	})

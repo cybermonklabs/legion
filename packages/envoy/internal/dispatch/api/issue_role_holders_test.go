@@ -34,6 +34,13 @@ func daemonSessionOf(project string) map[string]any {
 	return map[string]any{"kind": "session", "id": "legion-daemon:" + project}
 }
 
+// claimTokenOf is the Legion claim token of role's agent on issueKey: legion-<project>-<issue key,
+// lowercased>-<role>, the one shape CutClaimToken splits, so a role-holder set names a holder's
+// claim with it.
+func claimTokenOf(issueKey, role string) string {
+	return "legion-" + strings.ToLower(legionProjectOf(issueKey)) + "-" + strings.ToLower(issueKey) + "-" + role
+}
+
 // publishRoleHolders publishes an issue's whole set as the daemon of project ACME does, and
 // answers what the route stored.
 func publishRoleHolders(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolder) issueRoleHolders {
