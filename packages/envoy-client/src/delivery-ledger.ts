@@ -214,10 +214,11 @@ interface Ledger {
   list(): LedgerEntry[];
 }
 
-/** What the ledger knows a frame by (`ledgerIdentity`). */
+/** What the ledger knows a frame by (`ledgerIdentity`). A `LedgerEntry` is one, so each field takes
+ *  the `undefined` that Zod's `.optional()` gives the entry's (`LedgerEntrySchema`). */
 export interface LedgerIdentity {
-  readonly event_id?: string;
-  readonly dedupe_key?: string;
+  readonly event_id?: string | undefined;
+  readonly dedupe_key?: string | undefined;
 }
 
 export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLedger {
