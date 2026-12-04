@@ -320,7 +320,17 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		// documents' edits and the no-op edit of one of them are flagged, the plain document's
 		// edit and the two lines across the window's ends are not, and eighteen are uncertain.
 		"agent-edit-share: agent edits=28 flagged=7 not_flagged=3 uncertain=18",
-		"agent-edit-share: uncertain states_differ=5 unknown_state=4 no_state=1 caller_kind=2 non_200=2 reference=4",
+		// The `compacted-language` document's states differ under the rule of `c-edit-cost`
+		// (Verification document v30): a state the command reads only as its stored version's
+		// markdown is classified by the layout's flag on that markdown's parse, and that
+		// document's live code block holds the language " ~note", which the fold does not flag
+		// while the parse of its version's markdown, whose leading space the parse trims, is
+		// flagged. So it counts under states_differ and not under unknown_state, where it
+		// counted while such a state had no class at all. The other three compacted documents
+		// stay under unknown_state: this run's table holds a state an exact class flags that
+		// its markdown calls not flagged, so a markdown class of not flagged counts as flagged
+		// for the high share.
+		"agent-edit-share: uncertain states_differ=6 unknown_state=3 no_state=1 caller_kind=2 non_200=2 reference=4",
 		// 7 of 28 flagged, and 25 of 28 flagged or uncertain.
 		"agent-edit-share: share low=0.25 high=0.89",
 		"agent-edit-share: cause \"verbatim text\" flagged=7",

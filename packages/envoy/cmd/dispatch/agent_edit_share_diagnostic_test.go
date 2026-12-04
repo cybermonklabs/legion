@@ -15,13 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The diagnostic `envoy-dispatch agent-edit-share` prints after every line of its own, which the
-// architect asked for once the first run of the measurement came back `inconclusive` with 12,787
-// of 13,224 agent edits counted `unknown_state`
-// (dispatch://INFRA-7453/comment/018bb0cd-0044-4da7-a9cf-ca9ae2cdb7f1 and
-// dispatch://INFRA-7453/comment/da07355f-7dfb-4fb9-9519-b82106c91f72). It holds counts and
-// shares alone, as every line before it does, and changes no line, count, share or verdict the
-// command printed before it:
+// The rule `envoy-dispatch agent-edit-share` classifies a state by, and the diagnostic it
+// prints after every line of its own. The architect asked for both once the first run came back
+// `inconclusive` with 12,787 of 13,224 agent edits counted `unknown_state`
+// (dispatch://INFRA-7453/comment/018bb0cd-0044-4da7-a9cf-ca9ae2cdb7f1,
+// dispatch://INFRA-7453/comment/da07355f-7dfb-4fb9-9519-b82106c91f72 and
+// dispatch://INFRA-7453/comment/32bbf57d-18d5-4d2f-9355-078d1eb7b1b3, whose words Verification
+// document v30 holds).
+//
+// The rule: a state the command reads only as its stored version's markdown is classified by
+// the layout's flag on that markdown's parse; a state with no stored markdown at its cursor -
+// one no version stands at, markdown the parse refuses, an update the fold cannot apply - stays
+// uncertain; and where any state of the exactly classed requests is flagged by its exact class
+// and not by its markdown's, a markdown class of not flagged counts as flagged for the high
+// share, which is to say its request is uncertain. The guard counts that one direction: a state
+// its exact class does not flag and its markdown does moves nothing. The command posts all four
+// cells of the table whatever it reads from them.
+//
+// The diagnostic's own lines, which hold counts and shares and never a document's text, a path,
+// an id or a caller:
 //
 //	agent-edit-share: diagnostic unknown_state before flagged=<n> not_flagged=<n> no_markdown=<n> refused=<n> share_flagged=<n> share_not_flagged=<n>
 //	agent-edit-share: diagnostic unknown_state after flagged=<n> not_flagged=<n> no_markdown=<n> refused=<n> share_flagged=<n> share_not_flagged=<n>
@@ -29,23 +41,32 @@ import (
 //	agent-edit-share: diagnostic unknown_state no_later_version requests=<n>
 //	agent-edit-share: diagnostic exact_class flagged_markdown_flagged=<n> flagged_markdown_not_flagged=<n> not_flagged_markdown_flagged=<n> not_flagged_markdown_not_flagged=<n>
 //	agent-edit-share: diagnostic exact_class no_markdown=<n> refused=<n>
+//	agent-edit-share: diagnostic flagged states=<n> folded=<n> markdown=<n>
+//	agent-edit-share: diagnostic flagged writer "<writer>" present=<n> alone=<n>
+//	agent-edit-share: diagnostic flagged inline_html complete_values=<n>
 //
-// The three `unknown_state` lines are over the requests the run counts under that reason, one
-// count per request in each, and their shares are of those requests, written as the `share` line
-// above writes a share. `before` and `after` are the class the layout's flag gives the parse of
-// the stored markdown of the version standing at each request's two states: the before state,
-// its before boundary, and the after state, the newest version cursor among its cursors - the
-// version that request most plausibly wrote - or its newest cursor where no version stands above
-// the before boundary. `current` is the class of the document's state today, folded from its
-// stored updates and never read from markdown. `no_later_version` counts the requests whose
-// document holds no version above that after state, whose current tree is therefore the state
-// the edit left, apart from the margins the measurement cannot see.
+// The three `unknown_state` lines are over the requests the fold alone leaves unknown - a
+// request holding a state the fold did not read, whose states the fold did read do not differ -
+// whatever the rule then settles them to, so one run's lines count the population the run
+// before it counted. Their shares are of those requests, written as the `share` line writes a
+// share. `before` and `after` are the class the layout's flag gives the parse of the stored
+// markdown of the version standing at each request's two states: the before state, its before
+// boundary, and the after state, the newest version cursor among its cursors - the version that
+// request most plausibly wrote - or its newest cursor where none of them is a version's
+// standing above the before boundary. `current` is the class of the document's state today,
+// folded from its stored updates and never read from markdown. `no_later_version` counts the
+// requests whose document holds no version above that after state.
 //
-// The `exact_class` lines are over the requests whose class is exact, flagged or not flagged,
-// each of whose two states is one row of the table: the state's exact class, the flag of the
-// tree the fold read, against the class of the same cursor's stored version markdown. A state no
-// stored version stands at, and one whose markdown the parse refuses, is counted on the line
-// beside the table and in no cell.
+// The `exact_class` lines are over the requests the fold classes exactly, each of whose two
+// states is one row of the table: the state's exact class against the class of the same
+// cursor's stored version markdown. A state no stored version stands at, and one whose markdown
+// the parse refuses, is counted on the line beside the table and in no cell.
+//
+// The `flagged` lines are over every stored state the run read and flagged, each document's
+// cursor counted once, by the writer of R1's seventh case that flags it
+// (pmdoc.VerbatimTextWriters): the states each writer is present in, the states it alone flags,
+// and, for an inline html node, the states whose every value is one complete tag or one closed
+// comment.
 //
 // The fixture seeds its documents as TestAgentEditShareCountsAndSharesTheFlaggedEdits seeds
 // theirs (seedEditCostDocument) and drives no request of its own: every line is written as the
@@ -53,21 +74,6 @@ import (
 // request's range away, an update stored past the after boundary's margin, a version written
 // after the request's own and an update no fold can apply - are rows no request of this test
 // makes.
-//
-// Its fourteen documents are the paths a state is known through, each in a flagged and a
-// not-flagged form:
-//
-//   - two compacted, whose state at the before boundary is read back from the markdown of the
-//     version standing below the base;
-//   - two whose every stored update was stored past the after boundary's margin, so that the one
-//     state the request reads is that markdown;
-//   - two with a version after the request's own, written at a cursor above the after boundary,
-//     whose current state is no longer the state the edit left;
-//   - one whose version markdown pmdoc refuses to parse, and one holding an update no fold can
-//     apply, which is what the document's current state comes back as;
-//   - six whose every state the fold reads, which is what gives a request an exact class: one of
-//     each cell of the table, one whose after state no version stands at, and one whose markdown
-//     the parse refuses.
 func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// Not parallel: a run points the process's own stdin at the lines the command reads.
 	ctx := context.Background()
@@ -81,14 +87,17 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	const hours = 24
 	to := from.Add(hours * time.Hour)
 
-	// The five shapes the fixture's documents are built from, each with the block a later
-	// change rewrites last. `flagged` holds a code block whose language the renderer writes
-	// right after the fence it chose, which the parse of that render reads back as the same
+	// The shapes the fixture's documents are built from, each with the block a later change
+	// rewrites last. `flagged` holds a code block whose language the renderer writes right
+	// after the fence it chose, which the parse of that render reads back as the same
 	// language: the live tree and the markdown both flagged. `added` holds the language
 	// " ~note", whose leading space the parse trims, so the markdown is flagged where the live
-	// tree is not. `front` holds a front-matter node that is not first, which never parses back
-	// as one: the live tree is flagged and the markdown is not. `refused` holds an inline
-	// `<!--`, whose render pmdoc refuses to parse at all.
+	// tree is not. `front` holds a front-matter node that is not first and `firstFront` a first
+	// one the parser does not read whole, neither of which parses back as front matter: the
+	// live tree is flagged and the markdown is not. `refused` holds an inline `<!--`, whose
+	// render pmdoc refuses to parse at all, and `spanHTML` a code span across lines beside an
+	// inline html node that is one complete tag, whose render the parse reads back flagged by
+	// neither writer.
 	flagged := func(block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostCodeBlock("~note", "x := 1"), block)
 	}
@@ -102,8 +111,16 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		return editCostDoc(editCostParagraph(editCostText("Intro.")),
 			editCostFrontmatter("---\n~~~\n---"), block)
 	}
+	firstFront := func(block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(editCostFrontmatter("---\nx"), block)
+	}
 	refused := func(block *pmdoc.Node) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostHTML("<!--")), block)
+	}
+	spanHTML := func(block *pmdoc.Node) *pmdoc.Node {
+		return editCostDoc(
+			editCostParagraph(editCostText("a\n~~~\nb", pmdoc.Mark{Type: "inlineCode"})),
+			editCostParagraph(editCostHTML("<span>")), block)
 	}
 
 	// Each document's version 1 is dated half an hour back, so it is the version the before
@@ -166,39 +183,53 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	change("later-version-plain", flagged, beyondTheMargin(), true)
 
 	// A compacted document whose versions hold markdown pmdoc refuses to parse, at both of the
-	// request's states, and one holding an update no fold can apply, which is all its current
-	// state can come back as.
+	// request's states; one holding an update no fold can apply past the margin, which is all
+	// its current state can come back as; and one holding such an update inside the request's
+	// range, which is a state with no stored markdown at its cursor and leaves the request
+	// uncertain whatever the table says.
 	seed("refused-markdown", true, refused)
 	change("refused-markdown", refused, byTheStoresClock, true)
 	seed("current-refused", true, flagged)
 	storeUnreadableUpdate(t, ctx, database, documents["current-refused"].id, beyondTheMargin())
+	seed("unreadable-in-range", true, flagged)
+	storeUnreadableUpdate(t, ctx, database, documents["unreadable-in-range"].id, byTheStoresClock)
 
 	// The documents whose every state the fold reads, which is what gives a request an exact
-	// class: one for each cell of the table, one whose after state no version stands at, and
-	// one whose markdown the parse refuses.
-	for slug, shape := range map[string]func(*pmdoc.Node) *pmdoc.Node{
-		"exact-agree-flagged":    flagged,
-		"exact-disagree-flagged": front,
-		"exact-disagree-plain":   added,
-		"exact-agree-plain":      plain,
-		"exact-no-markdown":      plain,
-		"exact-refused":          refused,
+	// class: one for each cell of the table, one whose after state no version stands at, one
+	// whose markdown the parse refuses, and two more for the writers that flag them.
+	for _, row := range []struct {
+		slug      string
+		shape     func(*pmdoc.Node) *pmdoc.Node
+		versioned bool
+	}{
+		{"exact-agree-flagged", flagged, true},
+		{"exact-disagree-flagged", front, true},
+		{"exact-disagree-plain", added, true},
+		{"exact-agree-plain", plain, true},
+		{"exact-no-markdown", plain, false},
+		{"exact-refused", refused, true},
+		{"exact-first-front-matter", firstFront, true},
+		{"exact-code-span-html", spanHTML, true},
 	} {
-		seed(slug, false, shape)
-		change(slug, shape, byTheStoresClock, slug != "exact-no-markdown")
+		seed(row.slug, false, row.shape)
+		change(row.slug, row.shape, byTheStoresClock, row.versioned)
 	}
 	slices.Sort(order)
 
 	// One line per document, as the access log writes a successful agent edit of the id route.
 	at := time.Now().UTC()
 	const elapsed = 120 * time.Millisecond
-	lines := make([]string, 0, len(order))
-	for _, slug := range order {
-		lines = append(lines, requestLine{
+	line := func(slug string) string {
+		t.Helper()
+		return requestLine{
 			at: at, elapsed: elapsed, method: http.MethodPost,
 			route: "/api/v1/artifacts/{id}/edits", path: "/api/v1/artifacts/" + documents[slug].id + "/edits",
 			callerKind: accesslog.KindSession, caller: editCostSession, status: http.StatusOK,
-		}.text(t))
+		}.text(t)
+	}
+	lines := make([]string, 0, len(order))
+	for _, slug := range order {
+		lines = append(lines, line(slug))
 	}
 
 	code, out := runAgentEditShare(t, env, strings.Join(lines, "\n")+"\n",
@@ -211,24 +242,25 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 			"the run over %d lines exited %d, want 1, the status of the verdict `fail` its shares give:\n%s", len(lines), code, out)
 	}
 
-	// Every line the command printed before this change, which the diagnostic leaves as it
-	// was: the fourteen lines are fourteen agent edits of one route and one status, three of
-	// them flagged by the states the fold read, three not flagged, and eight counted
-	// `unknown_state`.
+	// The counts and shares the rule gives this fixture. The table holds four states an exact
+	// class flags that their markdown calls not flagged, so a markdown class of not flagged
+	// leaves its request uncertain: the two compacted plain documents, the plain document with
+	// a later version and the plain one read only as markdown. Nine requests are flagged - the
+	// four whose markdown parse is flagged among them - three are not, and five are uncertain.
 	for _, want := range []string{
 		fmt.Sprintf("agent-edit-share: window from=%s to=%s hours=%d", from.Format(time.RFC3339), to.Format(time.RFC3339), hours),
-		"agent-edit-share: lines read=14 requests=14 other=0",
-		"agent-edit-share: request lines edits=14 other=0",
-		"agent-edit-share: edit lines in_window=14 outside_window=0 other_routes=0",
-		"agent-edit-share: route /api/v1/artifacts/{id}/edits lines=14",
-		"agent-edit-share: status 200 lines=14",
-		"agent-edit-share: agent edits=14 flagged=3 not_flagged=3 uncertain=8",
-		"agent-edit-share: uncertain states_differ=0 unknown_state=8 no_state=0 caller_kind=0 non_200=0 reference=0",
-		// 3 of 14 flagged, and 11 of 14 flagged or uncertain.
-		"agent-edit-share: share low=0.21 high=0.79",
-		"agent-edit-share: cause \"verbatim text\" flagged=3",
-		"agent-edit-share: documents edited low=14 high=14",
-		"agent-edit-share: flagged documents low=3 high=11",
+		"agent-edit-share: lines read=17 requests=17 other=0",
+		"agent-edit-share: request lines edits=17 other=0",
+		"agent-edit-share: edit lines in_window=17 outside_window=0 other_routes=0",
+		"agent-edit-share: route /api/v1/artifacts/{id}/edits lines=17",
+		"agent-edit-share: status 200 lines=17",
+		"agent-edit-share: agent edits=17 flagged=9 not_flagged=3 uncertain=5",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=5 no_state=0 caller_kind=0 non_200=0 reference=0",
+		// 9 of 17 flagged, and 14 of 17 flagged or uncertain.
+		"agent-edit-share: share low=0.53 high=0.82",
+		"agent-edit-share: cause \"verbatim text\" flagged=9",
+		"agent-edit-share: documents edited low=17 high=17",
+		"agent-edit-share: flagged documents low=9 high=14",
 		fmt.Sprintf("agent-edit-share: longest edit line elapsed_ms=%d", elapsed.Milliseconds()),
 		"agent-edit-share: verdict fail",
 		"agent-edit-share: residue a write transaction open longer than 10 minutes 10 seconds whose request's line ran no longer than 10 minutes",
@@ -242,29 +274,41 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 
 	// The diagnostic itself, which stands after every line above it:
 	//
-	//   - before: the four flagged documents whose before boundary holds markdown that parses
-	//     back flagged, the three plain ones, and the refused one. No before boundary of this
-	//     fixture stands without a version: the boundary is the last version dated before the
-	//     span, or the stored base, whose state the fold reads, and a request whose every state
-	//     the fold reads is counted under no reason at all.
-	//   - after: the two `markdown-only` documents and the two with a later version hold a
-	//     version at their after state; the two compacted ones and the one holding an
-	//     unreadable update stand at the base, which no version records; the refused one is
-	//     refused at both states.
+	//   - before: the five documents whose before boundary holds markdown that parses back
+	//     flagged, the three whose markdown is not flagged, and the one it refuses. No before
+	//     boundary of this fixture stands without a version: the boundary is the last version
+	//     dated before the span, or the stored base, whose state the fold reads, and a request
+	//     whose every state the fold reads is not one of these nine.
+	//   - after: the document read only as markdown and the one with a later version hold a
+	//     version at their after state, in each form; the two compacted ones and the two
+	//     holding an update no fold can apply stand at a cursor no version records; the
+	//     refused one is refused at both states.
 	//   - current: the fold of each document's whole stored history, which the later change of
-	//     the two `later-version` documents turned over, and which the unreadable update
-	//     refuses.
-	//   - no_later_version: every one of the eight but the two with a version above their after
+	//     the two `later-version` documents turned over, and which an update no fold can apply
+	//     refuses twice.
+	//   - no_later_version: every one of the nine but the two with a version above their after
 	//     state.
-	//   - the table: one cell for each of the four exact documents, a cell and the no-markdown
-	//     line for the one whose after state no version stands at, and two refusals.
+	//   - the table: a cell for each of the four exact documents that reach one, four more
+	//     flagged states the markdown calls not flagged (the first front-matter node and the
+	//     code span beside the complete tag), the no-markdown line for the document whose
+	//     after state no version stands at, and the two states whose markdown the parse
+	//     refuses.
+	//   - the flagged states: twenty-two, of which five are the parse of a version's markdown,
+	//     counted by the writer that flags them.
 	diagnostic := []string{
-		"agent-edit-share: diagnostic unknown_state before flagged=4 not_flagged=3 no_markdown=0 refused=1 share_flagged=0.50 share_not_flagged=0.38",
-		"agent-edit-share: diagnostic unknown_state after flagged=2 not_flagged=2 no_markdown=3 refused=1 share_flagged=0.25 share_not_flagged=0.25",
-		"agent-edit-share: diagnostic unknown_state current flagged=4 not_flagged=3 no_state=0 refused=1 share_flagged=0.50 share_not_flagged=0.38",
-		"agent-edit-share: diagnostic unknown_state no_later_version requests=6",
-		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=2 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=3",
+		"agent-edit-share: diagnostic unknown_state before flagged=5 not_flagged=3 no_markdown=0 refused=1 share_flagged=0.56 share_not_flagged=0.33",
+		"agent-edit-share: diagnostic unknown_state after flagged=2 not_flagged=2 no_markdown=4 refused=1 share_flagged=0.22 share_not_flagged=0.22",
+		"agent-edit-share: diagnostic unknown_state current flagged=4 not_flagged=3 no_state=0 refused=2 share_flagged=0.44 share_not_flagged=0.33",
+		"agent-edit-share: diagnostic unknown_state no_later_version requests=7",
+		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=6 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=3",
 		"agent-edit-share: diagnostic exact_class no_markdown=1 refused=2",
+		"agent-edit-share: diagnostic flagged states=22 folded=17 markdown=5",
+		`agent-edit-share: diagnostic flagged writer "first front matter" present=2 alone=2`,
+		`agent-edit-share: diagnostic flagged writer "later front matter" present=2 alone=2`,
+		`agent-edit-share: diagnostic flagged writer "inline html" present=6 alone=4`,
+		`agent-edit-share: diagnostic flagged writer "attribute written as it stands" present=12 alone=12`,
+		`agent-edit-share: diagnostic flagged writer "code span across lines" present=2 alone=0`,
+		"agent-edit-share: diagnostic flagged inline_html complete_values=2",
 	}
 	printed := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(printed) < len(diagnostic) || !slices.Equal(printed[len(printed)-len(diagnostic):], diagnostic) {
@@ -280,6 +324,71 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 			t.Errorf("the output holds the %s document's id %s:\n%s", slug, document.id, out)
 		}
 	}
+
+	// The rule's branches, each on a day of its own over the same documents: nine edits of a
+	// document whose every state the fold reads and flags for neither side, one edit of a
+	// document read partly as markdown, and the exactly classed edits that fill the table.
+	run := func(what string, set []string, want int, holds ...string) {
+		t.Helper()
+		code, out := runAgentEditShare(t, env, strings.Join(set, "\n")+"\n",
+			"--from", from.Format(time.RFC3339), "--hours", fmt.Sprint(hours))
+		if code != want {
+			t.Errorf("%s exited %d, want %d:\n%s", what, code, want, out)
+			return
+		}
+		for _, line := range holds {
+			requireOutputLine(t, out, line)
+		}
+	}
+	plainEdits := func() []string {
+		set := make([]string, 0, 12)
+		for range 9 {
+			set = append(set, line("exact-agree-plain"))
+		}
+		return set
+	}
+
+	// No cell of the table disagrees, so the markdown's class stands for the state it was read
+	// from: the compacted plain document counts as not flagged, and the day passes.
+	run("a day whose table holds no disagreeing cell",
+		append(plainEdits(), line("compacted-plain"), line("exact-agree-flagged")), 0,
+		"agent-edit-share: agent edits=11 flagged=1 not_flagged=10 uncertain=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: share low=0.09 high=0.09",
+		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
+		"agent-edit-share: verdict pass")
+
+	// The dangerous cell alone: one exactly classed state is flagged and its markdown is not,
+	// so a markdown class of not flagged counts as flagged for the high share. The same day is
+	// inconclusive.
+	run("a day whose table holds a state its exact class flags and its markdown does not",
+		append(plainEdits(), line("compacted-plain"), line("exact-disagree-flagged")), 3,
+		"agent-edit-share: agent edits=11 flagged=1 not_flagged=9 uncertain=1",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: share low=0.09 high=0.18",
+		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=2 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
+		"agent-edit-share: verdict inconclusive")
+
+	// The other disagreeing cell moves nothing: a state its exact class does not flag whose
+	// markdown does is posted and changes no class, so the same day passes again.
+	run("a day whose table holds a state its markdown flags and its exact class does not",
+		append(plainEdits(), line("compacted-plain"), line("exact-agree-flagged"), line("exact-disagree-plain")), 0,
+		"agent-edit-share: agent edits=12 flagged=1 not_flagged=11 uncertain=0",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=0 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: share low=0.08 high=0.08",
+		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=2 not_flagged_markdown_not_flagged=18",
+		"agent-edit-share: verdict pass")
+
+	// A state with no stored markdown at its cursor stays uncertain, whatever the table says:
+	// the document holding an update no fold can apply inside the request's range is uncertain
+	// on a day whose table holds no disagreeing cell.
+	run("a day holding a state with no stored markdown at its cursor",
+		append(plainEdits(), line("unreadable-in-range"), line("exact-agree-flagged")), 3,
+		"agent-edit-share: agent edits=11 flagged=1 not_flagged=9 uncertain=1",
+		"agent-edit-share: uncertain states_differ=0 unknown_state=1 no_state=0 caller_kind=0 non_200=0 reference=0",
+		"agent-edit-share: share low=0.09 high=0.18",
+		"agent-edit-share: diagnostic exact_class flagged_markdown_flagged=2 flagged_markdown_not_flagged=0 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=18",
+		"agent-edit-share: verdict inconclusive")
 }
 
 // editCostDiagnosticMarker is the word the last block of the diagnostic fixture's document named
@@ -307,16 +416,16 @@ func storeUpdatesBeyondTheMargin(t *testing.T, ctx context.Context, database *st
 }
 
 // storeUnreadableUpdate stores, as the document's next stored update, bytes no fold can apply,
-// the row the stored-order check's refusal of an update names: the document's current state
-// comes back refused, with no tree.
+// the row the stored-order check's refusal of an update names: every state at or above it comes
+// back refused, with no tree and no markdown of its own.
 func storeUnreadableUpdate(t *testing.T, ctx context.Context, database *store.Store, artifactID string, storedAt time.Time) {
 	t.Helper()
 	unreadable := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into doc_updates (artifact_id, version, update, content_changed, created_at)
-		select $1, coalesce(max(version), 0) + 1, $2, true, $3::timestamptz
+		select $1, coalesce(max(version), 0) + 1, $2, true, coalesce($3::timestamptz, now())
 		from doc_updates where artifact_id = $1
-	`, artifactID, unreadable, storedAt); err != nil {
+	`, artifactID, unreadable, editCostTime(storedAt)); err != nil {
 		t.Fatalf("store an unreadable update of %s: %v", artifactID, err)
 	}
 }

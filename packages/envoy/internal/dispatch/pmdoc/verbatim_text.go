@@ -32,7 +32,8 @@ const verbatimTextCause = "verbatim text"
 //
 // It walks block's subtree once and stops at the first such writer, allocating nothing in
 // proportion to the block. TestEveryVerbatimWriterIsFlagged holds these rules to every node type,
-// mark type, attribute and text field the schema declares.
+// mark type, attribute and text field the schema declares, and VerbatimTextWriters answers the
+// same rules as the writers' own names.
 func VerbatimTextCause(block *Node, first bool) string {
 	flagged := false
 	Walk(block, func(node *Node) bool {
@@ -48,39 +49,108 @@ func VerbatimTextCause(block *Node, first bool) string {
 	return ""
 }
 
-// writesTextAsItStands reports whether node itself holds text the renderer writes as it stands, by
-// VerbatimTextCause's rules. firstBlock is whether node is the document's first block, the one
-// place a front-matter node writes front matter the parser reads back as the front matter it is.
-func writesTextAsItStands(node *Node, firstBlock bool) bool {
+// VerbatimTextWriters names the writers of R1's seventh case that block, one top-level block of
+// a document and its first where first says so, holds: the writers of the text the renderer
+// writes as it stands, each named once and in the order the rules above name them:
+//
+//   - "first front matter": a first front-matter node whose text the parser does not read back
+//     as closed front matter covering the whole of it;
+//   - "later front matter": a front-matter node after any other block;
+//   - "inline html": an html node, whose value the renderer writes wherever the node stands;
+//   - "attribute written as it stands": a code block's language, or a link's or an image's
+//     title, whose value holds a line break or starts with a fence character;
+//   - "code span across lines": a code span whose text holds a line break.
+//
+// It is empty for a block holding none, which is exactly where VerbatimTextCause is "": the two
+// read one rule (writersOfTextAsItStands). This one walks the whole subtree, where the cause
+// stops at the first writer, and allocates the names alone, so the layout's record calls the
+// cause and the measurement's diagnostic calls this (`envoy-dispatch agent-edit-share`,
+// dispatch://INFRA-7453).
+func VerbatimTextWriters(block *Node, first bool) []string {
+	var held verbatimWriters
+	Walk(block, func(node *Node) bool {
+		held |= writersOfTextAsItStands(node, first && node == block)
+		return true
+	})
+	if held == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(verbatimWriterNames))
+	for _, writer := range verbatimWriterNames {
+		if held&writer.writer != 0 {
+			names = append(names, writer.name)
+		}
+	}
+	return names
+}
+
+// verbatimWriters is a set of the writers a node holds, one bit each: a node can hold two, a
+// code span inside a link whose title opens a fence among them.
+type verbatimWriters uint8
+
+const (
+	writesFirstFrontMatter verbatimWriters = 1 << iota
+	writesLaterFrontMatter
+	writesInlineHTML
+	writesAttribute
+	writesCodeSpan
+)
+
+// verbatimWriterNames name each writer, in the order VerbatimTextWriters answers them.
+var verbatimWriterNames = []struct {
+	writer verbatimWriters
+	name   string
+}{
+	{writesFirstFrontMatter, "first front matter"},
+	{writesLaterFrontMatter, "later front matter"},
+	{writesInlineHTML, "inline html"},
+	{writesAttribute, "attribute written as it stands"},
+	{writesCodeSpan, "code span across lines"},
+}
+
+// writersOfTextAsItStands is the set of writers node itself holds, by VerbatimTextCause's rules.
+// firstBlock is whether node is the document's first block, the one place a front-matter node
+// writes front matter the parser reads back as the front matter it is. It allocates nothing.
+func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
+	var held verbatimWriters
 	switch node.Type {
 	case "frontmatter":
-		if !firstBlock || !closedFrontMatter(node) {
-			return true
+		switch {
+		case !firstBlock:
+			held |= writesLaterFrontMatter
+		case !closedFrontMatter(node):
+			held |= writesFirstFrontMatter
 		}
 	case "html":
-		return true
+		held |= writesInlineHTML
 	case "code_block":
 		if language, _ := node.Attrs["language"].(string); breaksOrOpensAFence(language) {
-			return true
+			held |= writesAttribute
 		}
 	case "image":
 		if title, _ := node.Attrs["title"].(string); breaksOrOpensAFence(title) {
-			return true
+			held |= writesAttribute
 		}
 	}
 	for _, mark := range node.Marks {
 		switch mark.Type {
 		case "link":
 			if title, _ := mark.Attrs["title"].(string); breaksOrOpensAFence(title) {
-				return true
+				held |= writesAttribute
 			}
 		case "inlineCode":
 			if strings.IndexByte(node.Text, '\n') >= 0 {
-				return true
+				held |= writesCodeSpan
 			}
 		}
 	}
-	return false
+	return held
+}
+
+// writesTextAsItStands reports whether node itself holds text the renderer writes as it stands,
+// which is whether it holds a writer at all (writersOfTextAsItStands).
+func writesTextAsItStands(node *Node, firstBlock bool) bool {
+	return writersOfTextAsItStands(node, firstBlock) != 0
 }
 
 // breaksOrOpensAFence reports whether value, written as it stands, puts markdown the renderer did
