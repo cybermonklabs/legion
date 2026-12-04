@@ -8,12 +8,22 @@ The React single-page application. Its new-issue dialog lists the related items 
 
 `AppShell` mounts the agent workspace beside the router.
 `useAgentWorkspace` (`features/agent-view/agent-workspace.ts`) reads the left session from `/agents/:sessionId/live` and the right session from `?beside=`.
-The open order and pane share are keyed by login in `sessionStorage`.
+The open order, last visible pane assignment and pane share are keyed by login in `sessionStorage`.
+The sidebar's `/agents/workspace` link restores the last assignment using only open rows.
+With no saved assignment it opens the first open row, or shows the empty prompt when there are no rows.
+An invalid left session uses the existing live-page response without joining the open list or updating the last assignment.
+An invalid `beside` does not open a row.
 A fresh tab without an opener starts without the first tab's open list.
 A same-origin tab with an opener can start with a copy of the opener's `sessionStorage`.
 After that, each tab keeps its own open list.
 Pins stay in the viewer's Dispatch state.
-The pane area's measured width determines whether two 390-pixel panes and their 24-pixel gap fit; on a narrow viewport the second pane closes and its row stays open.
+The pane area's measured width determines whether two 390-pixel panes and their 24-pixel gap fit.
+With a split, the column separator reports and enforces the maximum width that leaves room for both panes.
+If the viewport gets too narrow, the right pane closes and its row stays open.
+If focus was inside the right pane, it moves to the left pane.
+A plain live link replaces the pane that last held focus or focuses the target if it is already visible.
+From another page, the link opens the last split in a new history entry, so Back returns to that page.
+An explicit two-session address or a modified click follows its own address instead.
 
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.

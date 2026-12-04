@@ -74,8 +74,8 @@ export function MessageBoxHelp({
               </li>
             ) : (
               <li>
-                Dispatch sends a line starting with <Prefix>!</Prefix> to the session as text. The
-                session may still run it as a command.
+                Dispatch sends a line starting with <Prefix>!</Prefix> to the session as text. This
+                session does not report that it runs shell commands.
               </li>
             )}
             <li>A BTW asks the session a question. It does not run a command.</li>

@@ -570,10 +570,17 @@ export function buildAgentLivePath({ left, right }: AgentLiveRoute): string {
     : `${path}?${new URLSearchParams({ beside: right })}`;
 }
 
-export function parseAgentLivePath(pathname: string, search = ""): AgentLiveRoute | undefined {
+export function parseAgentLivePath(
+  pathname: string,
+  search = ""
+): AgentLiveRoute | { invalid: string; left: null; right: null } | undefined {
   if (matchPath(AGENT_WORKSPACE_PATH, pathname) !== null) return { left: null, right: null };
-  const left = liveViewSessionOf(pathname);
-  if (left === undefined) return undefined;
+  const segment = matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
+  if (segment === undefined) return undefined;
+  const left = decodedSegment(segment);
+  // The existing live page receives the raw route segment when no valid session can be opened.
+  if (left === undefined || !isSessionId(left))
+    return { invalid: segment, left: null, right: null };
   const values = new URLSearchParams(search).getAll("beside");
   const beside = values.length === 1 ? values[0] : undefined;
   return {

@@ -332,7 +332,7 @@ export function Sidebar({
               </ul>
             )
           ) : null}
-          {workspace !== null || !hasOpenAgents ? null : (
+          {workspace?.shown === true || !hasOpenAgents ? null : (
             <Link
               className={`mt-1 block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onNavigate}

@@ -9,12 +9,14 @@ const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
 const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
 const LOGIN = "live-view-test";
 const STORAGE_KEY = `dispatch.agents.open:${LOGIN}`;
+const ASSIGNMENT_KEY = `dispatch.agents.last-live:${LOGIN}`;
 
 afterEach(() => {
   realClock();
   window.__dispatchNoViewSleep = undefined;
   window.__dispatchLiveViews = undefined;
   window.sessionStorage.removeItem(STORAGE_KEY);
+  window.sessionStorage.removeItem(ASSIGNMENT_KEY);
 });
 
 /** A store on a clock the test drives, as every view-state rule is a rule about time. The rows
@@ -147,7 +149,43 @@ test("a split cannot keep a lingering view when opened, replaced, or reduced to 
   expect(views.state(TESTER)).toBe("asleep");
 });
 
-test("a reload restores only the open order for that login", () => {
+test("leaving a split lingers both views and a third keeps only the last focused one", () => {
+  for (const focused of [PLANNER, REVIEWER]) {
+    const views = storeOnFakeClock();
+    const other = focused === PLANNER ? REVIEWER : PLANNER;
+    views.show(PLANNER, REVIEWER);
+    views.show(null, null, focused);
+    expect(views.mounted()).toEqual([PLANNER, REVIEWER]);
+    expect(views.state(PLANNER)).toBe("live 30s");
+    expect(views.state(REVIEWER)).toBe("live 30s");
+
+    jest.advanceTimersByTime(20_000);
+    views.show(TESTER);
+    expect(views.mounted()).toEqual([focused, TESTER]);
+    expect(views.state(other)).toBe("asleep");
+    jest.advanceTimersByTime(9_999);
+    expect(views.state(focused)).toBe("live 30s");
+    jest.advanceTimersByTime(1);
+    expect(views.mounted()).toEqual([TESTER]);
+  }
+});
+
+test("reopening either pane keeps the other's original deadline", () => {
+  for (const reopened of [PLANNER, REVIEWER]) {
+    const views = storeOnFakeClock();
+    const lingering = reopened === PLANNER ? REVIEWER : PLANNER;
+    views.show(PLANNER, REVIEWER);
+    views.show(null, null, REVIEWER);
+    jest.advanceTimersByTime(29_000);
+    views.show(reopened);
+    expect(views.state(reopened)).toBe("live");
+    expect(views.state(lingering)).toBe("live 30s");
+    jest.advanceTimersByTime(1_000);
+    expect(views.mounted()).toEqual([reopened]);
+  }
+});
+
+test("a reload restores the order and last assignment for that login, but not mounts or drafts", () => {
   const views = storeOnFakeClock();
   views.restore(LOGIN);
   views.show(PLANNER, REVIEWER);
@@ -157,10 +195,30 @@ test("a reload restores only the open order for that login", () => {
   const reloaded = new LiveViews();
   reloaded.restore(LOGIN);
   expect(reloaded.opened()).toEqual([REVIEWER, PLANNER]);
+  expect(reloaded.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
   expect(reloaded.mounted()).toEqual([]);
   expect(reloaded.draft(PLANNER)).toBe("");
   reloaded.restore(`${LOGIN}-different`);
   expect(reloaded.opened()).toEqual([]);
+  expect(reloaded.lastAssignment(`${LOGIN}-different`)).toBeNull();
+});
+
+test("a transient live address and invalid rows cannot replace the last open assignment", () => {
+  const views = storeOnFakeClock();
+  views.restore(LOGIN);
+  views.show(PLANNER, REVIEWER);
+  views.show(null, null, REVIEWER, true);
+  views.keepOpen("bad/id");
+  views.show("bad id");
+  expect(views.mounted()).toEqual([]);
+  expect(views.opened()).toEqual([PLANNER, REVIEWER]);
+  expect(views.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
+
+  views.close(PLANNER);
+  const reloaded = new LiveViews();
+  reloaded.restore(LOGIN);
+  expect(reloaded.opened()).toEqual([REVIEWER]);
+  expect(reloaded.lastAssignment(LOGIN)).toEqual({ left: REVIEWER, right: null });
 });
 
 test("the snapshot names each view's state and draft length", () => {

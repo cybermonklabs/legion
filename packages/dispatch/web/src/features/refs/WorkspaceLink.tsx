@@ -7,18 +7,19 @@ import {
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 
-import { liveViewSessionOf } from "./page-routes";
+import { parseAgentLivePath } from "./page-routes";
 import { isPlainClick } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
-  open: (sessionId: string) => void;
+  open: (sessionId: string) => boolean;
+  shown: boolean;
 }
 
 export const AgentWorkspaceNavigation = createContext<AgentWorkspaceLinkState | null>(null);
 
-/** Preserve the standalone URL for sharing and new tabs. A plain click inside the workspace
- *  opens in the active pane without adding another workspace history entry. */
+/** Preserve the standalone URL for sharing and new tabs. A plain click can open in the active
+ *  pane instead. The workspace decides whether this click needs a new history entry. */
 function followWorkspaceLink(
   workspace: AgentWorkspaceLinkState | null,
   event: MouseEvent | ReactMouseEvent<HTMLElement>,
@@ -35,16 +36,13 @@ function followWorkspaceLink(
     anchor.hash !== ""
   )
     return;
-  const sessionId = liveViewSessionOf(anchor.pathname);
-  if (sessionId === undefined) return;
-  event.preventDefault();
-  workspace.open(sessionId);
+  const sessionId = parseAgentLivePath(anchor.pathname)?.left;
+  if (sessionId != null && workspace.open(sessionId)) event.preventDefault();
 }
 
 /** Markdown can render native anchors outside React Router's Link component. */
-export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState | null): void {
+export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): void {
   useEffect(() => {
-    if (workspace === null) return;
     const follow = (event: MouseEvent) => {
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (anchor instanceof HTMLAnchorElement) followWorkspaceLink(workspace, event, anchor);

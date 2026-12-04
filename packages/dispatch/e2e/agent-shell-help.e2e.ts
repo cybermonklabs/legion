@@ -31,7 +31,10 @@ test("c-shell: live message help offers shell input only for advertised Send and
     "Dispatch sends a line starting with ! to the session as text."
   );
   await expect(shellFallback).toBeVisible();
-  await expect(shellFallback).toContainText(/may .*run it as a command/i);
+  await expect(shellFallback).toHaveText(
+    "Dispatch sends a line starting with ! to the session as text. " +
+      "This session does not report that it runs shell commands."
+  );
   await expect(shellOffer).toHaveCount(0);
   await expect(input).toHaveAttribute("placeholder", /delivered as Aside/);
   await expect(input).not.toHaveAttribute("placeholder", /!/);

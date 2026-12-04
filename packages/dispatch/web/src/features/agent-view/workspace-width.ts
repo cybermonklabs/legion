@@ -16,6 +16,11 @@ export function clampColumnWidth(width: number): number {
     : DEFAULT_COLUMN_WIDTH;
 }
 
+/** Width the expanded column can take from the pane area's current room plus its own box. */
+export function maxSplitColumnWidth(combinedWidth: number): number {
+  return Math.min(MAX_COLUMN_WIDTH, combinedWidth - MIN_TWO_PANE_WIDTH);
+}
+
 export function fitsTwoPanes(width: number): boolean {
   return width >= MIN_TWO_PANE_WIDTH;
 }

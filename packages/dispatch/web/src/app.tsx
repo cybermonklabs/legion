@@ -618,7 +618,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     },
     String
   );
-  // Width and collapse are local to this shell. Only the open order and pane share survive reloads.
+  // Column width and collapse are local to this shell. The tab remembers its list and panes.
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
@@ -984,6 +984,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       isFirstRender.current = false;
       return;
     }
+    if (workspace.shown && document.activeElement?.closest("[data-pane]") != null) return;
     mainRef.current?.focus();
   }, [pageIdentity]);
 

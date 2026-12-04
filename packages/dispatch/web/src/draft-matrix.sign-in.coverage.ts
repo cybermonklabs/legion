@@ -12,6 +12,10 @@ const REASONS = {
   3: "3. Signed out (`signedOut`), the page takes the shell and every composer away, which `app-sign-out.test.tsx` holds to the same rule as (2).",
   4: "4. In `AppShell`, above every host, the layout draws the shell around the page: the compact header with its Menu and the Inbox's Peek (whose drawer is the Inbox files' reason), the navigation drawer and the focus it keeps (`useDialog`), the sidebar or its rail, or in the compact layout an empty column the stylesheet draws only from `xl`, which holds the sidebar's place until the layout follows the window there (`isCompactViewport`), the main column's classes and its statement that the document scrolls its content (`DOCUMENT_SCROLL_ATTRIBUTE`), by which the foot's hook gives `<main>` its end room below the page (`useFootInset`), and the keyboard fit of a page that fills the screen (`useKeyboardFit`). Each draws or moves something beside the route element and the margin a host is in, never them, so no composer moves, and the rows above make their moves at the test page's width.",
   5: "5. On the new issue page, once its reader turns it on (`issueFrame`), the shell draws the frame's icon rail beside the page where the width allows it (`railFits`, `iconRailShown`) in place of the sidebar and its rail, its navigation sheet over the page at every width (`shellNavigation`: the rail's foot control and the header's `☰` open it), and no compact header of its own, and it draws the navigation's contents compact there (`NavigationContents`' `compact`). On a phone the Inbox page's own bar opens the same sheet (`shellNavigation` for `inboxOnPhone`), where the shell draws no compact header. Each draws or moves something beside the route element and the margin a host is in, as (4) says, so no composer moves.",
+  6: "6. AppShell dismisses the Open agents sheet when leaving the live route or the compact layout. The sheet is beside the route and contains only the open list and its controls, not a draft field.",
+  7: "7. The agent workspace measures room, chooses visible sessions and normalizes their address. It keeps a rejected right pane's row and never draws a second compact pane. These branches do not move a draft field in the shell's route or margin. In a live conversation the registry keeps the draft by session when the pane sleeps or moves, as the workspace state browser row checks.",
+  8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
+  9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -93,4 +97,32 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("AppShell | - | form | isCompactViewport || …", { reason: REASONS[5] }),
   ...answers("AppShell | - | form | (iconRailShown) ? …", { reason: REASONS[5] }),
+  ...answers(
+    "AppShell | - | form | if (agentSheetOpen && (!workspace.shown || !isCompactViewport))",
+    {
+      reason: REASONS[6],
+    }
+  ),
+  ...[
+    "(canSplit) ? …",
+    "(!settling && requestedRight !== null && right === null && entering.current === requestedRight) ? …",
+    "if (requestedRight !== null && right === null)",
+    "if (!shown || invalid !== null || settling || left === null) return …",
+    'if (restore || (right === null && new URLSearchParams(location.search).has("beside")))',
+    "(sessionId === (left ?? invalid)) ? …",
+    'if (pane === "right" && (!canSplit || left === null)) return …',
+    "if (source !== undefined && current === null) return …",
+    "(selected === right) ? …",
+  ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[7] })),
+  ...[
+    '(active === "right") ? …',
+    `if ((compact || !fitsTwoPanes(width)) && box.querySelector('[data-pane="right"]')?.contains(document.activeElement))`,
+    "if (session === null) return …",
+    "if (focusAfterClose.current === undefined || focusAfterClose.current !== left || right !== null) return …",
+    "if (!focusAfterNarrowing.current || right !== null || left === null) return …",
+  ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[8] })),
+  ...[
+    "if (areaWidth === null || !canSplit) return …",
+    "(left === null || right !== null || opened.length < 2) ? …",
+  ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[9] })),
 ];

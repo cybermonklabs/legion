@@ -81,6 +81,18 @@ test("the live workspace ignores invalid, repeated, and duplicate beside session
   expect(parseAgentLivePath("/agents/planner/artifacts/a", "?beside=reviewer")).toBeUndefined();
 });
 
+test("an invalid left session stays a live address with no valid pane assignment", () => {
+  for (const invalid of ["bad%20id", "bad%2Fid", "bad%00id"]) {
+    const path = `/agents/${invalid}/live`;
+    expect(routeFillsViewport(path)).toBe(true);
+    expect(parseAgentLivePath(path, "?beside=reviewer")).toEqual({
+      invalid: expect.any(String),
+      left: null,
+      right: null,
+    });
+  }
+});
+
 test("artifact references normalize to the plural browser route", () => {
   const route = parseDispatchReference("dispatch://CORE-1/artifact/design@v3");
 

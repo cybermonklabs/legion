@@ -22,6 +22,7 @@ import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
+import { liveViewsOf } from "./live-views";
 import { LiveViewRoute, MountedLiveViews } from "./MountedLiveViews";
 // The host loads the view's own module lazily, and the first row to mount it would otherwise
 // wait out that whole module graph inside a `findBy` timeout. Loading it with this file costs
@@ -51,6 +52,7 @@ const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
 const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
 const OPEN_ORDER_KEY = "dispatch.agents.open:sami";
 const PANE_SHARE_KEY = "dispatch.agents.pane-share:sami";
+const LAST_LIVE_KEY = "dispatch.agents.last-live:sami";
 
 /** The id of the one streamed turn whose render the failing test refuses (below). */
 const BAD_TURN = "a-turn-this-build-cannot-read";
@@ -156,6 +158,7 @@ afterEach(() => {
   resize.restore();
   window.sessionStorage.removeItem(OPEN_ORDER_KEY);
   window.sessionStorage.removeItem(PANE_SHARE_KEY);
+  window.sessionStorage.removeItem(LAST_LIVE_KEY);
   for (const spy of spies.splice(0)) spy.mockRestore();
   for (const client of clients.splice(0)) liveSocketFor(client).close();
   sockets.restore();
@@ -218,11 +221,12 @@ function Shell(): ReactNode {
   );
 }
 
-function renderShell(at: string): QueryClient {
+function renderShell(at: string, prepare?: (client: QueryClient) => void): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(queryClient);
+  prepare?.(queryClient);
   render(
     <MemoryRouter initialEntries={["/agents", at]}>
       <QueryClientProvider client={queryClient}>
@@ -530,10 +534,13 @@ test("normal live links replace the active pane, and narrowing sleeps the right 
   expect(viewOf(TESTER)).toHaveAttribute("data-pane", "right");
   expect(viewOf(PLANNER)).toHaveAttribute("data-pane", "left");
 
+  act(() => viewOf(TESTER).focus());
+  expect(viewOf(TESTER)).toHaveFocus();
   areaWidth = 803;
   resize.resize(screen.getByTestId("agent-pane-area"));
   await waitFor(() => expect(dropped(socket)).toEqual([REVIEWER, TESTER]));
   expect(mountedSessions()).toEqual([PLANNER]);
+  expect(viewOf(PLANNER)).toHaveFocus();
   expect(column().getByRole("link", { name: "Tester" }).closest("li")).toHaveAttribute(
     "data-view-state",
     "asleep"
@@ -570,4 +577,27 @@ test("reload restores the open order and pane share while keyboard reorder does 
       .map((row) => row.dataset.openAgent)
   ).toEqual([TESTER, REVIEWER, PLANNER]);
   expect(screen.getByTestId("address")).toHaveTextContent(path);
+});
+
+test("the workspace address opens the first row when this tab has no last assignment", async () => {
+  mockDispatch();
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER, PLANNER]));
+  renderShell("/agents/workspace");
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  expect(mountedSessions()).toEqual([REVIEWER]);
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
+});
+
+test("the workspace address does not carry another login's last pane into this login", async () => {
+  mockDispatch();
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER]));
+  renderShell("/agents/workspace", (client) => {
+    const views = liveViewsOf(client);
+    views.restore("another-reader");
+    views.show(PLANNER);
+  });
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  expect(mountedSessions()).toEqual([REVIEWER]);
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
+  expect(JSON.parse(window.sessionStorage.getItem(OPEN_ORDER_KEY) ?? "[]")).toEqual([REVIEWER]);
 });

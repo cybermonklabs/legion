@@ -5,6 +5,7 @@ import {
   DEFAULT_COLUMN_WIDTH,
   fitsTwoPanes,
   MIN_PANE_WIDTH,
+  maxSplitColumnWidth,
   PANE_GAP,
   paneWidths,
   WORKSPACE_WIDTH_STEP,
@@ -28,4 +29,10 @@ test("splitting requires 804 pixels in the area and neither pane can be narrower
   expect(right).toBeGreaterThanOrEqual(MIN_PANE_WIDTH);
   expect(left + right + PANE_GAP).toBe(807);
   expect(paneWidths(1280, 0.7)).toEqual({ left: 866, right: 390 });
+});
+
+test("the column may use only the room left after two panes and their gap", () => {
+  expect(maxSplitColumnWidth(807 + 240)).toBe(243);
+  expect(maxSplitColumnWidth(804.375 + 240)).toBe(240.375);
+  expect(maxSplitColumnWidth(1415 + 240)).toBe(480);
 });

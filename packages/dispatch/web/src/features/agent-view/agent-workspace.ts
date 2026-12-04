@@ -24,9 +24,11 @@ export interface AgentWorkspace {
   areaWidth: number | null;
   canSplit: boolean;
   close: (sessionId: string) => void;
+  focusOnEntry: () => void;
   focusPane: (pane: AgentPane) => void;
+  invalid: string | null;
   left: string | null;
-  navigation: AgentWorkspaceLinkState | null;
+  navigation: AgentWorkspaceLinkState;
   nextAgent: string | undefined;
   openAt: (sessionId: string, pane: AgentPane, move?: boolean) => void;
   opened: readonly string[];
@@ -45,10 +47,17 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const navigate = useNavigate();
   const route = parseAgentLivePath(location.pathname, location.search);
   const shown = route !== undefined;
-  const left = route?.left ?? null;
-  const requestedRight = route?.right ?? null;
+  const invalid = route !== undefined && "invalid" in route ? route.invalid : null;
+  const restore = shown && invalid === null && route.left === null;
+  const views = useLiveViews();
+  const opened = useSyncExternalStore(views.subscribe, () => views.opened(login));
+  const last = views.lastAssignment(login);
+  const requestedLeft = restore ? (last?.left ?? opened[0] ?? null) : (route?.left ?? null);
+  const requestedRight = restore ? (last?.right ?? null) : (route?.right ?? null);
   const area = useRef<HTMLDivElement>(null);
   const [areaWidth, setAreaWidth] = useState<number | null>(null);
+  // Keep the split mounted until layout can read which pane holds focus at the compact boundary.
+  const [measuredCompact, setMeasuredCompact] = useState(compact);
   const [selected, setSelected] = useState<string | null>(null);
   const shareKey = `dispatch.agents.pane-share:${login}`;
   const [share, setShare] = useState(() => {
@@ -60,46 +69,63 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       return DEFAULT_PANE_SHARE;
     }
   });
-  const canSplit = !compact && areaWidth !== null && fitsTwoPanes(areaWidth);
+  const canSplit = !measuredCompact && areaWidth !== null && fitsTwoPanes(areaWidth);
+  const settling = requestedRight !== null && areaWidth === null;
   const right = canSplit ? requestedRight : null;
-  const active = right !== null && selected === right ? "right" : "left";
-  const activeSession = active === "right" ? right : left;
-  const views = useLiveViews();
-  const opened = useSyncExternalStore(views.subscribe, views.opened);
   const focusAfterClose = useRef<string | null | undefined>(undefined);
+  const focusAfterNarrowing = useRef(false);
+  const entering = useRef<string | null>(null);
+  // An ordinary link from another page still opens its target when the old split no longer fits.
+  const left =
+    !settling && requestedRight !== null && right === null && entering.current === requestedRight
+      ? requestedRight
+      : requestedLeft;
+  const active = right !== null && selected === right ? "right" : "left";
+  const activeSession = active === "right" ? right : (left ?? invalid);
 
   useLayoutEffect(() => {
     const box = area.current;
     if (!shown || box === null) {
       setAreaWidth(null);
-      setSelected(null);
+      focusAfterNarrowing.current = false;
       return;
     }
-    const measure = () => setAreaWidth(box.getBoundingClientRect().width);
+    const measure = () => {
+      const width = box.getBoundingClientRect().width;
+      if (
+        (compact || !fitsTwoPanes(width)) &&
+        box.querySelector('[data-pane="right"]')?.contains(document.activeElement)
+      ) {
+        focusAfterNarrowing.current = true;
+      }
+      setAreaWidth(width);
+    };
+    setMeasuredCompact(compact);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [shown]);
+  }, [compact, shown]);
 
   useLayoutEffect(() => {
     views.restore(login);
-    views.show(left, right);
+    if (settling) return;
+    views.show(left, right, selected, invalid !== null);
     if (requestedRight !== null && right === null) views.keepOpen(requestedRight);
-  }, [left, login, requestedRight, right, views]);
+  }, [invalid, left, login, requestedRight, right, selected, settling, views]);
 
   useLayoutEffect(() => {
-    if (!shown || !new URLSearchParams(location.search).has("beside")) return;
-    // Keep a valid split address until the pane area's first measurement. Compact mode never splits.
-    if (requestedRight !== null && (canSplit || (!compact && areaWidth === null))) return;
-    void navigate(buildAgentLivePath({ left, right: null }), { replace: true });
-  }, [areaWidth, canSplit, compact, left, location.search, navigate, requestedRight, shown]);
+    if (!shown || invalid !== null || settling || left === null) return;
+    if (restore || (right === null && new URLSearchParams(location.search).has("beside"))) {
+      void navigate(buildAgentLivePath({ left, right }), { replace: true });
+    }
+  }, [invalid, left, location.search, navigate, restore, right, settling, shown]);
 
   const paneOf = useCallback(
     (sessionId: string): AgentPane | undefined =>
-      sessionId === left ? "left" : sessionId === right ? "right" : undefined,
-    [left, right]
+      sessionId === (left ?? invalid) ? "left" : sessionId === right ? "right" : undefined,
+    [invalid, left, right]
   );
   const focusPane = useCallback(
     (pane: AgentPane) => {
@@ -121,6 +147,19 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       preventScroll: true,
     });
   }, [left, right]);
+  useLayoutEffect(() => {
+    if (!focusAfterNarrowing.current || right !== null || left === null) return;
+    focusAfterNarrowing.current = false;
+    focusPane("left");
+  }, [focusPane, left, right]);
+
+  const focusOnEntry = () => {
+    if (settling || entering.current === null) return;
+    const pane = paneOf(entering.current);
+    if (pane === undefined || !area.current?.querySelector(`[data-pane="${pane}"]`)) return;
+    entering.current = null;
+    focusPane(pane);
+  };
 
   const openAt = useCallback(
     (sessionId: string, pane: AgentPane, move = false) => {
@@ -148,14 +187,30 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     [canSplit, focusPane, left, navigate, paneOf, right]
   );
   const navigation = useMemo(
-    () =>
-      shown
-        ? {
-            activeSession,
-            open: (sessionId: string) => openAt(sessionId, active),
-          }
-        : null,
-    [active, activeSession, openAt, shown]
+    () => ({
+      activeSession,
+      open: (sessionId: string) => {
+        if (shown) {
+          openAt(sessionId, active);
+          return true;
+        }
+        const last = views.lastAssignment(login);
+        if (last?.right == null) return false;
+        const { left, right } = last;
+        const existing = sessionId === left || sessionId === right;
+        const next = existing
+          ? last
+          : selected === right
+            ? { left, right: sessionId }
+            : { left: sessionId, right };
+        entering.current = sessionId;
+        setSelected(sessionId);
+        void navigate(buildAgentLivePath(next));
+        return true;
+      },
+      shown,
+    }),
+    [active, activeSession, login, navigate, openAt, selected, shown, views]
   );
 
   const close = (sessionId: string) => {
@@ -192,7 +247,9 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     areaWidth,
     canSplit,
     close,
+    focusOnEntry,
     focusPane,
+    invalid,
     left,
     navigation,
     nextAgent,

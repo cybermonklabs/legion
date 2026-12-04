@@ -8,7 +8,13 @@ Built (LEGION-232): the live view at `/agents/<session>/live`, `packages/dispatc
 It mounts at most two conversations.
 When both panes are visible, only those panes are mounted.
 When a single pane is replaced or left, the last view can linger for its 30-second watch window.
+Leaving a split starts one watch window for both views.
+Returning to one of them keeps the other's original deadline.
+Opening a third view alone during that window sleeps the pane that did not last hold keyboard focus.
+Replacing a visible pane sleeps the replaced view immediately.
+Close removes the row, draft, reading place and subscription.
 Only visible conversations mark replies read.
+Lingering views remain mounted, hidden and inert until they sleep.
 Moving a session between panes keeps its keyed React subtree (`MountedLiveViews.tsx`).
 
 `AgentConversationPage` offers shell input for a Send or Aside only when the agent's registered capabilities include `shell-input`.

@@ -58,20 +58,28 @@ declare global {
 const NOTHING_MOUNTED: readonly string[] = [];
 
 const openStorageKey = (login: string) => `dispatch.agents.open:${login}`;
+const assignmentStorageKey = (login: string) => `dispatch.agents.last-live:${login}`;
 
-/** One registry per query client. A pane assignment comes from the address, never storage. */
+interface PaneAssignment {
+  left: string;
+  right: string | null;
+}
+
+/** One registry per query client. The last assignment is a fallback for the workspace link. */
 export class LiveViews {
   readonly #entries = new Map<string, Entry>();
   readonly #listeners = new Set<() => void>();
   #left: string | null = null;
   #right: string | null = null;
   #linger: number | undefined;
+  #lingering: readonly string[] = NOTHING_MOUNTED;
+  #last: PaneAssignment | null = null;
   #mounted: readonly string[] = NOTHING_MOUNTED;
   #open: readonly string[] = NOTHING_MOUNTED;
   // Undefined is a standalone store. Null is an authenticated workspace after sign-out.
   #login: string | null | undefined;
 
-  /** Restore only the order. Each stored row starts asleep until the address asks for its view. */
+  /** Restore the order and last assignment. Every stored row starts asleep. */
   restore(login: string): void {
     if (login === this.#login) return;
     this.#reset();
@@ -87,6 +95,17 @@ export class LiveViews {
           ),
         ];
       }
+      const last: unknown = JSON.parse(
+        window.sessionStorage.getItem(assignmentStorageKey(login)) ?? "null"
+      );
+      if (Array.isArray(last)) {
+        const [left, right] = (last as unknown[]).filter(
+          (id): id is string => typeof id === "string" && this.#open.includes(id)
+        );
+        if (left !== undefined) {
+          this.#last = { left, right: right !== left ? (right ?? null) : null };
+        }
+      }
     } catch {
       // A blocked store or an old value does not stop the address from opening a view.
     }
@@ -101,16 +120,35 @@ export class LiveViews {
   }
 
   #reset(): void {
-    window.clearTimeout(this.#linger);
-    this.#linger = undefined;
+    this.#clearLinger();
+    this.#last = null;
     this.#entries.clear();
     this.#open = NOTHING_MOUNTED;
     this.#left = null;
     this.#right = null;
   }
 
-  opened = (): readonly string[] => this.#open;
+  opened = (login?: string): readonly string[] =>
+    login === undefined || login === this.#login ? this.#open : NOTHING_MOUNTED;
   mounted = (): readonly string[] => this.#mounted;
+
+  lastAssignment(login: string): PaneAssignment | null {
+    return login === this.#login ? this.#last : null;
+  }
+
+  #remember(left: string | null, right: string | null): void {
+    if (left === (this.#last?.left ?? null) && right === (this.#last?.right ?? null)) return;
+    this.#last = left === null ? null : { left, right };
+    if (typeof this.#login !== "string") return;
+    try {
+      window.sessionStorage.setItem(
+        assignmentStorageKey(this.#login),
+        JSON.stringify([left, right])
+      );
+    } catch {
+      // The workspace still remembers its panes when storage is unavailable.
+    }
+  }
 
   /** Keep the row of a session named by a link even if there isn't room to show it. */
   keepOpen(sessionId: string): void {
@@ -121,7 +159,7 @@ export class LiveViews {
   }
 
   #addOpen(sessionId: string): boolean {
-    if (this.#open.includes(sessionId)) return false;
+    if (!isSessionId(sessionId) || this.#open.includes(sessionId)) return false;
     this.#open = [...this.#open, sessionId];
     return true;
   }
@@ -151,43 +189,68 @@ export class LiveViews {
     if (!this.#open.includes(sessionId)) return;
     this.#open = this.#open.filter((id) => id !== sessionId);
     this.#entries.delete(sessionId);
+    if (this.#last?.left === sessionId) this.#remember(this.#last.right, null);
+    else if (this.#last?.right === sessionId) this.#remember(this.#last.left, null);
+    this.#lingering = this.#lingering.filter((id) => id !== sessionId);
+    if (this.#lingering.length === 0) this.#clearLinger();
     this.#saveOrder();
     this.#changed();
   }
 
-  /** One visible view may keep the previous one for 30s. A split spends the entire budget,
-   *  including the transition into or out of it. */
-  show(left: string | null, right: string | null = null): void {
-    if (right === left) right = null;
-    if (left === this.#left && right === this.#right) return;
-    const previous = this.#left;
-    const lingering =
-      this.#right === null &&
-      right === null &&
-      previous !== null &&
-      this.#entries.get(previous)?.awake === true
-        ? previous
-        : null;
-    this.#left = left;
-    this.#right = right;
+  #clearLinger(): void {
     window.clearTimeout(this.#linger);
     this.#linger = undefined;
+    this.#lingering = NOTHING_MOUNTED;
+  }
+
+  #startLinger(sessions: readonly string[]): void {
+    this.#clearLinger();
+    this.#lingering = sessions;
+    this.#linger = window.setTimeout(() => {
+      for (const id of this.#lingering) this.#sleep(id);
+      this.#clearLinger();
+      this.#changed();
+    }, AGENT_STREAM_WATCH_TTL_MS);
+  }
+
+  /** Only a departure starts a watch window. A return can spend its remaining capacity without
+   *  renewing the deadline. A visible split spends the entire budget. */
+  show(
+    left: string | null,
+    right: string | null = null,
+    focused: string | null = null,
+    transient = false
+  ): void {
+    if (left !== null && !isSessionId(left)) return;
+    if (left === null || right === left || (right !== null && !isSessionId(right))) right = null;
+    if (left === this.#left && right === this.#right && !transient) return;
+    const previousLeft = this.#left;
+    const previousRight = this.#right;
+    this.#left = left;
+    this.#right = right;
 
     const addedLeft = left !== null && this.#addOpen(left);
     const addedRight = right !== null && this.#addOpen(right);
     if (addedLeft || addedRight) this.#saveOrder();
+    if (left !== null) this.#remember(left, right);
 
     // The browser's negative control leaves every opened view mounted until explicitly closed.
     if (window.__dispatchNoViewSleep !== true) {
-      for (const id of this.#mounted) {
-        if (id !== left && id !== right && id !== lingering) this.#sleep(id);
+      if (transient || right !== null || (previousRight !== null && left !== null)) {
+        this.#clearLinger();
+      } else if (previousRight !== null && previousLeft !== null) {
+        this.#startLinger(
+          focused === previousRight ? [previousRight, previousLeft] : [previousLeft, previousRight]
+        );
+      } else if (previousLeft !== null && this.#entries.get(previousLeft)?.awake === true) {
+        this.#startLinger([previousLeft]);
+      } else if (left !== null && this.#lingering.length > 0) {
+        const remaining = this.#lingering.find((id) => id !== left);
+        if (remaining === undefined) this.#clearLinger();
+        else if (this.#lingering.length > 1) this.#lingering = [remaining];
       }
-      if (lingering !== null) {
-        this.#linger = window.setTimeout(() => {
-          this.#linger = undefined;
-          this.#sleep(lingering);
-          this.#changed();
-        }, AGENT_STREAM_WATCH_TTL_MS);
+      for (const id of this.#mounted) {
+        if (id !== left && id !== right && !this.#lingering.includes(id)) this.#sleep(id);
       }
     }
     if (left !== null) this.#entry(left).awake = true;

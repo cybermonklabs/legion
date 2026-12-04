@@ -28,6 +28,7 @@ import {
   railBorder,
   railText,
   secondaryButtonCompact,
+  workspaceDropTarget,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -143,7 +144,7 @@ function LivePane({
       aria-label={pane === undefined ? undefined : pane === "left" ? "Left pane" : "Right pane"}
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? "ring-2 ring-sky-500" : ""}`
+          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}
@@ -153,8 +154,9 @@ function LivePane({
       data-testid="agent-live-view"
       id={pane === undefined ? undefined : `agent-pane-${pane}`}
       inert={!visible}
-      onFocusCapture={visible ? () => workspace.select(sessionId) : undefined}
-      onPointerDown={visible ? () => workspace.select(sessionId) : undefined}
+      onFocusCapture={
+        visible && workspace.invalid === null ? () => workspace.select(sessionId) : undefined
+      }
       ref={setNodeRef}
       style={visible ? { gridColumn: pane === "left" ? 1 : 2, gridRow: 1 } : undefined}
       tabIndex={visible ? -1 : undefined}
@@ -164,7 +166,9 @@ function LivePane({
           <AgentConversationPage
             front={visible}
             paneControls={
-              pane !== undefined && !compact ? (
+              pane !== undefined &&
+              workspace.invalid === null &&
+              (!compact || workspace.right !== null) ? (
                 <PaneControls pane={pane} sessionId={sessionId} workspace={workspace} />
               ) : undefined
             }
@@ -181,7 +185,7 @@ function EmptyRightDropZone(): ReactNode {
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed border-sky-500 ${isOver ? "bg-sky-500/20" : "bg-sky-500/5"}`}
+      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
       data-testid="agent-right-drop-zone"
       ref={setNodeRef}
     >
@@ -197,7 +201,8 @@ export function MountedLiveViews({
   workspace,
   ...column
 }: ColumnProps & { workspace: AgentWorkspace }): ReactNode {
-  const { area, activeSession, areaWidth, canSplit, opened, left, right, share, shown } = workspace;
+  const { area, activeSession, areaWidth, canSplit, invalid, opened, left, right, share, shown } =
+    workspace;
   const { compact, sheetOpen } = column;
   const mounted = useMountedLiveViews();
   const [dragged, setDragged] = useState<string | null>(null);
@@ -234,6 +239,7 @@ export function MountedLiveViews({
       setAnnouncement("");
     }
   }, [shown]);
+  useLayoutEffect(workspace.focusOnEntry);
   useLayoutEffect(() => {
     const move = restoreFocus.current;
     if (move === null || opened[move.to] !== move.sessionId) return;
@@ -443,15 +449,24 @@ export function MountedLiveViews({
           }
           tabIndex={shown ? -1 : undefined}
         >
-          {mounted.map((sessionId) => (
+          {invalid === null ? (
+            mounted.map((sessionId) => (
+              <LivePane
+                compact={compact}
+                key={sessionId}
+                sessionId={sessionId}
+                workspace={workspace}
+              />
+            ))
+          ) : (
             <LivePane
               compact={compact}
-              key={sessionId}
-              sessionId={sessionId}
+              key={`invalid:${invalid}`}
+              sessionId={invalid}
               workspace={workspace}
             />
-          ))}
-          {shown && left === null ? <WorkspaceEmptyLine /> : null}
+          )}
+          {shown && left === null && invalid === null ? <WorkspaceEmptyLine /> : null}
           {widths === undefined ? null : (
             <div
               className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"

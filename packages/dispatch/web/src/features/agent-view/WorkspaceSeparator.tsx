@@ -51,9 +51,9 @@ export function WorkspaceSeparator({
       aria-controls={controls}
       aria-label={label}
       aria-orientation="vertical"
-      aria-valuemax={Math.ceil(max)}
-      aria-valuemin={Math.floor(min)}
-      aria-valuenow={Math.round(value)}
+      aria-valuemax={max}
+      aria-valuemin={min}
+      aria-valuenow={value}
       aria-valuetext={valueText}
       className={`m-0 touch-none cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
       data-testid={id}

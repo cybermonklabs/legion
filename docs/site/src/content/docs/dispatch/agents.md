@@ -266,23 +266,33 @@ The **Open agents** column lists the conversations open in this browser tab.
 It is separate from the sidebar's pinned agents: closing an open conversation does not unpin it.
 Drag a row to reorder the list.
 Drag the column's left edge to change its width, or double-click it to restore the default.
+When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
 
 Choose **Open to the side** to read two conversations at once.
 With both panes open, using **Open to the side** on the active conversation swaps the panes.
-In the two-pane view, click a pane to make it active. Choose a row for a visible conversation to focus its pane.
-Choosing any other row opens its conversation in the active pane.
+The active pane is the one that last held keyboard focus.
+Choose a visible conversation in the open list, on the Agents page, in the sidebar or from a live link to focus its pane.
+Choosing another conversation replaces the active pane and keeps the other.
+The same rule applies when you follow a live link from a page you visited after leaving the split.
 Drag the divider to change the panes' widths, or double-click it to make their widths equal.
 Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
 Only visible panes mark replies read.
 
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
+If focus was inside the right pane, it moves to the left pane.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.
 With one pane visible, the conversation you just left can stay live for 30 seconds.
+When you leave a split, both conversations stay live for up to 30 seconds without marking replies read.
+At most two conversations stay live.
+If you open a third conversation alone during that window, the pane that did not last hold keyboard focus sleeps first.
 
 Reloading the tab restores the open order and the divider's share.
+Choose **Agent workspace** in the sidebar to return to the panes you last had open in this tab.
+If the tab has no saved pane assignment, Dispatch opens the first row in the list.
+If no rows remain, Dispatch shows where to open an agent.
 A fresh tab without an opener starts without the first tab's open list.
 A same-origin tab with an opener can start with a copy of the opener's list.
 After that, each tab keeps its own open list and still shows the same pins.

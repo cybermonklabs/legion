@@ -1,11 +1,14 @@
 /** Dispatch stores unread replies and read marks while the browser is open.
  * The state check drives those writes from two visible panes and leaves a sleeping pane unread. */
 
+import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+
 import {
   agentLink,
   composer,
   expectPane,
   liveAddress,
+  navigation,
   openAtSide,
   openColumn,
   openRow,
@@ -14,8 +17,9 @@ import {
 } from "./agent-workspace";
 import { seedUnreadReply } from "./agents";
 import { getAgentStates, publishAgentStreamFrame, putAgentState } from "./api";
-import { drawnLiveViews } from "./live-views";
+import { drawnLiveViews, readLiveViews } from "./live-views";
 import { openAgentFromRail } from "./rail";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 const TURNS = 48;
@@ -42,13 +46,18 @@ async function readBack(page: Page, view: Locator, wheel: number) {
       thread.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)
     )
     .toBeLessThan(8);
-  const latest = await topTurn(thread);
+  const latest = await settledValue("the top turn at the live end", () => topTurn(thread));
   if (latest === null) throw new Error("The transcript must draw a turn at the live end");
   await thread.hover();
   await page.mouse.wheel(0, -wheel);
   await expect(view.getByRole("button", { name: /^Jump to latest/ })).toBeVisible();
-  await expect.poll(async () => (await topTurn(thread))?.id).not.toBe(latest.id);
-  const place = await topTurn(thread);
+  await expect
+    .poll(async () => {
+      const turn = await topTurn(thread);
+      return turn !== null && turn.id !== latest.id;
+    })
+    .toBe(true);
+  const place = await settledValue("the top turn after scrolling back", () => topTurn(thread));
   if (place === null) throw new Error("Scrolling back must leave a turn in view");
   return place;
 }
@@ -180,7 +189,8 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
   await expect(page).toHaveURL((url) => url.pathname === "/");
   await expect(column).toHaveCount(0);
 
-  await openAgentFromRail(page, second.id);
+  // A standalone address opens one pane. An ordinary rail click here would restore the split.
+  await page.goto(liveAddress(second));
   await expectPane(left, second);
   await openAgentFromRail(page, first.id);
   await expectPane(left, first);
@@ -199,4 +209,47 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
       return [states[second.id]?.unread_replies, states[sleeping.id]?.unread_replies];
     })
     .toEqual([1, 0]);
+});
+
+// SLOW(>=2s): leave two mounted conversations, deliver a reply to each, and advance their clock.
+test("both panes linger hidden and unread for one watch window when leaving the workspace", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.install();
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "left"), first);
+  await expectPane(pane(page, "right"), second);
+  await expect.poll(async () => (await readLiveViews(page)).agentSubscriptions).toBe(2);
+
+  await navigation(page).getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  const drawn = drawnLiveViews(page);
+  await expect(drawn).toHaveCount(2);
+  for (const agent of [first, second]) {
+    const lingering = drawn.and(page.locator(`[data-session-id="${agent.id}"]`));
+    await expect(lingering).toHaveAttribute("data-front", "false");
+    await expect(lingering).toHaveAttribute("aria-hidden", "true");
+    await expect(lingering).toHaveAttribute("inert", "");
+    await expect(lingering).toBeHidden();
+    const reply = `Unread reply for ${agent.name}.`;
+    await seedUnreadReply(agent.id, reply);
+    await expect(lingering.getByTestId("agent-dispatch-reply")).toContainText(reply);
+  }
+  await expect
+    .poll(() => readLiveViews(page))
+    .toEqual({
+      agentSubscriptions: 2,
+      views: {
+        [first.id]: { draftChars: 0, state: "live 30s" },
+        [second.id]: { draftChars: 0, state: "live 30s" },
+      },
+    });
+  const states = await getAgentStates();
+  expect([states[first.id]?.unread_replies, states[second.id]?.unread_replies]).toEqual([1, 1]);
+
+  await page.clock.fastForward(AGENT_STREAM_WATCH_TTL_MS);
+  await expect(drawn).toHaveCount(0);
+  await expect.poll(async () => (await readLiveViews(page)).agentSubscriptions).toBe(0);
 });

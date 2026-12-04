@@ -24,10 +24,9 @@ import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from
 import { putAgentState } from "./api";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
-
-test.describe.configure({ mode: "default" });
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -210,6 +209,12 @@ test("c2 the open order and split survive reload, not a second page in the same 
   const start = await centerOf(divider);
   await dragPointer(page, divider, { x: start.x + 140, y: start.y });
   await expect(divider).toHaveAttribute("aria-valuetext", "60% left pane");
+  await visitAgents(page);
+  await page.reload();
+  await workspaceLink(page).click();
+  await expectPane(pane(page, "left"), fourth);
+  await expectPane(pane(page, "right"), first);
+  await expect(page).toHaveURL(liveAddress(fourth, first));
   const dividerX = (await centerOf(divider)).x;
   await page.reload();
   await expectPane(pane(page, "left"), fourth);
@@ -230,6 +235,13 @@ test("c2 the open order and split survive reload, not a second page in the same 
     await expectOrder(openColumn(secondPage), []);
     await expect(drawnLiveViews(secondPage)).toHaveCount(0);
     await expectRailAgents(secondPage, [first.id, second.id]);
+    await expect(
+      secondPage.getByText("Open an agent from Agents or the sidebar.", { exact: true })
+    ).toBeVisible();
+    await secondPage.setViewportSize({ width: 2048, height: 900 });
+    await secondPage.goto(liveAddress(fourth, first));
+    await expectPane(pane(secondPage, "left"), fourth);
+    await expectPane(pane(secondPage, "right"), first);
   } finally {
     await secondPage.close();
   }
@@ -243,6 +255,11 @@ test("c2 the open order and split survive reload, not a second page in the same 
     drawnLiveViews(page).and(page.locator(`[data-session-id="${first.id}"]`))
   ).toHaveCount(0);
   await expectRailAgents(page, [first.id, second.id]);
+  await visitAgents(page);
+  await workspaceLink(page).click();
+  await expectPane(pane(page, "left"), fourth);
+  await expect(pane(page, "right")).toHaveCount(0);
+  await expectOrder(column, [third, second, fourth]);
   await railAgentRow(page, second.id)
     .getByRole("button", { name: `Unpin ${second.name} from the sidebar`, exact: true })
     .click();
@@ -264,8 +281,8 @@ test("c2 the open order and split survive reload, not a second page in the same 
   await expectOrder(column, [third, second]);
 });
 
-// SLOW(>=2s): open the second pane at two widths and change the sidebar between them.
-test("c4 the second pane needs room, and a window that narrows keeps only its row", async ({
+// SLOW(>=2s): drag a column handle at the split boundary and change the sidebar and viewport.
+test("c4 the column stops at two readable panes and narrowing moves right-pane focus left", async ({
   page,
 }) => {
   const [first, second] = await seedWorkspaceAgents(2);
@@ -280,11 +297,39 @@ test("c4 the second pane needs room, and a window that narrows keeps only its ro
   await expectPane(pane(page, "right"), first);
   await expectPaneWidths(page, 391.5, 391.5);
   await expectNoSidewaysScroll(page);
+  const handle = column.getByRole("separator", { name: "Resize open agents" });
+  await expect(handle).toHaveAttribute("aria-valuemax", "243");
+  const start = await centerOf(handle);
+  await dragPointer(page, handle, { x: start.x - 100, y: start.y });
+  await expectWidth(column, 243);
+  await expectPaneWidths(page, 390, 390);
+  await handle.press("ArrowLeft");
+  await expectWidth(column, 243);
+  await handle.press("ArrowRight");
+  await expectWidth(column, 219);
+
+  // At this width the default 240 no longer fits, but the existing 219-pixel column does.
+  await page.setViewportSize({ width: 1424, height: 900 });
+  await expect(handle).toHaveAttribute("aria-valuemax", "227");
+  await handle.dblclick();
+  await expectWidth(column, 227);
+  await expectPaneWidths(page, 390, 390);
+  await column.getByRole("button", { name: "Collapse open agents" }).click();
+  await page.getByRole("button", { name: "Expand open agents" }).click();
+  await expect(handle).toHaveAttribute("aria-valuemax", "227");
+  await expectPaneWidths(page, 390, 390);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await handle.dblclick();
+  await expectWidth(column, 240);
+
+  await composer(pane(page, "right")).focus();
+  await expect(composer(pane(page, "right"))).toBeFocused();
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(split).toBeDisabled();
   await expect(split).toHaveAccessibleDescription("The window is too narrow for two views.");
   await expect(pane(page, "right")).toHaveCount(0);
+  await expect(pane(page, "left")).toBeFocused();
   await expect(openRow(column, first).getByText("asleep", { exact: true })).toBeVisible();
   await expect(page).toHaveURL(liveAddress(second));
   await expectNoSidewaysScroll(page);
@@ -301,6 +346,86 @@ test("c4 the second pane needs room, and a window that narrows keeps only its ro
   await expectPane(pane(page, "right"), first);
   await expectPaneWidths(page, 444, 444);
   await expectNoSidewaysScroll(page);
+});
+
+// SLOW(>=2s): follow three link surfaces and open a fresh tab without changing the source.
+test("ordinary agent links preserve the other pane and Back returns to the source page", async ({
+  context,
+  page,
+}) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  await putAgentState(first.id, { pinned: true });
+  await page.goto(liveAddress(first, second));
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  await expectPane(right, second);
+  await right.focus();
+  await visitAgents(page);
+
+  const standalone = agentRow(page, third.id).getByRole("link", {
+    exact: true,
+    name: `Open live conversation with ${third.name}`,
+  });
+  await expect(standalone).toHaveAttribute("href", liveAddress(third));
+  const opened = context.waitForEvent("page");
+  await standalone.click({ modifiers: ["ControlOrMeta"] });
+  const separate = await opened;
+  try {
+    await expect(separate).toHaveURL(liveAddress(third));
+    await expectPane(pane(separate, "left"), third);
+    await expect(pane(separate, "right")).toHaveCount(0);
+  } finally {
+    await separate.close();
+  }
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await openFromAgents(page, third);
+  await expectPane(left, first);
+  await expectPane(right, third);
+  await expect(page).toHaveURL(liveAddress(first, third));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  // Choosing an agent already in the split focuses it, rather than replacing the other pane.
+  await openAgentFromRail(page, first.id);
+  await expect(left).toBeFocused();
+  await expectPane(right, third);
+  await agentLink(openRow(openColumn(page), second), second).click();
+  await expectPane(left, second);
+  await expectPane(right, third);
+  await expect(page).toHaveURL(liveAddress(second, third));
+});
+
+// SLOW(>=2s): load the explicit split, invalid live address, and invalid beside address.
+test("invalid live addresses open no row and preserve the last valid workspace", async ({
+  page,
+}) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  const column = openColumn(page);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "right"), second);
+  await expectOrder(column, [first, second]);
+
+  const invalid = `/agents/not%20a%20session/live?beside=${third.id}`;
+  await page.goto(invalid);
+  await expect(page.getByTestId("agent-stream-unavailable")).toHaveText(
+    "This Dispatch cannot reach the session's conversation."
+  );
+  await expect(page).toHaveURL(invalid);
+  await expect(drawnLiveViews(page)).toHaveCount(1);
+  await expectOrder(column, [first, second]);
+  await visitAgents(page);
+  await navigation(page).getByRole("link", { exact: true, name: "Agent workspace" }).click();
+  await expectPane(pane(page, "left"), first);
+  await expectPane(pane(page, "right"), second);
+
+  await page.goto(`${liveAddress(first)}?beside=bad%2Fid`);
+  await expect(page).toHaveURL(liveAddress(first));
+  await expectPane(pane(page, "left"), first);
+  await expect(pane(page, "right")).toHaveCount(0);
+  await expectOrder(column, [first, second]);
+  await page.reload();
+  await expectOrder(column, [first, second]);
 });
 
 // SLOW(>=2s): four row or pane moves and real divider drags at two window widths.
@@ -356,7 +481,10 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
     y: largeMiddle.y,
   });
   await expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
-  const before = (await left.boundingBox())?.width;
+  const before = await settledValue(
+    "left pane width after the divider drag",
+    async () => (await left.boundingBox())?.width
+  );
   if (before === undefined) throw new Error("The left pane has no width");
   await expect(divider).toBeFocused();
   await page.keyboard.press("ArrowLeft");
