@@ -175,7 +175,7 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-for support in outside-agent-lib.sh outside-agent-peer.sh outside-agent-sweep.sh outside-agent-pins.sh outside-agent-grants.sh; do
+for support in outside-agent-lib.sh lib.sh outside-agent-peer.sh outside-agent-sweep.sh outside-agent-pins.sh outside-agent-grants.sh; do
   if [ ! -r "$here/$support" ]; then
     echo "UNKNOWN: $support is not beside this file in $here"
     exit 2
@@ -1708,7 +1708,7 @@ EOF
 }
 if [ "$outside_gate" = browser ]; then
   check_row refusals outside-edge-refusals "the workflow's HTTPS refusal check (outside-edge-refusals.sh), with dispatch-healthz its one routed control, exits 0: that control shows its marker, and every refusal line is answered the edge's own 404"
-  check_row reach outside-path-reach "the workflow's TCP reach check (outside-path-reach.sh) exits 0: no internal address, and no port of the edge address but 443, answers the runner"
+  check_row reach outside-path-reach "the deployment repository's TCP reach check exits 0: no internal address, and no port of the edge address but 443, answers the runner"
   driver_row sign-in "the driver's row sign-in PASS: the owner's link enrolls one passkey and signs ${person:-<OUTSIDE_PERSON>} in at the edge's Dispatch origin, and GET /auth/whoami names them"
   driver_row projects "the driver's row projects PASS: GET /api/v1/projects lists exactly [$project]"
   limits_row "every limit row of the driver PASS, at least one: the run's peak stays under half of each rule of the edge's Dispatch origin"

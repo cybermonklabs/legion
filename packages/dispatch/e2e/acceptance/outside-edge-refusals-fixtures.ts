@@ -1,4 +1,4 @@
-/** The fixtures of the tests of `e2e/acceptance/outside-edge-refusals.sh`, the HTTPS refusal check
+/** The fixtures of the tests of `outside-edge-refusals.sh`, the HTTPS refusal check
  *  of an outside edge. Three files use them, one concern each:
  *  `outside-edge-refusals.test.ts` (the answers the script reads, against a stand-in edge or a
  *  `curl` of the row's own, and the planted-route control), `outside-edge-refusals-input.test.ts`
@@ -25,13 +25,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { type BoundName, runBounded } from "./bounded-subprocess";
+import { type BoundName, runBounded } from "./bounds";
+import { bash, curl, fakeHost, type Run } from "./host-fixtures";
 import type { Edge, Route, Seen } from "./outside-edge-refusals-edge";
-import { bash, curl, fakeHost, type Run } from "./outside-path-reach-fixtures";
 
-export const script = fileURLToPath(
-  new URL("../acceptance/outside-edge-refusals.sh", import.meta.url)
-);
+export const script = fileURLToPath(new URL("./outside-edge-refusals.sh", import.meta.url));
 export const scriptName = "outside-edge-refusals.sh";
 
 /** The script needs bash, curl, mktemp, and sha256sum or shasum to hash each answer's body. */
@@ -175,23 +173,20 @@ export async function standIn(routes: Route[], ownNotFound = notFound) {
 
 /** The bound of each probe's connect and read in the runs against the stand-in
  *  (`OUTSIDE_EDGE_CONNECT_SECONDS` and `OUTSIDE_EDGE_READ_SECONDS`). The stand-in answers from a
- *  process of its own, which a loaded host can keep off the CPU past the script's own 3 s and 10 s,
- *  as the fake Dispatch of `outside-path-reach-fixtures.ts` was; under this bound such a probe is
- *  late, never a verdict wrong, and the bound of the run still stops a run that hangs. A row that
- *  reads the script's own defaults leaves both unset. */
+ *  process of its own, which a loaded host can keep off the CPU past the script's own 3 s and 10 s.
+ *  Under this bound such a probe is late, never a verdict wrong, and the bound of the run still
+ *  stops a run that hangs. A row that reads the script's own defaults leaves both unset. */
 const probeSeconds = "40";
 
 /** Reserves the calling test file's scratch directory and returns it with the helpers that write
  *  there or run the script, `from` being the calling file's `import.meta.url`, which names it in
- *  each run's cost line. Call it at the test file's module scope, as `reachFixtures` of
- *  `outside-path-reach-fixtures.ts` is: `temporaryDirectory` registers the hooks that make and
- *  remove the directory in the scope it is called from, and this module is evaluated once per
- *  process, so a directory reserved in its own body would belong to the first file. */
+ *  each run's cost line. Call it at the test file's module scope: `temporaryDirectory` registers
+ *  the hooks in the calling scope. This module is evaluated once per process, so a directory
+ *  reserved in its own body would belong to the first file. */
 export function edgeFixtures(from: string) {
-  // On tmpfs where the host has one that allows exec (the `curl` scripts the rows write here run),
-  // as the reach fixtures' scratch is: on a disk other programs share, a hook of the first test
-  // file, whose only hooks made and removed this directory, timed out after the file's last row,
-  // at 10,971 ms past Bun's 5 s default, in a `bun test` of it on a dev box at a load of about 350.
+  // Use tmpfs where it allows exec, since the curl scripts the rows write here run. On a shared
+  // disk, the hook that removed this directory ran 10,971 ms past Bun's 5 s default in a run on a
+  // dev box at a load of about 350.
   // Each run of the script writes at most its two lists here, and a few rows a PATH directory or a
   // TMPDIR of their own: under 200 files, a tmpfs page each, so 1 MiB a run, times six runs
   // sharing a host.

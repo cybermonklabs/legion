@@ -1,5 +1,5 @@
 /** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
- *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
+ *  the two looks at production whose common steps `lib.sh` holds: the commits and
  *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
  *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
  *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
@@ -10,12 +10,10 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { masked } from "./bounded-subprocess";
+import { masked } from "@legion/test-fixtures/bounded-run";
 
 /** The directory each look runs from. */
-export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+export const lookDirectory = import.meta.dir;
 
 /** MERGE_SHA, and the commit production's fleet serves in every row that names none of its own. */
 export const mergeSha = "4f1c2b9e8d7a6c5b4a39281706f5e4d3c2b1a090";
@@ -183,7 +181,7 @@ export function gcloudCalls(dir: string): string[][] {
 
 /** The arguments of the `gcloud logging read` a look runs, with each of `flags`, for the entries of
  *  the container logs in Dispatch's namespace that each of `terms` matches, as `container_log` of
- *  `e2e/acceptance/lib.sh` builds them. */
+ *  `lib.sh` builds them. */
 export function containerLogRead(flags: readonly string[], ...terms: readonly string[]): string[] {
   const resource = ['resource.type="k8s_container"', 'resource.labels.namespace_name="dispatch"'];
   const filter = [...resource, ...terms].join(" AND ");
@@ -191,7 +189,7 @@ export function containerLogRead(flags: readonly string[], ...terms: readonly st
 }
 
 /** The arguments of the `gcloud logging read` a look runs for the access log lines that each of
- *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter. */
+ *  `terms` matches as well, as `access_log` of `lib.sh` builds its filter. */
 export function accessLogRead(...terms: readonly string[]): string[] {
   return containerLogRead(
     ["--format=value(textPayload)"],

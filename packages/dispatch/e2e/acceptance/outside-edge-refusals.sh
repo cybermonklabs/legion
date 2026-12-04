@@ -3,10 +3,10 @@
 # address, for each path and Host the edge must not forward, and reads whether one of our routes
 # took the request. What it measures is the answer each request gets through that address: its
 # status, and the response header X-Outside-Edge-Backend, which every route of the edge sets to
-# the backend it reached, so an answer without it came through none of them. A TCP check such as
-# outside-path-reach.sh sees which ports answer and cannot see this: an address that answers on
-# 443 forwards by path and by Host there, and a request it refuses connects as well as one it
-# forwards.
+# the backend it reached, so an answer without it came through none of them. The deployment
+# repository's TCP reach check sees which ports answer, not which route an HTTPS request took:
+# an address that answers on 443 forwards by path and by Host, and a request it refuses connects
+# as well as one it forwards. See outside-edge-refusals.md for how to run this check and its tests.
 #
 # It is one file that sources nothing, and needs bash (3.2, as macOS ships it, or later), curl
 # 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body.
@@ -53,8 +53,9 @@
 # planted for such a line.
 # OUTSIDE_EDGE_CONNECT_SECONDS and OUTSIDE_EDGE_READ_SECONDS bound each probe, as curl's
 # --connect-timeout and --max-time: 3 and 10 s when unset or empty. Each must be a whole number of
-# seconds from 2 to 999999, in digits, as outside-path-reach.sh's own bounds are, for the reasons
-# its header gives; any other value refuses the run, naming the setting.
+# seconds from 2 to 999999, in digits. Curl reads 0 as no bound; its synchronous resolver can give
+# up as soon as less than 1 s remains; and the cap stays within curl's range on 32-bit systems.
+# Any other value refuses the run, naming the setting.
 # OUTSIDE_EDGE_ALLOW_HTTP=1 lets OUTSIDE_EDGE_ADDRESS be http://127.0.0.1:<port>, and nothing
 # else, for this script's own tests: each probe then goes over HTTP to that port.
 #
@@ -232,8 +233,9 @@ is_expected() {
   case ${1#405:} in none | *[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL, as
-# outside-path-reach.sh's byte_hex does (its comment says why the mask).
+# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL.
+# Bash 3.2 can read bytes above 0x7F as signed and Bash 5.2 on musl as code points like U+DF85.
+# Both keep the byte in their low eight bits, which the mask takes.
 byte_hex() {
   local n
   printf -v n '%d' "'$1"

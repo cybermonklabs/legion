@@ -1,4 +1,4 @@
-/** The public leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-public.sh`)
+/** The public leg of the outside agent's acceptance (`outside-agent-public.sh`)
  *  against stand-ins of what it drives: an `omp` whose plugin install leaves the plugin's
  *  `dispatch` command, a `dispatch login --device` that prints a code and keeps a login, an approve
  *  command, a `tmux` that names the Oh My Pi session's directory and runs nothing, and an
@@ -14,7 +14,8 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
+import { type BoundName, rowGuard, runBounded } from "./bounds";
+import { closedPort } from "./host-fixtures";
 import {
   copyLeg,
   type LegRun,
@@ -24,7 +25,6 @@ import {
   textToolPath,
   verdictsOf,
 } from "./outside-agent-fixture";
-import { closedPort } from "./outside-path-reach-fixtures";
 
 // On tmpfs: the afterEach that removes a row's directories has Bun's 5 s for a hook, and on the
 // shared disk one removal of a row's ~30 entries was measured at up to 17.5 s (median 2 ms, 30
@@ -252,6 +252,88 @@ exit 0
   return { code, stdout, stderr, asked: (await file.exists()) ? await file.text() : "" };
 }
 
+/** P9 needs no login or probe; leave the inputs of the other rows unset. */
+async function runP9(reach?: string) {
+  const port = await closedPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const targets = join(scratch("targets"), "list.txt");
+  await Bun.write(targets, `hub 127.0.0.1 ${port}\n`);
+  const run = await runBounded({
+    argv: ["bash", publicLeg],
+    bound: "short",
+    cwd: scratch("cwd"),
+    env: {
+      PATH: textToolPath(scratch),
+      HOME: scratch("home"),
+      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      OUTSIDE_ALLOW_HTTP: "1",
+      OUTSIDE_DISPATCH_URL: origin,
+      OUTSIDE_PATH_TARGETS: targets,
+      ...(reach === undefined ? {} : { OUTSIDE_PATH_REACH: reach }),
+    },
+    from: import.meta.url,
+  });
+  return { row: rowsOf(run.stdout).get("P9"), origin, targets };
+}
+
+async function runP9StandIn(status: 0 | 1) {
+  const inputs = scratch("reach");
+  const reach = script(
+    join(inputs, "deployment reach check.sh"),
+    `#!/bin/bash
+{
+  printf '%s\\n' "$OUTSIDE_ORIGIN" "$OUTSIDE_PATH_TARGETS" "$OUTSIDE_PATH_ALLOW_HTTP" "$#"
+  for arg; do printf '%s\\n' "$arg"; done
+} >"\${0%/*}/received"
+printf '%s\\n' 'first line' 'reach check result'
+exit ${status}
+`
+  );
+  const { row, origin, targets } = await runP9(reach);
+  expect(await Bun.file(join(inputs, "received")).text()).toBe(`${origin}\n${targets}\n1\n0\n`);
+  return row;
+}
+
+describe.skipIf(skipWithout("bash"))("the public leg's TCP reach check", () => {
+  test(
+    "P9 reads UNKNOWN naming OUTSIDE_PATH_REACH when it is unset",
+    async () => {
+      const { row } = await runP9();
+      expect(row).toEqual({ verdict: "UNKNOWN", got: "OUTSIDE_PATH_REACH is unset" });
+    },
+    rowGuard("short")
+  );
+
+  test(
+    "P9 reads UNKNOWN naming OUTSIDE_PATH_REACH when it names no readable file",
+    async () => {
+      const absent = join(scratch("reach"), "absent.sh");
+      const { row } = await runP9(absent);
+      expect(row).toEqual({
+        verdict: "UNKNOWN",
+        got: `OUTSIDE_PATH_REACH names no file: ${absent}`,
+      });
+    },
+    rowGuard("short")
+  );
+
+  test(
+    "P9 runs the stand-in OUTSIDE_PATH_REACH names with the origin, the target list and the HTTP setting, and reads its exit 0 as PASS",
+    async () => {
+      expect(await runP9StandIn(0)).toEqual({ verdict: "PASS", got: "reach check result" });
+    },
+    rowGuard("short")
+  );
+
+  test(
+    "P9 reads the stand-in's exit 1 as FAIL",
+    async () => {
+      expect(await runP9StandIn(1)).toEqual({ verdict: "FAIL", got: "reach check result" });
+    },
+    rowGuard("short")
+  );
+});
+
 describe.skipIf(skipWithout("bash", "bun"))(
   "the public leg's own judgments, against stand-ins",
   () => {
@@ -338,7 +420,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
         );
       },
       // The six runs at once, each a bounded child under the public leg's own bound.
-      rowLimit({
+      rowGuard({
         atOnce: ["publicRun", "publicRun", "publicRun", "publicRun", "publicRun", "publicRun"],
       })
     );
@@ -362,7 +444,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
         expect(rowsOf(run.stdout).get("T5-cookie")?.got).toContain("the cookie still answered");
       },
       // The run, a bounded child under the public leg's own bound.
-      rowLimit("publicRun")
+      rowGuard("publicRun")
     );
 
     // The leg links, at its start, the program a version manager names for each tool it drives,
@@ -382,7 +464,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
         });
       },
       // The run, a bounded child under the public leg's own bound.
-      rowLimit("publicRun")
+      rowGuard("publicRun")
     );
 
     // A program the leg found and could not link leaves its children to whatever PATH holds, so
@@ -402,7 +484,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
         expect(rows.get("P3")?.got).toContain("P2 did not pass");
       },
       // The run, a bounded child under the public leg's own bound.
-      rowLimit("publicRun")
+      rowGuard("publicRun")
     );
 
     // With no close time the real stand-in's hold sleeps for the T5 window (20 minutes). The
@@ -422,7 +504,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
           /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
         );
       },
-      rowLimit("publicT5Diagnostic")
+      rowGuard("publicT5Diagnostic")
     );
   }
 );

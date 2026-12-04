@@ -89,10 +89,12 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-if [ ! -r "$here/outside-agent-lib.sh" ]; then
-  echo "UNKNOWN: outside-agent-lib.sh is not beside this file in $here"
-  exit 2
-fi
+for support in outside-agent-lib.sh lib.sh; do
+  if [ ! -r "$here/$support" ]; then
+    echo "UNKNOWN: $support is not beside this file in $here"
+    exit 2
+  fi
+done
 # shellcheck source=outside-agent-lib.sh
 . "$here/outside-agent-lib.sh"
 tab=$(printf '\t')

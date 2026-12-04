@@ -1,7 +1,7 @@
-/** The Codex leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-codex.sh`, rows
+/** The Codex leg of the outside agent's acceptance (`outside-agent-codex.sh`, rows
  *  C0-C7) against stand-ins of what it drives; its stand-in model
- *  (`e2e/acceptance/outside-agent-codex-model.ts`) against the requests Codex sends it; and the
- *  reads of its provenance helper (`e2e/acceptance/outside-agent-codex-provenance.ts`).
+ *  (`outside-agent-codex-model.ts`) against the requests Codex sends it; and the
+ *  reads of its provenance helper (`outside-agent-codex-provenance.ts`).
  *
  *  The leg's stand-ins: an `npm` that installs a stand-in `codex` as the native binary of
  *  `@openai/codex`, and answers `npm audit signatures` as the scenario says; that `codex`, which
@@ -30,15 +30,15 @@ import {
 import { join } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { findTool, nextTurn, type Plan, whoamiOf } from "../acceptance/outside-agent-codex-model";
+import { rowGuard, runBounded } from "./bounds";
+import { closedPort } from "./host-fixtures";
+import { findTool, nextTurn, type Plan, whoamiOf } from "./outside-agent-codex-model";
 import {
   certificateProblem,
   compareTrees,
   fulcioExtensions,
   provenanceOf,
-} from "../acceptance/outside-agent-codex-provenance";
-import { commentAuthor } from "../acceptance/outside-agent-probe";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+} from "./outside-agent-codex-provenance";
 import {
   codexLeg,
   codexRows,
@@ -49,7 +49,7 @@ import {
   textToolPath,
   verdictsOf,
 } from "./outside-agent-fixture";
-import { closedPort } from "./outside-path-reach-fixtures";
+import { commentAuthor } from "./outside-agent-probe";
 
 // On tmpfs, as the other two files of these legs keep theirs: a row here holds at most 4 runs of
 // about 40 entries each.
@@ -158,14 +158,9 @@ interface CodexScenario {
 }
 
 /** Where the real provenance helper is: the stand-in imports its tree comparison. */
-const provenanceHelper = join(
-  import.meta.dir,
-  "..",
-  "acceptance",
-  "outside-agent-codex-provenance.ts"
-);
+const provenanceHelper = join(import.meta.dir, "outside-agent-codex-provenance.ts");
 /** Where the real probe is: the stand-in probe reads Dispatch's comments with its reader. */
-const realProbe = join(import.meta.dir, "..", "acceptance", "outside-agent-probe.ts");
+const realProbe = join(import.meta.dir, "outside-agent-probe.ts");
 
 /** The installed plugin's stand-in `dist/dispatch.js`, the terminal entry of C7: it keeps what it
  *  was run with and answers whoami as the scenario says. */
@@ -830,7 +825,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(execOf(run, "inside").env.DISPATCH_URL).toBe(run.inside);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   /** Row `name` of `run`, beside the run's stdout for the failure message. */
@@ -859,7 +854,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       );
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -884,7 +879,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(exitOf(crossed)).toMatchObject({ code: 1 });
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -910,7 +905,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [dropped, unregistered, wrongOwner]) expect(run.code).toBe(1);
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -930,7 +925,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [lostComment, sendFails, outboundDropped]) expect(run.code).toBe(1);
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -951,7 +946,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(rowOf(controlKilled, "C2").row?.got).toContain("which is no refusal");
     },
     // The two runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun"] })
   );
 
   test(
@@ -980,7 +975,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       failed(noProject, "project null (a token naming no project");
     },
     // The six runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun", "codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun", "codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -1005,7 +1000,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [byHand, otherCommit, noLogin]) expect(run.code).toBe(1);
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -1038,7 +1033,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [noEntry, refusing]) expect(run.code).toBe(1);
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -1066,7 +1061,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(otherBytes.stdout).toContain("the integrity it recorded is not the pinned one");
     },
     // The five runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun", "codexRun", "codexRun"] })
   );
 
   // The leg links, at its start, the real program behind each tool that Codex and the children it
@@ -1092,7 +1087,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(existsSync(join(run.state, "npm-args"))).toBe(false);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -1126,7 +1121,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [noTrust, newModel]) expect(run.code).not.toBe(0);
     },
     // The two runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun"] })
   );
 
   test(
@@ -1141,7 +1136,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(run.code).toBe(0);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -1154,7 +1149,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(run.code).toBe(0);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -1183,7 +1178,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(late.code).not.toBe(0);
     },
     // The two runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun"] })
   );
 
   test(
@@ -1197,7 +1192,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       ).toBeLessThan(exitAfterRows);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -1214,7 +1209,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(run.code).toBe(2);
     },
     // The run, a bounded child under the Codex run's bound.
-    rowLimit("codexRun")
+    rowGuard("codexRun")
   );
 
   test(
@@ -1238,7 +1233,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       for (const run of [differs, mismatch, branch]) expect(run.code).toBe(1);
     },
     // The three runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
@@ -1269,7 +1264,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       );
     },
     // The two runs at once, each a bounded child under the Codex run's bound.
-    rowLimit({ atOnce: ["codexRun", "codexRun"] })
+    rowGuard({ atOnce: ["codexRun", "codexRun"] })
   );
 
   test(
@@ -1301,7 +1296,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       expect(problems.some((problem) => problem.endsWith("reads PASS, want UNKNOWN"))).toBe(true);
     },
     // The two runs, one after another, each a bounded child under the short bound.
-    rowLimit("short", "short")
+    rowGuard("short", "short")
   );
 });
 
@@ -1533,7 +1528,7 @@ describe("the Codex leg's provenance reads", () => {
       }
     },
     // The four reads, one after another, each a bounded child under the short bound.
-    rowLimit("short", "short", "short", "short")
+    rowGuard("short", "short", "short", "short")
   );
 });
 
@@ -1547,7 +1542,7 @@ describe.skipIf(skipWithout("bash"))("the leg's waits, on a clock only `sleep` m
     writeFileSync(
       file,
       `set -u
-here=${JSON.stringify(join(import.meta.dir, "..", "acceptance"))}
+here=${JSON.stringify(import.meta.dir)}
 . "$here/outside-agent-lib.sh"
 for name in screen_text answer_screen drive; do
   body=$(awk -v name="$name" 'index($0, name "() {") == 1 {found = 1} found {print} found && $0 == "}" {exit}' "$here/outside-agent-codex.sh")
@@ -1604,7 +1599,7 @@ printf 'status %s; %s\\n' "$?" "\${drive_problem:-no problem}"
       });
     },
     // The three runs, one after another, each a bounded child under the short bound.
-    rowLimit("short", "short", "short")
+    rowGuard("short", "short", "short")
   );
 });
 

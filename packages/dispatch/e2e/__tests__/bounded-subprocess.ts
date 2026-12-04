@@ -8,23 +8,14 @@
  * would kill a process its row is still using: the probe the nine driven rows of
  * `delivery-live-probe.test.ts` read line by line and stop, the proxies the hooks of
  * `round-robin-proxy.test.ts` and `plain-http-proxy.test.ts` start, the fake Envoy of
- * `fake-envoy.test.ts`, the hosts of the
- * fake Dispatches and of the stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
- * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
- * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
- * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
- * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
- * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
- * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
- * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
+ * `fake-envoy.test.ts`, and the processes `local-instance-support.test.ts` starts through its
+ * `Supervisor`. Two subprocesses a row can wait for run outside it, as stated edges. One is the
+ * psql of `e2e/psql.ts` (the rows and hooks of `psql-session.test.ts`, and the scratch databases
+ * of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
  * psql would reach past `e2e/__tests__/`. Another is the shared runner's `ps` on a machine with
  * no `/proc`, which runs with no bound. Linux lists its processes under `/proc` and never runs
- * that `ps`. The third is the shell of two synchronous waits for a port, each ended by its own
- * clock within 11 s: the one `squat` of `outside-agent-acceptance.test.ts` waits for while it
- * takes a port over, synchronous because the listener stop it follows is and the port must be
- * taken before that stop returns, and the stand-in Dispatch's readiness wait in
- * `outside-agent-tailnet-stand-ins.ts`.
+ * that `ps`.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
  * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
@@ -66,22 +57,6 @@
  *   that `row-map.test.ts` waits for cost 45.23 s at most.
  * - `twoStackBuild`, against about nine minutes, measured from cold on that four-core pod. That
  *   child builds two stacks, and each stack is a Go build and an initdb.
- * - `edgeRun`, against 175.0 s: the slowest of 30 runs, one after another, of
- *   `e2e/acceptance/outside-edge-refusals.sh` against one stand-in edge of its tests, with their
- *   lists and probe bounds, on a dev box of 288 CPUs at a 1-minute load of 1,024 to 1,892 on
- *   2026-11-21. Their median was 3.6 s, and 9 of the 30 took 55 s to 175 s, each a run whose every
- *   probe answered and whose verdict was right, slowed throughout by the starting and ending of
- *   its processes, never by a probe's timeout. A tester's 80 runs of the script against a TLS
- *   edge at a load of about 1,000 to 1,500 the day before read a median of 2.7 s and at most 86.3
- *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
- *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
- *   an input it refuses, stays under `short`.
- * - `codexRun`, against 55.52 s: the slowest of 29 runs of `e2e/acceptance/outside-agent-codex.sh`
- *   against the stand-ins of `outside-agent-codex.test.ts`, its rows started one, two, three and
- *   five at once, on a dev box of 288 CPUs at a 1-minute load of about 1,100 on 2026-11-21. Under
- *   `short` those runs read 1.94 s to 55.52 s, slowed by the start of the 20 or so Bun processes
- *   each run starts and by the leg's polls. Three times 55.52 s, rounded up to the minute, is
- *   180 s. A run that stops before any Codex starts, at an input it refuses, stays under `short`.
  * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the stop rows of
  *   `unit-repeat.test.ts`, each a copy of the repeat tool over a package of one or two files with
  *   its Bun, the stop, the kill or the cancel the row sends, its names runs and its count of what
@@ -92,44 +67,20 @@
  *   `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on that box; the driver since walks its own
  *   tree instead, and its 35 runs on 8 CPUs (`taskset`, under a CPU quota of 8) with 16 busy loops
  *   on them, on that box at a load of about 400 the same day, took 0.28 s to 2.81 s.
- * - `publicRun`, against 67.59 s: the slowest of 1,008 runs of `e2e/acceptance/outside-agent-public.sh`
- *   against the stand-ins of `outside-agent-public.test.ts`, each of which ended by itself, in two
- *   build pods of 10 CPUs under gVisor on 2026-11-26. In each pod the file's two rows, six runs a
- *   pass, ran one pass after another beside the whole lane looping, for 30 minutes, then 25 more
- *   with ten fork-exec loops beside them too. At #5655's head, 990aaf97f9e8, which still ran these
- *   rows under `short` (run 20261126T101920Z-990aaf97f9e8-4fdc), 540 runs read medians, by row and
- *   stretch, of 20.9 s to 21.6 s and at most 67.59 s. At a tree of this bound with open #5697's
- *   change, which ends the stand-in's relay socket at the leg's first trade after its refusal (run
- *   20261126T123513Z-f04c01c78a5f-3aba), 468 runs read medians of 25.6 s to 26.9 s and at most
- *   65.78 s. A complete run starts the stand-in probe, a Bun process, 26 times and sleeps 10 s
- *   between two trades. Under `short` one such run was killed at 60.08 s in a whole-suite run at
- *   62602165bd9e the same day, while five others of the same file took 23.4 s to 33.2 s. Three
- *   times 67.59 s, rounded up to the minute, is 240 s: 3.55 times the larger maximum.
- * - `publicT5Diagnostic`, against 9.905 s: the largest of 150 starts from the public leg's child
- *   spawn to its T5 relay hold, in 30 runs on a three-CPU gVisor build pod beside eight busy loops
- *   on 2026-11-26. Each run used the file's parallel P6 row and its browser row; the starts read
- *   6.018 s minimum, 9.1415 s median and 9.905 s maximum. Three times the maximum is 29.715 s,
- *   rounded up to 30 s.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
- * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
- * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
- * of the edge check after 9 minutes, and
- * the two-stack build after 30 minutes.
+ * laptop as in CI: a `short` child after 60 s, a stop row's driver (`stoppedLeg`) after 90 s, a
+ * listing after 6 minutes, the generation after 6.5 minutes, and the two-stack build after
+ * 30 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
  * whose limit is 15 minutes. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
  * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
- * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
- * check about 11: longer than any green run of the job, and inside its limit, so the job reports
- * the failure rather than losing it to a kill from outside. The largest row limit below the
- * two-stack row's is 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
- * a hung run of it fails at its own 540 s bound, and the row's limit fires only when the row itself
- * stalls outside its children. Each row that runs the edge check once states 570 000 ms, and the
- * two rows that start seven `short` children one after another state 450 000 ms (the first rows of
- * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
+ * in. A stuck listing therefore fails about 8 minutes into the job: longer than any green run of
+ * the job, and inside its limit, so the job reports the failure rather than losing it to a kill
+ * from outside. The two rows that start seven `short` children one after another state 450 000 ms
+ * (the first rows of `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
  * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
  * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
@@ -147,7 +98,7 @@ import {
   runBounded as runChild,
 } from "@legion/test-fixtures/bounded-run";
 
-// Kept while the production looks and the replace-blocks guard still import it from here.
+// Kept while replace-blocks-guard.test.ts still imports it from here.
 export { masked } from "@legion/test-fixtures/bounded-run";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -163,17 +114,9 @@ export const bounds = Object.freeze({
   generation: 390_000,
   /** The `bun --eval` of `second-global-setup.test.ts`, which builds two stacks. */
   twoStackBuild: 1_800_000,
-  /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
-  edgeRun: 540_000,
-  /** One run of `e2e/acceptance/outside-agent-codex.sh` against the stand-ins of its tests. */
-  codexRun: 180_000,
   /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
    *  stop or kill the row sends, and its names runs. */
   stoppedLeg: 90_000,
-  /** The public leg's start through its T5 hold, measured under the row's parallel shape. */
-  publicT5Diagnostic: 30_000,
-  /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
-  publicRun: 240_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */

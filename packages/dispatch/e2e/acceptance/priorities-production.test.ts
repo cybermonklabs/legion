@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
+/** What `priorities-production.sh` decides, the look at production's priorities
  *  read that the check c-both-forms-production runs: each look that waits (exit 3) and the line it
  *  ends on, each look that cannot measure (exit 2), and the verdict a look reads from the access
  *  log lines of GET /api/v1/priorities (exit 0 or 1), the full read and the summary told apart by
@@ -24,7 +24,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowGuard, runBounded } from "./bounds";
 import {
   type Announcement,
   accessLogRead,
@@ -33,7 +33,6 @@ import {
   announcementRead,
   anotherSha,
   curlArguments,
-  dispatchPackage,
   dispatchUrl,
   distinct,
   fleetCompare,
@@ -44,6 +43,7 @@ import {
   healthz,
   logReadRefused,
   logReadRefusedReason,
+  lookDirectory,
   lookEnv,
   mergeSha,
   type Printed,
@@ -143,9 +143,9 @@ async function look(
   const dir = directories();
   const functions = standIns(dir, production);
   const run = await runBounded({
-    argv: ["bash", "e2e/acceptance/priorities-production.sh"],
+    argv: ["bash", join(lookDirectory, "priorities-production.sh")],
     bound: "short",
-    cwd: dispatchPackage,
+    cwd: lookDirectory,
     env: lookEnv(label, functions, { ...requiredInputs, ...inputs }),
     from: import.meta.url,
   });
@@ -258,7 +258,7 @@ for (const unset of ["DISPATCH_URL", "MERGE_SHA", "LOGGING_PROJECT"] as const) {
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -289,7 +289,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -309,7 +309,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, compares: 0, logReads: 0 });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, production, wanted] of [
@@ -355,7 +355,7 @@ for (const [label, production, wanted] of [
         logReads: 0,
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -400,7 +400,7 @@ for (const [label, inputs, nanoseconds, since, ends] of [
         logReads: [announcementRead],
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -424,7 +424,7 @@ test(
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -450,7 +450,7 @@ test(
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 /** What the read of the fleet's announcement answers where it does not say when the fleet began
@@ -496,7 +496,7 @@ for (const [label, announcement] of silentAnnouncements) {
         }
       );
     },
-    rowLimit("short", "short")
+    rowGuard("short", "short")
   );
 }
 
@@ -514,7 +514,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -531,7 +531,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -574,7 +574,7 @@ test(
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -595,7 +595,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -613,7 +613,7 @@ test(
       last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha}`,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -633,7 +633,7 @@ test(
       last: "the summary: smallest 151 bytes, largest 151 bytes",
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -676,7 +676,7 @@ test(
       logReads: [logRead("2026-11-23T20:00:00Z", "2026-11-23T23:00:00Z")],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -693,7 +693,7 @@ test(
       reads: 0,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -715,7 +715,7 @@ test(
       last: "read again at or after 2026-11-24T02:00:00Z with WINDOW_START=2026-11-23T23:00:00Z",
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -731,7 +731,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -755,5 +755,5 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );

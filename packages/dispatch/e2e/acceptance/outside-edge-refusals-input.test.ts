@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` refuses before it probes anything: an input, a
+/** What `outside-edge-refusals.sh` refuses before it probes anything: an input, a
  *  list line, a tool missing or too old, and a shell that is not bash. Each refused run must print
  *  its one `UNKNOWN:` line, exit 2, and send the stand-in edge no request. The fixtures, and the
  *  stand-in each row starts, are `outside-edge-refusals-fixtures.ts`'s.
@@ -8,7 +8,8 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { rowLimit } from "./bounded-subprocess";
+import { rowGuard } from "./bounds";
+import { bash, closedPort, curl, verdict } from "./host-fixtures";
 import {
   edgeFixtures,
   passVerdict,
@@ -19,7 +20,6 @@ import {
   standIn,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, listFile, planLists } = edgeFixtures(import.meta.url);
 
@@ -257,7 +257,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
         }
       },
       // The script, a bounded child under the short bound: it stops before any probe.
-      rowLimit("short")
+      rowGuard("short")
     );
   }
 
@@ -281,7 +281,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the short bound: it stops before any probe.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   // curl 8.4.0 is the oldest the script takes: before it, `--max-filesize` does not bound a body
@@ -336,7 +336,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       },
       // The script, a bounded child under the bound of a run that probes: a curl it takes is
       // probed with.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -353,7 +353,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
         expect(run.code, said(run)).toBe(2);
       },
       // The script, a bounded child under the short bound: it stops at its first lines.
-      rowLimit("short")
+      rowGuard("short")
     );
   }
 });

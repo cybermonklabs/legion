@@ -1,6 +1,6 @@
 /** What the two legs of the outside agent's acceptance print when a row's target is absent:
- *  `e2e/acceptance/outside-agent-public.sh` (rows P1-P10, the leg a runner on the public internet
- *  runs) and `e2e/acceptance/outside-agent-tailnet.sh` (the pins, the scratch project's issue,
+ *  `outside-agent-public.sh` (rows P1-P10, the leg a runner on the public internet
+ *  runs) and `outside-agent-tailnet.sh` (the pins, the scratch project's issue,
  *  rows T1-T5, the public leg's rows, the public leg's own last word, the sweep, the pins at the
  *  end and the gate, the leg a developer box runs). Each leg prints a TSV on stdout, a header
  *  `row want got verdict` and one line per row, and a row it could not run reads UNKNOWN with a
@@ -31,7 +31,8 @@ import { join } from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowGuard, runBounded } from "./bounds";
+import { closedPort } from "./host-fixtures";
 import {
   acceptance,
   codexRows,
@@ -63,7 +64,6 @@ import {
   workflowRepository,
   writeIds,
 } from "./outside-agent-tailnet-stand-ins";
-import { closedPort } from "./outside-path-reach-fixtures";
 
 const { c1, m1, c2, m2 } = writeIds;
 
@@ -241,7 +241,7 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
       }
     },
     // The leg, a bounded child under the short bound.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   test(
@@ -254,8 +254,8 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
       // The TSV it writes for the workflow's artifact is the one it prints.
       expect(readFileSync(env.OUTSIDE_AGENT_PUBLIC_TSV as string, "utf8")).toBe(run.stdout);
     },
-    // The leg, a bounded child under the short bound; its P9 runs outside-path-reach.sh inside it.
-    rowLimit("short")
+    // The leg, a bounded child under the short bound.
+    rowGuard("short")
   );
 
   test(
@@ -274,7 +274,7 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
       }
     },
     // The leg, a bounded child under the short bound.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   test(
@@ -286,7 +286,7 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
       expect(readFileSync(env.OUTSIDE_TAILNET_TSV as string, "utf8")).toBe(run.stdout);
     },
     // The leg, a bounded child under the short bound.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   test(
@@ -306,7 +306,7 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
       });
     },
     // The four copies, one after another, each a bounded child under the short bound.
-    rowLimit("short", "short", "short", "short")
+    rowGuard("short", "short", "short", "short")
   );
 });
 
@@ -391,7 +391,7 @@ done
         });
       },
       // The shape script, a bounded child under the short bound.
-      rowLimit("short")
+      rowGuard("short")
     );
 
     // await_child looks at its child, pauses (`pause`, a `sleep 0.1`) and looks again, and returns
@@ -511,7 +511,7 @@ echo "stopped exit=\${stop_exit:-none} left=$(pgrep -f "^${sleep} ${base}1\\$" |
         });
       },
       // The script, a bounded child under the short bound.
-      rowLimit("short")
+      rowGuard("short")
     );
   }
 );
@@ -851,7 +851,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(refused.code).toBe(1);
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
 
     test(
@@ -890,7 +890,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }
       },
       // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -943,7 +943,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("pins-end")?.got).toContain("OUTSIDE_PINS_REPO is unset");
       },
       // The five runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short", "short"] })
     );
 
     test(
@@ -990,7 +990,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -1055,7 +1055,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short"] })
     );
 
     test(
@@ -1090,7 +1090,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
       },
       // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -1126,7 +1126,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
       },
       // The five runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short", "short"] })
     );
 
     test(
@@ -1159,7 +1159,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
 
     test(
@@ -1193,7 +1193,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -1229,7 +1229,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short"] })
     );
 
     test(
@@ -1272,7 +1272,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(retried.stdout).get("T4")?.got).toContain("reads FAIL");
       },
       // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short"] })
     );
 
     // The leg links, at its start, the real program behind each tool its helper, its probe and
@@ -1303,7 +1303,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }
       },
       // The run, a bounded child under the short bound.
-      rowLimit("short")
+      rowGuard("short")
     );
 
     test(
@@ -1325,7 +1325,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         });
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
 
     test(
@@ -1373,7 +1373,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(duplicated.stdout).get("P5")?.got).toContain("what P5 read first");
       },
       // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short"] })
     );
 
     test(
@@ -1405,7 +1405,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(unknown.code).not.toBe(0);
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
 
     test(
@@ -1481,7 +1481,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
       // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
     );
 
     test(
@@ -1505,7 +1505,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(liveStandInDispatches()).toBe(before);
       },
       // The one run, a bounded child under the short bound; the failed preparation runs no leg.
-      rowLimit("short")
+      rowGuard("short")
     );
 
     test(
@@ -1529,7 +1529,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
   }
 );
@@ -1584,7 +1584,7 @@ describe.skipIf(withoutTools)("the browser gate's refusals with no input", () =>
       expect(problems.some((problem) => problem.endsWith("reads PASS, want UNKNOWN"))).toBe(true);
     },
     // The three legs, one after another, each a bounded child under the short bound.
-    rowLimit("short", "short", "short")
+    rowGuard("short", "short", "short")
   );
 });
 
@@ -1655,7 +1655,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       },
       // Two preparations, then the control run and the browser run one after another, each a
       // bounded child under the short bound.
-      rowLimit("short", "short")
+      rowGuard("short", "short")
     );
 
     test(
@@ -1719,7 +1719,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
       // The four runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short"] })
     );
 
     test(
@@ -1761,7 +1761,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(refused.code).toBe(2);
       },
       // The two runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: ["short", "short"] })
     );
 
     test(
@@ -1823,7 +1823,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
       },
       // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
     );
 
     test(
@@ -1882,7 +1882,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
       // The three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -1926,7 +1926,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         }
       },
       // Two preparations, then the three runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short"] })
     );
 
     test(
@@ -1982,7 +1982,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(noLimit.stdout).get("limits")?.got).toContain("holds no limit row");
       },
       // The six runs at once, each a bounded child under the short bound.
-      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+      rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
     );
   }
 );

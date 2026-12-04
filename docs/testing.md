@@ -294,7 +294,8 @@ itself, whose tests import its sources by relative path.
   front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as
   `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it). A port a
   process names as closed for its whole life is held bound and never listening (`holdRefusedPort`
-  in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes),
+  in `@legion/test-fixtures/refused-port`, which `closedPort` in
+  `packages/dispatch/e2e/acceptance/host-fixtures.ts` takes),
   and a broker that must refuse and later answer at one address is a listener the row holds from
   its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in
   `packages/claude-envoy/tests/channel-nats.test.ts`).
@@ -458,10 +459,11 @@ itself, whose tests import its sources by relative path.
 - A command sets one guard, its `--timeout`. A row or a hook sets no timeout of its own, neither a
   third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads
   the command's guard and not a row's. The exceptions are a row of `packages/dispatch/e2e/__tests__`
-  that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through
-  `outside-path-reach-fixtures.ts`'s `row` and `probingRow`; a row that needs more than the command's
-  guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default),
-  which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and
+  that states its limit through `bounded-subprocess.ts`'s `rowLimit`; a kept driver's test row
+  that uses `rowGuard` from `packages/dispatch/e2e/acceptance/bounds.ts`; a row that needs more
+  than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than
+  Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the
+  shared wait's deadline and
   passes the same value as `test`'s third argument, which Bun honours as the row's kill under
   `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is
   forgotten at the next mark, so it belongs to that one row); and if that row's own cleanup runs past

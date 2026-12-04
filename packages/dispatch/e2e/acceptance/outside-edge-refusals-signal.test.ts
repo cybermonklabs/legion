@@ -1,4 +1,4 @@
-/** How `e2e/acceptance/outside-edge-refusals.sh` ends when a HUP, INT or TERM comes: at one verdict
+/** How `outside-edge-refusals.sh` ends when a HUP, INT or TERM comes: at one verdict
  *  line, never at bash's own exit with nothing printed; FAIL where a refusal line was reached
  *  before it; with every job it started killed and the directory its answers went to removed,
  *  even when a second signal comes during that cleanup. The fixtures, and the stand-in each row
@@ -9,7 +9,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { rowLimit } from "./bounded-subprocess";
+import { rowGuard } from "./bounds";
+import { bash, closedPort, curl, verdict } from "./host-fixtures";
 import {
   canaryBody,
   edgeFixtures,
@@ -29,7 +30,6 @@ import {
   standIn,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, listFile, planLists } = edgeFixtures(import.meta.url);
 
@@ -110,7 +110,7 @@ describe(`${scriptName}: a signal`, () => {
       },
       // The wrapper, a bounded child under the short bound, which runs the script inside it: the
       // script stops before any probe.
-      rowLimit("short")
+      rowGuard("short")
     );
   }
 
@@ -170,7 +170,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // An answer is evidence whatever came after it: a signal that stops the run after a refusal line
@@ -203,7 +203,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // The same holds in the moment between a REACHED line being recorded and being printed: bash runs
@@ -245,7 +245,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The copy of the script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // From the first line of a verdict on, through the exit's cleanup, a signal is ignored: a second
@@ -282,6 +282,6 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 });

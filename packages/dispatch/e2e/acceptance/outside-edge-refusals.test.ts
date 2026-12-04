@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` decides from the answers it reads, and its
+/** What `outside-edge-refusals.sh` decides from the answers it reads, and its
  *  planted-route control. Each row runs the script against a stand-in edge, or a `curl` of the
  *  row's own, from `outside-edge-refusals-fixtures.ts`, whose head says how each answers. Case (b)
  *  of the plan plants a route for exactly one refusal line, once per line, and the run must fail
@@ -13,7 +13,8 @@ import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowGuard, runBounded } from "./bounds";
+import { bash, closedPort, curl, verdict } from "./host-fixtures";
 import type { Route } from "./outside-edge-refusals-edge";
 import {
   canaryBody,
@@ -46,7 +47,6 @@ import {
   visibleControls,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, httpsCurl, listFile, planLists, scratch } = edgeFixtures(
   import.meta.url
@@ -82,7 +82,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   for (const line of refusals) {
@@ -109,7 +109,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -138,7 +138,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // Any status but 404 is an answer, not a refusal, a redirect included: the script follows none
@@ -166,7 +166,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -214,7 +214,7 @@ describe(scriptName, () => {
       }
     },
     // The host's curl, a bounded child under the short bound.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   // The dot-segment rule reads only the path before any `?`, and only whole segments: a line whose
@@ -261,7 +261,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // A route that forwards a line without its marker to a backend that answers 404 may give that
@@ -299,7 +299,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // Each cause has its own note on the line and its own words in the verdict: a control answered
@@ -357,7 +357,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -394,7 +394,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // A body's digest counts only when the hasher exits 0 printing exactly one SHA-256. A hash that
@@ -494,7 +494,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -520,7 +520,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // The control: the same PATH of the row's own, with a hasher that works, reads PASS where the
@@ -548,7 +548,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -605,7 +605,7 @@ describe(scriptName, () => {
       },
       // The script, a bounded child under the bound of a run that probes: with the old script it
       // probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -634,7 +634,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   const otherAnswers: {
@@ -700,7 +700,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -731,7 +731,7 @@ describe(scriptName, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // curl's `-D` writes every header block of an answer, an informational `1xx` before the final
@@ -834,7 +834,7 @@ describe(scriptName, () => {
         expect(run.code, said(run)).toBe(code);
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -866,7 +866,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   for (const control of routed) {
@@ -896,7 +896,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -922,7 +922,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   const emptyLists: { name: string; lines: string[] }[] = [
@@ -955,7 +955,7 @@ describe(scriptName, () => {
         }
       },
       // The script, a bounded child under the short bound: it stops before any probe.
-      rowLimit("short")
+      rowGuard("short")
     );
   }
 
@@ -978,7 +978,7 @@ describe(scriptName, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the short bound: it stops before any probe.
-    rowLimit("short")
+    rowGuard("short")
   );
 
   test.skipIf(withoutTools)(
@@ -1000,7 +1000,7 @@ describe(scriptName, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   test.skipIf(withoutTools)(
@@ -1024,7 +1024,7 @@ describe(scriptName, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   test.skipIf(withoutTools)(
@@ -1068,7 +1068,7 @@ describe(scriptName, () => {
       expect(readdirSync(tmp)).toEqual([]);
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   const unread: { name: string; answer: { status: string; exit: number; message: string } }[] = [
@@ -1113,7 +1113,7 @@ describe(scriptName, () => {
         expect(run.code, said(run)).toBe(2);
       },
       // The script, a bounded child under the bound of a run that probes.
-      rowLimit("edgeRun")
+      rowGuard("edgeRun")
     );
   }
 
@@ -1147,7 +1147,7 @@ describe(scriptName, () => {
       expect(run.code, said(run)).toBe(1);
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   test.skipIf(withoutTools)(
@@ -1171,7 +1171,7 @@ describe(scriptName, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    rowGuard("edgeRun")
   );
 
   // A run's output goes to logs anyone may read, such as a public CI log, so it names this
@@ -1201,6 +1201,6 @@ describe(scriptName, () => {
     },
     // The script twice, one after the other, each a bounded child under the bound of a run that
     // probes.
-    rowLimit("edgeRun", "edgeRun")
+    rowGuard("edgeRun", "edgeRun")
   );
 });

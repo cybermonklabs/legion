@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { closedPort } from "./host-fixtures";
 import {
   copyLeg,
   type LegRun,
@@ -22,7 +23,6 @@ import {
   tailnetLeg,
   textToolPath,
 } from "./outside-agent-fixture";
-import { closedPort } from "./outside-path-reach-fixtures";
 
 /* The tailnet leg against stand-ins of what it drives, so the rows it judges by its own controls
  * can be read PASS, FAIL and UNKNOWN: a git checkout whose commits the pins name; a deployment

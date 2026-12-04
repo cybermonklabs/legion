@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/priority-list-production.sh` decides, the probe of production's issue list
+/** What `priority-list-production.sh` decides, the probe of production's issue list
  *  filtered by a priority that the check c-both-plans-production runs: each look that waits (exit
  *  3) and the line it ends on, each look that cannot measure (exit 2), and the verdict a look
  *  reads from the probe's access log lines (exit 0 or 1).
@@ -26,7 +26,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowGuard, runBounded } from "./bounds";
 import {
   type Announcement,
   accessLogRead,
@@ -36,7 +36,6 @@ import {
   announcementRead,
   anotherSha,
   curlArguments,
-  dispatchPackage,
   dispatchUrl,
   distinct,
   entryTime,
@@ -47,6 +46,7 @@ import {
   gh,
   healthz,
   logReadRefusedReason,
+  lookDirectory,
   lookEnv,
   mergeSha,
   type Printed,
@@ -204,9 +204,9 @@ async function look(
 ): Promise<Look> {
   const functions = standIns(dir, production);
   const run = await runBounded({
-    argv: ["bash", "e2e/acceptance/priority-list-production.sh"],
+    argv: ["bash", join(lookDirectory, "priority-list-production.sh")],
     bound: "short",
-    cwd: dispatchPackage,
+    cwd: lookDirectory,
     env: lookEnv(label, functions, { ...required, ...inputs }),
     from: import.meta.url,
   });
@@ -340,7 +340,7 @@ for (const [unset, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -367,7 +367,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -416,7 +416,7 @@ for (const [label, production, inputs, wanted] of [
         compares: production.fleetCommit === null ? [] : [fleetCompare],
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -449,7 +449,7 @@ test(
       said(run)
     ).toEqual({ code: 3, fleet: fleetSha, sinceIsNow: true, reads: 0 });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -478,7 +478,7 @@ test(
       firstLogRead: announcementRead,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, inputs, nanoseconds, since] of [
@@ -508,7 +508,7 @@ for (const [label, inputs, nanoseconds, since] of [
         logReads: [announcementRead],
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -593,7 +593,7 @@ for (const [label, entries] of silentAnnouncements) {
         logReads: [announcementRead],
       });
     },
-    rowLimit("short", "short")
+    rowGuard("short", "short")
   );
 }
 
@@ -620,7 +620,7 @@ for (const [label, announcement, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, lines: [], reads: 0, logReads: [announcementRead] });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -704,7 +704,7 @@ test(
       compares: fleetCompare,
     });
   },
-  rowLimit("short", "short")
+  rowGuard("short", "short")
 );
 
 test(
@@ -737,7 +737,7 @@ test(
       scriptProcesses: 1,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -766,7 +766,7 @@ test(
       requests: [],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -806,7 +806,7 @@ test(
       reads: [...times(200, "page"), ...times(21, "open")],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -844,7 +844,7 @@ test(
       anHourOn: true,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -898,7 +898,7 @@ test(
       requests: before.requests.length,
     });
   },
-  rowLimit("short", "short")
+  rowGuard("short", "short")
 );
 
 test(
@@ -927,7 +927,7 @@ test(
       requests: [],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, compare, inputs] of [
@@ -958,7 +958,7 @@ for (const [label, compare, inputs] of [
         reads: 0,
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -983,7 +983,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1005,7 +1005,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1048,7 +1048,7 @@ test(
       sleeps: times(20, "30"),
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1075,7 +1075,7 @@ test(
       said(run)
     ).toEqual({ code: 3, lost: true, anHourOn: true });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1099,7 +1099,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, logReads: 21, sleeps: 20 });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1121,7 +1121,7 @@ test(
       said(run)
     ).toEqual({ code: 0, grepped: [true, true, true], logReads: 3, sleeps: ["30", "30"] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -1149,5 +1149,5 @@ test(
       last: "the whole list: not read",
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );

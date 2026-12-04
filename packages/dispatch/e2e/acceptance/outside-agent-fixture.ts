@@ -1,20 +1,21 @@
 /** What `outside-agent-acceptance.test.ts` and `outside-agent-public.test.ts` share: where the
  *  legs are, the rows each prints, and the helpers that copy a leg, make a PATH of text tools and
- *  read a TSV. It starts no process; each test file runs its legs itself, through `runBounded`, so
- *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that makes a directory takes
- *  the test file's own `scratch`, whose directories that file's hooks remove. */
+ *  read a TSV. It starts no process; each test file runs its legs itself through `runBounded` and
+ *  states its own `rowGuard`. Each helper that makes a directory takes the test file's own
+ *  `scratch`, whose directories that file's hooks remove. */
 
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
-export const acceptance = fileURLToPath(new URL("../acceptance/", import.meta.url));
+export const acceptance = fileURLToPath(new URL("./", import.meta.url));
 export const publicLeg = join(acceptance, "outside-agent-public.sh");
 export const tailnetLeg = join(acceptance, "outside-agent-tailnet.sh");
 export const codexLeg = join(acceptance, "outside-agent-codex.sh");
 /** The support files the legs source from beside them: a leg copied elsewhere takes them along. */
 export const supportFiles = [
+  "lib.sh",
   "outside-agent-lib.sh",
   "outside-agent-peer.sh",
   "outside-agent-sweep.sh",
@@ -83,8 +84,7 @@ export function textToolPath(scratch: Scratch, more: readonly string[] = []): st
 }
 
 /** A copy of `leg` in a directory of its own, with the support files it sources beside it, each
- *  through `change`; nothing else it runs beside it (the probe, the sweep, the reach check) is
- *  there. */
+ *  through `change`. It does not copy the probe or the deployment repository's reach check. */
 export function copyLeg(
   scratch: Scratch,
   leg: string,
