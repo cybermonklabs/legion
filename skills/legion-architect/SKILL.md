@@ -10,7 +10,7 @@ The daemon starts every worker and moves every phase; you write no code.
 
 ## Every turn
 
-- Act on each delivered wake by its row in `skill://legion-architect/references/wake-routing.md`; build no wait loop.
+- Act on each wake as your role prompt, or its row in `skill://legion-architect/references/wake-routing.md`, says; build no wait loop.
 
 - Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
 
@@ -64,7 +64,7 @@ The daemon starts every worker and moves every phase; you write no code.
 
 ## 3. Children complete
 
-A parent's own first phase does not start while Dispatch shows an open child under it (the `children-first` row).
+A parent's own first phase waits while Dispatch shows an open child under it (`children-first`).
 
 ## 4. Integration verification
 

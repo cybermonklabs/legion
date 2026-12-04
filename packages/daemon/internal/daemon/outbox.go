@@ -3840,7 +3840,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
-		state := machine.Claim().State
+		found := machine.Claim()
+		state := found.State
 		// A phase worker's start is one row that carries its task, so the claim is brought back
 		// and told its work here, in that order, and nothing of the start waits on another row.
 		// Whether the row waited for the issue's admission slot before the lane took it is
@@ -3850,12 +3851,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back (supervise.StartWork): the fences above read the issue in a transaction of their
 		// own, which the workflow's move of the issue does not wait on, so the machine judges the
 		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft). A
+		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
+		// does the agent of the start's step (startAgent): the decision that brings the claim back
+		// leaves the claim's session behind where it is another agent's, and records this one. A
 		// start that brings a role back and hands it nothing names its phase and run with that mark
 		// (supervise.StartWork.BringsBack): the machine holds it to the phase and run alone
 		// (record.BroughtBackHolds), as the fence above does (record.Issue.HoldsStart), so at the
 		// phase step the role it brings back, which ran another step, is judged too.
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack()}
+		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
+		if err != nil {
+			return err
+		}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent}
 		var brought error
 		switch state {
 		case supervise.StateQueued:
@@ -4241,6 +4248,24 @@ func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
 		return strings.Compare(string(a.View().Claim.Token), string(b.View().Claim.Token))
 	})
 	return machines
+}
+
+// startAgent is the agent a start of the claim token of issue is a run of, the one value of it the
+// start hands the decision that brings the claim back (supervise.StartWork.Agent): the agent the
+// start names (record.SuperviseRequest.Agent), and, where it names none, the agent the steps give
+// the claim's name for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
+// (supervise.Claim.Launched) (store.ClaimAgentFromSteps), the rule the migration that added the
+// record filled every claim of the release before by; every other start that names none hands
+// none. held is the claim as the start finds it, made by this try or an earlier one. The steps are
+// asked whichever try of the start made the claim: a try that made it and failed before it was
+// brought back leaves it so, and the retry finds it made, recording no agent. A claim that has run
+// a process holds a session whose agent the steps do not show, so this hands none for it and the
+// claim keeps recording none. The row itself is not written, so it reads as that release wrote it.
+func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token, named stepplan.AgentID, held supervise.Claim) (stepplan.AgentID, error) {
+	if named != "" || held.SessionAgent != "" || held.Launched() {
+		return named, nil
+	}
+	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
 // childArchitectFirstStart says whether payload is the plain start of issue's own architect that a

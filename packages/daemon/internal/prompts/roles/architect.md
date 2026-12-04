@@ -177,7 +177,7 @@ child gets its own architect when the daemon starts its first
 phase, and that architect owns the
 child while it holds its role; while it does not hold its role,
 which the daemon's `holdsRole`
-decides, the child's notices come to you (`skill://legion-architect/references/wake-routing.md`).
+decides, the child's notices come to you.
 
 ## Escalation
 
@@ -255,9 +255,8 @@ implementer's results goes back to the first step of the type implementation bef
 the implementer in the default steps, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request from
-`main`, under the issue, and in a child only when the surface needs another repository
-(`skill://legion-architect/references/wake-routing.md`,
-`phase-finished`), and waits, with its phase and its task kept, until you tell it to continue
+`main`, under the issue, and in a child only when the surface needs another repository,
+and waits, with its phase and its task kept, until you tell it to continue
 (`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
 surface's pull request merges.
 
