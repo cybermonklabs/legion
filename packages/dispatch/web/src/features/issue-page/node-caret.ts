@@ -197,7 +197,11 @@ export function confineKey(
     if (event.key === "Tab") {
       // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could edit another block
       // before the hold is on or consume the key after the hold refuses the edit.
-      // Stop the key before the plugin without cancelling the browser's focus move.
+      // Stop both keys in the box's capture phase (`useNodeEditing.ts`) without cancelling
+      // the browser's focus move. ProseMirror's listener on the editable, including the table
+      // keymap, and the box's bubble-phase Tab listener do not get the key. Window and document
+      // capture listeners run before the box. The page keymap's window listener runs in the
+      // bubble phase and binds neither key in an editable (`shell/keymap.ts`'s `isEditableTarget`).
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -209,11 +213,10 @@ export function confineKey(
     // The editor answers a key on its own selection, which it reads from the page only once the
     // browser reports a move of the caret, a task later: in a Job like CI's, Backspace right after
     // ArrowRight at a heading's start acted at the start, and the letter before the caret stayed
-    // (2 runs of 10). `listTabPlugin` reads the page before it acts. The row still reads the
-    // caret before a key reaches the editor when the page's selection differs from the editor's
-    // own (`holdsSelection`), except for `PASSING_KEYS`. The guard sends the document's
-    // `selectionchange` event, which every listener on the page hears. The editor's action bar reads
-    // each one on a touch selection as the reader's new selection, which it hides and shows again
+    // (2 runs of 10). If the page's selection differs from the editor's (`holdsSelection`),
+    // the condition below sends the document's `selectionchange` event before the key reaches
+    // the editor. Every listener on the page hears it. The editor's action bar reads
+    // each event on a touch selection as the reader's new selection, which it hides and shows again
     // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the
     // bar blinked at each Ctrl+C on a touch device with a keyboard. Not for an input method's key
     // (`inputMethodKey`): the input method holds the caret then, and ProseMirror reads the page
