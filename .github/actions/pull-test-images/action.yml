@@ -3,7 +3,8 @@ description: >-
   Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
   if Docker loses its connection while pulling a missing image. The action reads the same
   Go image constants as the tests. It also pulls any extra images the job lists.
-  If Docker reports manifest unknown, not found, denied, or unauthorized, the action stops.
+  The action stops on manifest unknown, not found (including a missing repository), denied, or
+  unauthorized errors.
   For other pull errors, the action warns and retries the same image once.
   It logs each error and stops without pulling more images if the retry fails.
 inputs:
@@ -44,7 +45,7 @@ runs:
         # HTTP statuses can follow other words. References and URLs do not contain spaces.
         permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
         permanent_error+='(manifest unknown|not found|denied|unauthorized|pull access denied'
-        permanent_error+='|(manifest for|image) [^[:space:]]+ not found)'
+        permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found)'
         permanent_error+='|(^|[[:blank:]])(401 unauthorized|404 not found))'
         permanent_error+='($|[[:space:]]|[.,:]([[:space:]]|$))'
         for image in "${images[@]}"; do
