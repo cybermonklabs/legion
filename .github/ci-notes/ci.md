@@ -2773,6 +2773,10 @@ conclusion into `conclusion` beside summary.md, and the post step posts failure 
 missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
 check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
+The quality report reads the guide checker and its tests through
+`scripts/tsconfig.guide-layout.json`.
+The guide layout step in `tooling-checks` still runs the tests with Bun.
+
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in
 .github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality

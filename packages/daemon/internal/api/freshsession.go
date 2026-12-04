@@ -204,7 +204,7 @@ func outcomeOf(started bool) freshOutcome {
 // A phase worker is started through its issue's phase whichever of those two started it, since
 // that is what hands the relaunched role the phase's task (restartWorkedPhase). The new session
 // also puts the claim's run of provider-error turns back to zero
-// (supervise.Machine.forgetSession), so a second notice can come for the same claim.
+// (supervise.forgetStored), so a second notice can come for the same claim.
 //
 // The forget goes before the start, and for a phase worker that means before intake.ApplyFact,
 // because the start the fact queues is an outbox row a lane runs once the fact commits:
