@@ -245,16 +245,21 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	// LIMIT 1 keeps PostgreSQL from flattening the per-key lookup into a join across the table.
+	// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL
+	// can use a bitmap scan rather than probing the table once per requested key.
 	rows, err := t.pool.Query(ctx, `
-		select requested.sum, requested.mode, stored.tree
-		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-		cross join lateral (
-			select tree
+		select candidate.sum, candidate.mode, candidate.tree
+		from (
+			select sum, mode, tree
 			from text_trees
-			where sum = requested.sum and mode = requested.mode and version = $1
-			limit 1
-		) as stored
+			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+			offset 0
+		) as candidate
+		where exists (
+			select 1
+			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
+			where requested.sum = candidate.sum and requested.mode = candidate.mode
+		)
 	`, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
@@ -273,7 +278,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The query returns the 32-byte sum from the input key.
+		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
