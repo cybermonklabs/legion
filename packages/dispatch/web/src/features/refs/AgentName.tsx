@@ -212,6 +212,11 @@ export interface AgentText {
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
   /** The Conversation avatar's initials (`agentInitials`). */
   initials(actor: Actor): string;
+  /** Whether `actor` is a session nothing names: no registry title and none stamped on its
+   *  write, so `label` would spell it `session:<8>…`, an address that names nobody. A byline's
+   *  avatar draws the neutral agent glyph for one rather than the first letter of that address
+   *  (the design's Part 2, 9.2 row 4). */
+  unnamedSession(actor: Actor): boolean;
 }
 
 /**
@@ -223,6 +228,21 @@ export interface AgentText {
  */
 export function actorLabelText(actor: Actor): string {
   return labelText({ actor }, NO_TITLES);
+}
+
+/** The one word every surface names a session nothing names by, in place of its short id
+ *  `session:<8>…`, which names nobody (the design's Part 2, 9.2 row 4; root R22). The ask
+ *  card's own word list reads it from here (`ask-body/ask-body-words.ts`), so the card's
+ *  byline, a settled record's line and a reference's title all say it. */
+export const UNNAMED_AGENT = "An agent";
+
+/** `actorLabelText` with a word for a session nothing names (`UNNAMED_AGENT`), for text a
+ *  reader is shown rather than text that is stored or sent: a reference's own title reads
+ *  "LINUX-1622 · comment by An agent" and never the session's address
+ *  (`refs/reference-names.tsx`; `doc-boot-test-envs-390x844-whole-36.png`). */
+export function actorShownText(actor: Actor): string {
+  const text = actorLabelText(actor);
+  return isSessionActor(actor) && text === shortSessionId(actor.id) ? UNNAMED_AGENT : text;
 }
 
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
@@ -314,6 +334,8 @@ export function useAgentText(): AgentText {
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,
       sessionText: (sessionId: string, storedTitle: string | undefined) =>
         resolveAgent({ sessionId, storedTitle }, registry).name,
+      unnamedSession: (actor: Actor) =>
+        isSessionActor(actor) && label({ actor }) === shortSessionId(actor.id),
     };
   }, [page, registry]);
 }
@@ -330,19 +352,23 @@ function resolutionFrame(resolution: AskResolution): readonly [before: string, a
 /** `Resolved by <agent>` / `Retracted by <agent>` / `Withdrawn when <agent> closed the issue` /
  *  `<agent> declined to answer`: the actor sentence of a resolution, for callers that render its
  *  reason (`askResolutionReason`) with their own markup. `agent="static"` names the agent
- *  without its link, for a host that is itself one control (a listbox option). */
+ *  without its link, for a host that is itself one control (a listbox option). `unnamedAs` is
+ *  the host's word for a session with no title, which the sentence names it by in place of its
+ *  short id, as the host's byline names it (`ask-body/ask-agent.tsx`; root R22). */
 export function AskResolutionLine({
   agent,
   resolution,
+  unnamedAs,
 }: {
   agent?: "link" | "static";
   resolution: AskResolution;
+  unnamedAs?: string;
 }): ReactNode {
   const [before, after] = resolutionFrame(resolution);
   return (
     <>
       {before}
-      <AgentName actor={resolution.actor} inline kind={agent} />
+      <AgentName actor={resolution.actor} inline kind={agent} unnamedAs={unnamedAs} />
       {after}
     </>
   );

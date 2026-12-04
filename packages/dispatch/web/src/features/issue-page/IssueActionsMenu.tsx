@@ -45,6 +45,9 @@ import { CONTROL_LABELS } from "./page-words";
  * moving on in the page, and a press outside has already closed the group as the press went down.
  * `Shift+P`, which presses the hidden pin while the group is shut, leaves the focus where it
  * was.
+ *
+ * `ISSUE_ACTION_ROW` is the row's own classes, so what the menu holds under its actions
+ * (`extra`) is drawn as a row of it rather than in a second shape.
  */
 export function IssueActionsMenu({
   actions,
@@ -152,7 +155,7 @@ export function IssueActionsMenu({
             <button
               aria-pressed={action.pressed}
               data-issue-action={action.id}
-              className={`flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0 ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}
+              className={`${ISSUE_ACTION_ROW} ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}
               disabled={action.disabled}
               key={action.id}
               onClick={() => {
@@ -175,6 +178,14 @@ export function IssueActionsMenu({
     </div>
   );
 }
+
+/** One row of the menu, the shape every control in it takes: 44 px tall under a finger, the
+ *  design language's desktop control height from 1280 px, its words at the row's left edge
+ *  (the design's Part 5, 21.2 rules 1, 3 and 9). The colours are the caller's, since what the
+ *  menu holds under its actions (`extra`) draws its own: a copy control says "Copied" in its
+ *  own box. */
+export const ISSUE_ACTION_ROW =
+  "flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0";
 
 /** One action of the issue: the words the control shows a reader, and what it does. The words
  *  are its name too - the control carries no `aria-label` - so a voice user who says what it

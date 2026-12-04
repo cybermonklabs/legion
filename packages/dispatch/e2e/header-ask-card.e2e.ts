@@ -22,6 +22,8 @@ import {
   ASK_SHARED_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
+import { CRUMB_TITLE_LIMIT } from "../web/src/features/issue-page/IssueIdentityRow";
+import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   BLOCKED_BY_REFUSALS,
@@ -74,9 +76,11 @@ import {
   seedEachStatus,
   seedEightOptions,
   seedFiveItems,
+  seedGatedApprovals,
   seedGatedTree,
   seedHeaderState,
   seedHoverRefs,
+  seedInheritedRepository,
   seedIssueAndParent,
   seedListOfThree,
   seedLongApproval,
@@ -223,6 +227,19 @@ async function openInboxItem(page: Page, askId: string): Promise<void> {
     askId,
     page.locator(`[data-ask-card="${askId}"] [data-ask-body]`).first()
   );
+}
+
+/** Opens the drawer's row `rowId` so it draws its card: in the drawer one row is open at a
+ *  time, and every other row is the short row with its mark checkbox (the design's Part 2,
+ *  9.1; row 58). The drawer itself is open before this is called. */
+async function openDrawerRow(page: Page, rowId: string): Promise<void> {
+  const row = page.locator(`[data-testid="inbox-drawer"] [data-inbox-row="${rowId}"]`).first();
+  await expect(row, `the drawer's row ${rowId}`).toBeVisible();
+  await row.locator("time").first().click();
+  await expect(
+    row.locator("[data-ask-card]").first(),
+    `the drawer's row ${rowId}, opened as its card`
+  ).toBeVisible();
 }
 
 /** The space above the ask body: from the item's surface (the reading view below 1280 px, the
@@ -1551,6 +1568,9 @@ test("row 13: the card draws its kind once @phone", async ({ page }) => {
   await page.keyboard.press("i");
   const drawer = page.locator('[data-testid="inbox-drawer"]');
   await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
+  // The drawer draws one open row, the card, and its closed rows as short rows with their mark
+  // checkboxes (the design's 9.1; row 58), so the question's own row is opened first.
+  await openDrawerRow(page, question.askId);
   await readCard(
     drawer.locator(`[data-ask-card="${question.askId}"]`).first(),
     CARD_KINDS.question,
@@ -1816,6 +1836,9 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
   await page.goto(`/issues/${seed.issueKey}`);
   await page.waitForLoadState("networkidle");
   await page.keyboard.press("i");
+  // The drawer's open row is its card; its closed rows are short rows (the design's 9.1; row
+  // 58).
+  await openDrawerRow(page, seed.askId);
   const drawerCard = page
     .locator(`[data-testid="inbox-drawer"] [data-ask-card="${seed.askId}"]`)
     .first();
@@ -2988,6 +3011,9 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
         await expect(
           page.locator('[data-testid="inbox-drawer"] [data-inbox-row]').first()
         ).toBeVisible();
+        // One row of the drawer is open as the card, and the audits read that card's head; the
+        // rest are short rows with their mark checkboxes (the design's 9.1; row 58).
+        await openDrawerRow(page, question.askId);
       },
     },
     {
@@ -5995,25 +6021,49 @@ test(`${HEADER_MENU}, Set the parent: writing, the write is refused: the header'
   ).toBeVisible();
 });
 
+// The architect's ruling 4 (`plan-now.md:43`): "The header's '⋯' menu holds Set the parent and
+// Copy reference", which the design's 11.3 reads the same way. At `10aa9ce0` the new page's
+// menu held Set the parent and Agents following alone (`menu-header-more-1440x900-menu.png`;
+// `IssueIdentityRow.tsx` passed no `extra`), so the row reads both pages now: today's, which
+// it always read, and the new page beside it.
 test(`${HEADER_MENU}, Copy reference: closed, a press: the reference copied and the copy control's own feedback`, async ({
   page,
 }) => {
   const copied = await recordClipboard(page);
   const key = await seedRootIssue();
-  const header = await todaysHeader(page, key);
-  const copy = header.getByRole("button", {
-    exact: true,
-    name: `Copy reference dispatch://${key}`,
-  });
-  await expect(copy, "the menu is closed").toBeHidden();
-  await header
-    .getByRole("button", { name: /^(More|Issue actions)$/ })
-    .first()
-    .click();
-  await copy.click();
-  await expect.poll(copied, "the reference copied").toContain(`dispatch://${key}`);
-  // Today's Copy reference says "Copied" in its own place (`CopyButton`).
-  await expect(header.getByText("Copied", { exact: true }), "its own feedback").toBeVisible();
+  for (const [where, address] of [
+    ["today's page", undefined],
+    ["the new page", `/issues/${key}?issue_page=new`],
+  ] as const) {
+    const header =
+      address === undefined
+        ? await todaysHeader(page, key)
+        : await (async () => {
+            await page.goto(address);
+            await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+            await page.waitForLoadState("networkidle");
+            return page.locator('[data-testid="issue-header"]').first();
+          })();
+    const copy = header.getByRole("button", {
+      exact: true,
+      name: `Copy reference dispatch://${key}`,
+    });
+    await expect(copy, `${where}: the menu is closed`).toBeHidden();
+    await header
+      .getByRole("button", { name: /^(More|Issue actions)$/ })
+      .first()
+      .click();
+    // The menu, open, holds Copy reference: read before the press, so a menu without it says
+    // so in its own words rather than in a press that waits for a control nothing draws.
+    await expect(copy, `${where}: Copy reference stands in the open menu`).toBeVisible();
+    await copy.click();
+    await expect.poll(copied, `${where}: the reference copied`).toContain(`dispatch://${key}`);
+    // Copy reference says "Copied" in its own place, on both pages (`CopyButton`).
+    await expect(
+      header.getByText("Copied", { exact: true }),
+      `${where}: its own feedback`
+    ).toBeVisible();
+  }
 });
 
 /** Whether the browser is drawing `picker`'s list: a native `<select>` matches `:open` while
@@ -6174,6 +6224,9 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
   await page.waitForLoadState("networkidle");
   await focusThePage(page);
   await page.keyboard.press("i");
+  // The drawer's open row is its card; its closed rows are short rows (the design's 9.1; row
+  // 58).
+  await openDrawerRow(page, seed.openAskId);
   await readChips(
     page.locator(`[data-testid="inbox-drawer"] [data-ask-card="${seed.openAskId}"]`).first(),
     seed.openAskId,
@@ -7972,15 +8025,37 @@ test("row 28: on the new page the breadcrumb keeps the header's controls on its 
       "href",
       new RegExp(`/issues/${seed.parent.key}(?:$|[?#])`)
     );
+    // The cut is the page's own, at a word and never inside one: at `10aa9ce0` the CSS cut it
+    // was ended mid-word, "…copies only the iss…" (`header-481-new-1440x900-whole-1.png`; the
+    // design's Part 5, 21.2 rule 4). The words drawn are a mark of the title, hidden from
+    // assistive technology, and the whole title stands in the link's name, read above.
     const cut = await crumb.evaluate((node) => ({
-      ellipsis: getComputedStyle(node).textOverflow,
+      hidden: node.getAttribute("aria-hidden"),
       lines: Math.round(node.getBoundingClientRect().height / 18),
-      past: node.scrollWidth > node.clientWidth + 1,
       whole: node.textContent ?? "",
     }));
-    expect(cut.whole, `${named}: the crumb carries the whole title`).toBe(seed.parent.title);
-    expect(cut.past, `${named}: the title runs past the box that draws it`).toBe(true);
-    expect(cut.ellipsis, `${named}: what does not fit is cut with an ellipsis`).toBe("ellipsis");
+    expect(cut.whole, `${named}: the words the crumb draws`).toBe(
+      chipWords(seed.parent.title, CRUMB_TITLE_LIMIT)
+    );
+    expect(cut.whole.endsWith("…"), `${named}: the cut ends in an ellipsis`).toBe(true);
+    expect(
+      cut.whole.length,
+      `${named}: the crumb draws less than the whole title, "${cut.whole}"`
+    ).toBeLessThan(seed.parent.title.length);
+    // The cut ends after a whole word: what stands before the ellipsis is a run of the title's
+    // own first words, and the character the title goes on with where that run ends is no
+    // letter or digit - a space, or the mark that ended the last word, which `chipWords` drops
+    // before its ellipsis.
+    const kept = cut.whole.slice(0, -1);
+    expect(
+      seed.parent.title.startsWith(kept),
+      `${named}: the words drawn are the title's own first words, "${kept}"`
+    ).toBe(true);
+    expect(
+      /[\p{L}\p{N}]/u.test(seed.parent.title.charAt(kept.length)),
+      `${named}: the title goes on with "${seed.parent.title.charAt(kept.length)}" where the cut ends, so no word is cut`
+    ).toBe(false);
+    expect(cut.hidden, `${named}: the cut words are hidden from assistive technology`).toBe("true");
     expect(cut.lines, `${named}: the crumb stands on one line`).toBe(1);
 
     // "⋯", Pin and Close issue on the breadcrumb's line, above the title.
@@ -9119,15 +9194,18 @@ test("row 44: the sidebar's Review group names each gated document and the step 
         review.locator("[data-approval-loading]"),
         `${named}: the Review group has landed`
       ).toHaveCount(0);
-      // One line for each step of the issue's own gates, in the order the read answers them -
-      // the route's step order, `decisions`, `criteria`, `spec` - by the name the page draws
-      // for the document that step reviews.
+      // One line for each step of the issue's own gates: the spec's approval first, then each
+      // other gated document in the order the read answers them - the route's step order,
+      // `decisions`, `criteria` - by the name the page draws for the document that step
+      // reviews. The read answers the spec last, and drawn in that order the group put
+      // Verification above Spec, which 11.2 Review puts the other way about
+      // (`sidebar-1196-new-1440x900-whole-2.png`; `issue/gated-steps.ts`'s `specFirst`).
       expect(
         await review
           .locator("[data-approval-step]")
           .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
-        `${named}: the gated documents the group names`
-      ).toEqual(["decisions", "criteria", "spec"]);
+        `${named}: the gated documents the group names, the spec's step first`
+      ).toEqual(["spec", "decisions", "criteria"]);
       await expect(
         review.locator('[data-approval-step="criteria"]'),
         `${named}: the Verification step names its document`
@@ -9913,5 +9991,201 @@ test("row 57: at 390 px a Dashboard card's words start one card inset inside the
       Math.round(nesting.textWidth),
       `${named}: the card's text column is ${Math.round(nesting.textWidth)} px of 390`
     ).toBeGreaterThanOrEqual(300);
+  }
+});
+
+// Row 58, the drawer's mark checkbox (INFRA-6758's architect,
+// dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab; Verification v68). The
+// design's 9.1 takes the checkbox off the open row alone: "The open row draws no mark
+// checkbox… The checkbox comes back when the row closes, one press away". At `eaf689bd` the
+// drawer drew every row as an open card, so no row drew one and the bulk bar counted nothing
+// the drawer showed, which is a loss against `main`, whose drawer rows all carried it.
+test("row 58: the drawer's closed rows draw the mark checkbox and its open row draws none @phone", async ({
+  page,
+}) => {
+  const asks = await seedThreeOpenQuestions();
+  const first = asks.toldAskId;
+  const second = asks.loadedAskId;
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `the drawer at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${asks.issueKey}`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await focusThePage(page);
+    await page.keyboard.press("i");
+    const drawer = page.getByTestId("inbox-drawer");
+    await expect(drawer, `${named}: the drawer`).toBeVisible();
+    const row = (id: string) => drawer.locator(`[data-inbox-row="${id}"]`).first();
+    const check = (id: string) => row(id).getByRole("checkbox").first();
+
+    // Every row is closed, so every row draws its checkbox and none draws a card.
+    await expect(check(first), `${named}: the first row's mark checkbox`).toBeVisible();
+    await expect(check(second), `${named}: the second row's mark checkbox`).toBeVisible();
+    await expect(
+      drawer.locator("[data-ask-card]"),
+      `${named}: no row is open as a card until one is pressed`
+    ).toHaveCount(0);
+
+    // A press marks a row, and the bulk bar counts it.
+    await check(first).click();
+    await expect(check(first), `${named}: the row the press marked`).toBeChecked();
+    await expect(
+      drawer.getByText("1 selected", { exact: true }),
+      `${named}: the bulk bar counts the marked row`
+    ).toBeVisible();
+    await check(first).click();
+    await expect(check(first), `${named}: the row, unmarked again`).not.toBeChecked();
+
+    // The open row is the card, and draws no checkbox of its own.
+    await openDrawerRow(page, second);
+    await expect(
+      row(second).locator(`[data-ask-card="${second}"]`).first(),
+      `${named}: the open row draws the question's card`
+    ).toBeVisible();
+    await expect(check(second), `${named}: the open row draws no mark checkbox`).toHaveCount(0);
+    await expect(check(first), `${named}: a row left closed keeps its mark checkbox`).toBeVisible();
+
+    // Closing it brings its checkbox back.
+    await row(second).locator("[data-ask-byline]").first().click();
+    await expect(
+      check(second),
+      `${named}: the row, closed again, draws its mark checkbox`
+    ).toBeVisible();
+    await expect(
+      drawer.locator("[data-ask-card]"),
+      `${named}: no card stands in the drawer once the row closes`
+    ).toHaveCount(0);
+  }
+});
+
+// Row 59, the Review group's Request changes on an approved gated document
+// (`verdict-content-issue-b.md`, `sidebar-1196-new-1440x900-whole-2.png`): at `10aa9ce0` the
+// new page drew the two controls only for a document whose approval request waited on the
+// reader, so a gated issue whose documents were all approved offered neither, and nothing in
+// the group reached the Request changes dialog. `main`'s new page drew them for the issue's
+// primary document wherever no request waited (`IssueMargin.tsx` on `main`,
+// `actions={!approvalWaits}`), and today's page draws them; the design keeps the chip and its
+// dialog in the Review group (the design's 11.2, Review; 9.4 row 2).
+test("row 59: the Review group keeps Request changes on a gated issue whose spec is approved @phone", async ({
+  page,
+}) => {
+  const { issueKey } = await seedGatedApprovals();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      // Where the width folds the groups to one line, the line is opened first (the design's
+      // 11.2), as rows 34 and 44 do.
+      const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+        await fold.click();
+      }
+      const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+      await expect(
+        review.locator("[data-approval-loading]"),
+        `${named}: the Review group has landed`
+      ).toHaveCount(0);
+      const spec = review.locator('[data-approval-step="spec"]').first();
+      await expect(spec, `${named}: the Spec step`).toBeVisible();
+      await expect(
+        spec.getByRole("button", { name: /^Request changes\b/ }).first(),
+        `${named}: Request changes stands beside the approved spec`
+      ).toBeVisible();
+      // The chip draws no Approve for a document approved at its latest version, as today's
+      // page does not (`doc/ApprovalChip.tsx`; row 34).
+      await expect(
+        spec.getByRole("button", { name: /^Approve\b/ }),
+        `${named}: an approved document offers no Approve`
+      ).toHaveCount(0);
+    }
+  }
+});
+
+// Row 60, where the Repository comes from (`doc-boot-test-envs-390x844-whole-41.png`): today's
+// sidebar drew the inherited repository as a grey placeholder inside its box and said nowhere
+// that it came from the project, because `RepoControl.tsx` drew those words on the new page
+// alone and kept them in a screen-reader span on today's. The design's 11.2, Code, gives the
+// row "from KEY" and "from the project" wherever it is drawn.
+test("row 60: the sidebar says where an inherited repository comes from, on both pages @phone", async ({
+  page,
+}) => {
+  const { issueKey } = await seedInheritedRepository();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+        await fold.click();
+      }
+      const repository = page
+        .locator('[data-issue-sidebar] [data-sidebar-row="Repository"]')
+        .first();
+      await expect(repository, `${named}: the sidebar's Repository row`).toBeVisible();
+      await expect(
+        repository.locator("[data-repo-inherited]").first(),
+        `${named}: the row says where the repository comes from`
+      ).toHaveText(CONTROL_LABELS.repository_inherited);
+    }
+  }
+});
+
+// Row 61, a settled record's agent (`doc-boot-test-envs-1440x900-whole-19.png`,
+// `-390x844-whole-36.png`): the record read "Retracted by session:01a1dd49…" under a byline
+// that read "An agent", and the avatar beside that byline drew "S", the first letter of the
+// session's address. The design's 9.2 rows 4 and 12 name a session the one way everywhere, and
+// give an avatar with no emoji and no initial the neutral agent glyph.
+test("row 61: a settled record names an untitled session by the card's word, and its avatar is the agent glyph @phone", async ({
+  page,
+}) => {
+  const seed = await seedDecisionBlock({ replies: 1 });
+  await retractAsk(seed.askId);
+  // Threads, where the record draws the retracted question as the card, with its state, the
+  // line that says who retracted it and the byline above it (row 25 reads the same surface). A
+  // block in the document's own text reads its own attributes, which a retraction of the ask
+  // row never changes, so the record stands here.
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `Threads at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+    const record = page.locator("[data-thread-record]").first();
+    await expect(record, `${named}: the question's record`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const card = record
+      .locator(`[data-ask-card="${seed.askId}"]`)
+      .filter({ visible: true })
+      .first();
+    await expect(card, `${named}: the settled question's card`).toBeVisible();
+    // The card's head says the state in its own words (`AskFrameHead`), and the record under
+    // the question says who retracted it, which is the line this row reads.
+    await expect(card, `${named}: the record names the session by the card's word`).toContainText(
+      `Retracted by ${ASK_CARD_WORDS.unnamed_agent}`
+    );
+    expect(
+      await card.evaluate((node) => (node as HTMLElement).innerText),
+      `${named}: nothing in the card names a session by its address`
+    ).not.toMatch(/session:[0-9a-z-]/i);
+    const avatar = card.locator("[data-ask-avatar]").first();
+    await expect(avatar, `${named}: the byline's avatar`).toBeVisible();
+    await expect(
+      avatar,
+      `${named}: a session nothing names draws the neutral agent glyph`
+    ).toHaveText("✦");
   }
 });

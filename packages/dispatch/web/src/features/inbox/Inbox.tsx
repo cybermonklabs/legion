@@ -356,12 +356,13 @@ function ThreadShortRow({
 }
 
 /**
- * The drawer's row: the question's whole card, whose frame's head is the row's two lines made
- * one (dispatch://INFRA-6758; the design's Part 2, 9.1): the kind, the urgency and the priority
- * control beside it, the issue or document the question belongs to, the reply chip, and at the
- * right "Assign to me", Snooze and the "⋯" menu. Each control shows once, and too narrow a head
- * wraps them as whole controls. An open card draws no mark checkbox: its head starts on the
- * card's content edge with the kind (the design's Part 5, 21.2 rule 1).
+ * The drawer's open row: the question's whole card, whose frame's head is the row's two lines
+ * made one (dispatch://INFRA-6758; the design's Part 2, 9.1): the kind, the urgency and the
+ * priority control beside it, the issue or document the question belongs to, the reply chip,
+ * and at the right "Assign to me", Snooze and the "⋯" menu. Each control shows once, and too
+ * narrow a head wraps them as whole controls. An open card draws no mark checkbox: its head
+ * starts on the card's content edge with the kind (the design's Part 5, 21.2 rule 1), and the
+ * checkbox comes back as `onSelect` closes the row back to its short row.
  */
 function InboxCardRow({
   ask,
@@ -370,6 +371,7 @@ function InboxCardRow({
   onAnswered,
   onAssignLive,
   onRelease,
+  onSelect,
   onSnoozeLive,
   ordinal,
   row,
@@ -383,6 +385,9 @@ function InboxCardRow({
   assignLive: boolean;
   onAnswered: (id: string) => void;
   onAssignLive: (askId: string, live: boolean) => void;
+  /** Closes the drawer's open row back to its short row, which draws the mark checkbox again
+   *  (the design's Part 2, 9.1): a press on the row, away from its own controls. */
+  onSelect: (id: string) => void;
   /** The same registration for this row's snooze write; the Inbox keeps a live row rendered
    *  even when its band is folded, so `Snoozing…` and a refusal survive the fold. */
   onSnoozeLive: (askId: string, live: boolean) => void;
@@ -396,7 +401,7 @@ function InboxCardRow({
     <InboxRowShell
       group={groupKey}
       onRelease={onRelease}
-      onSelect={undefined}
+      onSelect={onSelect}
       row={row}
       section={section}
       selected={false}
@@ -421,31 +426,31 @@ function InboxCardRow({
   );
 }
 
-/** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
- *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
+/** The drawer's open Reply or Agent row: the thread's own card, as the question's open row is
+ *  the question's card. It draws no mark checkbox, as no open card does (the design's Part 2,
+ *  9.1): a press on the row, away from its controls, closes it back to the short row, which
+ *  draws the checkbox again. */
 function ThreadCardRow({
   group: groupKey,
-  marked,
-  onMark,
   onRelease,
+  onSelect,
   row,
   section,
   thread,
-}: InboxRowProps & { thread: MyReplyRow }): ReactNode {
+}: InboxRowProps & {
+  /** Closes the drawer's open row back to its short row (`InboxCardRow`'s `onSelect`). */
+  onSelect: (id: string) => void;
+  thread: MyReplyRow;
+}): ReactNode {
   return (
     <InboxRowShell
       group={groupKey}
       onRelease={onRelease}
-      onSelect={undefined}
+      onSelect={onSelect}
       row={row}
       section={section}
       selected={false}
     >
-      {/* The mark sits where a question card's does, on a line of its own above the card, one
-          spacing step over it (the design's Part 3). */}
-      <div className="mb-2 flex items-center gap-2">
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
-      </div>
       <ThreadRowCard thread={thread} />
     </InboxRowShell>
   );
@@ -1031,6 +1036,15 @@ export function Inbox({
       : paneSelection.id === undefined
         ? "list"
         : "reading";
+  /** The drawer's one open row, by its row id, or undefined while every row is closed. In the
+   *  drawer a closed row is the short row with its mark checkbox, as the list's rows are, and
+   *  the open one is the card: "The open row draws no mark checkbox … The checkbox comes back
+   *  when the row closes, one press away" (the design's Part 2, 9.1, the drawer's line; the
+   *  INFRA-6758 architect, dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab).
+   *  Every row drawn as a card left the reader no way to mark one, so the bulk bar counted
+   *  nothing the drawer showed. A press on a closed row opens it and a press on the open row,
+   *  away from its controls (`InboxRowShell`), closes it again. */
+  const [openInDrawer, setOpenInDrawer] = useState<string | undefined>(undefined);
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
    *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
@@ -2188,9 +2202,26 @@ export function Inbox({
         <ThreadShortRow {...selectable} key={id} thread={row.thread} />
       );
     }
+    // In the drawer one row is open at a time, and that one alone is the card: every other row
+    // is the short row the list draws, with its mark checkbox, so the reader can mark a row and
+    // the bulk bar counts it (the design's Part 2, 9.1 and 10.1 row 1). A press opens a closed
+    // row and closes the open one.
+    if (id !== openInDrawer) {
+      const openable = {
+        ...shared,
+        onSelect: (picked: string) => setOpenInDrawer(picked),
+        selected: false,
+      };
+      return row.kind === "ask" ? (
+        <AskShortRow {...openable} ask={row.ask} key={id} />
+      ) : (
+        <ThreadShortRow {...openable} key={id} thread={row.thread} />
+      );
+    }
+    const closeIt = { ...shared, onSelect: () => setOpenInDrawer(undefined) };
     return row.kind === "ask" ? (
       <InboxCardRow
-        {...shared}
+        {...closeIt}
         ask={row.ask}
         assignLive={assigning.has(row.ask.id)}
         key={id}
@@ -2201,7 +2232,7 @@ export function Inbox({
         viewer={viewer}
       />
     ) : (
-      <ThreadCardRow {...shared} key={id} thread={row.thread} />
+      <ThreadCardRow {...closeIt} key={id} thread={row.thread} />
     );
   };
 

@@ -6,6 +6,7 @@ import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
+import { ASK_CARD_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 /** The avatar's tile by the ground it stands on, as the body's own elements take the page's
@@ -16,13 +17,20 @@ const AVATAR_TONES = {
   page: pageAvatar,
 };
 
+/** The neutral agent glyph, which a byline's avatar draws for a session nothing names: the
+ *  app's own mark for an agent (`inbox/RowMarks.tsx`'s `agent`). The first letter of
+ *  `session:01a1dd49…` is "S", which names nobody and reads as an initial somebody was given
+ *  (the design's Part 2, 9.2 row 4; the second picture round, `doc-boot-test-envs` tile 19). */
+const UNNAMED_AGENT_GLYPH = "✦";
+
 /**
  * The avatar of a byline: the asker's over the question and a replier's over the reply (the
  * design's Part 2, 9.2 rows 4 and 8; CR-4 of
  * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). The initials of the name
  * as the Conversation's turns draw them (`useAgentText().initials`), in a 20 px tile - square
- * for a session, round for a person - at the content edge of the line. A screen reader skips
- * it: the name stands beside it, and reads the author once.
+ * for a session, round for a person - at the content edge of the line; a session nothing names
+ * draws the neutral agent glyph in place of the first letter of its address. A screen reader
+ * skips it: the name stands beside it, and reads the author once.
  */
 export function AskAvatar({
   actor,
@@ -47,7 +55,7 @@ export function AskAvatar({
       data-ask-avatar=""
       {...page?.authorText}
     >
-      {text.initials(actor)}
+      {text.unnamedSession(actor) ? UNNAMED_AGENT_GLYPH : text.initials(actor)}
     </span>
   );
 }
@@ -97,7 +105,10 @@ function CachedAgent({
   return authored(marks, useAgentText().label(actor, unnamedAs));
 }
 
-/** The actor sentence of a resolution (`AskResolutionLine`), as the ask body names its agent. */
+/** The actor sentence of a resolution (`AskResolutionLine`), as the ask body names its agent:
+ *  a session with no title by the card's word for one, never by its id, as the byline names it
+ *  ("Retracted by session:01a1dd49…" stood under a byline reading "An agent"; the design's
+ *  Part 2, 9.2 rows 4 and 12, root R22). */
 export function AskResolutionActor({
   agentNames,
   resolution,
@@ -106,7 +117,7 @@ export function AskResolutionActor({
   resolution: AskResolution;
 }): ReactNode {
   return agentNames === "live" ? (
-    <AskResolutionLine resolution={resolution} />
+    <AskResolutionLine resolution={resolution} unnamedAs={ASK_CARD_WORDS.unnamed_agent} />
   ) : (
     <CachedResolution resolution={resolution} />
   );
@@ -115,8 +126,13 @@ export function AskResolutionActor({
 function CachedResolution({ resolution }: { resolution: AskResolution }): ReactNode {
   const agentText = useAgentText();
   // The sentence alone: the record draws the reason after it itself, as it does after
-  // `AskResolutionLine`.
+  // `AskResolutionLine`. The agent is named by the card's word where nothing else names it, as
+  // the live sentence names it.
   return askResolutionParts({ ...resolution, reason: "" })
-    .map((part) => agentText.part(part))
+    .map((part) =>
+      typeof part === "string" || !("actor" in part)
+        ? agentText.part(part)
+        : agentText.label(part.actor, ASK_CARD_WORDS.unnamed_agent)
+    )
     .join("");
 }

@@ -19,6 +19,7 @@
  */
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
+import { UNNAMED_AGENT } from "../refs/AgentName";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 
 /** The card's own words, around the body: its name for a screen reader, the state its head
@@ -39,8 +40,9 @@ export const ASK_CARD_WORDS = Object.freeze({
   /** After a project document's name, where the card names what the question belongs to (the
    *  design's Part 2, 9.2 row 2). */
   project_document: "Project document",
-  /** A session nothing names, in place of its short id (the design's Part 2, 9.2 row 4). */
-  unnamed_agent: "An agent",
+  /** A session nothing names, in place of its short id (the design's Part 2, 9.2 row 4): the
+   *  one word every surface says it by (`refs/AgentName.tsx`'s `UNNAMED_AGENT`). */
+  unnamed_agent: UNNAMED_AGENT,
   unsent_answer:
     "This question closed before you sent your answer, so it was not sent. Your text is here to copy.",
   /** Before the urgency's word, in the card's name: "Urgency: High". */

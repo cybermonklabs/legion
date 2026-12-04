@@ -631,11 +631,19 @@ export function RepoControl({
           )}
         </span>
       )}
-      {/* Inside `NoTooltips`, why the repository shown may not be the issue's own, in words beside
-          the box or the text in its place. Hidden from assistive technology because their
-          description says the same thing, and nothing is said twice. */}
-      {page === null || resolvedRepo === null || repo !== null ? null : (
-        <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
+      {/* Why the repository shown may not be the issue's own, in words beside the box or the
+          text in its place, on both pages: today's sidebar kept them in a screen-reader span
+          alone, so a reader at 390 px saw the inherited value as a grey placeholder inside the
+          box and was never told where it came from (the design's 11.2, Code;
+          `doc-boot-test-envs-390x844-whole-41.png`). Hidden from assistive technology because
+          the box's description says the same thing, and nothing is said twice. */}
+      {resolvedRepo === null || repo !== null ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${page === null ? textSecondaryOnSurface : ""}`}
+          data-repo-inherited=""
+          {...page?.pageChrome}
+        >
           {inheritedFrom}
         </span>
       )}

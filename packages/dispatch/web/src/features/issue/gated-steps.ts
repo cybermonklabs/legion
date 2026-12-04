@@ -77,27 +77,45 @@ export function gatedStepEntries(
   // (step 9's review, fix 13; the design's 11.2, Review).
   const gates = issue.design_gates ?? [];
   if (gates.length > 0) {
-    return gates
-      .filter((gate) => isGatedStep(gate.step))
-      .map((gate) => ({
-        document:
-          issue.artifacts?.find((artifact) => artifact.id === gate.artifact_id) ??
-          stepDocument(issue, gate.step as GatedStep),
-        holds: gate.holds === true,
-        label: STEP_LABELS[gate.step as GatedStep],
-        step: gate.step as GatedStep,
-      }));
+    return specFirst(
+      gates
+        .filter((gate) => isGatedStep(gate.step))
+        .map((gate) => ({
+          document:
+            issue.artifacts?.find((artifact) => artifact.id === gate.artifact_id) ??
+            stepDocument(issue, gate.step as GatedStep),
+          holds: gate.holds === true,
+          label: STEP_LABELS[gate.step as GatedStep],
+          step: gate.step as GatedStep,
+        }))
+    );
   }
   const steps = project?.gated_steps;
   if (steps === undefined || steps === null || steps.length === 0) {
     return [];
   }
-  return steps.filter(isGatedStep).map((step) => ({
-    document: stepDocument(issue, step),
-    holds: false,
-    label: STEP_LABELS[step],
-    step,
-  }));
+  return specFirst(
+    steps.filter(isGatedStep).map((step) => ({
+      document: stepDocument(issue, step),
+      holds: false,
+      label: STEP_LABELS[step],
+      step,
+    }))
+  );
+}
+
+/** The steps in the order the Review group draws them: the spec's approval first, then each
+ *  other gated document in the order the read answers them (the design's 11.2, Review: "The
+ *  spec's approval … On a gated issue, each other gated document by name"). The read answers
+ *  them in the route's own step order, `decisions`, `criteria`, `spec`, which put Verification
+ *  above Spec on every sidebar of the second picture round
+ *  (`sidebar-1196-new-1440x900-whole-2.png`). The rest keep that order, so the list is stable
+ *  for a Dispatch that gates a step this build draws after the spec. */
+function specFirst(entries: StepEntry[]): StepEntry[] {
+  const spec = entries.filter((entry) => entry.step === "spec");
+  return spec.length === 0
+    ? entries
+    : [...spec, ...entries.filter((entry) => entry.step !== "spec")];
 }
 
 /** Whether this build knows a step word. `Project.gated_steps` is a list of plain strings in the

@@ -28,6 +28,7 @@ import {
   listMyReplies,
   patchIssue,
   putIssueDesignGates,
+  putProjectDefaultRepository,
   requestApproval,
   resolveAsk,
   reviewArtifact,
@@ -2718,6 +2719,43 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
     `${issue.key} records its three gates`
   ).toEqual(["criteria", "decisions", "spec"]);
+  return { issueKey: issue.key };
+}
+
+/** `seedGatedTree`'s issue with its spec approved and nothing waiting on the reader: the state
+ *  the second picture round found the Review group empty-handed in. `main`'s new page drew
+ *  Approve and Request changes for the issue's primary document wherever no approval request
+ *  waited (`IssueMargin.tsx` on `main`, `actions={!approvalWaits}`), and the chip draws no
+ *  Approve for an approved document, so the group draws Request changes beside the Spec step
+ *  (the design's 11.2, Review; 9.4 row 2; `sidebar-1196-new-1440x900-whole-2.png`). */
+export async function seedGatedApprovals(): Promise<{ issueKey: string }> {
+  const { issueKey } = await seedGatedTree();
+  const issue = await getIssue(issueKey);
+  await reviewArtifact(issue.primary_artifact_id, { state: "approved" }, { login: "alice" });
+  await expect
+    .poll(async () => (await getArtifact(issue.primary_artifact_id)).approval?.state, {
+      message: `${issueKey}: its spec is approved`,
+    })
+    .toBe("approved");
+  return { issueKey };
+}
+
+/** The repository the project of every seed hands its issues, which no issue of this seed sets
+ *  itself: the sidebar's Repository row says it comes "from the project". */
+export const PROJECT_REPOSITORY = "acme/hac-ledger-default";
+
+/** An issue whose repository is the project's default and none of its own: the row draws the
+ *  resolved repository with the words that say where it came from, on both pages (the design's
+ *  11.2, Code; `doc-boot-test-envs-390x844-whole-41.png`). */
+export async function seedInheritedRepository(): Promise<{ issueKey: string }> {
+  const key = await project();
+  await putProjectDefaultRepository(key, PROJECT_REPOSITORY);
+  const issue = await newIssue("The ledger's mirror, with the project's own repository");
+  await expect
+    .poll(async () => (await getIssue(issue.key)).resolved_repo, {
+      message: `${issue.key}: its repository resolves to the project's default`,
+    })
+    .toBe(PROJECT_REPOSITORY);
   return { issueKey: issue.key };
 }
 

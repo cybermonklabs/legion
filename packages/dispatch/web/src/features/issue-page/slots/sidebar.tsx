@@ -93,9 +93,17 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   // which the Review group's gated steps draw their own two actions for. A stale approval is no
   // request and moves no control. The read is Dashboard's own, under its own key, so the header,
   // which counts the same items, and this group share it (`useWaitingItems`).
-  const requestedOfTheReader = useWaitingItems(issue.key).items.flatMap((item) =>
+  //
+  // With no request waiting the list is left out, which is `main`'s own rule for this page: its
+  // properties line drew the two actions for each requested document (`IssuePropertiesRow.tsx`,
+  // `actionsOn={requested}`) and its Details drew them for the issue's primary document
+  // wherever no request waited (`IssueMargin.tsx` on `main`, `actions={!approvalWaits}`). An
+  // empty list drew them nowhere, so an approved Spec and an approved Verification offered no
+  // Request changes at all, which today's page offers (the design's 11.2, Review; 9.4 row 2).
+  const requested = useWaitingItems(issue.key).items.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
+  const requestedOfTheReader = requested.length === 0 ? undefined : requested;
   // The keeper of the box the groups are drawn into: a ref of its own, since the page owns the
   // box and hands it over as it mounts.
   const box = useMemo(() => ({ current: place.box }), [place.box]);

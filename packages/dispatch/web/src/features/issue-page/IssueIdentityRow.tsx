@@ -1,14 +1,21 @@
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { pageHeaderControl } from "../../theme/classes";
+import { pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "../issue/header-ancestors";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
-import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
+import { ISSUE_ACTION_ROW, type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
+import { chipWords } from "./node-row-chip";
 import { authorText, pageChrome } from "./page-structure";
+
+/** How many characters of the parent's title the breadcrumb draws, the ellipsis included: about
+ *  the 288 px the crumb's title had at 12 px, which is what the row has room for at 1024 px
+ *  beside Pin, Close issue and the "⋯" (`chipWords` cuts it at a word). The whole title stands
+ *  in the link's accessible name whatever this is. */
+export const CRUMB_TITLE_LIMIT = 40;
 
 /**
  * Row one of the header, in this order: the breadcrumb - the project, then the issue's
@@ -86,36 +93,41 @@ export function IssueIdentityRow({
             >
               {ancestor.key}
               {/* The parent shows its title; the ancestors above it are their keys. The title
-                  is cut with an ellipsis: a 200-character parent title laid out whole made row
-                  one's crumb the widest thing on the row, and the row wrapped, which put "⋯" on
-                  a line of its own above the title
+                  is cut after a whole word, with an ellipsis: a 200-character parent title laid
+                  out whole made row one's crumb the widest thing on the row, and the row
+                  wrapped, which put "⋯" on a line of its own above the title
                   (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4).
                   The cut holds the crumb to a width the row has room for at 1024 px, so Pin,
                   Close issue and "⋯" keep the breadcrumb's line; nothing else on the row is
                   ever drawn short, the key and the project included.
 
-                  The cut is the CSS one, so the whole title stays in the link's text and in its
-                  accessible name, and the link opens the parent's page: no element of this page
-                  carries a tooltip (root R6, "no element of the page, outside the application's
-                  shell, carries a tooltip"), so the whole title is said there and not in a
-                  `title` (the INFRA-6758 architect, 2026-12-03,
-                  dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). */}
-              {/* At 760 px and below the title is said in the link's name and drawn nowhere
-                  (`sr-only`): the picture of the design's 18.1 draws the tree there as the
-                  parent's key, the issue's key and the copy control, with Pin, "Close issue"
-                  and the "⋯" at its right on the same line (11.1 row 9). Drawn, even cut to
-                  288 px, it took the row's width and pushed those three onto a line of their
-                  own, which made the header 238 px around the title against the 220 px the
-                  picture draws. */}
+                  The cut is the page's own (`chipWords`), at a word and never inside one: the
+                  CSS cut it was ended mid-word, "…copies only the iss…"
+                  (`header-481-new-1440x900-whole-1.png`; the design's Part 5, 21.2 rule 4, "it
+                  ends in '…' after whole words where it can"). The words drawn are a mark of
+                  the title and not the title, so they are hidden from assistive technology and
+                  the whole title stands beside them, in the link's accessible name, where a
+                  reader who cannot see it is told it; the link opens the parent's page, and no
+                  element of this page carries a tooltip (root R6; the INFRA-6758 architect,
+                  2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03).
+
+                  At 760 px and below the cut words are drawn nowhere: the picture of the
+                  design's 18.1 draws the tree there as the parent's key, the issue's key and
+                  the copy control, with Pin, "Close issue" and the "⋯" at its right on the same
+                  line (11.1 row 9). Drawn, even cut to 288 px, they took the row's width and
+                  pushed those three onto a line of their own, which made the header 238 px
+                  around the title against the 220 px the picture draws. */}
               {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
                 <>
                   {" "}
                   <span
-                    className={`inline-block max-w-72 truncate align-bottom max-md:sr-only ${pageInkText}`}
+                    aria-hidden="true"
+                    className={`inline-block align-bottom whitespace-nowrap max-md:hidden ${pageInkText}`}
                     data-breadcrumb-title=""
                   >
-                    {ancestor.title}
+                    {chipWords(ancestor.title, CRUMB_TITLE_LIMIT)}
                   </span>
+                  <span className="sr-only">{ancestor.title}</span>
                 </>
               )}
             </Link>
@@ -159,7 +171,22 @@ export function IssueIdentityRow({
       {/* The header's own acts, at the right of the tree (the design's 11.1 row 9): Pin and
           Close issue, then the "⋯" with the acts a reader needs rarely. */}
       {controls}
-      <IssueActionsMenu actions={actions} onOpen={onActionsOpen} />
+      <IssueActionsMenu
+        actions={actions}
+        extra={
+          /* Copy reference, under Set the parent and Agents following (the design's 11.3, "Set
+             the parent, copy the reference"; INFRA-6758's architect, ruling 4: "The header's
+             '⋯' menu holds Set the parent and Copy reference"). The control copies the
+             issue's `dispatch://` reference and says "Copied" in its own box, so the menu's
+             row is the control itself and names what it copies. The copy control beside the
+             key copies the key on a plain press, which is a different act. */
+          <CopyRefButton
+            className={`${ISSUE_ACTION_ROW} ${pageRowHoverBg} ${pageInkText}`}
+            route={{ key: issueKey, kind: "issue" }}
+          />
+        }
+        onOpen={onActionsOpen}
+      />
     </div>
   );
 }
