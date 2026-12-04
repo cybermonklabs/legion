@@ -405,6 +405,7 @@ function Lane({
   marked,
   onFocusChange,
   onHoverChange,
+  reserveHeadColumn,
   wide,
   words,
 }: {
@@ -413,6 +414,7 @@ function Lane({
   marked: ReadonlySet<string>;
   onFocusChange: (key: string | undefined) => void;
   onHoverChange: (key: string | undefined) => void;
+  reserveHeadColumn: boolean;
   wide: boolean;
   words: ReadonlyMap<string, { readonly lines: readonly string[] }>;
 }): ReactNode {
@@ -423,8 +425,8 @@ function Lane({
       data-map-lane=""
     >
       {lane.head === null ? (
-        wide ? (
-          <div aria-hidden="true" className="w-64 shrink-0" />
+        reserveHeadColumn ? (
+          <div aria-hidden="true" className="w-64 shrink-0" data-map-head-slot="" />
         ) : null
       ) : (
         <MapCard
@@ -517,11 +519,13 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   }
   const lanes = answer.lanes ?? [];
   if (lanes.length === 0) return null;
+  const reserveHeadColumn = wide && lanes.some((lane) => lane.head !== null);
 
   return (
     <MapRegion>
       <div
         className={`overflow-x-auto rounded-xl border ${borderDefault}`}
+        data-layout-scroll="map"
         // Card links remain in Tab order; Firefox must not add a stop on their scroll box.
         tabIndex={keys.length > 0 ? -1 : undefined}
       >
@@ -534,6 +538,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
               marked={markedCards}
               onFocusChange={setFocused}
               onHoverChange={setHovered}
+              reserveHeadColumn={reserveHeadColumn}
               wide={wide}
               words={words}
             />

@@ -142,6 +142,40 @@ test("the map draws the seed's lanes in order, with each card in its own column"
   expect(cardOf("B").hasAttribute("data-map-column")).toBe(false);
 });
 
+test.each([false, true])(
+  "an empty head slot is drawn only when another lane has a head (%s)",
+  async (hasHead) => {
+    const media = window.matchMedia("(min-width: 64rem)");
+    Object.defineProperty(media, "matches", { value: true });
+    const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
+    try {
+      await drawMap(
+        hasHead
+          ? seed()
+          : {
+              arrows: [],
+              lanes: [
+                {
+                  cards: [card({ column: 0, key: "A" }), card({ column: 1, key: "B" })],
+                  head: null,
+                },
+              ],
+              outside: [],
+            }
+      );
+      expect(document.querySelectorAll("[data-map-head-slot]").length).toBe(hasHead ? 1 : 0);
+      if (hasHead) {
+        expect(
+          document.querySelector("[data-map-lane]")?.querySelector("[data-map-head-slot]")
+        ).not.toBeNull();
+      }
+    } finally {
+      cleanup();
+      matchMedia.mockRestore();
+    }
+  }
+);
+
 test("a card's look follows its status: bright, struck through, or dim", async () => {
   await drawMap(seed());
 
