@@ -1,17 +1,15 @@
 // Package serverwait reads the wait a server names before the next request, in Retry-After or in
-// GitHub's X-RateLimit-Reset, by the one rule every reader of such a wait in this module keeps: a
-// wait past MaxWait, one hour, reads as MaxWait, never as zero or a negative wait; a negative wait
-// reads as no wait; and any other wait reads as itself. Converted as it came, a count of seconds
-// past what a time.Duration holds wraps time.Duration(seconds)*time.Second to an arbitrary value,
-// often negative, and an epoch near math.MaxInt64 overflows time.Unix into the distant past and
-// reads as no wait, so a reader could ask again at once.
+// GitHub's X-RateLimit-Reset. A wait past MaxWait, one hour, reads as MaxWait, never as zero or
+// a negative wait; a negative wait reads as no wait; and any other wait reads as itself.
+// A count of seconds past what a time.Duration holds wraps time.Duration(seconds)*time.Second
+// to an arbitrary value, often negative. An epoch near math.MaxInt64 overflows time.Unix into
+// the distant past and reads as no wait, so a reader could ask again at once.
 //
-// Its readers are Dispatch's GitHub client (internal/dispatch/githubapp, rateLimitWait), the
-// broker's mint (internal/cipher/secrets, serverWait), the model loop's one retry (agentloop,
-// retryable), and the broker helper's refresh and its machine login's device code poll
-// (internal/cipher/helper, retryAfter, which names its readers there). Each keeps its own fallback
-// for an answer that names no wait. It imports the standard library alone, so no binary that
-// links it links a module more.
+// Its readers are the broker's mint (internal/cipher/secrets, serverWait), the model loop's
+// one retry (agentloop, retryable), and the broker helper's refresh and its machine login's
+// device code poll (internal/cipher/helper, retryAfter, which names its readers there). Each
+// keeps its own fallback for an answer that names no wait. It imports the standard library
+// alone, so no binary that links it links a module more.
 package serverwait
 
 import (
@@ -21,13 +19,9 @@ import (
 	"time"
 )
 
-// MaxWait is the longest wait Read answers: one hour, GitHub's own longest. GitHub counts its
-// primary rate limits per hour, so its X-RateLimit-Reset is at most an hour ahead, and its
-// best-practices page asks a client for Retry-After's seconds, or a minute when there are none.
-// A longer bound buys nothing and costs much: Dispatch records the wait in github_rate_limits
-// under the App's scope, so every App-JWT call of every Dispatch process waits it out, and only
-// deleting the row ends it sooner. A wait cut to the bound costs at most one more request, which
-// a limit still in force answers with a fresh wait.
+// MaxWait is the longest wait Read answers: one hour. A wait cut to the bound costs at most one
+// more request, which a limit still in force answers with a fresh wait. Dispatch's GitHub client
+// keeps no such bound: it waits as long as GitHub names (githubrate.LimitWait).
 const MaxWait = time.Hour
 
 // maxWaitSeconds is MaxWait in whole seconds, what a count of seconds is held to before it is

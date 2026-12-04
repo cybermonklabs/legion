@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -50,8 +49,8 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 		if err != nil {
 			return nil, nil, err
 		}
-		if status != http.StatusOK {
-			return nil, nil, &StatusError{Status: status, Body: string(body)}
+		if err := checkStatus(status, body); err != nil {
+			return nil, nil, err
 		}
 		return body, response, nil
 	}

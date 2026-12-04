@@ -220,7 +220,7 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 //
 // Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
 // gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
-// asks for when it gives neither (rateLimitWait).
+// asks for when it gives neither (githubrate.LimitWait).
 //
 // RateLimit reads the answer first: it covers the two statuses GitHub answers a REST-style
 // limit with, 403 and 429, and answers nil at every other status, 200 among them. What it
@@ -635,15 +635,7 @@ func withBody[Body string | []byte](head string, body Body) string {
 // CheckResponse turns a raw response into a *RateLimitError or *StatusError when
 // GitHub returns a status other than 200. It reads rate-limit waits against time.Now.
 func CheckResponse(status int, header http.Header, body []byte) error {
-	return checkResponseAt(status, header, body, time.Now())
-}
-
-// checkResponseAt is CheckResponse with a rate limit's wait read against now.
-func checkResponseAt(status int, header http.Header, body []byte, now time.Time) error {
-	if status == http.StatusOK {
-		return nil
-	}
-	if limited := rateLimitAt(status, header, body, now); limited != nil {
+	if limited := RateLimit(status, header, body); limited != nil {
 		return limited
 	}
 	return checkStatus(status, body)

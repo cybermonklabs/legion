@@ -516,13 +516,15 @@ func (c *Client) callTimeout() time.Duration {
 	return RequestTimeout
 }
 
-// Call budgets for shared fetch deadlines. A listing's memory cap does not
-// increase how long every caller waits for the shared fetch.
+// Shared fetch deadlines budget 2,000 entries and one extra page request for either listing.
+// The 100,000-entry cap bounds memory, not the time callers wait.
 const (
 	// A repository's installation (installation) and an installation's grant (installationGrant).
-	installationLookupCalls       = 1
-	installationListCalls         = 21
-	installationRepositoriesCalls = 23
+	installationLookupCalls     = 1
+	installationDeadlineEntries = 2_000
+	installationListCalls       = installationDeadlineEntries/installationsPerPage + 1
+	// A grant lookup, a mint, and the repository pages.
+	installationRepositoriesCalls = installationLookupCalls + 1 + installationDeadlineEntries/installationRepositoriesPerPage + 1
 )
 
 // sharedFetchTimeout is the deadline of one cached lookup's shared fetch (ttlCache.get) that
@@ -1157,7 +1159,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if err != nil {
 		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
 	}
-	sdk, call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
+	call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
 		restOptions{scope: AppScope, wantStatus: http.StatusCreated}, requestBody)
 	if err != nil {
 		return cachedToken{}, err
@@ -1168,7 +1170,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		ExpiresAt   time.Time       `json:"expires_at"`
 		Permissions json.RawMessage `json:"permissions"`
 	}
-	response, err := sdk.Do(call.request, &payload)
+	response, err := c.rest.Do(call.request, &payload)
 	var reply *http.Response
 	if response != nil {
 		reply = response.Response

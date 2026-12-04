@@ -8,6 +8,10 @@ body: |-
   with no answer, or a rate limit. The warning names the status, read error, or rate limit.
   A read with no answer, such as a timeout or dropped connection, leaves the cached answer in
   place. Without one, the proxy returns `502 GITHUB_UPSTREAM` with `GitHub read failed`.
+  The proxy serves no cached workflow-runs answer that a change of the commit's check runs made
+  stale. The rate counter that Dispatch's and the daemon's rate readings use holds an installation,
+  after a secondary limit with no requests remaining and no `Retry-After`, until GitHub's reset,
+  where it held one minute.
 time: 2026-12-03T10:31:52Z
 custom:
     Issue: INFRA-7397

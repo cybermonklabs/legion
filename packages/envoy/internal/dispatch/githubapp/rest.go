@@ -336,14 +336,14 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 	}
 }
 
-func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*github.Client, *restCall, error) {
+func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {
 	call := &restCall{restOptions: options, caller: ctx}
 	if call.limit == 0 && !call.raw {
 		call.limit = responseLimit
 	}
 	req, err := c.rest.NewRequest(context.WithValue(ctx, restCallKey{}, call), method, target, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
+		return nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
 	if body != nil {
 		// Keep the compact JSON already used for token mints. NewRequest's JSON encoder
@@ -366,7 +366,7 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 		req.Header.Set("If-None-Match", options.etag)
 	}
 	call.request = req
-	return c.rest, call, nil
+	return call, nil
 }
 
 func (call *restCall) close() {
@@ -381,13 +381,13 @@ func (c *Client) readREST(ctx context.Context, method, target, token string, opt
 }
 
 func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions, payload []byte) ([]byte, int, http.Header, *github.Response, error) {
-	sdk, call, err := c.newRESTRequest(ctx, method, target, token, options, payload)
+	call, err := c.newRESTRequest(ctx, method, target, token, options, payload)
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
 	defer call.close()
 	var buffer bytes.Buffer
-	response, err := sdk.Do(call.request, &buffer)
+	response, err := c.rest.Do(call.request, &buffer)
 	var httpResponse *http.Response
 	if response != nil {
 		httpResponse = response.Response

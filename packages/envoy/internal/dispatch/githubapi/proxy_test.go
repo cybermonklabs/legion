@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -350,28 +351,36 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 }
 
 // A rate limit, met minting the installation token or answered to the read itself, is 503
-// GITHUB_RATE_LIMITED with GitHub's wait as Retry-After, which a client that honours the header
-// waits out before it asks again: never a 502 that reads as GitHub failing, and never GitHub's own
-// 403, which reads as a refusal.
+// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait rounded up to at
+// least one whole second. The proxy never answers with a 502 that reads as GitHub failing, or
+// GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	for _, tc := range []struct {
 		name       string
 		mint, read *limitedAnswer
 		retryAfter string
-		wait       time.Duration
+		waitText   string
 	}{
 		{"the read answered 403 with no requests remaining", nil, &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"},
-		}}, "30", 30 * time.Second},
-		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7", 7 * time.Second},
-		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372037", time.Duration(math.MaxInt64)},
-		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", 45 * time.Second},
-		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", 45 * time.Second},
+		}}, "30", "30s"},
+		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7", "7s"},
+		{"the read answered with no wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"0"}}}, "1", "1s"},
+		{"the token mint reset is 74.75 seconds away", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(75*time.Second).Unix(), 10)},
+		}}, nil, "75", "75s"},
+		{"the token mint reset is beyond the largest wait", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.AddDate(300, 0, 0).Unix(), 10)},
+		}}, nil, "9223372037", "9223372037s"},
+		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372037", "9223372037s"},
+		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
+		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		// With no header GitHub asks for a minute.
-		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", time.Minute},
+		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t)
+			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}
@@ -386,7 +395,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 				t.Fatalf("Retry-After %q, want %q", got, tc.retryAfter)
 			}
 			_, message := errorBody(t, response)
-			if want := "GitHub rate-limited the App; retry after " + tc.wait.String(); message != want {
+			if want := "GitHub rate-limited the App; retry after " + tc.waitText; message != want {
 				t.Errorf("error message = %q, want %q", message, want)
 			}
 		})

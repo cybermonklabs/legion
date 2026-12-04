@@ -14,11 +14,11 @@ import (
 	"time"
 )
 
-// TestServerWaitBoundsTheWaitAnAnswerNames: serverWait keeps the one rule every reader of a
-// server's wait in this module keeps (internal/serverwait), on a clock the test sets. A Retry-After
-// of 9999999999 seconds, a Retry-After of a count of more seconds than an int64 holds and an
-// X-RateLimit-Reset of math.MaxInt64 with no requests left are past what a Duration holds, and a
-// Retry-After of two hours is past GitHub's own longest wait; each reads as one hour. Converted as
+// TestServerWaitBoundsTheWaitAnAnswerNames: serverWait reads a server's wait by the rule of
+// internal/serverwait, on a clock the test sets. A Retry-After of 9999999999 seconds, a
+// Retry-After of a count of more seconds than an int64 holds and an X-RateLimit-Reset of
+// math.MaxInt64 with no requests left are past what a Duration holds, and a Retry-After of two
+// hours is past MaxWait; each reads as one hour. Converted as
 // they came, the first and the third would overflow to zero or a negative wait, which
 // mintRetry.again would take for no wait and make the call again at once; the second would fail
 // Atoi and name no wait, so the retry would use its own jittered backoff. A negative Retry-After

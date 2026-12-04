@@ -377,15 +377,14 @@ func appNotInstalled(w http.ResponseWriter, repository string, suspended bool) {
 	api.WriteJSON(w, http.StatusNotFound, map[string]string{"error": message, "code": codeAppNotInstalled})
 }
 
-// rateLimited answers a GitHub rate limit: 503 GITHUB_RATE_LIMITED, Retry-After the whole seconds
-// left of GitHub's wait (at least one), so a client that honours the header waits as GitHub asks,
-// and the code tells any client the refusal is a rate limit rather than an outage.
+// rateLimited answers 503 GITHUB_RATE_LIMITED. Retry-After and the error text give GitHub's
+// wait rounded up to whole seconds, at least one. The code distinguishes a limit from an outage.
 func rateLimited(w http.ResponseWriter, path string, limited *githubapp.RateLimitError) {
 	slog.Warn("dispatch: GitHub proxy answered a rate limit", "path", path, "limit", limited)
-	seconds := max(int64(math.Ceil(limited.Wait.Seconds())), 1)
-	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	seconds := strconv.FormatInt(max(int64(math.Ceil(limited.Wait.Seconds())), 1), 10)
+	w.Header().Set("Retry-After", seconds)
 	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "GitHub rate-limited the App; retry after " + limited.Wait.String(),
+		"error": "GitHub rate-limited the App; retry after " + seconds + "s",
 		"code":  codeRateLimited,
 	})
 }

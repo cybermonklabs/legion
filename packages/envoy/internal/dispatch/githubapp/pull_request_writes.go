@@ -76,8 +76,8 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 		if err != nil {
 			return nil, false, err
 		}
-		if status != http.StatusOK {
-			return nil, false, &StatusError{Status: status, Body: string(body)}
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, err
 		}
 		var page []IssueComment
 		if err := json.Unmarshal(body, &page); err != nil {
