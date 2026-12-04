@@ -102,6 +102,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	sources    TextSources
 	weight     int64
 }
 

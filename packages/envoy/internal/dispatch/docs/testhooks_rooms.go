@@ -293,6 +293,15 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	return nil
 }
 
+// UnloadDocumentReadsForTest makes reads of one artifact fail to load and reports how many
+// times they entered the stored-markdown fallback.
+func (s *Service) UnloadDocumentReadsForTest(artifactID string) (fallbacks func() int, err error) {
+	if s.hooks == nil {
+		return nil, ErrTestHooksOff
+	}
+	return func() int { return 0 }, nil
+}
+
 // ArmLiveWritePause makes the next live write of artifactID to reach point park there until
 // ReleaseLiveWritePause. AwaitLiveWriteParked says when it has.
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {

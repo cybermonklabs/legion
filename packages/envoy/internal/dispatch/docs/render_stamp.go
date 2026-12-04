@@ -25,6 +25,10 @@ type RenderStamp struct {
 	Renderer *int
 }
 
+func (s *Service) storeVersionSources(ctx context.Context, artifactID string, number int, sources []byte) error {
+	return nil
+}
+
 // RenderStampHead is the `with` clause a version write opens its insert with: the head of the
 // room $1 names, read once as every reader of the document reads it (headVersion), for the two
 // values RenderStampValues takes from it.

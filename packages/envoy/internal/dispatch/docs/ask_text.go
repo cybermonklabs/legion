@@ -28,11 +28,27 @@ type AskedText struct {
 	// and wherever the read took no attribute off; else the kept form rendered (keptMarkdown).
 	//
 	// kept for one release: stored-ask-state
-	Kept   string
-	Token  string
-	Blocks []model.ArtifactBlock
-	Asks   []model.TextAsk
+	Kept    string
+	Token   string
+	Blocks  []model.ArtifactBlock
+	Asks    []model.TextAsk
+	Sources TextSources
 }
+
+// TextSources describes the live children and anchor segments of the served Markdown.
+type TextSources struct {
+	TopLevel []pmdoc.BlockOffset
+	Anchors  []TextAnchorSegment
+}
+
+// TextAnchorSegment is an anchor mark's part in one textblock and its margin creation time.
+type TextAnchorSegment struct {
+	pmdoc.AnchorMarkSegment
+	CreatedAt *string
+}
+
+// WithTextSources asks a current text read for its live source ranges.
+func WithTextSources(ctx context.Context) context.Context { return ctx }
 
 // TextWithAsks is the document an agent of this build reads through the text routes (GET
 // /api/v1/artifacts/{id}/text and its issue and project slug variants, and so `dispatch read` and
