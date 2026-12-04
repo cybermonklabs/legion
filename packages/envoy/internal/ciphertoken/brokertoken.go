@@ -468,10 +468,11 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
-	token, answer, caller, err := v.live(ctx, r, true)
+	token, entry, caller, err := v.live(ctx, r, true)
 	if err != nil {
 		return Caller{}, err
 	}
+	answer := entry.answer
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
 		return Caller{}, v.refused(err, signed, answer.Thumbprint)
@@ -507,32 +508,56 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 // address, which every client behind one load balancer shares, close every connection opened from
 // it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, answer, caller, err := v.live(ctx, r, false)
+	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, expiryOf(answer), nil
+	return caller, expiryOf(entry.answer), nil
 }
 
-// live is the broker's half of Verify and LiveUntil: the token r presents, the broker's answer
-// about it, and the caller sessionCaller reads that answer as, held to this verifier's read-only
-// and results switches. Both Verify and LiveUntil read the answer through here, so an open
-// connection's check is held to the same rule as the request that opened it, both switches
-// included. spend says whether an introspection spends the source address's bucket (known).
-func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, Introspection, Caller, error) {
+// KeptUntil is when this verifier's currently remembered live answer for the DPoP token r
+// presents ends, or the zero time when r carries no such token, none is remembered, or the
+// remembered answer has ended on the verifier's clock. It reaches no broker and spends nothing of
+// any rate bucket.
+func (v *Verifier) KeptUntil(r *http.Request) time.Time {
 	token, ok := Presented(r)
 	if !ok {
-		return "", Introspection{}, Caller{}, ErrNotPresented
+		return time.Time{}
 	}
-	answer, err := v.known(ctx, r, token, spend)
+	return v.cache.keptUntil(sha256.Sum256([]byte(token)), v.now())
+}
+
+// LiveKeptUntil is LiveUntil, answering when the verifier's remembered answer ends (or the zero
+// time when the answer was not remembered, for instance on a full cache) instead of the token's
+// own 'exp'. It spends nothing of the source address's bucket.
+func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
+	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
-		return "", Introspection{}, Caller{}, err
+		return Caller{}, time.Time{}, err
 	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
+	return caller, entry.until, nil
+}
+
+// live is the broker's half of Verify, LiveUntil and LiveKeptUntil: the token r presents, the
+// broker's answer about it (with when the cache stops keeping it), and the caller sessionCaller
+// reads that answer as, held to this verifier's read-only and results switches. Both Verify and
+// the live checks read the answer through here, so an open connection's check is held to the same
+// rule as the request that opened it, both switches included. spend says whether an introspection
+// spends the source address's bucket (known).
+func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, cachedAnswer, Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return "", cachedAnswer{}, Caller{}, ErrNotPresented
+	}
+	entry, err := v.known(ctx, r, token, spend)
 	if err != nil {
-		return "", Introspection{}, Caller{}, err
+		return "", cachedAnswer{}, Caller{}, err
 	}
-	return token, answer, caller, nil
+	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
+	if err != nil {
+		return "", cachedAnswer{}, Caller{}, err
+	}
+	return token, entry, caller, nil
 }
 
 // SessionCaller is the NATS auth service's reading of the broker's answer about a token as a
@@ -651,44 +676,54 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 //
 // The introspection runs under the context of whichever request opened the flight, so one that
 // goes away takes the others' answer with it; they are answered ErrBrokerUnreachable and come
-// back, which is what every other lost answer does.
-func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (Introspection, error) {
+// back, which is what every other lost answer does. A waiter whose own context ends stops waiting
+// at once via DoChan without waiting on an in-flight introspection another caller opened.
+func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
-	if answer, ok := v.cache.lookup(key, v.now()); ok {
-		return answer, nil
+	if entry, ok := v.cache.lookup(key, v.now()); ok {
+		return entry, nil
 	}
-	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
+	if err := ctx.Err(); err != nil {
+		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+	}
+	results := v.flight.DoChan(string(key[:]), func() (any, error) {
 		// The flight's own look at the cache: a request that waited for this flight's
 		// predecessor to finish would otherwise introspect again for an answer just remembered.
-		if answer, ok := v.cache.lookup(key, v.now()); ok {
-			return answer, nil
+		if entry, ok := v.cache.lookup(key, v.now()); ok {
+			return entry, nil
 		}
 		giveBack := func(time.Time) {}
 		if spend {
 			back, ok := v.addresses.TakeAt(v.address(r), v.now())
 			if !ok {
-				return Introspection{}, ErrRateLimited
+				return cachedAnswer{}, ErrRateLimited
 			}
 			giveBack = back
 		}
 		answer, err := v.introspect(ctx, token)
 		if err != nil {
-			return Introspection{}, err
+			return cachedAnswer{}, err
 		}
 		// Only an affirmative answer is remembered. A refusal held even briefly would keep
 		// refusing a token the broker has just issued or reinstated, and it saves nothing worth
 		// having: a caller presenting a token the broker does not know is the caller the address
 		// bucket above is there to slow.
+		var until time.Time
 		if answer.Active {
 			giveBack(v.now())
-			v.cache.remember(key, answer, v.now())
+			until = v.cache.remember(key, answer, v.now())
 		}
-		return answer, nil
+		return cachedAnswer{answer: answer, until: until}, nil
 	})
-	if err != nil {
-		return Introspection{}, err
+	select {
+	case res := <-results:
+		if res.Err != nil {
+			return cachedAnswer{}, res.Err
+		}
+		return res.Val.(cachedAnswer), nil
+	case <-ctx.Done():
+		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, ctx.Err())
 	}
-	return shared.(Introspection), nil
 }
 
 // originFor is the origin of Options.Origins that r's proof names in its 'htu', which Verify

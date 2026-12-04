@@ -15,12 +15,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -62,6 +65,75 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// brokerSocketKeptKey carries a broker-token live socket's *brokerSocketKept on the request's
+// context, shared between the upgrade (seedBrokerSocketKept, just inside decideBrokerToken) and
+// each check (callerStillResolves, which runs on a copy detached from the access-log line only,
+// keeping every other context value).
+type brokerSocketKeptKey struct{}
+
+// brokerSocketKept remembers when the verifier's last kept answer for one live socket ended, so
+// whileCallerResolves can wake at that end (rather than up to CredentialCheck after it) and the
+// check bounds its wait at CredentialCheck past that end on the server's clock.
+type brokerSocketKept struct {
+	mu     sync.Mutex
+	until  time.Time
+	seeded chan struct{}
+}
+
+func newBrokerSocketKept() *brokerSocketKept {
+	return &brokerSocketKept{seeded: make(chan struct{}, 1)}
+}
+
+func (k *brokerSocketKept) get() time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.until
+}
+
+func (k *brokerSocketKept) set(until time.Time) {
+	k.mu.Lock()
+	k.until = until
+	k.mu.Unlock()
+}
+
+func (k *brokerSocketKept) seed(until time.Time) {
+	k.mu.Lock()
+	if k.until.IsZero() {
+		k.until = until
+	}
+	k.mu.Unlock()
+	select {
+	case k.seeded <- struct{}{}:
+	default:
+	}
+}
+
+// trackBrokerSocketKept attaches a per-socket brokerSocketKept to the request's context outside
+// whileCallerResolves whenever the upgrade carries a DPoP token and a broker verifier is mounted.
+// Non-broker upgrades pass straight through without allocating.
+func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, presented := ciphertoken.Presented(r); presented && s.deps.BrokerTokens != nil {
+			r = r.WithContext(context.WithValue(r.Context(), brokerSocketKeptKey{}, newBrokerSocketKept()))
+		}
+		handler(w, r)
+	}
+}
+
+// seedBrokerSocketKept records the upgrade's kept answer end into the request's brokerSocketKept
+// once decideBrokerToken has verified the upgrade, so a warm-cache upgrade whose kept answer ends
+// before the first check still bounds that check from that kept end.
+func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+			if until := s.deps.BrokerTokens.KeptUntil(r); !until.IsZero() {
+				kept.seed(until)
+			}
+		}
+		handler(w, r)
+	}
+}
+
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
 // which is what whileCallerResolves asks at each of that socket's checks. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
@@ -71,17 +143,51 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket at its first check. It authenticated the
 // upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.LiveUntil: Verify spends the source address's rate bucket, whereas
-// LiveUntil reads the same kept answer (or introspects fresh once it ends) and spends none of that
-// bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
+// ciphertoken.Verifier.LiveKeptUntil: Verify spends the source address's rate bucket, whereas
+// LiveKeptUntil reads the same kept answer (or introspects fresh once it ends) and spends none of
+// that bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
 // answer's end, so a stranger who empties an address's bucket would close every socket opened
 // from that address at its next introspection. Nothing is admitted through this, only kept.
+//
+// The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
+// kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
+// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
+// cache). A fresh live answer by then updates the kept end and keeps the socket open; no answer
+// by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
+// when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
+// whileCallerResolves closes the socket with errCredentialExpired (reopen); every other error is
+// the broker's answer and is returned as it is (close 1008).
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {
 			return errNoBrokerConfigured()
 		}
-		_, _, err := s.deps.BrokerTokens.LiveUntil(r.Context(), r)
+		window := s.deps.CredentialCheck
+		if window <= 0 {
+			window = defaultCredentialCheck
+		}
+		kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+		var lastKept time.Time
+		if kept != nil {
+			lastKept = kept.get()
+		}
+		deadline := s.clock().Now().Add(window)
+		if !lastKept.IsZero() {
+			deadline = lastKept.Add(window)
+		}
+		checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
+		defer cancel()
+
+		_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+		if err == nil {
+			if kept != nil {
+				kept.set(nextKept)
+			}
+			return nil
+		}
+		if errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			return identity.ErrCredentialExpired
+		}
 		return err
 	}
 	_, _, err := s.optionalActor(r)

@@ -1508,10 +1508,15 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
 // upgrade's resolution returns (serveLiveSocket), since the upgraded request runs for the socket's
 // whole life (timeAuth).
+//
+// A broker-issued token's socket carries the end of the verifier's kept answer on its context
+// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), seeded once
+// the upgrade is verified (seedBrokerSocketKept), which bounds each check's wait for the broker.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.timeAuth(s.decideBrokerToken(
-		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock())
+	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(apiRoute{},
+		trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))
+	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(s.whileCallerResolves(
+		s.callerStillResolves, s.timeAuth(s.decideBrokerToken(admitted)))), s.clock())
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1581,13 +1586,41 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
+			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+			var (
+				next   time.Time
+				seeded <-chan struct{}
+			)
+			if kept != nil {
+				next = s.clock().Now().Add(s.deps.CredentialCheck)
+				seeded = kept.seeded
+			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
+			wakeAtKeptEnd := func() {
+				if kept == nil {
+					return
+				}
+				// Without waking at the kept answer's end, the check that finds it ended starts
+				// anywhere inside the CredentialCheck second before its deadline, so a sound
+				// socket would close for a reopen whenever the broker's answer took longer than
+				// what remained of that second.
+				if until := kept.get(); !until.IsZero() && until.Before(next) {
+					next = until
+					checks.ResetAt(until)
+				}
+			}
 			for {
 				select {
 				case <-ctx.Done():
 					return
+				case <-seeded:
+					seeded = nil
+					wakeAtKeptEnd()
 				case <-checks.C():
+					if kept != nil {
+						next = s.clock().Now().Add(s.deps.CredentialCheck)
+					}
 					checks.Reset(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token on the live socket asks the
@@ -1601,6 +1634,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 						}
 						return
 					}
+					wakeAtKeptEnd()
 				}
 			}
 		}()

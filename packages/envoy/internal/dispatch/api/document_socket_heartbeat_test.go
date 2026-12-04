@@ -49,6 +49,7 @@ type documentSocketTokenRig struct {
 	cookie        *http.Cookie
 	// api is the server's mux, which createSpec's requests reach as the signed-in person's.
 	api     http.Handler
+	served  *server
 	server  *httptest.Server
 	sockets *servedSockets
 	// artifactID is the spec's document, once createSpec has made it.
@@ -97,6 +98,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	rig.served = served
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))

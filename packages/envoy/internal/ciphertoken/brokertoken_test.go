@@ -1383,3 +1383,55 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 		t.Fatalf("Verify with the address's bucket spent = %v, want ErrRateLimited", err)
 	}
 }
+
+// TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd verifies that KeptUntil and LiveKeptUntil
+// report when the verifier's remembered answer ends (AffirmativeCacheTTL from the introspection,
+// or the token's own 'exp' when sooner), return the zero time once it has passed, and spend
+// nothing of the source address's rate bucket.
+func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+	})
+	caller := newSigner(t)
+	const (
+		longToken  = "a-token-kept-for-the-cache-ttl"
+		shortToken = "a-token-whose-expiry-comes-first"
+	)
+	start := rig.clock.now()
+	rig.broker.Says(longToken, liveToken(caller.jkt, time.Hour))
+	shortAnswer := liveToken(caller.jkt, 2*time.Second)
+	rig.broker.Says(shortToken, shortAnswer)
+
+	longReq := caller.at(resourcePath, longToken)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil before any lookup = %v, want zero", got)
+	}
+	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
+		t.Fatalf("Verify long token: %v", err)
+	}
+	wantLong := start.Add(ciphertoken.AffirmativeCacheTTL)
+	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
+		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
+	}
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) {
+		t.Fatalf("LiveKeptUntil on cached long token = %v, %v; want %v", got, err, wantLong)
+	}
+
+	// Spend the address bucket with an unknown token; LiveKeptUntil still introspects shortToken.
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "unknown-spends-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
+	}
+	shortReq := caller.at(resourcePath, shortToken)
+	wantShort := time.Unix(shortAnswer.ExpiresAt, 0)
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
+		t.Fatalf("LiveKeptUntil on short-lived token = %v, %v; want %v", got, err, wantShort)
+	}
+	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
+		t.Fatalf("KeptUntil on short-lived token = %v, want %v", got, wantShort)
+	}
+
+	rig.clock.advance(ciphertoken.AffirmativeCacheTTL)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil at cache end = %v, want zero", got)
+	}
+}
