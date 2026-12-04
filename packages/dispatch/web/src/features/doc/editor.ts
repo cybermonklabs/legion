@@ -7,6 +7,7 @@ import type {
 import type { Doc } from "yjs";
 
 import type { BlockSchema } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { AnchoredBlock, AskStateOf } from "./ask-block";
@@ -81,6 +82,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
+    scrollerLabels: SCROLLER_LABELS,
     ...options,
     beforeBuild: (view) => {
       installTypedBlocks(

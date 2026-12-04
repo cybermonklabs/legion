@@ -17,6 +17,8 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -501,7 +503,9 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
+                {text}
+              </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's
@@ -1674,7 +1678,11 @@ export function ConversationTab({
             </button>
           </header>
           {phoneThread === undefined ? null : (
-            <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
+            // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+            // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
+            // controls from its head to its foot, the Tab stops that bring each part into view,
+            // and the arrow keys scroll the list from any of them.
+            <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
               <CommentTurn
                 actionFailure={
                   commentActions.actionFailure?.id === phoneThread.root.id
