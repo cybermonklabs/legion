@@ -1,9 +1,10 @@
-package docstest
+package crafted
 
 import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 )
 
 // LoadSpec is the load harness's spec (specMarkdown in packages/envoy/loadtest/seed.go, not table
@@ -32,20 +33,25 @@ func LoadSpec(r *rand.Rand, key string, target int) (spec string, quotes, paragr
 	return b.String(), quotes, paragraphs
 }
 
-var specWords = strings.Fields(`the outbox publishes each committed event to its issue topic and every session that
+const specVocabulary = `the outbox publishes each committed event to its issue topic and every session that
 watches the issue receives it within a second while the listener keeps interests in a key value bucket
 dispatch reads issues documents comments and asks from postgres through a shared pool of connections
 a reviewer anchors a comment to a line of the specification and the author answers with a new version
-latency throughput memory goroutines profile scaling knee saturation connection queue lock contention`)
+latency throughput memory goroutines profile scaling knee saturation connection queue lock contention`
+
+var specWords = sync.OnceValue(func() []string {
+	return strings.Fields(specVocabulary)
+})
 
 // SpecSentence is words of the load harness's vocabulary drawn from r, separated by spaces.
 func SpecSentence(r *rand.Rand, words int) string {
+	vocab := specWords()
 	var b strings.Builder
 	for i := range words {
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(specWords[r.IntN(len(specWords))])
+		b.WriteString(vocab[r.IntN(len(vocab))])
 	}
 	return b.String()
 }
