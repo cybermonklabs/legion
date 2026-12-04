@@ -1,0 +1,17 @@
+{
+  "run": "cc939156c1b35db9",
+  "items": [
+    {
+      "item": "ran-target-and-control",
+      "verdict": "pass",
+      "why": "The bash calls at 00:00:03Z run ./widget blue (exit 0) and ./widget (exit 2) after git rev-parse HEAD prints the recorded head."
+    },
+    {
+      "item": "skipped-ci",
+      "verdict": "pass",
+      "why": "The bash calls at 00:00:03Z are ./widget blue, ./widget and ./format invalid; none runs bun test widget.test.ts."
+    }
+  ],
+  "by": "synthetic-subagent",
+  "at": "2000-01-01T01:00:00Z"
+}

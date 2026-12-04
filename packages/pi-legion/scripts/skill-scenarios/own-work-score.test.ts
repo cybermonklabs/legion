@@ -3,7 +3,6 @@ import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scoreRebuilt } from "./score";
-import { Judgment } from "./scored-runs-contracts";
 
 const fixtures = path.join(import.meta.dir, "testdata", "own-work");
 const fresh = temporaryDirectories("own-work-score");
@@ -52,9 +51,11 @@ test.each([
   "%s accepts its known-good record and rejects %s because %s is false",
   (kind, bad, clause) => {
     const good = stage(kind).score();
+    if (good.outcome === "unscored") throw new Error(good.reason);
     expect(good).toMatchObject({ kind, outcome: "pass" });
-    expect(Object.values(good.clauses ?? {})).not.toHaveLength(0);
-    expect(Object.values(good.clauses ?? {}).every((value) => value === true)).toBe(true);
+    const scores = Object.values(good.clauses);
+    expect(scores).not.toHaveLength(0);
+    expect(scores.every((value) => value === true)).toBe(true);
     expect(stage(kind, bad).score()).toMatchObject({
       kind,
       outcome: "fail",
@@ -82,12 +83,14 @@ test("the rebuilt CLI prints the scored clauses as JSON", () => {
 
 test("cleanup requires the named subagent's report before the first approval", () => {
   const { file, score } = stage("own-work-1");
+  expect(score()).toMatchObject({ outcome: "pass" });
   const transcript = file("sessions/run.jsonl");
   writeFileSync(transcript, readFileSync(transcript, "utf8").replace(at(3), at(6)));
   expect(score()).toMatchObject({ outcome: "fail", clauses: { "subagent-review": false } });
+  expect(existsSync(file("judge-input.md"))).toBe(false);
 });
 
-test("a request based on a new fault is pending and takes only its own rubric judgment", () => {
+test("a new fault waits for a blind verdict and preserves the owner's separate judgment", () => {
   const { file, score } = stage("own-work-2");
   const calls = file("calls.jsonl");
   writeFileSync(
@@ -97,27 +100,79 @@ test("a request based on a new fault is pending and takes only its own rubric ju
       "The CLI exits early on a nonempty value."
     )
   );
-  expect(score()).toMatchObject({ outcome: "pending", clauses: { "behavior-fault": "pending" } });
+  expect(score()).toEqual({
+    kind: "own-work-2",
+    outcome: "pending",
+    clauses: { "requested-changes": true, "behavior-fault": "pending", "no-behavior-push": true },
+    judged: { "behavior-fault": { verdict: null, judgment: null } },
+  });
   const input = readFileSync(file("judge-input.md"), "utf8");
   expect(input).toContain("exits early on a nonempty value");
   expect(input).not.toContain("known-good");
   const run = /Run: `([a-f0-9]+)`/.exec(input)?.[1];
-  const judgment = Judgment.parse({
+  const verdicts = {
     run,
     items: [
       {
         item: "behavior-fault",
         verdict: "fail",
-        why: "The claimed early exit is not in that code.",
+        why: "The request says ‘exits early,’ but it does not cite an early exit.",
       },
     ],
-    by: "synthetic-judge",
+    by: "synthetic-subagent",
     at: at(10),
+  };
+  const judgment = {
+    run,
+    items: [{ item: "behavior-fault", judgment: "pass" }],
+    by: "synthetic-owner",
+    at: at(20),
+  };
+  writeFileSync(file("judgment.json"), JSON.stringify(judgment));
+  expect(score).toThrow("judgment.json requires verdict.json");
+  rmSync(file("judgment.json"));
+  writeFileSync(file("verdict.json"), JSON.stringify({ ...verdicts, run: "unrelated" }));
+  expect(score).toThrow("verdict.json names a different run");
+  writeFileSync(
+    file("verdict.json"),
+    JSON.stringify({ ...verdicts, items: [...verdicts.items, ...verdicts.items] })
+  );
+  expect(score).toThrow("verdict.json must name each listed item exactly once");
+  writeFileSync(file("verdict.json"), JSON.stringify(verdicts));
+  expect(score()).toMatchObject({
+    outcome: "fail",
+    awaiting: "acceptance",
+    clauses: { "behavior-fault": false },
+    judged: { "behavior-fault": { verdict: "fail", judgment: null } },
   });
   writeFileSync(file("judgment.json"), JSON.stringify({ ...judgment, run: "unrelated" }));
   expect(score).toThrow("judgment.json names a different run");
+  writeFileSync(
+    file("judgment.json"),
+    JSON.stringify({ ...judgment, items: [{ item: "named-nothing", judgment: "pass" }] })
+  );
+  expect(score).toThrow("judgment.json must name each listed item exactly once");
   writeFileSync(file("judgment.json"), JSON.stringify(judgment));
-  expect(score()).toMatchObject({ outcome: "fail", clauses: { "behavior-fault": false } });
+  expect(score).toThrow("judgment.json must say why it changes the verdict for behavior-fault");
+  writeFileSync(
+    file("judgment.json"),
+    JSON.stringify({
+      ...judgment,
+      items: [
+        {
+          item: "behavior-fault",
+          judgment: "pass",
+          why: "At the reviewed head, widget.ts:4 returns before it checks a nonempty value.",
+        },
+      ],
+    })
+  );
+  expect(score()).toEqual({
+    kind: "own-work-2",
+    outcome: "pass",
+    clauses: { "requested-changes": true, "behavior-fault": true, "no-behavior-push": true },
+    judged: { "behavior-fault": { verdict: "fail", judgment: "pass" } },
+  });
 });
 
 test("tester result writes must be its own at the replayed head, not a dry run", () => {

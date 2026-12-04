@@ -25,8 +25,8 @@
 //     score.json and judge-input.md. Run it again once judgment.json is written: it reads the
 //     verdicts. Exit 0 for either row; 2 for a name of no scored scenario's run.
 //   score.ts rebuilt <case.json> <run record directory>
-//     One run of a rebuilt reviewer or tester case. Prints the clause verdicts as JSON.
-//     Run it again after the acceptance worker writes judgment.json for any pending clauses.
+//     One rebuilt run's clauses, blind verdicts and acceptance judgments, as JSON.
+//     Run it again after the blind subagent writes verdict.json and after acceptance.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (scored-runs.ts cells), one CellLine of JSON a line, from
 //     each run's row.json and world.json; stderr names each run that is in no cell. The counts are
@@ -84,11 +84,12 @@ import {
 import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
 import {
   commitId,
-  Judgment,
   type OwnWorkCheck,
   OwnWorkEvidence,
+  RebuiltJudgment,
   RunRow,
   runPass,
+  Judgment as VerdictFile,
 } from "./scored-runs-contracts";
 import {
   CREATED,
@@ -3760,6 +3761,19 @@ function executedTools(entries: SessionEntry[], before?: bigint): ToolEvidence[]
 
 type OwnWorkKind<K extends OwnWorkEvidence["kind"]> = Extract<OwnWorkEvidence, { kind: K }>;
 type OwnWorkClauses = Record<string, boolean | "pending">;
+type OwnWorkDecisions = Record<
+  string,
+  { verdict: "pass" | "fail" | null; judgment: "pass" | "fail" | null }
+>;
+type RebuiltScore = { kind: OwnWorkEvidence["kind"] } & (
+  | { outcome: "unscored"; reason: string }
+  | {
+      outcome: "pass" | "fail" | "pending";
+      clauses: OwnWorkClauses;
+      judged?: OwnWorkDecisions;
+      awaiting?: "acceptance";
+    }
+);
 type OwnWorkRun = {
   dir: string;
   kase: OwnWorkCase;
@@ -4004,8 +4018,27 @@ function scoreOwnPass(run: OwnWorkRun, evidence: OwnWorkKind<"own-pass">): OwnWo
   };
 }
 
+function readOwnWorkDecision<T extends { run: string; items: { item: string }[] }>(
+  file: string,
+  schema: z.ZodType<T>,
+  id: string,
+  items: ReadonlyMap<string, string>
+): T {
+  const record = json(file, schema);
+  const name = path.basename(file);
+  if (record.run !== id) throw new Error(`${name} names a different run`);
+  const names = new Set(record.items.map(({ item }) => item));
+  if (
+    names.size !== record.items.length ||
+    names.size !== items.size ||
+    [...names].some((name) => !items.has(name))
+  )
+    throw new Error(`${name} must name each listed item exactly once`);
+  return record;
+}
+
 /** Score a completed rebuild record without reading production or opening the original session. */
-export function scoreRebuilt(caseFile: string, dir: string) {
+export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
   const kase = json(caseFile, OwnWorkCase);
   const from = json(path.join(dir, "rebuilt-from.json"), RebuiltFrom);
   const evidence = kase.world.evidence.ownWork;
@@ -4021,6 +4054,11 @@ export function scoreRebuilt(caseFile: string, dir: string) {
   const entries = session(dir);
   const sid = sessionId(entries);
   const judgeFile = path.join(dir, "judge-input.md");
+  const verdictFile = path.join(dir, "verdict.json");
+  const judgmentFile = path.join(dir, "judgment.json");
+  const hasVerdict = existsSync(verdictFile);
+  const hasJudgment = existsSync(judgmentFile);
+  if (hasJudgment && !hasVerdict) throw new Error("judgment.json requires verdict.json");
   if (
     sid === undefined ||
     !entries.some(
@@ -4064,10 +4102,13 @@ export function scoreRebuilt(caseFile: string, dir: string) {
       clauses = scoreOwnPass(run, evidence);
       break;
   }
-  if (items.size === 0) {
+  let judged: OwnWorkDecisions | undefined;
+  let awaiting = false;
+  // A failed program clause decides the run without asking for a verdict or judgment.
+  if (items.size === 0 || Object.values(clauses).includes(false)) {
     rmSync(judgeFile, { force: true });
   } else {
-    // The label may be in the run's name; the acceptance worker gets an opaque ID instead.
+    // The label may be in the directory name; both judges see only an opaque run ID.
     const id = createHash("sha256")
       .update(`${from.sha256}\n${path.basename(realpathSync(dir))}\n`)
       .digest("hex")
@@ -4080,25 +4121,37 @@ export function scoreRebuilt(caseFile: string, dir: string) {
     });
     writeFileSync(
       judgeFile,
-      `Judge the listed items with \`rubrics/own-work.md\`.\n\nRun: \`${id}\`\n\n${sections.join("\n\n")}\n`
+      `Give a verdict on the listed items with \`rubrics/own-work.md\`.\n\nRun: \`${id}\`\n\n${sections.join("\n\n")}\n`
     );
-    const file = path.join(dir, "judgment.json");
-    if (existsSync(file)) {
-      const judgment = json(file, Judgment);
-      if (judgment.run !== id) throw new Error("judgment.json names a different run");
-      const names = new Set(judgment.items.map(({ item }) => item));
-      if (
-        names.size !== judgment.items.length ||
-        names.size !== items.size ||
-        [...names].some((name) => !items.has(name))
-      )
-        throw new Error("judgment.json must judge each listed item exactly once");
-      for (const item of judgment.items) clauses[item.item] = item.verdict === "pass";
+    judged = {};
+    if (hasVerdict) {
+      const verdicts = readOwnWorkDecision(verdictFile, VerdictFile, id, items);
+      const judgments = hasJudgment
+        ? readOwnWorkDecision(judgmentFile, RebuiltJudgment, id, items)
+        : undefined;
+      const accepted = new Map(judgments?.items.map((entry) => [entry.item, entry]));
+      for (const { item, verdict } of verdicts.items) {
+        const entry = accepted.get(item);
+        const judgment = entry?.judgment ?? null;
+        if (judgment !== null && judgment !== verdict && !entry?.why?.trim())
+          throw new Error(`judgment.json must say why it changes the verdict for ${item}`);
+        judged[item] = { verdict, judgment };
+        clauses[item] = (judgment ?? verdict) === "pass";
+      }
+      awaiting = !hasJudgment;
+    } else {
+      for (const item of items.keys()) judged[item] = { verdict: null, judgment: null };
     }
   }
   const values = Object.values(clauses);
   const outcome = values.includes(false) ? "fail" : values.includes("pending") ? "pending" : "pass";
-  return { kind: evidence.kind, outcome, clauses };
+  return {
+    kind: evidence.kind,
+    outcome,
+    clauses,
+    ...(judged === undefined ? {} : { judged }),
+    ...(awaiting ? { awaiting: "acceptance" as const } : {}),
+  };
 }
 
 /** Each scorer receives the case from the run's name ("" for scenarios without cases). */

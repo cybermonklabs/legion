@@ -98,5 +98,8 @@ bun scripts/skill-scenarios/score.ts rebuilt /path/to/case.json /path/to/run-rec
 The scorer reads the `world.evidence.ownWork` facts of the case, the replayed head, the GitHub calls, pushed commits, Dispatch requests, and tool calls and results from the replay's transcript.
 Keep that transcript in the record's `sessions/` directory and keep the whole record outside the checkout.
 An intercepted Dispatch POST shows what the session submitted; it does not show that live Dispatch accepted it.
-When the scorer lists a pending item, read `rubrics/own-work.md` and write `judgment.json` beside `judge-input.md`, then run the same score command again.
+For a pending item, give `rubrics/own-work.md` and `judge-input.md` to a blind subagent of the tester that made no commit of the change.
+The subagent writes `verdict.json` beside `judge-input.md`, then the tester reruns the score command and records the result as awaiting acceptance.
+The acceptance worker reads the evidence and writes `judgment.json`, explaining any change to a verdict.
+Run the score command again to apply the judgment and see both decisions.
 Use the manifests in `controls/` for the negative-control prompt variants.

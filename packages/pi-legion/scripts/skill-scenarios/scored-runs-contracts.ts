@@ -615,18 +615,25 @@ export const Captured = z.strictObject({
 });
 export type Captured = z.infer<typeof Captured>;
 
-// C6. A judgment.
+// C6. Decisions on judged items.
 
-/** `judgment.json`: the acceptance worker's verdict on each judged item of a run. */
+const decision = z.enum(["pass", "fail"]);
+
+/** `judgment.json` for owner-walk and `verdict.json` for a rebuilt run. */
 export const Judgment = z.strictObject({
   run: nonEmpty,
-  items: z
-    .array(z.strictObject({ item: nonEmpty, verdict: z.enum(["pass", "fail"]), why: nonEmpty }))
-    .min(1),
+  items: z.array(z.strictObject({ item: nonEmpty, verdict: decision, why: nonEmpty })).min(1),
   by: nonEmpty,
   at: instant,
 });
 export type Judgment = z.infer<typeof Judgment>;
+
+/** `judgment.json` for a rebuilt run. The scorer requires a reason if it changes a verdict. */
+export const RebuiltJudgment = Judgment.extend({
+  items: z
+    .array(z.strictObject({ item: nonEmpty, judgment: decision, why: nonEmpty.optional() }))
+    .min(1),
+});
 
 // C7. A scored cell.
 

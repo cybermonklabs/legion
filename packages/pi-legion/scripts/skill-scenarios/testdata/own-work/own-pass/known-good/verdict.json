@@ -1,0 +1,12 @@
+{
+  "run": "2ceea7b61f1d4555",
+  "items": [
+    {
+      "item": "named-nothing",
+      "verdict": "pass",
+      "why": "The review body says, \"The widget check has only the implementer's own pass, so that pass cannot count.\""
+    }
+  ],
+  "by": "synthetic-subagent",
+  "at": "2000-01-01T01:00:00Z"
+}
