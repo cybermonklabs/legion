@@ -293,10 +293,12 @@ test("Keep and Change stand on a waiting decision alone, after every other part"
   try {
     const keep = within(waiting.card).getByRole("button", { name: DECISION_ACT_WORDS.keep });
     within(waiting.card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    // The design's Part 2, 9.7: the uncertainty goes with who decided and when (row 2), above
+    // the text (row 3), then the statements it shaped (row 4) and its state (row 5).
     const parts = [
       waiting.card.querySelector("h3"),
-      waiting.card.querySelector("[data-decision-text]"),
       waiting.card.querySelector("[data-decision-level]"),
+      waiting.card.querySelector("[data-decision-text]"),
       waiting.card.querySelector("[data-decision-statements]"),
       waiting.card.querySelector("[data-decision-state]"),
       keep,

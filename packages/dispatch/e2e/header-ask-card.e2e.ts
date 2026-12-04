@@ -2323,6 +2323,18 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
     for (const paragraph of [paragraphs[0] ?? "", paragraphs.at(-1) ?? ""]) {
       await expect(long, named("the long question, whole")).toContainText(paragraph);
     }
+    // Every card of the view is one width. The row's rail stands under the card rather than
+    // beside it, so no card is only as wide as that row's own rail left it: one card stood
+    // about 20 px narrower than its neighbours, and its edge and its "⋯" stepped in
+    // (`decisions-2947-1440x900-whole-7.png`; the triage's item 21; the design's Part 5, 21.2
+    // rules 1 and 2).
+    const cardWidths = await page
+      .locator("[data-node-row] [data-ask-card]")
+      .evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().width)));
+    expect(
+      [...new Set(cardWidths)],
+      named(`the width of each card the view draws, ${cardWidths.join(", ")}`)
+    ).toHaveLength(1);
   }
 });
 
@@ -3091,13 +3103,14 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
     },
     {
       // A Dashboard of real length, as INFRA-481's own is: more waits on the reader there than
-      // the list draws at once, so it draws "Show the next five · N left" under the items.
-      // That control and the approval link above it are the two places of these surfaces where
-      // the page's own words meet a value, and below 80 rem under a finger their edge spaces
-      // were drawn as none (the triage's item 24), which the glue check reads here. Its
-      // landmark is the card the Dashboard draws, which every width draws.
+      // the list draws at once (`seedApprovalOnALongDashboard` hands its eight questions to
+      // her), so it draws "Show the next five · N left" under the items. That control and the
+      // approval link above it are the two places of these surfaces where the page's own words
+      // meet a value, and below 80 rem under a finger their edge spaces were drawn as none
+      // (the triage's item 24), which the glue check reads here. The control itself is the
+      // landmark: without it the surface holds nothing this check is here for.
       glueOnly: true,
-      landmarks: () => [{ selector: `[data-testid^="dashboard-item-"] [data-ask-card] ${head}` }],
+      landmarks: () => [{ selector: "[data-dashboard-more]" }],
       name: "a Dashboard of real length",
       open: () => issuePage(`/issues/${longDashboard.issueKey}/dashboard?issue_page=new`),
     },
@@ -10502,8 +10515,19 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
 
   const read = await card.evaluate((node) => {
     const window = document.documentElement.clientWidth;
-    const named = (part: Element) =>
-      `${part.tagName.toLowerCase()}.${(part.className || "").toString().slice(0, 40)}`;
+    // A part as a reader finds it: its tag, its first classes, its own data marks and its
+    // first words, so a failure says which part of the card runs past the window.
+    const named = (part: Element) => {
+      const marks = [...part.attributes]
+        .filter(({ name }) => name.startsWith("data-"))
+        .slice(0, 2)
+        .map(({ name, value }) =>
+          value === "" ? `[${name}]` : `[${name}="${value.slice(0, 16)}"]`
+        )
+        .join("");
+      const words = (part.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return `${part.tagName.toLowerCase()}.${(part.className || "").toString().slice(0, 40)}${marks}${words === "" ? "" : ` "${words}"`}`;
+    };
     const past: string[] = [];
     // The sheet the card stands in and how much more it holds across than it shows: a sheet
     // that scrolls sideways is the fault, whether or not the card's own box runs past the
@@ -10516,9 +10540,26 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
         if (over > 1) widest.push(`${named(part)} ends ${over} px past the window`);
       }
     }
+    // What a box holds past the window is drawn there only where nothing between it and the
+    // card cuts it: a line the card clips with its own ellipsis (`truncate`) keeps a box as
+    // wide as its whole text and draws none of it past the cut (the design's Part 5, 21.2
+    // rule 4, which row 63 reads for the byline's own name).
+    const clipped = (part: Element): boolean => {
+      for (let box = part.parentElement; box !== null; box = box.parentElement) {
+        const style = getComputedStyle(box);
+        if (
+          style.overflowX !== "visible" &&
+          Math.round(box.getBoundingClientRect().right) <= window + 1
+        ) {
+          return true;
+        }
+        if (box === node) break;
+      }
+      return false;
+    };
     for (const part of [node, ...node.querySelectorAll("*")]) {
       const box = part.getBoundingClientRect();
-      if (box.width > 0 && Math.round(box.right) > window + 1) {
+      if (box.width > 0 && Math.round(box.right) > window + 1 && !clipped(part)) {
         past.push(`${named(part)} ends at ${Math.round(box.right)}`);
       }
     }

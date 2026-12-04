@@ -532,6 +532,17 @@ export const NODE_ROW_LAYOUT = {
   /** Its second, smaller line: the state; on a phone, after the first on the same line. */
   marginState:
     "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
+  /** The rail under the row's words, which a row that draws the question's card gives it at
+   *  every width (`RowMargin`'s `under`), as a phone gives every row: the words' column, a
+   *  line of its own under them, read from the left. The row's third column is content-sized,
+   *  so with nothing in it the card takes the width the rail would have taken and every card
+   *  of the list is one width (the design's Part 5, 21.2 rules 1 and 2). */
+  marginUnder: "col-start-2 row-start-2 min-w-0 self-start text-left text-xs leading-4",
+  /** Its first line there: the tag, the author and the time, from the left. */
+  marginLineUnder: "flex flex-wrap items-baseline justify-start gap-x-1.5",
+  /** Its state there, after the first line as a phone draws it. */
+  marginStateUnder:
+    "inline-flex flex-wrap items-center justify-start gap-x-1.5 leading-4 font-semibold",
 } as const;
 
 /**
@@ -794,13 +805,25 @@ export function RowMargin({
   node,
   tabStops,
   tone,
+  under = false,
 }: {
   author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
   context: boolean;
   node: TreeNode;
   tabStops: boolean;
   tone: Tone;
+  /** Whether the rail stands under the row's words rather than beside them, as it does on a
+   *  phone at every row: a row that draws the question's own card gives the card the width the
+   *  rail would take, so every card of the list is one width (the design's Part 5, 21.2 rules
+   *  1 and 2; the triage's item 21, "one card is about 20 px narrower than its neighbours").
+   *  The row's third column is content-sized (`NODE_ROW_LAYOUT.box`'s `fit-content(40%)`), so
+   *  with nothing in it the words' column takes the row. */
+  under?: boolean;
 }): ReactNode {
+  // Under the words the rail takes the place a phone gives it at every row, and beside them
+  // the third column it has always had.
+  const railClass = `${under ? NODE_ROW_LAYOUT.marginUnder : NODE_ROW_LAYOUT.margin} ${pageQuietText}`;
+  const railLine = under ? NODE_ROW_LAYOUT.marginLineUnder : NODE_ROW_LAYOUT.marginLine;
   const stateGlyphs: Readonly<Record<string, Readonly<Record<string, string>>>> =
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
@@ -811,8 +834,8 @@ export function RowMargin({
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
     return (
-      <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-        <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
+      <div className={railClass} data-node-margin="">
+        <div className={railLine} data-node-margin-line="">
           {/* A plain span: its link stays inline, so the 6 px a link's touch target takes above
               and below it on a phone adds nothing to the line's height. */}
           <span data-node-tag="">
@@ -823,8 +846,8 @@ export function RowMargin({
     );
   }
   return (
-    <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-      <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
+    <div className={railClass} data-node-margin="">
+      <div className={railLine} data-node-margin-line="">
         {UNTYPED[node.type] === true ? null : (
           <span
             className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${pageKindTag[tone]}`}
@@ -886,7 +909,7 @@ export function RowMargin({
         )}
       </div>
       {node.state === undefined && node.unsure !== true ? null : (
-        <div className={NODE_ROW_LAYOUT.marginState}>
+        <div className={under ? NODE_ROW_LAYOUT.marginStateUnder : NODE_ROW_LAYOUT.marginState}>
           {node.state === undefined ? null : (
             <span
               className={`inline-flex items-center gap-1 ${context ? "" : pageStateText[stateTone(node)]}`}

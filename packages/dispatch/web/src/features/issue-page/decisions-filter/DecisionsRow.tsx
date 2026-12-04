@@ -417,6 +417,12 @@ export function DecisionsRow({
           }}
           tabStops={false}
           tone={tone}
+          // Where the question's own card stands on the row, the rail stands under it rather
+          // than beside it: the row's third column is content-sized, so a rail of its own
+          // width made each card as wide as that row's rail left it - one card about 20 px
+          // narrower than its neighbours (`decisions-2947-1440x900-whole-7.png`; the triage's
+          // item 21; the design's Part 5, 21.2 rules 1 and 2).
+          under={cardAsk !== undefined}
         />
         {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
       </div>

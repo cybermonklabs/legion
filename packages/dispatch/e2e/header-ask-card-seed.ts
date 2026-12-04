@@ -273,7 +273,17 @@ export async function seedDecisionsCards(): Promise<DecisionsCardsSeed> {
     selected: [OPTIONS[0]],
     text: SETTLED_NOTE,
   });
-  const long = await createAsk(issue.key, { question: LONG_QUESTION, urgency: "low" }, asker);
+  // The long question is asked by a session whose title is long, so its row's rail is wider
+  // than its neighbours': where the rail stands beside the card, that row's card is as narrow
+  // as the rail leaves it, which is the triage's item 21 ("one card is about 20 px narrower
+  // than its neighbours"). Row 21 reads that every card of the view is one width.
+  const implementer = liveSession("hac-decisions-implementer", KEY_ENDED_TITLE);
+  await setLiveSessions([implementer]);
+  const long = await createAsk(
+    issue.key,
+    { question: LONG_QUESTION, urgency: "low" },
+    { actor: { id: implementer.session_id, kind: "session" as const }, as: "agent" as const }
+  );
   await expectWaitsOnReader(long.id);
   return {
     answeredAskId: answered.id,
@@ -384,12 +394,15 @@ export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed>
 const LONG_DASHBOARD_ASKS = 8;
 
 /** An approval request that waits on the reader, on an issue whose Dashboard is of real length,
- *  as INFRA-481's copy is: eight questions wait on the reader beside the request, each with
- *  replies and with options to draw, so the Dashboard's list of what waits fills the column
- *  above the sidebar on a phone, where the sidebar stands after the body (the design's 11.2).
+ *  as INFRA-481's copy is: eight questions wait on the reader beside the request, each handed
+ *  to her and replied to by the agent that asked, so each is an item of what waits on her and
+ *  the Dashboard's list draws its first five with "Show the next five · 4 left" under them
+ *  (`dashboard/WaitingList.tsx`). With options to draw, the list fills the column above the
+ *  sidebar on a phone, where the sidebar stands after the body (the design's 11.2).
  *  Row 26 reads the Review group's controls on it: at `929e82fb` the group was drawn in the
  *  first quiet moment of that filling and carried thousands of pixels down the page by the rest
- *  of it (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). */
+ *  of it (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). The glue audit's
+ *  own surface reads the control under the list (`header-ask-card.e2e.ts`'s `GLUED_PARTS`). */
 export async function seedApprovalOnALongDashboard(): Promise<OpenAskSeed> {
   const key = await project();
   const issue = await createIssue({
@@ -417,11 +430,17 @@ export async function seedApprovalOnALongDashboard(): Promise<OpenAskSeed> {
       },
       asker
     );
+    // Handed to the reader, and the one reply written by the agent that asked, so the turn is
+    // hers and the question stands among what waits on her: a question nobody hands on waits on
+    // the issue's assignee, and this issue has none, so the Dashboard listed the request alone
+    // and drew no "Show the next five".
+    await handAskOn(ask.id, "alice");
     await createComment(
       issue.key,
       { ask_id: ask.id, body: `Reply ${index + 1}: the caller is answered from the catalogue.` },
-      replyAuthor(index, LONG_DASHBOARD_ASKS)
+      asker
     );
+    await expectWaitsOnReader(ask.id);
   }
   expect(opened.ask.kind).toBe("approval");
   await expectWaitsOnReader(opened.ask.id);
@@ -724,7 +743,22 @@ export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: s
   const issue = await createIssue({
     force: true,
     project: key,
-    spec: `# Search\n\nThe search service ${ANCHOR_QUOTE} while the mirror is quiet.\n\nPreview sample: ${LONG_ANCHOR_QUOTE}, read once an hour.\n`,
+    // A document of real length, as the picture's is: the margin's sheet stands over a page of
+    // many blocks, each a place a card could be anchored to, so the sheet's own list and the
+    // document under it are both of the preview's size (the triage's item 14).
+    spec: [
+      "# Search",
+      "",
+      `The search service ${ANCHOR_QUOTE} while the mirror is quiet.`,
+      "",
+      `Preview sample: ${LONG_ANCHOR_QUOTE}, read once an hour.`,
+      "",
+      ...Array.from(
+        { length: 24 },
+        (_, index) =>
+          `Step ${index + 1}: the mirror replays the window it holds, the reader is told what moved, and the next window opens once the replica has caught up.\n`
+      ),
+    ].join("\n"),
     title: "The search index's overnight rebuild window, read from the mirror",
   });
   await patchIssue(issue.key, { priority: 2 });
@@ -754,6 +788,13 @@ export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: s
     issue.key,
     { ask_id: ask.id, body: "The mirror is read from the replica, an hour after the drain." },
     asSession(OTHER_SESSION)
+  );
+  // A person's reply under the open card: a person's avatar is the round one, as the picture's
+  // card draws beside the agent's square one (the design's Part 3, 15.2, Person).
+  await createComment(
+    issue.key,
+    { ask_id: ask.id, body: "Bob: the window still fits, as long as the replica keeps up." },
+    { login: "bob" }
   );
   expect(ask.anchor).toMatchObject({
     artifact_id: issue.primary_artifact_id,
