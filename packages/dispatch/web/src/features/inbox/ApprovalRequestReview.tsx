@@ -282,7 +282,6 @@ export function ApprovalRequestReview({
           {...heldPress(approve.isPending, () =>
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);
-              // The surface pressed is Approve itself.
               const button = approveButton.current;
               approve.mutate({
                 ask,

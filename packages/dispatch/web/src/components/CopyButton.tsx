@@ -197,7 +197,7 @@ export function CopyButton({
 interface FocusTrail {
   /** `copyText`'s fallback box, once it has taken the focus since the press, else null. */
   readonly box: HTMLElement | null;
-  /** Where the focus goes back to from that box, as `followFocus` says. */
+  /** The button, where the box took the press's own focus (`followFocus`), else null. */
   readonly from: HTMLElement | null;
   /** The element the focus last landed on, or null where it has landed on none since the press. */
   readonly last: HTMLElement | null;
@@ -209,19 +209,20 @@ interface FocusTrail {
 }
 
 /** Records, from a press of `button` on, the element the focus last lands on and, each time
- *  `copyText`'s fallback box takes the focus, where it goes back to (`from`), until `stop`. The
- *  box's `focusin` names the element it took the focus from (`relatedTarget`), and names none
- *  where the focus was on the body; a named element that has left the page, which a live update
- *  can take away with no event, counts as the body too. Neither says who put the focus there, so
- *  the press watches the reader from here on (`watchFocusLeaving`): a focus that lands outside
- *  the button and the box, or a pointer press there, is the reader moving on. Until then a box
- *  that took the focus from the body, or from an element that holds the button, gives it back to
- *  the button, since the press put it there: Safari's pointer press can leave the focus on an
- *  element that holds the button, or on the body (`focusIsLoose`). A box that took it from any
- *  other element, or from any element once the reader has moved, gives it back to that element.
- *  Once the reader has moved, a box that took it from the body gives none back: a live update that
- *  took away the control the reader moved to, or their click on plain text that nothing above
- *  takes a focus for, left it there, and it stays there. */
+ *  `copyText`'s fallback box takes the focus, whether it goes back to the button (`from`), until
+ *  `stop`. The box's `focusin` names the element it took the focus from (`relatedTarget`), and
+ *  names none where the focus was on the body; a named element that has left the page, which a
+ *  live update can take away with no event, counts as the body too. Neither says who put the
+ *  focus there, so the press watches the reader from here on (`watchFocusLeaving`): a focus that
+ *  lands outside the button and the box, or a pointer press there, is the reader moving on. Until
+ *  then a box that took the focus from the body, or from an element that holds the button, gives
+ *  it back to the button, since the press put it there: Safari's pointer press can leave the
+ *  focus on an element that holds the button, or on the body (`focusIsLoose`). A box that took it
+ *  from any other element, or from any element once the reader has moved, leaves it to
+ *  `copyText`, which gives it back to that element. Once the reader has moved, a box that took it
+ *  from the body gives none back: a live update that took away the control the reader moved to,
+ *  or their click on plain text that nothing above takes a focus for, left it there, and it stays
+ *  there. */
 function followFocus(button: HTMLElement): FocusTrail {
   let box: HTMLElement | null = null;
   let from: HTMLElement | null = null;
@@ -237,7 +238,7 @@ function followFocus(button: HTMLElement): FocusTrail {
     const held = named instanceof HTMLElement && named.isConnected ? named : null;
     box = target;
     taken = held;
-    from = !moved && (held === null || held.contains(button)) ? button : held;
+    from = !moved && (held === null || held.contains(button)) ? button : null;
   };
   document.addEventListener("focusin", record);
   const endWatch = watchFocusLeaving(
@@ -271,12 +272,12 @@ function followFocus(button: HTMLElement): FocusTrail {
 /** Gives the focus back to `from` (`FocusTrail`) once `copyText`'s fallback box has taken it and
  *  left the page, where nothing has taken it since but the fallback's own give-back: the focus is
  *  on the document, or on the element the box took it from (`taken`), where the fallback put it
- *  back. That element is `from` itself, but where Safari's pointer press had left the focus on an
- *  element that holds the button, whose focus the press put there too. */
+ *  back. That element is the button itself, or an element that holds it, where Safari's pointer
+ *  press put the focus. */
 function returnFocus(trail: FocusTrail): void {
   const { box, from, last, taken } = trail;
   if (box === null || box.isConnected || from === null || !from.isConnected) return;
-  if (last !== box && (taken === null || last !== taken)) return;
+  if (last !== box && last !== taken) return;
   const active = document.activeElement;
   if (active !== from && (focusOnDocument() || active === taken)) from.focus();
 }

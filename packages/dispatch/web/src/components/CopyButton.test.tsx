@@ -253,11 +253,11 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
 
 // Where an element above the copy button takes a focus, as the page's main element does on every
 // page, Safari's pointer press of the button focuses that element. Where the clipboard then
-// refuses, the box takes the focus from that element, which holds the button, and leaves the
-// page. The press put the focus there, so the loss is the copy's own, and the focus goes back to
-// the copy button, not to the element. The press here is a click whose `mousedown` default, the
-// move of the focus to the button, is prevented, and whose `mousedown` focuses the element above
-// it, as WebKit's walk does.
+// refuses, the box takes the focus from that element, which holds the button, and gives it back
+// to that element as the box leaves the page. The press put the focus there, so the move is the
+// copy's own, and the focus goes on to the copy button, not staying on the element. The press
+// here is a click whose `mousedown` default, the move of the focus to the button, is prevented,
+// and whose `mousedown` focuses the element above it, as WebKit's walk does.
 test("inside NoTooltips a pointer press of copy, as Safari makes it where an element above takes the focus, whose clipboard refuses gives the focus back to the copy button", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
