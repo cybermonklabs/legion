@@ -8,6 +8,9 @@
 DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
+CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
+SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
+CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
@@ -63,6 +66,20 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                      f"which holds its server's port through it (`packages/dispatch/e2e/run-server.sh#held_port`); {DISPATCH_UI_HARNESS} runs that file"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and `packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch` import @legion/envoy-client/test/fake-dispatch, and {DISPATCH_UI_HARNESS} runs both"),
     (TEST_FIXTURES_SRC, f"packages/dispatch's web and e2e/__tests__ suites import @legion/test-fixtures, and {at('dispatch-ui', 'Test dispatch dashboard')} and {DISPATCH_UI_HARNESS} run them; packages/proof-editor/tests/build-upstream-tarball.test.ts imports its temporary-directories fixture, and {at('dispatch-ui', 'Test proof editor')} runs it"),
+    # The census groups read files outside the two packages: the scripts group each workflow's
+    # steps, each shell script of .github/scripts that a step runs and docs/testing.md, and the
+    # guidance group each tracked file that names the package README's path. Each file below
+    # holds a place or a citation now; the daily run of every job finds a new one.
+    ("docs/testing.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE` reads it as a guide of both packages, and the commands it names are places that {CENSUS} prints"),
+    (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
+    (".github/workflows/dispatch-browser-nightly.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
+    (".github/workflows/docs-site.yaml", f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
+    (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
+    ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
+    (f"{ENVOY}/cmd/dispatch/README.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
+    (f"{ENVOY}/deploy/compose/dispatch.acceptance.compose.yml", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
+    ("docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
+    ("docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
 ) + envoy_client_dep("`packages/envoy-client/test/fake-dispatch.ts#DispatchServiceError` imports ../src/dispatch-http, which the two suites "
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
