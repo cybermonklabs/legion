@@ -171,18 +171,6 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
-	if n > s.pool.size {
-		if n > testlimits.MaxProcessesAtOnce {
-			t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
-				"lane's Postgres is sized from that constant: raise it, so the lanes grow with it",
-				name, n, testlimits.MaxProcessesAtOnce)
-		}
-		t.Fatalf("%s runs %d Dispatch processes at once, and this binary may run %d: its take of the test "+
-			"connection budget lowered testlimits.MaxProcessesAtOnce's %d to no fewer than "+
-			"testlimits.FewestProcesses, the fewest at which every test can run: raise FewestProcesses to cover "+
-			"these %d beside the slots of the tests that pause at t.Parallel holding processes",
-			name, n, s.pool.size, testlimits.MaxProcessesAtOnce, n)
-	}
 	s.mu.Lock()
 	line := s.lineOf(name)
 	holding := 0
@@ -202,13 +190,12 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 				"constant: raise it, so the lanes grow with it", name, n, err, n, refused.paused,
 				testlimits.MaxProcessesAtOnce)
 		}
-		if s.pool.size < testlimits.MaxProcessesAtOnce {
-			t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
-				"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
-				"FewestProcesses must cover the slots of the tests that pause at t.Parallel holding processes "+
-				"plus these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
-		}
-		t.Fatalf("%s cannot reserve %d process slots: %v", name, n, err)
+		// These n beside the paused slots are more than the pool (take) and no more than
+		// MaxProcessesAtOnce, so the pool is below that constant: the take of the budget lowered it.
+		t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
+			"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
+			"FewestProcesses must cover the slots of the tests that pause at t.Parallel holding processes "+
+			"plus these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
 	own := line[0]
 	s.mu.Lock()
