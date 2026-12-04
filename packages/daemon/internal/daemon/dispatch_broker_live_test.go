@@ -1831,6 +1831,9 @@ func daemonPlan() dispatch.PlanWrite {
 // internal/dispatch's HTTPClient, every write and every read, Whoami among them, on the
 // daemon's issue of P and project P. The document UploadArtifact writes is named for the run, as
 // the role scripts' documents are, so each run's upload is a first upload, which names no token.
+// SetAcceptanceStatus writes retro, as sign_off writes it, at the sequence of the read before it
+// and under a key of its own (the issue has no child, so no open child of another project refuses
+// it), and HandOver, at the next read's sequence, takes the issue back out of it.
 // The step record PutStep writes is a fresh one at each run of the script, the first write of its
 // run (daemonStep); PutStepRating rates that same record, a retro's, PutStepExperiment writes its
 // issue's experiment and variant onto it, and PutPlan writes a fresh default plan of the run.
@@ -1854,6 +1857,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
+	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, strings.Repeat("0", 40)); return err })
 	call("WebhookAppInstalled", true, func() error {
@@ -1861,6 +1865,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
+	call("IssueRow", true, readIssue)
+	call("SetAcceptanceStatus", false, func() error {
+		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{Key: "rig-" + run + "-acceptance-" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq})
+		return err
+	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
