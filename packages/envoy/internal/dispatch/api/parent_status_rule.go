@@ -446,10 +446,10 @@ func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []par
 // project and whether that project is private. An answer that can name an issue of such a project
 // leaves it out through here: the issues of a 409 PARENT_STATUS_CONFLICT (seenConflictIssues), the
 // children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), the checks that a result's check
-// value matches (resolveCheck), and the check results an image's references list beside it
-// (artifactScreenshots), once for the issue each was recorded on and once for its check's. Each
-// caller answers a caller that names no project, "", before it calls this, since such a caller
-// sees every item.
+// value matches (resolveCheck), the citing items of an artifact's references (seenReferencedBy),
+// and the check results an image's references list beside it (artifactScreenshots), once for the
+// issue each was recorded on and once for its check's. Each caller answers a caller that names no
+// project, "", before it calls this, since such a caller sees every item.
 func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
 	seen := make([]T, 0, len(items))
 	for _, item := range items {

@@ -26,7 +26,8 @@ import (
 // (writeUploadStoreFailure), whether its row keeps the bytes too (fleetServesFilesFromRows),
 // and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
 // (artifacts.go) call them; the rows they read and write are theirs. The upload's transaction
-// itself makes one store write, files.KeepForUpload's (queueFileVersion, artifacts.go).
+// itself makes at most one store write, files.KeepForUpload's (queueFileVersion, artifacts.go),
+// only where a removal of the hash stands.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -49,8 +50,9 @@ import (
 // row records the hash the object is keyed by, and the bytes too only while a live server process
 // has no bucket (fleetServesFilesFromRows).
 //
-// The transaction's one store write is files.KeepForUpload's (queueFileVersion), whose comment
-// gives the order of an upload and a removal pass on one hash.
+// The transaction makes at most one store write, files.KeepForUpload's (queueFileVersion), only
+// where a removal of the hash stands; its comment gives the order of an upload and a removal pass
+// on one hash.
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer specWriter, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
@@ -201,10 +203,8 @@ const (
 // mid-stream rather than ending it as if whole.
 //
 // A store that holds no object under the row's hash answers 500 FILE_MISSING with an error line,
-// bytes the store lost, but only where the version is still live: a delete that took the version
-// after its row was read, and the removal pass of its hash after that, leave the store no object
-// too, so the version's mark is read again first (refuseVersionDeletedSince), and a version a
-// delete took is refused 410 ARTIFACT_DELETED as any read of it is, with no error line.
+// bytes the store lost, unless refuseVersionDeletedSince finds a delete raced the read
+// (serveArtifactVersion).
 //
 // The answer is named filename (versionFilename, attachmentDisposition), so a saved file keeps
 // the artifact's name rather than the version number the address ends in. A version's bytes
@@ -285,19 +285,22 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 }
 
-// refuseVersionDeletedSince reads the mark of version number of artifact again, in a statement of
-// its own, and answers the refusal of a version a delete took (deletedVersionRefusal) where one
-// took it since an earlier read found it live, nil where it is still live, or the read's own
-// failure.
+// refuseVersionDeletedSince reads the marks of artifact and of its version number again, in a
+// statement of its own, and answers deletedVersionRefusal where a delete took either since an
+// earlier read found it live, nil where both are still live, or the read's own failure.
 func (s *server) refuseVersionDeletedSince(ctx context.Context, artifact model.Artifact, number int) error {
-	var deletedAt *time.Time
-	var deletedBy []byte
+	var fileDeletedAt, deletedAt *time.Time
+	var fileDeletedBy, deletedBy []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select deleted_at, deleted_by from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&deletedAt, &deletedBy); err != nil {
+		select `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`,
+		       v.deleted_at, v.deleted_by
+		from artifact_versions v
+		join artifacts a on a.id = v.artifact_id
+		where v.artifact_id = $1 and v.number = $2
+	`, artifact.ID, number).Scan(&fileDeletedAt, &fileDeletedBy, &deletedAt, &deletedBy); err != nil {
 		return fmt.Errorf("read the mark of version %d of %s again: %w", number, artifact.ID, err)
 	}
-	return deletedVersionRefusal(artifact, number, deletedAt, deletedBy)
+	return deletedVersionRefusal(artifact, number, fileDeletedAt, fileDeletedBy, deletedAt, deletedBy)
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

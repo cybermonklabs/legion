@@ -847,8 +847,8 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 // `@v<N>` after a `dispatch://` slug, `?v=` on an issue's or an agent's page and `?version=` on a
 // project's document page, its query decoded as the dashboard decodes one. A reference that pins
 // nothing, a page's parameter of the other kind of page, and a number past what a version's
-// integer column holds all pin nothing. The Ref is ParseRef's, which holds no pin, and ExtractAt
-// reads the same version in text.
+// integer column holds all pin nothing. The Ref holds no pin, and ExtractAt reads the same
+// version in text.
 func TestParseRefVersionReadsTheVersionAReferencePins(t *testing.T) {
 	const server = "https://dispatch.example"
 	for raw, want := range map[string]int{
@@ -879,8 +879,15 @@ func TestParseRefVersionReadsTheVersionAReferencePins(t *testing.T) {
 		if got != want {
 			t.Errorf("ParseRefVersion(%q) pins %d; want %d", raw, got, want)
 		}
-		if plain, _ := ParseRef(raw, NewOrigins(server)); ref != plain || ref.Pin != 0 {
-			t.Errorf("ParseRefVersion(%q) = %#v; want ParseRef's %#v, with no pin", raw, ref, plain)
+		if ref.Pin != 0 {
+			t.Errorf("ParseRefVersion(%q) = %#v; want no pin on an artifact Ref", raw, ref)
+		}
+		if rest, dispatch := strings.CutPrefix(raw, "dispatch://"); dispatch {
+			if direct, version, ok := parseDispatch(rest); !ok || direct != ref || direct.Pin != 0 || version != want {
+				t.Errorf("parseDispatch(%q) = %#v, %d, %t; want %#v, %d, true", rest, direct, version, ok, ref, want)
+			}
+		} else if direct, version, ok := parseServer(raw, NewOrigins(server)); !ok || direct != ref || direct.Pin != 0 || version != want {
+			t.Errorf("parseServer(%q) = %#v, %d, %t; want %#v, %d, true", raw, direct, version, ok, ref, want)
 		}
 		if located := ExtractAt(raw, NewOrigins(server)); len(located) != 1 || located[0].Ref != ref || located[0].Version != want {
 			t.Errorf("ExtractAt(%q) = %#v; want %#v at version %d", raw, located, ref, want)

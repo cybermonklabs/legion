@@ -1266,18 +1266,67 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	caller, _ := s.callerProject(r)
 	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	caller, _ := s.callerProject(r)
+	referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, caller, referencedBy)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	screenshots, err := artifactScreenshots(r.Context(), s.deps.Store.Pool, who, caller, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy, Screenshots: screenshots})
+}
+
+// seenReferencedBy is edges without each citing item of a private project that caller, the one
+// project the request's credential names, does not name (seenBy), as artifactScreenshots leaves
+// out such results. A caller whose credential names no project, "", sees every edge with no extra
+// read. Each edge carries its node's own project (refs.ReferencedBy), so one statement reads which
+// of those projects are private.
+func seenReferencedBy(ctx context.Context, q queryer, caller string, edges []model.ReferencedBy) ([]model.ReferencedBy, error) {
+	if caller == "" || len(edges) == 0 {
+		return edges, nil
+	}
+	projects := make([]string, 0, len(edges))
+	seen := make(map[string]struct{}, len(edges))
+	for _, edge := range edges {
+		if edge.Project == "" {
+			continue
+		}
+		if _, listed := seen[edge.Project]; !listed {
+			seen[edge.Project] = struct{}{}
+			projects = append(projects, edge.Project)
+		}
+	}
+	if len(projects) == 0 {
+		return edges, nil
+	}
+	rows, err := q.Query(ctx, `
+		select key from projects where key = any($1) and visibility = 'private'
+	`, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the visibility of citing items' projects: %w", err)
+	}
+	defer rows.Close()
+	private := make(map[string]bool)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("scan a private project key: %w", err)
+		}
+		private[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the visibility of citing items' projects: %w", err)
+	}
+	return seenBy(caller, edges, func(edge model.ReferencedBy) (string, bool) { return edge.Project, private[edge.Project] }), nil
 }
 
 // artifactScreenshots is the screenshots member of an artifact's references answer (GET

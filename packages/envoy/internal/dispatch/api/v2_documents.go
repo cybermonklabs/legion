@@ -924,7 +924,13 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
+		caller, _ := s.callerProject(r)
 		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.RefKey, s.deps.Origins)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, caller, referencedBy)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -935,7 +941,6 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 				Kind: edge.Kind, ID: edge.ID, IssueKey: edge.IssueKey, Project: edge.Project, Excerpt: edge.Excerpt, RefKey: edge.RefKey, Ref: edge.Ref,
 			}
 		}
-		caller, _ := s.callerProject(r)
 		if screenshots, err = artifactScreenshots(r.Context(), s.deps.Store.Pool, s.requestReader(r), caller, artifact); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

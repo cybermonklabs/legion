@@ -484,17 +484,19 @@ func TestFileDeleteLinkedItemRefs(t *testing.T) {
 	requireRefs(t, "after the delete")
 }
 
-// TestFileDeleteLinkedItemsOfAPrivateIssue: the screenshots member of an image's references answer
-// lists a check result to a caller only where the caller may see the issue the result was recorded
-// on and its check's document, as the items citing the image are listed (refs.VisibleKind), and
-// where a credential that names one project sees both issues (seenBy): it lists no result recorded
-// on, or proving a check of, an issue of a private project the credential does not name, so such
-// a caller learns neither that issue's key nor its check's block. The image, of an issue of a
-// public project, is named by three results: one recorded on the image's issue against a check of
-// its parent, an issue of a private project; one recorded on a child of the image's issue in that
-// private project against a check of the image's issue; and one recorded on the image's issue
-// against its own check. At /api/v1 and /api/v2, a token naming the image's project reads the third
-// alone; a token naming the private project, and a person, read all three.
+// TestFileDeleteLinkedItemsOfAPrivateIssue: an image's references answer holds both the items
+// citing it (referenced_by at /api/v1, items at /api/v2) and its screenshots member to the
+// private-project rule (seenBy): a credential naming one project sees no citing item of a private
+// project it does not name, and no check result recorded on, or proving a check of, an issue of
+// such a project, so such a caller learns neither a private document's slug in ref nor a private
+// issue's key or check block. The image, of an issue of a public project, is named by three
+// results: one recorded on the image's issue against a check of its parent, an issue of a private
+// project; one recorded on a child of the image's issue in that private project against a check of
+// the image's issue; and one recorded on the image's issue against its own check. It is also cited
+// by a comment on its own issue and a comment on a document of the private project. At /api/v1 and
+// /api/v2, a token naming the image's project reads the third result and the public comment alone,
+// with no private document slug in the answer; a token naming the private project, and a person
+// who can read both, read all three results and both citing comments.
 func TestFileDeleteLinkedItemsOfAPrivateIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -520,25 +522,38 @@ func TestFileDeleteLinkedItemsOfAPrivateIssue(t *testing.T) {
 	onPrivateCheck := record(own, "k1")
 	fromPrivateIssue := record(child, "k3")
 	onOwnCheck := record(own, "k3")
+	privateDoc := uploadDocument(t, rig.handler, "/api/v1/projects/"+privateTestProject, "secret-notes.md", "# Secret notes\n").Artifact
+	privateComment := postedID(t, rig.handler, "/api/v1/artifacts/"+privateDoc.ID+"/comments", map[string]any{
+		"body": "The image is " + ref + ".",
+	})
+	ownComment := postedID(t, rig.handler, "/api/v1/issues/"+own+"/comments", map[string]any{
+		"body": "Our own comment on " + ref + ".",
+	})
+	for _, link := range []string{privateComment, ownComment} {
+		awaitLinked(t, rig.handler, ref, link)
+	}
 	rig.makePrivate(t)
 
-	every := []string{onOwnCheck, fromPrivateIssue, onPrivateCheck}
+	everyShot := []string{onOwnCheck, fromPrivateIssue, onPrivateCheck}
+	bothCiting := []string{ownComment, privateComment}
+	slices.Sort(bothCiting)
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/artifacts/" + image.ID + "/references"
 		for _, reader := range []struct {
-			name string
-			read func() *httptest.ResponseRecorder
-			want []string
+			name       string
+			read       func() *httptest.ResponseRecorder
+			wantShots  []string
+			wantCiting []string
 		}{
 			{"a token naming the image's project alone", func() *httptest.ResponseRecorder {
 				return rig.send(t, scopedToken, http.MethodGet, path, nil)
-			}, []string{onOwnCheck}},
+			}, []string{onOwnCheck}, []string{ownComment}},
 			{"a token naming the private project", func() *httptest.ResponseRecorder {
 				return rig.send(t, namingToken, http.MethodGet, path, nil)
-			}, every},
+			}, everyShot, bothCiting},
 			{"a person", func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
-			}, every},
+			}, everyShot, bothCiting},
 		} {
 			read := decodeFileReferences(t, "GET "+path+" as "+reader.name, reader.read())
 			var listed []string
@@ -547,8 +562,14 @@ func TestFileDeleteLinkedItemsOfAPrivateIssue(t *testing.T) {
 					listed = append(listed, shot.ResultID)
 				}
 			}
-			if read.screenshots == nil || !slices.Equal(listed, reader.want) {
-				t.Errorf("GET %s as %s lists the screenshots of the results %v, want %v", path, reader.name, listed, reader.want)
+			if read.screenshots == nil || !slices.Equal(listed, reader.wantShots) {
+				t.Errorf("GET %s as %s lists the screenshots of the results %v, want %v", path, reader.name, listed, reader.wantShots)
+			}
+			if !slices.Equal(read.citing, reader.wantCiting) {
+				t.Errorf("GET %s as %s lists the citing items %v (refs %v), want %v", path, reader.name, read.citing, read.refs, reader.wantCiting)
+			}
+			if slices.Contains(reader.wantCiting, privateComment) && read.refs[privateComment] != "dispatch://"+privateTestProject+"/artifact/"+privateDoc.Slug+"/comment/"+privateComment {
+				t.Errorf("GET %s as %s answers ref %q for the private comment, want its project-document ref", path, reader.name, read.refs[privateComment])
 			}
 		}
 	}

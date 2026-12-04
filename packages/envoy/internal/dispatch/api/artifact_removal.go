@@ -577,12 +577,18 @@ func fileVersionDeletedError(artifact model.Artifact, version model.Version) err
 	return &artifactDeletedRefusal{artifact: artifact, version: &version}
 }
 
-// deletedVersionRefusal is fileVersionDeletedError of version number of artifact, given the mark a
-// read of the version's row found (deleted_at, and deleted_by as its row stores it): the refusal
-// of a version a delete took, and nil where the row is live. The reads of a version's row that run
-// after the read of the artifact's versions read its mark again so (serveArtifactVersion,
-// refuseVersionDeletedSince), since a delete can take the version in between.
-func deletedVersionRefusal(artifact model.Artifact, number int, deletedAt *time.Time, deletedBy []byte) error {
+// deletedVersionRefusal is fileDeletedError where the file's mark is set, else
+// fileVersionDeletedError of version number where the version's mark is set, else nil, given the
+// marks a version-bytes read or re-read found for a racing delete (serveArtifactVersion).
+func deletedVersionRefusal(artifact model.Artifact, number int, fileDeletedAt *time.Time, fileDeletedBy []byte, deletedAt *time.Time, deletedBy []byte) error {
+	fileAt, fileBy, err := model.DeletedPostMark(fileDeletedAt, fileDeletedBy)
+	if err != nil {
+		return fmt.Errorf("decode the actor that deleted %s: %w", artifact.ID, err)
+	}
+	artifact.DeletedAt, artifact.DeletedBy = fileAt, fileBy
+	if refusal := fileDeletedError(artifact); refusal != nil {
+		return refusal
+	}
 	at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
 	if err != nil {
 		return fmt.Errorf("decode the actor that deleted version %d of %s: %w", number, artifact.ID, err)

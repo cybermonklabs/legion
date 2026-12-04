@@ -1572,17 +1572,16 @@ func (s *gettingStore) Get(ctx context.Context, sha string) (*files.Object, erro
 }
 
 // TestFileDeleteVersionReadRacingTheDelete: a read of a file version's bytes that a delete takes
-// while the read runs answers 410 ARTIFACT_DELETED in the version's words, with the mark the
-// version's row holds, at /api/v1 and /api/v2, and never 500 FILE_MISSING, the answer of bytes the
-// store lost, whose branch alone writes the error line that sends an operator to the bucket's
-// versioning (serveFileVersion). Three reads: one whose version a delete takes after the read of
-// the file's versions found it live and before the read of its bytes (the server's seam between
-// the two, server.betweenVersionReads), so the bytes read finds the version's tombstone; one whose
-// version a delete takes, and whose object the removal pass of its hash removes, after the bytes
-// read and before the store opens the object (the store's own Get), so the store answers
-// ErrNotFound and the read reads the version's mark again; and, with no race, a version of a file
-// at a role's slug that the file's delete took and that a Markdown upload then made that role's
-// document, an artifact of kind doc now whose version stores no Markdown.
+// while the read runs answers 410 ARTIFACT_DELETED at /api/v1 and /api/v2 - in the version's words
+// with its number where the delete took that version alone, and in the file's words with no
+// version where the delete took the whole file - and never 500 FILE_MISSING, the answer of bytes
+// the store lost, whose branch alone writes the error line that sends an operator to the bucket's
+// versioning (serveFileVersion). Both deletes race each seam: between the read of the file's
+// versions and the read of its bytes (server.betweenVersionReads), and after the bytes read and
+// before the store opens the object (the store's own Get, after the removal pass removes its
+// object); and, with no race, a version of a file at a role's slug that the file's delete took and
+// that a Markdown upload then made that role's document, an artifact of kind doc now whose version
+// stores no Markdown.
 func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 	t.Parallel()
 	store := &gettingStore{Memory: filestest.NewMemory()}
@@ -1590,11 +1589,16 @@ func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RACE", "Reads a delete races", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
 	pass := &files.RemovalPass{DB: database.Pool, Store: store, EarlierBuild: earlierFileRemoval}
-	// deleteFirst deletes version 1 of file as alice.
+	// deleteFirst deletes version 1 of file as alice; deleteWhole deletes the whole file.
 	deleteFirst := func(t *testing.T, file model.Artifact) {
 		t.Helper()
 		requireDeleteAnswered(t, "delete version 1 of "+file.Name,
 			dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID+"/versions/1", nil, "alice"))
+	}
+	deleteWhole := func(t *testing.T, file model.Artifact) {
+		t.Helper()
+		requireDeleteAnswered(t, "delete whole file "+file.Name,
+			dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID, nil, "alice"))
 	}
 	// requireFirstDeleted fails t unless got, a read of version 1 of the file id named name, is
 	// that version refused in its own words with the mark its row holds now.
@@ -1606,38 +1610,55 @@ func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 		}
 		requireFileDeletedAnswer(t, what, got, name, *rows[0].DeletedAt, 1)
 	}
+	// requireWholeDeleted fails t unless got is the whole file refused in its own words, with no
+	// version, carrying the mark its newest version holds now.
+	requireWholeDeleted := func(t *testing.T, what string, got *httptest.ResponseRecorder, id, name string) {
+		t.Helper()
+		requireFileDeletedAnswer(t, what, got, name, newestMark(t, database, id), 0)
+	}
 
+	races := []struct {
+		name    string
+		slug    string
+		remove  func(t *testing.T, file model.Artifact)
+		require func(t *testing.T, what string, got *httptest.ResponseRecorder, id, name string)
+	}{
+		{"version delete", "ver", deleteFirst, requireFirstDeleted},
+		{"whole-file delete", "whole", deleteWhole, requireWholeDeleted},
+	}
 	for _, api := range []string{"v1", "v2"} {
-		t.Run("a delete between the read of the versions and the read of the bytes, at /api/"+api, func(t *testing.T) {
-			file := uploadVersions(t, handler, owner, "listed-"+api+".txt", "text/plain",
-				[]byte("Listed live at /api/"+api+".\n"), []byte("The version after it.\n"))
-			served.betweenVersionReads = func(_ context.Context, artifactID string, number int) {
-				if artifactID == file.ID && number == 1 {
-					deleteFirst(t, file)
+		for _, race := range races {
+			t.Run("a "+race.name+" between the read of the versions and the read of the bytes, at /api/"+api, func(t *testing.T) {
+				file := uploadVersions(t, handler, owner, "listed-"+race.slug+"-"+api+".txt", "text/plain",
+					[]byte("Listed live ("+race.slug+") at /api/"+api+".\n"), []byte("The version after it ("+race.slug+").\n"))
+				served.betweenVersionReads = func(_ context.Context, artifactID string, number int) {
+					if artifactID == file.ID && number == 1 {
+						race.remove(t, file)
+					}
 				}
-			}
-			t.Cleanup(func() { served.betweenVersionReads = nil })
-			target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
-			requireFirstDeleted(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
-		})
-		t.Run("a delete and its removal pass between the read of the bytes and the store's open, at /api/"+api, func(t *testing.T) {
-			first := []byte("Opened gone at /api/" + api + ".\n")
-			file := uploadVersions(t, handler, owner, "opened-"+api+".txt", "text/plain", first, []byte("The version after it.\n"))
-			sha := files.SHA256(first)
-			store.beforeGet = func(ctx context.Context, opened string) {
-				if opened != sha {
-					return
+				t.Cleanup(func() { served.betweenVersionReads = nil })
+				target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
+				race.require(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
+			})
+			t.Run("a "+race.name+" and its removal pass between the read of the bytes and the store's open, at /api/"+api, func(t *testing.T) {
+				first := []byte("Opened gone (" + race.slug + ") at /api/" + api + ".\n")
+				file := uploadVersions(t, handler, owner, "opened-"+race.slug+"-"+api+".txt", "text/plain", first, []byte("The version after it ("+race.slug+").\n"))
+				sha := files.SHA256(first)
+				store.beforeGet = func(ctx context.Context, opened string) {
+					if opened != sha {
+						return
+					}
+					race.remove(t, file)
+					pass.Pass(ctx)
+					if _, held := storedObject(t, store.Memory, sha); held {
+						t.Fatalf("the removal pass after the %s of %s left its object", race.name, file.Name)
+					}
 				}
-				deleteFirst(t, file)
-				pass.Pass(ctx)
-				if _, held := storedObject(t, store.Memory, sha); held {
-					t.Fatalf("the removal pass after the delete of version 1 of %s left its object", file.Name)
-				}
-			}
-			t.Cleanup(func() { store.beforeGet = nil })
-			target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
-			requireFirstDeleted(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
-		})
+				t.Cleanup(func() { store.beforeGet = nil })
+				target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
+				race.require(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
+			})
+		}
 	}
 
 	t.Run("a version the delete took of a file a Markdown upload made a role's document", func(t *testing.T) {
