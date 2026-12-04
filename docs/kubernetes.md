@@ -3243,6 +3243,23 @@ Each deleted open failure takes with it the time of its message's first failure:
 While the earlier release runs, it handles a failing message as it did before this release: it puts the message back and takes it again until it applies or the stream deletes it, and it terminates a message that does not decode, with no record of either.
 The given-up records stay as they were, and after the roll forward a replay or a discard takes them as before.
 
+#### Rolling back the release that tells the controller of a start that waits for its pod
+
+This release, cybermonklabs/legion#6855, tells the project's controller of a start that waits because the issue's pod was built before the deployment defined the start's role, where nothing ends that wait, in a controller notice of a new kind, `pod-wait-held` ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses) and [Idle release](#idle-release) say when).
+It adds no migration, no outbox kind and no contract entry: each notice is a `controller_notice` outbox row whose payload's `kind` is `pod-wait-held`.
+An earlier release refuses a controller notice of a kind it does not know (`record.DecodeOutboxPayload`, `unknown controller notice kind`), and its runner retries such a row on its backoff for ever.
+Run this with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`:
+
+```sql
+-- The notices to the controller of a start that waits for its pod.
+delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'pod-wait-held'
+  and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Each deleted row is a notice the controller never gets: a wait that a start's fence told, or a streak of a held suspension that keeps a waiting pod, which the release of a pod no claim owns told.
+Each such start goes on waiting on its row under a release that has the wait (`outbox.awaits_pod_since`); a rollback past that column also runs the way back of `20261201160224_outbox_awaits_pod`.
+After the roll forward, the fence tells again each wait whose row the earlier release tried, since that try's words carry no mark that the wait was told, and it tells no wait whose row still carries that mark.
+
 #### Rolling back the release that publishes each issue's role sessions to Dispatch
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
@@ -4981,8 +4998,7 @@ Under such a daemon, and at a release that keeps the daemon API contract, whose 
 A launch replaces a pod other roles of its issue still run in only when the pod cannot run the launching role as a pod created now would and no worker in it can be asked to push first (`movedInPod`, `internal/runtime/sandbox/addresses.go`):
 it runs the layout before one container, one launcher container per role, or its launchers dial a worker stream other than the one a pod created now is handed and never redial it.
 A pod the launch finds suspended, ended, with a failed init container, never started by its node (scheduled with `PodReadyToStartContainers=False`, created longer than the boot timeout ago, and scheduled longer than half the boot timeout or a minute ago, whichever is less), with a disk of the shape before the pod-owned disk, or whose launcher Secret no longer binds it is replaced too.
-A pod running as a ServiceAccount other than the configured one is replaced by a launch only where no round covers that pod, the project controller's (`accountDrift`, `roundCovers`):
-the account is fixed for the pod's life, and no round will ever come for such a pod.
+A pod running as a ServiceAccount other than the configured one is replaced by a launch only where no round covers that pod, the project controller's (`accountDrift`, `roundCovers`): the account is fixed for the pod's life, and no round will ever come for such a pod.
 Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
@@ -5000,16 +5016,21 @@ where the read finds such work or fails, the round keeps the pod.
 A decline of the pod on record — that keep, the idle release's own decline, or a left pod's close, which write the issue's one row
 — holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
 a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
-A start's wait begins, by the daemon's clock, at the first sweep that reads its row waiting (`dateStartWaits`), not at the row's `created_at`, and a start of another role written over a waiting row carries none of that row's wait (`record.Store.EnqueueStart`).
+A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
+a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
 While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
-The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, so a start's fence tells nothing of a wait on such a pod.
-Where no claim records the pod, no round can open, and the start's fence tells the wait once, by its row:
-under no idle release, or while a decline of the pod stands, which holds it against the idle release too (`podlessWaitNotice`).
+The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
+Where no claim records the pod, no round is open over it and no pause's hold keeps it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice):
+under no idle release, or where the decline of the pod on record holds it against the idle release, by that release's own rule over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`).
+That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped or a retired claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
+after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`), and not at all where the issue's Sandbox keeps a volume for its next pod, which that release keeps.
+A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
 A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
-The resume of a project's pause ends the pause's hold of the pod where a role of the pod is live, or where every role the pause still owes a launch in the pod is one the pod was built without, since no such launch can run in it (`endLiveHolds`);
-the update round or the idle release then reads the workspace before it replaces the pod.
+The resume of a project's pause ends the pause's hold of the pod only where a role of the pod is live (`endLiveHolds`).
+A hold whose pauses owe a launch only to roles the pod was built without stays standing so the unowned release or the update round still reads every head of the disk (`workspace.ReadAllWork`) before replacing or releasing the pod.
+After its pause ends, such a standing hold reads as unused from the latest pause's end wherever nothing else needs the pod — no standing pause, no held outbox row, no claim that records a process, and no claim or owed launch of a role the pod has (`PausePodHold.RolesOnly`, `pods.IdleView.PauseRolesOnly`, `podLacksAllRoles`, `podHolds.lacked`).
 A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too, and the sweep tells the controller of each waiting role once (`tellPauseHeldWait`), reading the pod by the issue where no claim records it, so the start's fence tells nothing of that wait.
-A hold over a pod that nothing needs any more holds nothing back, for the sweep and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
+A hold over a pod that reads as unused holds nothing back, for the sweep, the unowned release and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
@@ -10751,9 +10772,9 @@ The sweep adds one reason of its own that the runtime cannot state, the reposito
 it reads that repository from the pod and compares it with the one the issue's record holds now (`repositoryDrift`, `packages/daemon/internal/daemon/podupdate.go`), which a correction of Dispatch's fact moves.
 Two names that are both there and differ are drift, read as the daemon reads any pair of repository names: without regard to case, and a configured rename's two names as one repository.
 Quantities are compared as amounts, so a disk written `1024Mi` and one written `1Gi` are no drift.
-**A Sandbox whose template carries no such annotation was built before this release and is compared by image and by its roles alone** (the roles its launcher's command names, `builtRoles`), never by its reservation, volumes, mounts or disk:
+**A Sandbox whose template carries no such annotation was built before this release and is compared by image and by its roles alone** (the roles its launcher's command names, `builtRoles`, as every pod's roles are read), never by its reservation, volumes, mounts or disk:
 nothing recorded the rest of what that pod was built from, and a guess would replace pods the operator never changed.
-A pod built before a role of the deployment drifts on `roles`, with a record or none, only where it is read for a claim of that role or a start of that role waits on it (`rolesDrift`, `waitingStartDrift`): read for the claims of the roles it was built with alone, it drifts on no kind, and it keeps working until its release.
+A pod built before a role of the deployment drifts on `roles` only where it is read for a claim of that role or a start of that role waits on it (`rolesDrift`, `waitingStartDrift`): read for the claims of the roles it was built with alone, it drifts on no kind, and it keeps working until its release.
 The template carries one more record, `legion.dev/settings-overlays`, the `PI_CONFIG_FILES` entries the pod's launches are told ([Operator configuration](#operator-configuration), "What a role started in a kept pod is told"), and no reading of drift reads it:
 a pod made before that record existed opens no round for lacking it, and a change of those entries alone is no drift.
 
@@ -11073,7 +11094,7 @@ it then lives until one of the ends above, and its disk dies with it.
 A role launched while that pod is live, built with that role, and nothing above replaces it starts in that pod and provisions nothing:
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;
 `TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt`).
-A role of the deployment that the live pod was built without starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (an operator's spawn or resume, a retry or a delivery) is refused `the issue's pod was built before this role, and only its update round or its release replaces it`, naming the pod and the role, as a wait for the pod's round that is charged nothing and tried again every minute.
+A role of the deployment that the live pod was built without starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (an operator's spawn or resume, a retry or a delivery) is refused `the issue's pod was built before this role, and only its update round or its release replaces it`, naming the pod and the role, as a wait for the pod's round that is charged nothing and tried again every minute.
 In an issue's ordinary run that is every role but the first: the first launch creates the pod and the others start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](#selecting-the-store)).
@@ -11148,7 +11169,7 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 - A launch that replaces the pod, a launch that fails after it set the Sandbox `Running`, and the end of an update round (`ReplacePod`).
 
 - An idle release, and the release of a pod that no claim owns ([Idle release](#idle-release)).
-  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each role of its pod, Legion's six, each role of `roles`, and each role the deployment dropped since the pod was built, which the Sandbox's stored template still names.
+  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each slot of its pod — Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped since the pod was built, a plan agent's slot and the launching claim's own slot among them.
   The Sandbox stays with the same uid, and the next launch writes each Secret again.
   After every delete succeeds, the release records on the Sandbox that it deleted the Secrets: the annotation `legion.dev/secrets-released`, whose value is the Sandbox's uid.
   A release that stops before that record writes no record, and the next release deletes the Secrets again and then writes the record.
@@ -11378,6 +11399,8 @@ Nothing takes a released issue out of the list the pass decides, because this re
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
 Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
+Where a start waits for a pod such a suspension keeps, one built before the start's role, the project's controller is told once for each streak of that hold, with who suspended the claim (a `pod-wait-held` notice, `releaseUnownedPod`).
+The notice is queued in the transaction that records the pass's hold, which opens the streak, so a write the store refuses leaves neither, and the next pass writes both again.
 
 The daemon also closes the pod of a child that has left the workflow while its tree runs on, which neither release takes.
 The child's park or close is its one close:
@@ -11416,7 +11439,7 @@ A release is three acts, in this order, and the daemon gives it an id (`issue_re
   A copy on the session's agent subject (a person's answer, comment or message that a Dispatch claim routes there, or the targeted message Dispatch published there) stays in the stream: the listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`, 60 seconds), and then reports the wake, and the woken session reads the copy;
 
 - the issue's Sandbox is set `Suspended`, its pod is waited out, and the Sandbox and the role Secrets it owns are deleted (`ReleaseIssue`, `internal/runtime/sandbox/issue_suspend.go`), as an issue's stop deletes them ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
-  A Sandbox that owns a kept volume is the exception: it stays, `Suspended` and with the same uid, and the release deletes the Secrets it owns, the provisioning Secret and the role Secret of each role of its pod: Legion's six, each role of `roles`, and each role the deployment dropped that the Sandbox's stored template still names ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
+  A Sandbox that owns a kept volume is the exception: it stays, `Suspended` and with the same uid, and the release deletes the Secrets it owns, the provisioning Secret and the role Secret of each slot of its pod: Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped, a plan agent's slot and the launching claim's own slot among them ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
   The release then logs `sandbox runtime: released the issue's pod and kept its Sandbox, which owns the issue's kept volume, Suspended; deleted the Secrets that the next launch writes again`.
   A teardown that finds no Sandbox of the issue to release, one another hand deleted after the release was marked or a kept Sandbox an earlier release already released, takes nothing and says so (`ReleaseIssue` answers false).
   The release of a pod no claim owns then logs `outbox: the release found no Sandbox of the issue to release and released nothing` in place of its release line and records no release; it still ends the pod's hold under a pause, runs the end of the pod and clears the release's mark.
@@ -12271,7 +12294,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
   the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
   the termination grace; and the try's client calls at their 30 s timeout
-  — about 6 h 7 min at the defaults; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  — about 6 h 7 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
   Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
   under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
   A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);

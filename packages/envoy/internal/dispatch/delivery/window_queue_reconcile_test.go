@@ -47,6 +47,44 @@ func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	}
 }
 
+func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
+	t.Parallel()
+	for _, unread := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stack_unread=%t", unread), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			fake.mu.Lock()
+			fake.queue = []any{map[string]any{
+				"headCommit":  map[string]any{"oid": "group-7"},
+				"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"},
+			}}
+			fake.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
+			observe := func(base string, stackUnread bool) {
+				t.Helper()
+				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
+					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
+				}, true, time.Now())
+				if err != nil || !wrote {
+					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
+				}
+			}
+			observe("main", false)
+			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=false basis="queued"`; got != want {
+				t.Fatalf("the current base lost its queue place: got %s, want %s", got, want)
+			}
+			// GitHub's pull read sees the new base before the edit and dequeue events arrive.
+			observe("branch-8", unread)
+			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=true basis=""`; got != want {
+				t.Fatalf("the previous base still grants readiness: got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // A partial queue read retains the last observed membership but marks it unread. Only a later
 // queue read can reestablish that membership.
 func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
@@ -368,7 +406,7 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 }
 
 // A queue read whose answer leaves every row as it was writes no row, so it wakes no evaluator:
-// the window's tables notify MergeWindowChannel only for a statement that changed a row, and each
+// the window's tables notify the evaluator only for a statement that changed a row, and each
 // notification makes the evaluator read the window again. #7 is queued and #8 is not; the first
 // read, which queues #7, is heard, and a second read of the same queue is heard by no listener.
 // Negative control: a read that rewrote #7's unchanged row would be heard the second time.
@@ -388,7 +426,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 		name  string
 		heard bool
 	}{{"the first read, which queues #7", true}, {"a second read of the same queue", false}} {
-		conn := listenConn(t, t.Context(), r.pool, MergeWindowChannel)
+		conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
 		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}

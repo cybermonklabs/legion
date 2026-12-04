@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -311,7 +312,7 @@ func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
-		project: podUpdateProject, idleReleases: idleReleases}
+		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
 	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, role)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
@@ -323,23 +324,23 @@ func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleRelea
 // A project's pause stops the checker's claim while its launch waits on the pod, a pod built
 // before the deployment defined the checker: the stop transaction lets the wait go, holds the pod,
 // owes the checker a launch and queues it as the pause's wake start, since the issue has a record.
-// The project resumes. Where the checker is the one launch the pause owes in the pod, the resume
-// ends the pod's hold, though no role of the pod is live: no launch the pause owes can run in it,
-// so nothing else would end the hold, and with it the wait of the checker's start ends with the
-// pause, which leaves the pod to the round and the idle release, each of which reads its
-// workspace first. Over the two sweeps after the resume, with the start waiting at its fence,
-// nothing holds the pod and nobody is told of a hold. Where the pause also owes a launch to the
-// implementer, a role the pod has, the hold stands until that role is ready in the pod, and the
-// walk tells the controller once, over the two sweeps, that the checker waits on the pod the hold
-// keeps, though no claim records the pod: it reads the pod by the issue (IssuePod). So it does
-// where the start's fence would tell of the wait too, under no idle release or with a decline of
-// the pod standing: the hold makes the pod the walk's (walkOwnsPod), so the fence tells nothing,
-// and the one notice is the walk's. The controls are the resume as it stood, which ended a hold
-// only where a role of the pod was live, the walk as it stood, which told nothing of a pod no
-// claim records, and the fence as it stood, which read the walk's ownership from groupPod alone
-// and told the wait as one nothing but an operator ends, or as the decline's, beside the walk's
-// notice.
-func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksEndsAtTheResume(t *testing.T) {
+// The project resumes. The resume ends no hold of a pod in which no role is live
+// (store.Store.EndLivePausePodHold), so the hold stands. Where the checker is the one launch the
+// pause owes in the pod, the store names it as the one role that still needs the pod
+// (store.PausePodHold.RolesOnly), and the pod lacks it, so the walk and the start's fence read the
+// hold as unused (podHolds.lacked): it holds nothing, the round and the idle release each read
+// every head of the disk before they take the pod, and over the two sweeps after the resume, with
+// the start waiting at its fence, nobody is told of a hold. Where the pause also owes a launch to
+// the implementer, a role the pod has, the hold holds the pod until that role is ready in it, and
+// the walk tells the controller once, over the two sweeps, that the checker waits on the pod the
+// hold keeps, though no claim records the pod: it reads the pod by the issue (IssuePod). So it
+// does where the start's fence would tell of the wait too, under no idle release or with a decline
+// of the pod standing: the hold makes the pod the walk's (walkOwnsPod), so the fence tells nothing,
+// and the one notice is the walk's. The controls are the walk as it stood, which told nothing of a
+// pod no claim records, and the fence as it stood, which read the walk's ownership from groupPod
+// alone and told the wait as one nothing but an operator ends, or as the decline's, beside the
+// walk's notice.
+func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
@@ -383,6 +384,15 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksEndsAtTheResume(t *
 			endLegionPause(t, rig.pool, held, rig.clock.Now())
 			open.Store(0)
 			pauses.Resumed(rig.ctx, store.Pause{ID: held, Project: "LEGION"})
+			if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != "" {
+				t.Fatalf("the resume ended the pod's hold as %q, want it standing: no role of the pod is live", end)
+			}
+			if !tc.implementerOwed {
+				hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue)
+				if err != nil || !stands || !slices.Equal(hold.RolesOnly, []claim.Role{checkerRole}) {
+					t.Fatalf("after the resume the pod's hold stands = %t (%v) and only %v still need it; want it standing for the checker alone", stands, err, hold.RolesOnly)
+				}
+			}
 
 			if tc.declined {
 				declineWriters[0].write(rig, rig.clock.Now())
@@ -394,13 +404,7 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksEndsAtTheResume(t *
 			rig.sweepsSettled(2)
 			end := podHoldEnd(t, rig.pool, podUpdateIssue)
 			if !tc.implementerOwed {
-				if end != string(store.PausePodHoldResumed) {
-					t.Fatalf("after the resume the pod's hold ended as %q, want %q", end, store.PausePodHoldResumed)
-				}
-				if _, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || stands {
-					t.Fatalf("after the resume a hold of the pod stands = %t, %v; want none for the round or the idle release to wait on", stands, err)
-				}
-				rig.wantPodWaitToldNothing("two sweeps after the resume ended the hold")
+				rig.wantPodWaitToldNothing("two sweeps after the resume, while the hold that only the checker, a role the pod lacks, needs holds nothing")
 				return
 			}
 			if end != "" {
@@ -521,7 +525,7 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				if err != nil {
 					t.Fatalf("read the decline of the pod: %v", err)
 				}
-				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, declined, false)
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, declinedHold(declined), false)
 			}
 			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
 				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)

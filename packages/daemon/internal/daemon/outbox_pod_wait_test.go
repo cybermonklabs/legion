@@ -49,6 +49,7 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	sup.deps.Runtime = podRolesRuntime{Runtime: rt, lacks: lacks}
 	sup.store = outboxTreeStore(t, pool, issue.Key)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		},
@@ -112,6 +113,95 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 	}
 }
 
+// A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
+// outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
+// (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
+// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
+// the try ended. A later try that ends in another error clears the wait: here the issue's record
+// has moved to another tree while the start backed off, so the start's tree check refuses it
+// with a plain error before its fence runs. The control is retryAt handing no moment for any
+// cause, which leaves the first try recording no wait.
+func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	runner.now = func() time.Time { return clock }
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.",
+		Generation: issue.Generation}, clock)
+	var id int64
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := runner.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue.Key).Scan(&id)
+	}); err != nil {
+		t.Fatalf("queue the checker's start: %v", err)
+	}
+	// read is what the state and the row say of the start after a run.
+	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
+		t.Helper()
+		var waiting map[string][]claim.Role
+		var since *time.Time
+		var lastError string
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)
+		}); err != nil {
+			t.Fatalf("read the checker's start: %v", err)
+		}
+		return waiting, since, lastError
+	}
+
+	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
+		t.Fatalf("run the checker's start: %v", err)
+	}
+	waiting, since, lastError := read(t)
+	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
+		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
+	}
+	if since == nil || !since.Equal(clock) {
+		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)
+	}
+	if !strings.HasPrefix(lastError, pods.StartWaitsForPodPrefix) {
+		t.Fatalf("the row's last error = %q, want the wait's text", lastError)
+	}
+
+	moved := issue
+	moved.Tree = "LEGION-200"
+	putOutboxIssue(t, runner.pool, runner.records, moved)
+	clock = clock.Add(time.Hour)
+	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
+		t.Fatalf("run the checker's start again: %v", err)
+	}
+	waiting, since, lastError = read(t)
+	if !strings.Contains(lastError, "does not match issue LEGION-208 tree LEGION-200") {
+		t.Fatalf("the row's last error after its second try = %q, want the start's tree check: this test proves nothing", lastError)
+	}
+	if len(waiting[issue.Key]) != 0 || since != nil {
+		t.Fatalf("after a try that ended in another error the starts of %s that wait for their pod = %v and the row's wait is from %v, want none",
+			issue.Key, waiting[issue.Key], since)
+	}
+}
+
+// retriedAfter is row as the outbox's retry leaves it after a try at at that ended in err
+// (record.Store.RetryOutbox): err's text as its last error, and its wait for the issue's pod
+// (AwaitsPodSince) dated from the first try of that wait, which a try that ends another way
+// clears. A row read for its next try carries both.
+func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRow {
+	row.LastError = err.Error()
+	switch {
+	case !errors.Is(err, runtime.ErrAwaitsPodUpdate):
+		row.AwaitsPodSince = nil
+	case row.AwaitsPodSince == nil:
+		row.AwaitsPodSince = &at
+	}
+	return row
+}
+
 // outboxPodWaitHeld are the reasons of the pod-wait-held controller notices the runner's pool
 // holds for issue.
 func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
@@ -137,21 +227,6 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-// retriedAfter is row as the outbox's retry leaves it after a try at at that ended in err
-// (record.Store.RetryOutbox): err's text as its last error, and its wait for the issue's pod
-// (AwaitsPodSince) dated from the first try of that wait, which a try that ends another way
-// clears. A row read for its next try carries both.
-func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRow {
-	row.LastError = err.Error()
-	switch {
-	case !errors.Is(err, runtime.ErrAwaitsPodUpdate):
-		row.AwaitsPodSince = nil
-	case row.AwaitsPodSince == nil:
-		row.AwaitsPodSince = &at
-	}
-	return row
-}
-
 // Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
 // holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
 // records a process in that pod no update round opens over it either: nothing ends the wait until
@@ -159,6 +234,7 @@ func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRo
 // Where a claim records a process there, the round the wait opens asks each role to push and
 // replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
 // and the controller is told nothing; where the idle release is on, it ends the wait.
+//
 // The mark that the wait was told is the text of the row's last error, read only while the row's
 // own wait stands (its awaits_pod_since). A start of another role written over a told row carries
 // that text and no wait (record.Store.EnqueueStart), so its own wait is told again, here through
@@ -322,14 +398,14 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 }
 
 // A round open over the issue's pod where no claim records that pod, no process in it and no
-// launch that waits on it (the case podlessRound handles: the walk ends the round, replaces the
-// pod by issue, or tells of the late round or of the pause's hold), makes the pod the walk's
+// launch that waits on it (the case podlessRound handles), makes the pod the walk's
 // (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
 // the controller nothing of its wait under a deployment with no idle release, over two tries, and
 // marks no notice on the row, where with no round open it tells that the start waits until an
-// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The control is the
-// walk's ownership without the open round, which told the wait as one nothing but an operator
-// ends while the walk's round decided the pod.
+// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The controls are the
+// walk's ownership without the open round and the fence telling whatever the walk's ownership
+// answers, each of which told the wait as one nothing but an operator ends while the walk's round
+// decided the pod.
 func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -373,11 +449,10 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 // decline. The notice names the checker, the pod, what the read found, what ends the wait and how
 // to start a role in the pod, and offers no update round on request, which the request refuses
 // where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
-// claim records a process in the pod, the walk owns the pod (walkOwnsPod), decides the round and
-// tells what holds it back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so
-// the fence tells nobody, whenever the decline was read. The controls are the fence as it stood,
-// which told only a wait under no idle release with no process in the pod, and the notice as it
-// stood, which offered the refused request.
+// claim records a process in the pod, the walk owns the pod (walkOwnsPod) and decides the round,
+// so the fence tells nobody, whenever the decline was read. The controls are the fence reading no
+// decline as standing, which told only a wait under no idle release with no process in the pod,
+// and the notice offering the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -433,7 +508,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 			notices := outboxPodWaitHeld(t, runner, issue.Key)
 			if !tc.told {
 				if len(notices) != 0 {
-					t.Errorf("the try queued the pod-wait-held notices %q, want none: a claim records a process in the pod, so the walk decides its round and tells what holds it", notices)
+					t.Errorf("the try queued the pod-wait-held notices %q, want none: a claim records a process in the pod, so the walk decides its round", notices)
 				}
 				if first == nil || strings.HasPrefix(first.Error(), startWaitToldPrefix) {
 					t.Errorf("the try = %v, want a wait that does not begin %q", first, startWaitToldPrefix)
@@ -468,76 +543,191 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	}
 }
 
-// A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
-// outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
-// (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
-// the try ended. A later try that ends in another error clears the wait: here the issue's record
-// has moved to another tree while the start backed off, so the start's tree check refuses it
-// with a plain error before its fence runs. The control is retryAt handing no moment for any
-// cause, which leaves the first try recording no wait.
-func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
+// refusePodWaitHeld has pool's database refuse every outbox row of a pod-wait-held controller
+// notice, as a store that fails the write does, until the func it answers lifts the refusal. pool
+// must be a database of the test's own (isolatedOutboxPool), since the trigger stays on it.
+func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create function refuse_pod_wait_held() returns trigger language plpgsql as $$
+		begin
+			if new.kind = '` + string(record.OutboxKindControllerNotice) + `' and (new.payload::jsonb)->>'kind' = '` + string(record.PodWaitHeldNotice) + `' then
+				raise exception 'the store refuses the pod-wait-held notice';
+			end if;
+			return new;
+		end $$`,
+		`create trigger refuse_pod_wait_held before insert on outbox for each row execute function refuse_pod_wait_held()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the store refuse the pod-wait-held notice: %v", err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `drop trigger refuse_pod_wait_held on outbox`); err != nil {
+			t.Fatalf("lift the store's refusal of the pod-wait-held notice: %v", err)
+		}
+	}
+}
+
+// A write the fence makes to tell the controller of a start's wait, or a read it makes for it,
+// that fails leaves the wait untold and the row a start that waits for its pod: the try answers
+// the untold wait (runtime.ErrAwaitsPodUpdate, beginning pods.StartWaitsForPodPrefix), so the row's
+// retry keeps the wait dated from that try (record.Store.RetryOutbox's awaits_pod_since), and the
+// next try, once the store takes the notice, tells the controller once with that date unmoved.
+// Here the store refuses the pod-wait-held notice under a deployment with no idle release, where no
+// claim records the pod. The control is the fence answering the failure as the try's error, which
+// the retry reads as a failed delivery: it clears the wait, whose date then starts again.
+func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	runner.now = func() time.Time { return clock }
-	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.",
-		Generation: issue.Generation}, clock)
-	var id int64
-	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := runner.records.Enqueue(ctx, tx, start); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue.Key).Scan(&id)
-	}); err != nil {
-		t.Fatalf("queue the checker's start: %v", err)
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// read is what the state and the row say of the start after a run.
-	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
-		t.Helper()
-		var waiting map[string][]claim.Role
-		var since *time.Time
-		var lastError string
-		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
-				return err
+	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	lift := refusePodWaitHeld(t, runner.pool)
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
+	row.ID = 97
+	first := runner.execute(ctx, row)
+	if !errors.Is(first, runtime.ErrAwaitsPodUpdate) || !strings.HasPrefix(first.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(first.Error(), startWaitToldPrefix) {
+		t.Fatalf("the try whose notice the store refused = %v, want the untold wait for the pod: runtime.ErrAwaitsPodUpdate, beginning %q and not %q",
+			first, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
+	}
+	if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+		t.Fatalf("the try whose notice the store refused left the pod-wait-held notices %q, want none", notices)
+	}
+	waited := time.Now().UTC()
+	row = retriedAfter(row, first, waited)
+
+	lift()
+	second := runner.execute(ctx, row)
+	if second == nil || !strings.HasPrefix(second.Error(), startWaitToldPrefix) {
+		t.Errorf("the try after the store takes the notice = %v, want a wait that begins %q", second, startWaitToldPrefix)
+	}
+	if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.HasPrefix(notices[0], "checker of ") {
+		t.Fatalf("the try after the store takes the notice queued the pod-wait-held notices %q, want one of the checker", notices)
+	}
+	if second != nil {
+		row = retriedAfter(row, second, time.Now().UTC())
+	}
+	if row.AwaitsPodSince == nil || !row.AwaitsPodSince.Equal(waited) {
+		t.Errorf("after the told try the row's wait is dated %v, want %v, the try whose notice the store refused", row.AwaitsPodSince, waited)
+	}
+	_ = runner.execute(ctx, row)
+	if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 {
+		t.Errorf("after the row's third try the outbox holds the pod-wait-held notices %q, want the one", notices)
+	}
+}
+
+// The fence tells the controller of a decline only where the decline holds the pod against the
+// idle release of a pod no claim holds, by that release's own rule (workflow.NoRoleDiskHold) over
+// the facts that release reads: every claim of the issue, the retired among them, and whether the
+// issue's Sandbox keeps a volume the issue's next pod mounts. A read that found work holds the pod
+// until a claim of the issue starts or runs a turn after it, a stopped or a retired claim's turn
+// included, whatever read failed after it and however long ago; a read that failed holds the pod
+// for an hour where the Sandbox keeps no volume, and not at all where it keeps one, which the
+// release keeps, so it deletes no disk. Each notice says what holds the pod. The control is the
+// fence reading the decline as standing (pods.IdleDecline.Stands), which told the turn of a stopped
+// claim after the read that found work.
+func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester, err := claim.NewToken("legion", "LEGION-208", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	unread := errors.New("the launcher could not read the workspace")
+	found := func(at time.Time) store.IdleReleaseDecline {
+		return declineOf(claim.RoleImplementer, "pod-1", at, work, nil)
+	}
+	failed := func(at time.Time) store.IdleReleaseDecline {
+		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
+	}
+	for _, tc := range []struct {
+		name string
+		// declines are the reads recorded of the pod, oldest first.
+		declines []store.IdleReleaseDecline
+		// turned is when the stopped implementer's last turn started, and retired when a retired
+		// tester's did; zero is no turn, and no retired claim.
+		turned, retired time.Time
+		keptVolume      bool
+		// says are what the notice says, and none where nothing is told; never is what it does not.
+		says  []string
+		never string
+	}{
+		{name: "a read that found work, then a stopped claim's turn", declines: []store.IdleReleaseDecline{found(now.Add(-2 * time.Hour))},
+			turned: now.Add(-time.Hour)},
+		{name: "a read that found work, then a retired claim's turn", declines: []store.IdleReleaseDecline{found(now.Add(-2 * time.Hour))},
+			retired: now.Add(-time.Hour)},
+		{name: "a read that found work, then a read that failed over an hour ago",
+			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), failed(now.Add(-2 * time.Hour))},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: "one hour after that read"},
+		{name: "a read that failed inside the hour, no kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
+			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
+		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
+			keptVolume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+			runner.idleReleases = true
+			if tc.keptVolume {
+				rt.ScriptKeptVolume(issue.Key, now.Add(-24*time.Hour))
 			}
-			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)
-		}); err != nil {
-			t.Fatalf("read the checker's start: %v", err)
-		}
-		return waiting, since, lastError
-	}
-
-	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
-		t.Fatalf("run the checker's start: %v", err)
-	}
-	waiting, since, lastError := read(t)
-	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
-		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
-	}
-	if since == nil || !since.Equal(clock) {
-		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)
-	}
-	if !strings.HasPrefix(lastError, pods.StartWaitsForPodPrefix) {
-		t.Fatalf("the row's last error = %q, want the wait's text", lastError)
-	}
-
-	moved := issue
-	moved.Tree = "LEGION-200"
-	putOutboxIssue(t, runner.pool, runner.records, moved)
-	clock = clock.Add(time.Hour)
-	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
-		t.Fatalf("run the checker's start again: %v", err)
-	}
-	waiting, since, lastError = read(t)
-	if !strings.Contains(lastError, "does not match issue LEGION-208 tree LEGION-200") {
-		t.Fatalf("the row's last error after its second try = %q, want the start's tree check: this test proves nothing", lastError)
-	}
-	if len(waiting[issue.Key]) != 0 || since != nil {
-		t.Fatalf("after a try that ended in another error the starts of %s that wait for their pod = %v and the row's wait is from %v, want none",
-			issue.Key, waiting[issue.Key], since)
+			if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+				TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, LastTurnStart: tc.turned}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.retired.IsZero() {
+				if err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+					TreeEpoch: 1, Generation: 1, State: supervise.StateRetired, LastTurnStart: tc.retired}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, decline := range tc.declines {
+				if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, decline); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, now)
+			row.ID = 98
+			err := runner.execute(ctx, row)
+			notices := outboxPodWaitHeld(t, runner, issue.Key)
+			if len(tc.says) == 0 {
+				if len(notices) != 0 {
+					t.Errorf("the try queued the pod-wait-held notices %q, want none: the idle release of a pod no claim holds does not hold the pod for that decline", notices)
+				}
+				if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+					t.Errorf("the try = %v, want a wait that begins %q and not %q", err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatalf("the try queued the pod-wait-held notices %q, want one: the decline holds the pod against the idle release", notices)
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(notices[0], want) {
+					t.Errorf("the notice %q does not say %q", notices[0], want)
+				}
+			}
+			if tc.never != "" && strings.Contains(notices[0], tc.never) {
+				t.Errorf("the notice %q says %q, which does not end the hold of a read that found work", notices[0], tc.never)
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+				t.Errorf("the try = %v, want a wait that begins %q", err, startWaitToldPrefix)
+			}
+		})
 	}
 }
