@@ -7,7 +7,16 @@
 //     prints runFields(<name>) as JSON, its case null for a name of a scenario of RUN_CASES that
 //     names none of its cases, or null for a name of no run. rig.sh's run_name refuses each name it
 //     would make that this reads as other fields than it meant.
-import { FAMILIES, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./scored-runs-contracts";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  FAMILIES,
+  OWNER_CASES_ARMS,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  type OwnerCase,
+  OwnerCases,
+} from "./scored-runs-contracts";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
 export const BATCH_SCENARIOS = [
@@ -27,7 +36,7 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 
 /** The scored scenarios (`rig.sh batch-scored`): score.ts scores each run of one alone (`score.ts
  * runs <runs dir> --run <name>`), through scored-runs.ts. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk"];
+export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "owner-cases"];
 
 /** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
 export const ASKGATE_CASES = [
@@ -44,11 +53,30 @@ export const ASKGATE_CASES = [
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
+/** owner-cases' cases, `worlds/owner-cases/cases.json` (OwnerCases), in the file's order: the 12
+ * turns of step 12 of dispatch://INFRA-4115/artifact/real-cases-md@v5, a turn that wrote several
+ * plans with every issue of its row in `plans`, then its five B2 cases. Each B2 case keeps `plans`
+ * of its one issue, as the record's B2 rows name them: the B2 item `earlier` is about that issue's
+ * plan. So infra6806 plans INFRA-6806 alone, though the record says its real turn wrote nine plans,
+ * and infra7142 plans INFRA-7142. They are read here because a run's name carries one;
+ * owner-cases.ts takes them from here, as this module imports none that imports it. */
+export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(
+  JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds", "owner-cases", "cases.json"), "utf8")
+  )
+);
+/** The cases of owner-cases, `<case>-<arm>-<family>` (owner-cases.ts parseOwnerCasesCase): every
+ * arm of every case, an arm that takes no run of its case's set included, which that parse
+ * refuses by name. */
+const OWNER_CASES_CASES = OWNER_CASES.flatMap((kase) =>
+  OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
+);
 
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
+  "owner-cases": OWNER_CASES_CASES,
 };
 
 /** A run's name read into its fields. */

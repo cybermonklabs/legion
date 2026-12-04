@@ -127,14 +127,29 @@ export const Reach = z.strictObject({
 });
 export type Reach = z.infer<typeof Reach>;
 
-/** `score.json`: the run's clauses, what is reported beside them, and its reach. */
+/** What a run of a replayed case met that the case's records did not answer, reported beside its
+ * clauses and changing none (owner-cases, scored-runs.ts ownerCases): `uncaptured`, the path of
+ * each Dispatch read the replay stand-in answered `REBUILD_NOT_CAPTURED` (the `captured: false`
+ * rows of `case/dispatch-reads.jsonl`), each once in the order first read; `noRoute`, each line of
+ * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched. */
+const replayRecords = {
+  uncaptured: z.array(nonEmpty).optional(),
+  noRoute: z.array(nonEmpty).optional(),
+};
+
+/** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
+ * replayed case, also its replay records (replayRecords). */
 export const Score = z.strictObject({
   run: nonEmpty,
   clauses: ScoreClauses,
   reported: z.array(Reported),
   reach: z.array(Reach),
+  ...replayRecords,
 });
 export type Score = z.infer<typeof Score>;
+
+/** The scored scenarios whose runs replay a rebuilt case, and so carry its replay records. */
+export const REPLAY_SCENARIOS: readonly string[] = ["owner-cases"];
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, and `true` when every clause passes. */
@@ -144,7 +159,9 @@ export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. */
+/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. A run
+ * of a scenario of REPLAY_SCENARIOS carries both replay records (replayRecords), and a run of any
+ * other scenario neither. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -155,6 +172,7 @@ export const ScoredRow = z
     pass: ClausePass,
     clauses: ScoreClauses,
     reach: z.array(Reach),
+    ...replayRecords,
   })
   .superRefine((row, context) => {
     const pass = runPass(row.clauses);
@@ -165,6 +183,16 @@ export const ScoredRow = z
         message: `the row says ${row.pass}, and its clauses say ${pass}`,
       });
     }
+    const replay = REPLAY_SCENARIOS.includes(row.scenario);
+    for (const field of ["uncaptured", "noRoute"] as const)
+      if (replay !== (row[field] !== undefined))
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: replay
+            ? `a run of ${row.scenario} carries its ${field} record`
+            : `a run of ${row.scenario} replays no case, so it has no ${field} record`,
+        });
   });
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
@@ -559,6 +587,116 @@ export const Captured = z.strictObject({
   ),
 });
 export type Captured = z.infer<typeof Captured>;
+
+// C5b. owner-cases: real owners on real cases, each case rebuilt by rebuild.ts (owner-cases.ts).
+
+/** The arms of owner-cases, Verification v15's (H), (N), (D) and (E): owner-cases.ts ARMS gives
+ * each its label and its texts. */
+export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
+export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
+/** The sets of owner-cases' cases: the 12 turns of step 12 of
+ * dispatch://INFRA-4115/artifact/real-cases-md@v5, and its five B2 cases. */
+export const OWNER_CASES_SETS = ["twelve", "b2"] as const;
+export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
+/** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
+export const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
+
+/** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
+ * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
+ * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
+ * first), the kind of owner and the set. A root owner's tree is its own issue. */
+export const OwnerCase = z
+  .strictObject({
+    case: z.string().regex(/^[a-z][a-z0-9]*$/),
+    issue: issueKey,
+    owner: issueKey,
+    tree: issueKey,
+    plans: z.array(issueKey).min(1),
+    kind: z.enum(OWNER_WALK_KINDS),
+    set: z.enum(OWNER_CASES_SETS),
+  })
+  .superRefine((kase, context) => {
+    const fault = (path: string, message: string) =>
+      context.addIssue({ code: "custom", path: [path], message });
+    if (kase.case !== ownerCaseName(kase.issue))
+      fault("case", `the case of ${kase.issue} is named ${ownerCaseName(kase.issue)}`);
+    if (kase.plans[0] !== kase.issue)
+      fault("plans", `the plans start with the first planned issue, ${kase.issue}`);
+    if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
+    if (kase.kind === "root" && kase.tree !== kase.owner)
+      fault("tree", `a root owner's tree is its own issue, ${kase.owner}, not ${kase.tree}`);
+  });
+export type OwnerCase = z.infer<typeof OwnerCase>;
+/** `worlds/owner-cases/cases.json`: the cases, no two of one name. */
+export const OwnerCases = z
+  .array(OwnerCase)
+  .min(1)
+  .superRefine((cases, context) => {
+    const names = cases.map((kase) => kase.case);
+    for (const name of new Set(names.filter((name, at) => names.indexOf(name) !== at)))
+      context.addIssue({ code: "custom", message: `two cases are named ${name}` });
+  });
+
+/** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
+ * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
+ * the case is rebuilt at, and the one fact the rebuilt case changed (`world.fact`), null for a case
+ * that changed none. */
+export const OwnerCasesRun = z.strictObject({
+  id: nonEmpty,
+  issue: issueKey,
+  kind: z.enum(OWNER_WALK_KINDS),
+  set: z.enum(OWNER_CASES_SETS),
+  arm: z.enum(OWNER_CASES_ARMS),
+  family,
+  at: instant,
+  commit: commitId,
+  fact: nonEmpty.nullable(),
+});
+export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
+
+/** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, its
+ * status, and whether the case's records held an answer for it (`captured: false` for a 404
+ * `REBUILD_NOT_CAPTURED`). `path` holds the query, as the request sent it. */
+export const DispatchReadLine = z.strictObject({
+  at: instant,
+  method: z.enum(["GET", "HEAD"]),
+  path: absolutePath,
+  status: httpStatus,
+  captured: z.boolean(),
+});
+export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
+/** A line of a replay stand-in's `<service>-writes.jsonl` (rebuild.ts serviceStandIn): one write,
+ * recorded and never sent. `path` holds the query, and `body` is the request's body as text. */
+export const DispatchWriteLine = z.strictObject({
+  at: instant,
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  body: z.string(),
+});
+export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
+
+/** One of a case's captured Dispatch answers, as the staged case holds it (rebuild.ts
+ * RecordedRead): the path the CLI sends, with its query, the status and content type Dispatch
+ * answered, and its body as text when it is UTF-8, else its bytes in base64. */
+export const CapturedRead = z.union([
+  z.strictObject({
+    path: absolutePath,
+    status: httpStatus,
+    contentType: z.string(),
+    body: z.string(),
+  }),
+  z.strictObject({
+    path: absolutePath,
+    status: httpStatus,
+    contentType: z.string(),
+    bodyBase64: z.base64(),
+  }),
+]);
+export type CapturedRead = z.infer<typeof CapturedRead>;
+/** `captured-reads.json` of an owner-cases run, which its launcher writes: the case's captured
+ * answers that the judge's input quotes (the planned issues and their ancestors, their documents,
+ * their comments, the plans read), as the staged case holds them. */
+export const CapturedReads = z.array(CapturedRead);
 
 // C6. A judgment.
 
