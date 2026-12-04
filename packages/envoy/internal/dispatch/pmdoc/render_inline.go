@@ -668,7 +668,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			}
 			r.writeSourceText(value[:lineEnd], kind)
 			r.endLine(true)
-			r.writeSourceText(value[lineEnd : lineEnd+1], kind)
+			r.writeSourceText(value[lineEnd:lineEnd+1], kind)
 			value = value[lineEnd+1:]
 			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)

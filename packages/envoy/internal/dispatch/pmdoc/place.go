@@ -158,7 +158,7 @@ func WholeBlockPlace(doc *Node, r Range) QuotePlace {
 type placeText struct {
 	runes     []rune
 	spans     []range16 // UTF-16 spans in flattened text, one per normalized rune.
-	positions []int    // ProseMirror positions, one per flattened UTF-16 unit.
+	positions []int     // ProseMirror positions, one per flattened UTF-16 unit.
 }
 
 func readPlaceText(node *Node) placeText {
