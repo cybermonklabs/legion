@@ -52,8 +52,10 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending.
-func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, by string) error {
+// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope).
+func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
+	issue := s.issue
 	if !record.InWorkflow(issue) {
 		return nil
 	}
@@ -66,7 +68,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	pulls, err := e.roundPullsAt(ctx, tx, issue, pr)
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
@@ -133,7 +135,11 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, pr, "the wait for a merge-state answer expired"); err != nil {
+		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		if err != nil {
+			return err
+		}
+		if err := e.finishDeferredReview(ctx, tx, s, row, pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}

@@ -39,7 +39,6 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
-/** One content block of a stand-in reply. */
 type Block =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_use"; readonly name: string; readonly input: Record<string, unknown> }
@@ -94,14 +93,12 @@ function messageStream(blocks: readonly Block[], id: string): string {
     .join("")
 }
 
-/** One Messages request the stand-in served, with its place among every request it served. */
 interface Seen {
   readonly index: number
   readonly path: string
   readonly body: Record<string, unknown>
 }
 
-/** A person's answer to the session's ask, written `minutesAgo` minutes ago. */
 function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
   return {
     kind: "answer",
@@ -118,14 +115,12 @@ function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
   }
 }
 
-/** The list as the hook renders it, which the request must carry word for word. */
 function rendered(items: readonly SessionAnswer[]): string {
   const text = renderSessionAnswers(items, { now: Date.now(), total: items.length })
   if (text === undefined) throw new Error("an empty list renders nothing")
   return text
 }
 
-/** Every text a request's messages hold: string contents and text blocks, in order. */
 function textsOf(request: Seen): string[] {
   const messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : []
   return messages.flatMap((message: unknown): string[] => {
@@ -157,7 +152,6 @@ function isSubagent(request: Seen): boolean {
   return carries(request, ASSIGNMENT) && !carries(request, SUBAGENT_PROMPT)
 }
 
-/** The first turn whose texts hold `prompt`, the user message that started it. */
 function turnOf(seen: readonly Seen[], prompt: string): Seen {
   const turn = seen.find(
     (request) => !isCompaction(request) && textsOf(request).some((text) => text === prompt),
@@ -171,15 +165,11 @@ function turnOf(seen: readonly Seen[], prompt: string): Seen {
 interface Standin {
   base: string
   readonly messages: Seen[]
-  /** Every Dispatch answers request, by path, in order, with its place among every request. */
   readonly answers: { readonly index: number; readonly path: string }[]
-  /** What the answers route lists from now on. */
   list: readonly SessionAnswer[]
-  /** Set as the stand-in answers the parent's turn with its Agent call. */
   onAgentCall: (() => void) | undefined
 }
 
-/** The stand-in: Claude Code's Messages endpoint and Dispatch's answers and open-asks routes. */
 function serveStandin(session: string): Standin {
   let served = 0
   const standin: Standin = { base: "", messages: [], answers: [], list: [], onAgentCall: undefined }

@@ -90,8 +90,9 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 }
 
 // openRecord is pr's record as it stands now, read by its repository and number
-// (record.Store.PullRequestRowByNumber, dispatch://INFRA-5910 decision 20), which must still
-// be pr's issue's and open. The per-issue read builds facts from it and writes nothing of it.
+// (record.Store.PullRequestRowByNumber, dispatch://INFRA-5910 decision 20), which must still be
+// pr's issue's and open: the row of pr itself, whichever task's it is and whatever other open pull
+// request shares its branch. The per-issue read builds facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

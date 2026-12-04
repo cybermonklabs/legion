@@ -309,8 +309,6 @@ EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
 
 def interpolate(text, evaluator):
-    """A workflow value that may embed `${{ }}`: one expression and nothing else is that
-    expression's value; text around expressions is a string with each written in by text_of."""
     text = str(text)
     whole = EMBEDDED.fullmatch(text.strip())
     if whole:

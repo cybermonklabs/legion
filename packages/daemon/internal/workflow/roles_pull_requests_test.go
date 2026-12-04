@@ -39,7 +39,11 @@ func resumeOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) stri
 		if err != nil || issue == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		text, err = engine.ResumeTask(t.Context(), tx, *issue)
+		s, err := engine.mergingScope(t.Context(), tx, *issue)
+		if err != nil {
+			return err
+		}
+		text, err = engine.ResumeTask(t.Context(), tx, s)
 		return err
 	})
 	return text
@@ -124,11 +128,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		pool, engine, root := seed(t, phase.Retro)
 		var taskText string
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			w, err := engine.walk(t.Context(), tx, root)
+			s, err := engine.mergingScope(t.Context(), tx, root)
 			if err != nil {
 				return err
 			}
-			at, err := engine.standingPart(t.Context(), tx, root, w, nil)
+			at, err := engine.standingPart(t.Context(), tx, s, nil)
 			if err != nil {
 				return err
 			}

@@ -148,7 +148,7 @@ func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number in
 //     pull request recorded, the read records each open pull request GitHub lists on the branch,
 //     and the pull request of the issue's work is #86, the first opened (the plan's decision 5),
 //     though GitHub lists #87 first.
-//   - b7, the per-issue read's pull request of the task (issueBranchRecords.own): with both
+//   - b7, the per-issue read's pull request of the task (issueRecords.pullRequest): with both
 //     recorded, the read judges #86, the task's pull request by decision 5, and reads it on GitHub.
 //   - b8, the pushes the read rebuilds from the branch's activity (lostPushes): GitHub shows the
 //     branch moved by a push whose webhook was lost, and the push the read rebuilds reaches each
@@ -159,7 +159,7 @@ func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number in
 //
 // The fault it catches is a read by the branch that answers one pull request (the first GitHub
 // lists of githubrest.Client.OpenPullRequestsOn's), a pick of the wrong row of a task
-// (issueBranchRecords.own, openRecord's record.Store.PullRequestRow), and a record keyed by the
+// (issueRecords.pullRequest, openRecord's record.Store.PullRequestRow), and a record keyed by the
 // issue and the branch, so the second pull request's row takes the place of the first's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()

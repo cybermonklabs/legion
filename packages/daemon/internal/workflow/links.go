@@ -488,19 +488,15 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
 // architect is told (`pr-merged`). While the issue is in the workflow, it opens the production
 // check of its merge (openCheck, idempotent through checksMerge). In reviewing, the round is asked
-// again (reaskRound), so the merge ends the review of that pull request alone. The links that hold
-// the issue's close lose one where pr is linked (setHolds), so the close is judged again
-// (judgeClose), with pr the merge it follows. A pull request that is neither linked nor on a branch
-// held by the issue is none of its set, and its merge tells nobody.
-func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, prior record.PullRequest) error {
-	if !pr.Linked {
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		if !stored.HoldsBranch(issue, pr.Repo, pr.Branch) {
-			return nil
-		}
+// again (reaskRound, on s, the scope pr's facts are read on), so the merge ends the review of that
+// pull request alone. The links that hold the issue's close lose one where pr is linked
+// (setHolds), so the close is judged again (judgeClose), with pr the merge it follows. A pull
+// request that is neither linked nor on a branch held by the issue is none of its set, and its
+// merge tells nobody.
+func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
+	issue := s.issue
+	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
+		return nil
 	}
 	name := prName(pr.Repo, pr.Number)
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
@@ -517,7 +513,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return err
 		}
 	}
-	if err := e.reaskRound(ctx, tx, issue, pr, prior, byMerge); err != nil {
+	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}
 	_, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))

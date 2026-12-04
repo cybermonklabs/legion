@@ -30,13 +30,10 @@ test("the socket sits under the run directory, else Claude Code's configuration 
     HOME: "/home/kim",
   })
   expect(path).toMatch(/^\/run\/user\/1000\/claude-envoy\/ce-[0-9a-f]{16}\.sock$/)
-  // With no run directory the base is the configuration directory, which `HOME` names only
-  // where `CLAUDE_CONFIG_DIR` names none.
   expect(modSocketPath("s1", { CLAUDE_CONFIG_DIR: "/legion/claude", HOME: "/home/kim" })).toBe(
     `/legion/claude${under("s1")}`,
   )
   expect(modSocketPath("s1", { HOME: "/home/kim" })).toBe(`/home/kim/.claude${under("s1")}`)
-  // A base that is unset, empty or relative is passed over, and a trailing slash is not doubled.
   expect(modSocketPath("s1", { XDG_RUNTIME_DIR: "", CLAUDE_CONFIG_DIR: "/home/kim/.claude" })).toBe(
     `/home/kim/.claude${under("s1")}`,
   )
@@ -49,7 +46,6 @@ test("the socket sits under the run directory, else Claude Code's configuration 
   expect(modSocketPath("s1", { CLAUDE_CONFIG_DIR: "", HOME: "/home/kim/" })).toBe(
     `/home/kim/.claude${under("s1")}`,
   )
-  // The name is the session's own, and the same at every call.
   expect(under("s2")).not.toBe(under("s1"))
   expect(under("s1")).toBe(under("s1"))
 })
@@ -101,7 +97,6 @@ test("a Legion pane's configuration directory is inside the bound as well", () =
 })
 
 test("a base whose socket path would pass 100 bytes is passed over, and two such leave none", () => {
-  // `/claude-envoy/ce-<16 hex>.sock` is 38 bytes, so a base of 62 fits exactly and 63 does not.
   const file = under(SESSION)
   expect(file.length).toBe(38)
   const fits = baseOfLength(MOD_SOCKET_PATH_MAX_BYTES - file.length)
@@ -120,7 +115,6 @@ test("a base whose socket path would pass 100 bytes is passed over, and two such
 })
 
 test("the 100 bytes are bytes, not characters: a multi-byte base is measured as it is encoded", () => {
-  // Each `é` is two bytes, so 30 of them and the leading slash are 61 of the 62 bytes a base has.
   const fits = `/${"é".repeat(30)}`
   expect(fits.length).toBe(31)
   expect(modSocketPath(SESSION, { XDG_RUNTIME_DIR: fits })).toBe(`${fits}${under(SESSION)}`)
@@ -159,7 +153,6 @@ test("a development build counts as the release it is built from, and a version 
 /** The Dispatch message a person's own words are, where a case below hands one over. */
 const MESSAGE = "44444444-4444-4444-8444-444444444444"
 
-/** The mark this prompt's labels carry, read out of the sentence that names it. */
 function fenceOf(prompt: string): string {
   const named = /Every label below starts with the mark \[([0-9a-z]+)\]\./.exec(prompt)
   const fence = named?.[1]
@@ -186,8 +179,6 @@ test("a card cannot write the label a person's own message is quoted under", () 
   expect(claims).toHaveLength(2)
   expect(new Set(claims).size).toBe(2)
 
-  // What tells them apart is the mark, which every label of this prompt carries and no line of
-  // a quoted message does.
   const fence = fenceOf(prompt)
   expect(prompt.split("\n").filter((line) => line.startsWith(`[${fence}]`))).toEqual([
     `[${fence}] Dispatch message ${MESSAGE}, the person's own words:`,

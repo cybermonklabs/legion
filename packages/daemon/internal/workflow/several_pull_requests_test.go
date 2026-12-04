@@ -101,7 +101,11 @@ func mergerKeepsWorking(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 		if finished {
 			t.Errorf("%s's merging is finished, want not finished while a pull request of its set holds its close", key)
 		}
-		agent, err := engine.startAgent(t.Context(), tx, *issue, phase.Merging)
+		s, err := engine.mergingScope(t.Context(), tx, *issue)
+		if err != nil {
+			return err
+		}
+		agent, err := engine.startAgent(t.Context(), tx, s, phase.Merging)
 		if err != nil {
 			return err
 		}
