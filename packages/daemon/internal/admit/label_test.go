@@ -138,6 +138,7 @@ func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 // issue in triage queues its todo as the person's handover, as it does for a root. An issue under a
 // parent of its own project is a child, and a person's label on it queues nothing.
 func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		parent string

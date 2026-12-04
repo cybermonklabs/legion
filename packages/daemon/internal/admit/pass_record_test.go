@@ -116,6 +116,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 // pass whose transaction rolls back, whose slots never moved. A pass over a thousand candidates
 // still writes one line, under the 256 KiB a log entry may hold.
 func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		cap  int
@@ -249,6 +250,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 // phase keeps none (releaseSlots), and its record line gives that slot taken back for the
 // children wait: the parent waits on its open children, and stands past no review.
 func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testing.T) {
+	t.Parallel()
 	const parent, child = "ACME-13", "ACME-14"
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -273,6 +275,7 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 // it, and nothing given out, since a paused project promotes nothing. The release still raises no
 // slot-free wake: the project is paused, and its resume tells the controller of the capacity.
 func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -324,6 +327,7 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 // issue holds a slot under a bound of 2, so the first P0 root that waits starts, and the second is
 // passed over at the bound.
 func TestAP0IssueHeldAtTheBoundIsPassedOverForTheBound(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))

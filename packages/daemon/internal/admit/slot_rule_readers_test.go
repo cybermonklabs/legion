@@ -66,6 +66,7 @@ type slotRuleReader struct {
 // slot, which is the rule's own answer for that phase wherever the record holds the issue in the
 // workflow (record.InWorkflow), and a done issue is out of it whatever the rule says.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range slotRuleReaders() {
 		t.Run(row.reader, func(t *testing.T) {
 			for _, run := range []struct {
@@ -92,6 +93,7 @@ func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 // Each row names the fields its rule changes, as data, and the names are held to the rule itself:
 // a row's rule differs from record.MainRule in exactly the fields it names.
 func TestTheChoicesOfARuleAreTheReadersRows(t *testing.T) {
+	t.Parallel()
 	rows := slotRuleReaders()
 	for _, row := range rows {
 		named := slices.Sorted(slices.Values(row.changes))

@@ -35,6 +35,7 @@ import (
 // review that holds no slot, its wait on its children included) from the tick, the moment it
 // entered the wait (record.ChildrenWait.Since), and no wait only for a slot.
 func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T) {
+	t.Parallel()
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
 	turnStarts := map[string]time.Time{"ACME-2": fixedNow.Add(-40 * time.Minute), "ACME-3": fixedNow.Add(-25 * time.Minute)}
 	askSince, gateSince := fixedNow.Add(-6*time.Hour), fixedNow.Add(-2*time.Hour)

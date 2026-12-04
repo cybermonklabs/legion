@@ -874,8 +874,8 @@ in the file that declares `TestMain`, runs the one check of "A test in a package
 beside each other" above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
 #5848 and #5913 added `internal/workspace` and `internal/ghroute` to them, and `internal/admit`
-joined them on 2026-11-30. That check is folded into `packages/envoy/testparallel`, whose own tests
-plant a package with a test of each shape.
+joined them through cybermonklabs/legion#6583's cut, carried onto `main`. That check is folded into
+`packages/envoy/testparallel`, whose own tests plant a package with a test of each shape.
 
 ## A test in the broker's `requests`, `api` or `cmd/cipherd` package runs beside the others
 
