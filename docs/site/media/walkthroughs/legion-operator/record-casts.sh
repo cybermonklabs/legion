@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Records the Legion section's two terminal casts, `state.cast` and `controller.cast` beside this
 # file, which the `legion-state` and `legion-controller` walkthroughs render. Both come from one
-# local Go daemon in the shape scripts/e2e/controller-start-tmux.sh builds: this checkout's `legion`
+# local Go daemon: this checkout's `legion`
 # on a scratch PostgreSQL 18, a NATS server and an Envoy listener of its own, and this checkout's two
 # plugins in an Oh My Pi profile under the run's own HOME. Every name on screen is example data: the
 # project is SHOP, its one running claim is the architect of SHOP-2, and the model the agents are
@@ -280,7 +280,7 @@ stop_recording() {
   cp "$work/$name.cast" "$here/$name.cast"
   note "wrote $here/$name.cast ($(wc -l <"$here/$name.cast") lines)"
 }
-new_shell() { # new_shell SESSION: a clean interactive shell in the operator's directory
+new_shell() {
   cast_tmux new-session -d -s "$1" -x 100 -y 28 -c "$operator" \
     "${shell_env[*]} PS1='\$ ' bash --noprofile --norc"
   cast_tmux set -g status off

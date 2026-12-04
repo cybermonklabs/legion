@@ -20,9 +20,9 @@ import (
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
-// index to the block-index reconciliation instead of paying for it in the request. Not every
-// document defers: one of this many blocks or fewer is indexed by its own write, as every
-// document was.
+// index to the block-index reconciliation instead of paying for it in the request, unless
+// Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
+// blocks or fewer is indexed by its own write, as every document was.
 //
 // The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
 // writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
@@ -77,19 +77,19 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	}
 	rendered := ledger.writtenRendering(artifactID)
 	if rendered.tree != nil && rendered.markdown != markdown {
-		slog.Warn("dispatch: a document version left its reference excerpts and blocks to the reconciliation: the tree its transaction wrote does not render as the version's markdown",
+		s.log().Warn("dispatch: a document version left its reference excerpts and blocks to the reconciliation: the tree its transaction wrote does not render as the version's markdown",
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	// Above deferBlockIndexBlocks the write indexes this version's references alone: migration
-	// 0122's trigger marked the document owed a block index (document_block_versions.version
-	// null) when the version's row was inserted, indexDocument adds this build's own mark
-	// (oweDocumentIndex), and nothing here settles either, so the block-index reconciliation
-	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
-	// request.
-	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > deferBlockIndexBlocks {
-		slog.Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", blocks, "bound", deferBlockIndexBlocks)
+	// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
+	// another) the write indexes this version's references alone: migration 0122's trigger marked
+	// the document owed a block index (document_block_versions.version null) when the version's
+	// row was inserted, indexDocument adds this build's own mark (oweDocumentIndex), and nothing
+	// here settles either, so the block-index reconciliation (RunBlockIndexReconciliation)
+	// indexes the blocks and the mentions they hold out of the request.
+	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > s.blockIndexBound {
+		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
+			"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)
 		rendered = renderedTree{}
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered)
@@ -170,7 +170,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	// surviving target already holds and a new one gets with this same time.
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
-		Markdown: markdown, Blocks: blocks, Located: located, Pointers: blockPointers(artifactID, markdown, blocks, tree),
+		Markdown: markdown, Blocks: blocks, Located: located, Pointers: blockPointers(s.logger, artifactID, markdown, blocks, tree),
 		Origins: s.origins,
 	})
 	if err != nil {
@@ -186,15 +186,16 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 // blockPointers is each `block[]` value of the version (pmdoc.BlockPointers) as the block index
 // writes it: none when the schema declares no `block[]` attribute or the version has no blocks;
 // otherwise those of tree, or, with no tree, of markdown read back. A version whose markdown does
-// not read back is indexed with no pointers, as one the server cannot read is with no blocks.
-func blockPointers(artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
+// not read back is indexed with no pointers, as one the server cannot read is with no blocks, and
+// logged to logger, the indexing service's (logTo).
+func blockPointers(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
 	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
 		return nil
 	}
 	if tree == nil {
 		read, err := pmdoc.ParseRendering(markdown)
 		if err != nil {
-			slog.Warn("dispatch: a document version's block pointers are not indexed: its markdown does not read back",
+			logTo(logger).Warn("dispatch: a document version's block pointers are not indexed: its markdown does not read back",
 				"artifact", artifactID, "error", err)
 			return nil
 		}
@@ -549,9 +550,10 @@ const (
 
 // excerptSchedule is the reconciliation's pace. minGap is the least time from one pass's start to
 // the next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a pass waits when
-// another process holds the lease; retryBase is how long a document whose read or record failed
-// waits before its first retry, doubling with each failure after (refs.DeferExcerptsAt), and how
-// long a pass whose own read failed waits before the next. A test runs the loop faster.
+// another process holds the lease (duty.WokenLoop.Retry); retryBase is how long a document whose
+// read or record failed waits before its first retry, doubling with each failure after
+// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. A test
+// runs the loop faster.
 type excerptSchedule struct {
 	minGap    time.Duration
 	retryBase time.Duration
@@ -601,8 +603,10 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  referenceExcerptLease,
 		Leases: leases,
+		Logger: s.logger,
 		Wake:   wake,
 		MinGap: schedule.minGap,
+		Retry:  schedule.minGap,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -618,12 +622,12 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 	marked, err := refs.MarkStaleExcerpts(ctx, s.store.Pool)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("dispatch: mark stale reference excerpts", "error", err)
+			s.log().Error("dispatch: mark stale reference excerpts", "error", err)
 		}
 		return false
 	}
 	if marked > 0 {
-		slog.Info("dispatch: marked stale reference excerpts owed", "mentions", marked)
+		s.log().Info("dispatch: marked stale reference excerpts owed", "mentions", marked)
 	}
 	return true
 }
@@ -640,13 +644,13 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {
-		slog.Info("dispatch: reconciled reference excerpts", "documents", documents)
+		s.log().Info("dispatch: reconciled reference excerpts", "documents", documents)
 	}
 	switch {
 	case ctx.Err() != nil:
 		return time.Time{}
 	case err != nil:
-		slog.Error("dispatch: reconcile reference excerpts", "error", err)
+		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
 		return time.Now().Add(schedule.retryBase)
 	case full:
 		return time.Now()
@@ -665,7 +669,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
-		slog.Error("dispatch: reconcile reference excerpts", "error", err)
+		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
 		return time.Now().Add(schedule.retryBase)
 	}
 	return next
@@ -714,7 +718,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	deferDocument := func(document refs.ExcerptDrift) {
 		if err := refs.DeferExcerptsAt(ctx, s.store.Pool, document.FromID, document.Version, retryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
 			if ctx.Err() == nil {
-				slog.Error("dispatch: reference excerpt reconciliation could not defer a document; the next batch reads it again",
+				s.log().Error("dispatch: reference excerpt reconciliation could not defer a document; the next batch reads it again",
 					"artifact", document.FromID, "error", err)
 			}
 			return
@@ -728,15 +732,15 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()
 		case errors.Is(err, ErrDocNewerContent):
-			slog.Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
+			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
 				"artifact", document.FromID, "version", document.Version, "error", err)
 			deferDocument(document)
 			continue
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-			slog.Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
+			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
 				"artifact", document.FromID, "error", err)
 		case err != nil:
-			slog.Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
+			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
 				"artifact", document.FromID, "error", err)
 			deferDocument(document)
 			continue
@@ -749,7 +753,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 				if ctx.Err() != nil {
 					return documents, false, ctx.Err()
 				}
-				slog.Error("dispatch: reference excerpt reconciliation deferred a document whose version's writer it could not read",
+				s.log().Error("dispatch: reference excerpt reconciliation deferred a document whose version's writer it could not read",
 					"artifact", document.FromID, "version", document.Version, "error", err)
 				deferDocument(document)
 				continue
@@ -763,7 +767,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			if ctx.Err() != nil {
 				return documents, false, ctx.Err()
 			}
-			slog.Error("dispatch: reference excerpt reconciliation deferred a document it could not record",
+			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not record",
 				"artifact", document.FromID, "error", err)
 			deferDocument(document)
 			continue
@@ -775,7 +779,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			// recorded here owes nothing, and NextExcerptRetry drops rows of documents that owe
 			// nothing.
 			if err := refs.ClearExcerptBackoff(ctx, s.store.Pool, document.FromID); err != nil && ctx.Err() == nil {
-				slog.Error("dispatch: reference excerpt reconciliation could not clear a document's backoff",
+				s.log().Error("dispatch: reference excerpt reconciliation could not clear a document's backoff",
 					"artifact", document.FromID, "error", err)
 			}
 		}

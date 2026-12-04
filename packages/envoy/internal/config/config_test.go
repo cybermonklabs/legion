@@ -52,13 +52,13 @@ func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 func TestLoadRefusesASettingThatIsNotTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	other := strconv.Itoa(addr.Port%65535 + 1)
-	for _, test := range []struct{ host, port, refused string }{
-		{host: "127.0.0.1", port: strconv.Itoa(addr.Port), refused: ""},
-		{host: "0.0.0.0", port: strconv.Itoa(addr.Port), refused: "ENVOY_LISTEN_HOST=0.0.0.0"},
-		{host: "127.0.0.1", port: "0", refused: "PORT=0"},
-		{host: "127.0.0.1", port: other, refused: "PORT=" + other},
+	for _, test := range []struct{ name, host, port, refused string }{
+		{name: "the socket's address", host: "127.0.0.1", port: strconv.Itoa(addr.Port), refused: ""},
+		{name: "another host", host: "0.0.0.0", port: strconv.Itoa(addr.Port), refused: "ENVOY_LISTEN_HOST=0.0.0.0"},
+		{name: "port 0", host: "127.0.0.1", port: "0", refused: "PORT=0"},
+		{name: "another port", host: "127.0.0.1", port: other, refused: "PORT=" + other},
 	} {
-		t.Run(test.host+" "+test.port, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 			t.Setenv("ENVOY_LISTEN_HOST", test.host)

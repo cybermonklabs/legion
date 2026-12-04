@@ -85,13 +85,15 @@ def gh(repo: str, path: str, paginate: bool = False):
 
 def run_jobs(repo: str, run: str) -> list:
     """Every job of every attempt of the run, with the attempt that ran it and its steps' names and
-    conclusions, one attempt at a time and 50 jobs a page: for run 45993859209's second attempt
+    conclusions, one attempt at a time and 30 jobs a page: for run 45993859209's second attempt
     (2026-11-27), pages of 100 jobs, with or without filter=all, answered HTTP 502 on every try,
-    and pages of 50 answered."""
+    and pages of 50 answered; for run 46179591750's 122 jobs (2026-11-28), a page of 50 took 2.6 to
+    9.0 s, within about 2 s of the 11 s at which pages of 100 were answered HTTP 502, and each
+    page of 30 answered in 0.9 to 5.5 s (dispatch-browser-run-reads.sh's head)."""
     attempts = gh(repo, f"actions/runs/{run}")["run_attempt"]
     jobs = {}
     for attempt in range(1, attempts + 1):
-        for page in gh(repo, f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=50", paginate=True):
+        for page in gh(repo, f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=30", paginate=True):
             for j in page["jobs"]:
                 # A later attempt lists the jobs it did not re-run again, under new ids but with
                 # their first run's start and end (lint 140488599221 and 140499801160 of run

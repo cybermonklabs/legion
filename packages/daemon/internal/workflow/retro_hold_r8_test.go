@@ -52,24 +52,29 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, issue, TriggerReviewApproved, "", row, pr, "")
+		s, err := firstScope(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerReviewApproved, "", row, pr, "")
 	})
 }
 
 // heldBeforeItsRetro fails unless key stands held before its retro for its children
-// (record.HoldForChildren) at its task's retro place, accepted by nothing (record.Accepted), with
-// no retro started; why is the step the test reads it after.
+// (record.HoldForChildren), its task held at its retro place for its children, accepted by nothing
+// (record.Accepted), with no retro started; why is the step the test reads it after.
 func heldBeforeItsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, why string) {
 	t.Helper()
 	held := issueOf(t, pool, engine, key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children", key, why, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(engine.now())}) {
+		t.Fatalf("%s %s stands in %s with hold %+v, want held from retro for its children since the engine's %s", key, why, held.Phase, held.Hold, engine.now())
 	}
 	if record.Accepted(held) {
 		t.Fatalf("%s %s reads as accepted, want it accepted by nothing while it is held before its retro", key, why)
 	}
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-		t.Fatalf("task a of %s %s is %s at %+v, want running at its retro", key, why, task.State, task.Place)
+	if task := taskOf(t, pool, engine, key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+		task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+		t.Fatalf("task a of %s %s is %s (hold reason %q) at %+v, want held at its retro for its children", key, why, task.State, task.HoldReason, task.Place)
 	}
 	if got := startsIn(t, pool, key, claim.RoleImplementer, phase.Retro); len(got) != 0 {
 		t.Fatalf("%s %s has the retro's starts %+v, want none", key, why, got)
@@ -220,6 +225,8 @@ func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its retro " +
 		"while these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
 	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {

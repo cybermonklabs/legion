@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +15,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A forced close of a document's room used to throw the room's record away, so the next access
@@ -51,7 +54,7 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 				errors.New("the document's stored history was replaced under its room"))
 		}},
 		{"the catch-up's close of a replaced history", true, func(t *testing.T, service *Service, artifactID string, live *crdt.Doc) {
-			closed, err := service.closeRoomBehindHead(context.Background(), artifactID, live)
+			closed, err := awaitCatchUpClose(t, service, artifactID, live)
 			if err != nil {
 				t.Fatalf("close the room the catch-up found on a replaced history: %v", err)
 			}
@@ -73,8 +76,9 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 			service.failRoom(artifactID, errors.New("the room failed"))
 			// The eviction runs on its own goroutine; the record it hands over carries the
 			// failure, so the service holding none is the hand-over.
-			waitFor(t, 10*time.Second, "the failed room's eviction to settle its record", func() bool {
-				return service.roomFailure(artifactID) == nil
+			testwait.Until(t, "the failed room's eviction to settle its record", func() (error, bool) {
+				failure := service.roomFailure(artifactID)
+				return failure, failure == nil
 			})
 		}},
 	} {
@@ -92,6 +96,8 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 			}
 
 			var joined atomic.Bool
+			waits := testwait.Context(t)
+			// The catch-up and failed-room eviction can run this hook off the test goroutine.
 			service.afterRoomClosed = func(room string) {
 				if room != artifactID || !joined.CompareAndSwap(false, true) {
 					return
@@ -100,11 +106,13 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 				if !closer.loads {
 					return
 				}
-				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				if err := service.warmLiveDocument(waits, artifactID); err != nil {
 					t.Errorf("load the room that replaces the closed one: %v", err)
 					return
 				}
-				editAsPeer(t, service, artifactID, replaceRun("before", "before, typed by bob"))
+				if err := editHandoverRoomAsPeer(service, artifactID, replaceRun("before", "before, typed by bob")); err != nil {
+					t.Errorf("type as bob in the room that replaces the closed one: %v", err)
+				}
 			}
 			closer.force(t, service, artifactID, live)
 			if !joined.Load() {
@@ -142,6 +150,34 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	}
 }
 
+func awaitCatchUpClose(t *testing.T, service *Service, artifactID string, live *crdt.Doc) (bool, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var closed bool
+	var err error
+	testwait.Returns(t, "the catch-up's close of a room on a replaced history", func() {
+		closed, err = service.closeRoomBehindHead(ctx, artifactID, live)
+	})
+	return closed, err
+}
+
+// editHandoverRoomAsPeer makes editAsPeer's edit but returns its error so a hook can report it
+// off the test goroutine.
+func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) error {
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		return errors.New("document room is not resident")
+	}
+	_, update, err := peerEditUpdate(room, edit)
+	if err != nil {
+		return err
+	}
+	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+		return fmt.Errorf("apply the peer's edit to the room: %w", err)
+	}
+	return nil
+}
+
 // The room that replaces a closed one loads while the close has yet to settle the closed room's
 // record, so its load registers what the document is on this process - the closed issue it read,
 // the ask blocks it holds, the latest edit source of a settlement it owes, and the settlement that
@@ -162,13 +198,17 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, server.Close)
 		var joined atomic.Bool
+		// The Evict call below runs this hook inline on the test goroutine.
 		service.afterRoomClosed = func(room string) {
 			if room != artifactID || !joined.CompareAndSwap(false, true) {
 				return
 			}
 			connectPeer(t, server.URL, artifactID, "bob")
-			waitFor(t, 10*time.Second, "the browser's room to load onto the record the close is settling", func() bool {
-				return service.srv.GetDoc(artifactID) != nil
+			testwait.Until(t, "the browser's room to load onto the record the close is settling", func() (string, bool) {
+				if service.srv.GetDoc(artifactID) == nil {
+					return "document room is not resident", false
+				}
+				return "document room is resident", true
 			})
 		}
 		if err := service.Evict(context.Background(), artifactID); err != nil {
@@ -404,7 +444,7 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 		force func(t *testing.T, service *Service, artifactID string, live *crdt.Doc)
 	}{
 		{"the catch-up's close of a replaced history", func(t *testing.T, service *Service, artifactID string, live *crdt.Doc) {
-			if _, err := service.closeRoomBehindHead(context.Background(), artifactID, live); err != nil {
+			if _, err := awaitCatchUpClose(t, service, artifactID, live); err != nil {
 				t.Fatalf("close the room the catch-up found on a replaced history: %v", err)
 			}
 		}},

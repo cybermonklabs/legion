@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -44,8 +45,9 @@ func ProviderEnvDir(stateDir string) string {
 // Every key is resolved before any file is written, so a boot that refuses writes nothing. Each
 // file is written atomically (a temporary file renamed into place), the directory is 0700 and
 // each file 0600, and a file for a variable no longer configured is removed: the directory holds
-// exactly the configured variables. Every refusal names the entry by its variable, and its file for
-// a file: entry, never its secretsd key's name (keyNameShown) or its value.
+// exactly the configured variables. Every refusal and log line names the entry by its variable,
+// or by its place where the variable holds a token's run (providerEntryNamed), and its file for a
+// file: entry, never its secretsd key's name (keyNameShown) or its value.
 func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []string, log *slog.Logger) (string, error) {
 	dir := ProviderEnvDir(stateDir)
 	if len(keys) == 0 {
@@ -61,12 +63,12 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 		}
 	}
 	values := make(map[string]string, len(keys))
-	for _, key := range keys {
+	for i, key := range keys {
 		resolve := resolveProviderKey
 		if key.File != "" {
 			resolve = readProviderKeyFile
 		}
-		value, err := resolve(key, env, log)
+		value, err := resolve(key, providerEntryNamed(key.Env, i+1), env, log)
 		if err != nil {
 			return "", err
 		}
@@ -79,9 +81,9 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", fmt.Errorf("provider_keys: %w", err)
 	}
-	for _, key := range keys {
+	for i, key := range keys {
 		if err := writeAtomically(filepath.Join(dir, key.Env), values[key.Env]); err != nil {
-			return "", fmt.Errorf("provider_keys.%s: write its file: %w", key.Env, err)
+			return "", fmt.Errorf("%s: write its file: %w", providerEntryNamed(key.Env, i+1), nameWithheld(err, key.Env))
 		}
 	}
 	entries, err := os.ReadDir(dir)
@@ -89,9 +91,10 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 		return "", fmt.Errorf("provider_keys: list %s: %w", dir, err)
 	}
 	for _, entry := range entries {
-		if _, configured := values[entry.Name()]; !configured {
-			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
-				return "", fmt.Errorf("provider_keys: remove %s, which no configured variable names: %w", entry.Name(), err)
+		name := entry.Name()
+		if _, configured := values[name]; !configured {
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				return "", fmt.Errorf("provider_keys: remove %s, which no configured variable names: %w", fileNameShown(name), nameWithheld(err, name))
 			}
 		}
 	}
@@ -105,16 +108,59 @@ type secretsStatus struct {
 }
 
 // readProviderKeyFile is one entry's value from the file it names, read by
-// ReadPrivateSecretPointer's rules, as every other secret file the daemon reads: refused, naming the
-// entry's variable, and the file where it was opened, never its contents, when it cannot be read,
-// is not a regular file, holds nothing, or is readable by its group or others.
-func readProviderKeyFile(key ProviderKey, _ []string, _ *slog.Logger) (string, error) {
-	return ReadPrivateSecretPointer("provider_keys."+key.Env, key.File)
+// ReadPrivateSecretPointer's rules, as every other secret file the daemon reads: refused, naming
+// entry, the entry as providerEntryNamed names it, and the file where it was opened, never its
+// contents, when it cannot be read, is not a regular file, holds nothing, or is readable by its
+// group or others.
+func readProviderKeyFile(key ProviderKey, entry string, _ []string, _ *slog.Logger) (string, error) {
+	return ReadPrivateSecretPointer(entry, key.File)
+}
+
+// providerEntryNamed is the provider_keys entry at entry (from 1, as the loader's refusals count
+// it), whose variable is env, as boot's refusals and log lines name it: `provider_keys.<env>`, or
+// `provider_keys entry <entry>` where env holds a token's run in any case (redact.TokenShaped).
+// providerVarName takes capitals, so an upper-case token pasted where the variable goes, such as an
+// access key's id, passes the loader and reaches boot.
+func providerEntryNamed(env string, entry int) string {
+	if redact.TokenShaped(env) {
+		return fmt.Sprintf("provider_keys entry %d", entry)
+	}
+	return "provider_keys." + env
+}
+
+// varNameShown stands for the name of a file of ProviderEnvDir, each named for its variable, that
+// holds a token's run in any case (redact.TokenShaped), in the refusal of its write or removal.
+const varNameShown = "[the variable name]"
+
+// fileNameShown is name, a file's of ProviderEnvDir, as a refusal names it: as written, or
+// varNameShown where it holds a token's run in any case.
+func fileNameShown(name string) string {
+	if redact.TokenShaped(name) {
+		return varNameShown
+	}
+	return name
+}
+
+// nameWithheld is err, the failed write or removal of the file of ProviderEnvDir named name, as a
+// refusal wraps it. The path err quotes ends in name, so where name holds a token's run in any case,
+// varNameShown stands in each copy of it, by redact.Withheld's rule, and err's text is dropped, its
+// length printed instead, when what is left still holds part of name.
+func nameWithheld(err error, name string) error {
+	if !redact.TokenShaped(name) {
+		return err
+	}
+	text := err.Error()
+	shown, ok := redact.Withheld(text, []redact.Word{{Text: name, Shown: varNameShown}})
+	if !ok {
+		return fmt.Errorf("its error (%d bytes) holds part of the variable name, so it is not printed", len(text))
+	}
+	return errors.New(shown)
 }
 
 // keyNameShown stands for an entry's secretsd key name in every refusal and log line: a provider's
 // key made only of letters, digits and underscores passes the name rule, so the name can be the key
-// itself, pasted where its name goes. The entry is named by its variable (key.Env) alone.
+// itself, pasted where its name goes. The entry is named by its variable alone, or by its place
+// (providerEntryNamed).
 const keyNameShown = "[the key name]"
 
 // shownCommand is `secrets get <key.Secret> <flag>` as a refusal prints it, keyNameShown in place
@@ -122,12 +168,13 @@ const keyNameShown = "[the key name]"
 func shownCommand(flag string) string { return "secrets get " + keyNameShown + " " + flag }
 
 // resolveProviderKey is one entry's value: its secretsd key's tier checked, then the value read.
-func resolveProviderKey(key ProviderKey, env []string, log *slog.Logger) (string, error) {
+// entry is the entry as providerEntryNamed names it.
+func resolveProviderKey(key ProviderKey, entry string, env []string, log *slog.Logger) (string, error) {
 	statusText, err := runSecretsGet(key, "--no-request", env)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s: %w", entry, err)
 	}
-	unparsable := fmt.Errorf(`provider_keys.%s: %s printed an unparsable status (expected {"key","tier"})`, key.Env, shownCommand("--no-request"))
+	unparsable := fmt.Errorf(`%s: %s printed an unparsable status (expected {"key","tier"})`, entry, shownCommand("--no-request"))
 	var status secretsStatus
 	if err := json.Unmarshal(bytes.TrimSpace(statusText), &status); err != nil || status.Key == "" || status.Tier == "" {
 		return "", unparsable
@@ -139,17 +186,17 @@ func resolveProviderKey(key ProviderKey, env []string, log *slog.Logger) (string
 	switch status.Tier {
 	case "agent":
 	case "human":
-		log.Warn(fmt.Sprintf("requesting the secretsd key provider_keys.%s names (human tier; a YubiKey tap may be needed)", key.Env))
+		log.Warn(fmt.Sprintf("requesting the secretsd key %s names (human tier; a YubiKey tap may be needed)", entry))
 	default:
-		return "", fmt.Errorf("provider_keys.%s: %s reported tier %q, which is neither agent nor human", key.Env, shownCommand("--no-request"), status.Tier)
+		return "", fmt.Errorf("%s: %s reported tier %q, which is neither agent nor human", entry, shownCommand("--no-request"), status.Tier)
 	}
 	value, err := runSecretsGet(key, "--value", env)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s: %w", entry, err)
 	}
 	trimmed := strings.TrimSpace(string(value))
 	if trimmed == "" {
-		return "", fmt.Errorf("provider_keys.%s: %s printed no value", key.Env, shownCommand("--value"))
+		return "", fmt.Errorf("%s: %s printed no value", entry, shownCommand("--value"))
 	}
 	return trimmed, nil
 }
@@ -157,12 +204,12 @@ func resolveProviderKey(key ProviderKey, env []string, log *slog.Logger) (string
 // runSecretsGet runs `secrets get <key.Secret> <flag>` — found on env's PATH — with the daemon's
 // stdin and env, returning its stdout. A failure carries the exit status and the child's stderr
 // as stderrShown prints it, never its stdout, with keyNameShown in place of the key's name in the
-// command.
+// command; its caller names the entry.
 func runSecretsGet(key ProviderKey, flag string, env []string) ([]byte, error) {
 	args := []string{"get", key.Secret, flag}
 	binary, ok := lookpath.On(pathValue(env), "secrets")
 	if !ok {
-		return nil, fmt.Errorf("provider_keys.%s: the secrets command is not on PATH, so the secretsd key it names cannot be read", key.Env)
+		return nil, errors.New("the secrets command is not on PATH, so the secretsd key it names cannot be read")
 	}
 	cmd := exec.Command(binary, args...)
 	cmd.Env = runtime.WithoutNATSSeeds(env)
@@ -172,9 +219,9 @@ func runSecretsGet(key ProviderKey, flag string, env []string) ([]byte, error) {
 	if err := cmd.Run(); err != nil {
 		end := procgroup.Ended(err)
 		if !end.Ran() {
-			return nil, fmt.Errorf("provider_keys.%s: could not run %s: %w", key.Env, shownCommand(flag), err)
+			return nil, fmt.Errorf("could not run %s: %w", shownCommand(flag), err)
 		}
-		return nil, fmt.Errorf("provider_keys.%s: %s failed (%s)%s", key.Env, shownCommand(flag), end, stderrShown(stderr.String(), key.Secret))
+		return nil, fmt.Errorf("%s failed (%s)%s", shownCommand(flag), end, stderrShown(stderr.String(), key.Secret))
 	}
 	return stdout.Bytes(), nil
 }

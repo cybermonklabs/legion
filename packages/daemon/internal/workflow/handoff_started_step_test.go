@@ -34,7 +34,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			if which == "cleared issue" || which == "cleared tree" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					if which == "cleared tree" {
-						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, time.Now())
+						return engine.ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now())
 					}
 					return engine.ClearGeneration(t.Context(), tx, issue, time.Now())
 				})
@@ -123,6 +123,35 @@ func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
 			}
 			if after := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true); !reflect.DeepEqual(after, before) {
 				t.Fatalf("late refusal changed records:\nwant %+v\ngot %+v", before, after)
+			}
+		})
+	}
+}
+
+// A completion on the retro's own entry gets a spent refusal because the parked
+// task is done. Using the live merge set picks the implementation entry and
+// leaves the refusal unspent. A done close controls for a task that is not left.
+func TestALateCompletionReadsTheEntryOfTheRetroThatLeft(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-209"
+	for _, status := range []string{"done", "backlog"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, key, "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, key, phase.Retro)
+			var entry int64
+			if err := r.pool.QueryRow(t.Context(), `
+				update phases set entry = entry + 1
+				where issue = $1 and role = 'implementer' and step_task = 'default' and step_place = 0 returning entry`, key).Scan(&entry); err != nil {
+				t.Fatal(err)
+			}
+			r.person(t, key, status)
+			result := r.apply("late-retro-completion", intake.HandoffComplete{Issue: key, Task: defaultTask, Generation: 3,
+				Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Entry: entry})
+			if code := refusalCode(result); code != "HANDOFF_NOT_CURRENT_PHASE" || result.Unspent {
+				t.Fatalf("late retro completion = %+v (refusal %+v), want spent HANDOFF_NOT_CURRENT_PHASE", result, result.Refusal)
 			}
 		})
 	}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import type { LegionRole } from "@legion/contracts"
+import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import type { LegionPhase } from "@legion/contracts/legion-api"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
@@ -197,6 +197,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
       summary: "looked",
       verdict: "pass",
       check_opened_at: "2026-10-19T06:00:00.123456Z",
+      look_id: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
     },
     hook,
   )
@@ -210,7 +211,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
   expect(calls).toEqual(["update"])
 })
 
-test("a named look of a running issue reaches the daemon through executeLegionTool", async () => {
+test("a named look of a running issue reaches the daemon through executeLegionTool, with its look id", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("implementing") })
   const runtime = {
     daemon: client,
@@ -227,13 +228,21 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
       verdict: "pending",
       wake_at: "2026-10-19T09:00:00Z",
       check_opened_at: "2026-10-19T06:00:00.123456Z",
+      look_id: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
     }),
   ).resolves.toEqual({})
   expect(requests.map(({ path }) => path)).toEqual([
     "/legion/v1/grants",
     "/legion/v1/handoff/complete",
   ])
-  expect(requests.at(-1)?.body).toMatchObject({ checkOpenedAt: "2026-10-19T06:00:00.123456Z" })
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "checking",
+    verdict: "pending",
+    checkOpenedAt: "2026-10-19T06:00:00.123456Z",
+    lookId: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
+    wakeAt: "2026-10-19T09:00:00Z",
+  })
 })
 
 test("declares the six phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
@@ -260,6 +269,7 @@ test("declares the six phase-worker operations under one op, and names the Envoy
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       reason: { type: "string" },
+      task: { type: "string" },
       round: { type: "string" },
     },
     required: ["op"],
@@ -284,7 +294,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionRole) => {
+      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
         lookups.push(`${phase} ${role}`)
         return {
           commit: "a".repeat(40),
@@ -327,7 +337,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionRole) => {
+      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
         lookups.push(`${phase} ${role}`)
         return { commit: standing }
       },
@@ -466,6 +476,56 @@ test("read_record answers the issue's record, and request_backward_move posts wi
       body: { grantId: "grant-for-one-command", to: "planning", reason: "The plan misses X." },
     },
   ])
+})
+
+test("request_backward_move sends task when given, sends none when omitted, and refuses blank", async () => {
+  const { client, requests } = await daemon()
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async (): Promise<never> => {
+      throw new Error("no handoff report expected")
+    },
+    branchHead: noBranchHead,
+  }
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "Task a's plan misses X.",
+      task: "a",
+    }),
+  ).resolves.toEqual({})
+  expect(requests.at(-1)).toEqual({
+    method: "POST",
+    path: "/legion/v1/phase/backward",
+    body: {
+      grantId: "grant-for-one-command",
+      to: "planning",
+      reason: "Task a's plan misses X.",
+      task: "a",
+    },
+  })
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "No task named.",
+    }),
+  ).resolves.toEqual({})
+  expect(requests.at(-1)?.body).not.toHaveProperty("task")
+  const before = requests.length
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "r",
+      task: " ",
+    }),
+  ).rejects.toThrow(
+    "request_backward_move's task must be the non-blank id of a task of the issue's plan",
+  )
+  expect(requests).toHaveLength(before)
 })
 
 test("read_release_records posts the claim's own credential and counts the window; a refusal is the caller's", async () => {

@@ -123,7 +123,11 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the resume task of %s: %v", key, err)
 	}
@@ -225,9 +229,8 @@ func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
 }
 
 // An operator's suspend holds until the operator resumes the claim: a phase moving on to the role
-// does not resume it. The start waits, logged once at Info naming who suspended the claim (the line
-// Stage 4b's child-reentered control reads), and once the operator resumes the claim, its task is
-// given.
+// does not resume it. The start waits, logged once at Info naming who suspended the claim, and
+// once the operator resumes the claim, its task is given.
 func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

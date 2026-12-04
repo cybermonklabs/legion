@@ -75,10 +75,11 @@ func podVolumes(t *testing.T, template map[string]any) map[string]any {
 // seed: none of the five resources a seeded Dispatch registers for its seed
 // (dispatch-registrations.golden), its SecretProviderClass and its four grants, by name and by
 // uid, registers, no registered name holds nats-seed, and neither Deployment waits on a grant. The
-// listener's uid, which only its seed grant by uid read, is not read, so its account answering
-// none fails nothing; the app's still is, as the serviceAccountUid output. The natsSeedSecret row
-// is the control: the same checks find the seed, its five resources, the Deployments' two grants
-// each, and the refusal of the listener's account with no uid.
+// listener's uid, which is read only where the seed is mounted, for its seed grant by uid and for
+// the listenerServiceAccountUid output, is not read, so its account answering none fails nothing;
+// the app's still is, as the serviceAccountUid output. The natsSeedSecret row is the control: the
+// same checks find the seed, its five resources, the Deployments' two grants each, and the refusal
+// of the listener's account with no uid.
 func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -154,13 +155,14 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 				}
 			}
 
-			// The listener's uid is read for its seed grant by uid alone.
+			// The listener's uid is read only where the seed is mounted, for its seed grant by uid
+			// and for the listenerServiceAccountUid output.
 			noUID := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch-listener")
 			err = runDispatchOnMocks(t, noUID, "example-dispatch", row.args(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 			if row.token {
 				require.NoError(t, err, "nothing reads the listener's uid in the token mode")
 			} else {
-				require.ErrorContains(t, err, "ServiceAccount example-dispatch-listener has no uid", "control: the seeded mode's grant by uid reads it")
+				require.ErrorContains(t, err, "ServiceAccount example-dispatch-listener has no uid", "control: the seeded mode reads it")
 			}
 		})
 	}

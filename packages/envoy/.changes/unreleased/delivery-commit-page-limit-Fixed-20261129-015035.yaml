@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's delivery reconcile reads a page of a pull request's commits that is larger than 1 MiB. Before, the GitHub client refused that page, so each pass failed on that pull request, `GET /healthz` showed `github.delivery_reconcile` as failed, and the pull request's attribution inputs stayed unread. A page of 100 commits can be larger than 1 MiB because each signed commit also carries its full message in its verification payload. The reconcile now reads each page of commits within 16 MiB. A page larger than that still fails the read of that one pull request, and the pass continues with the next pull request.
+time: 2026-11-29T01:50:35Z
+custom:
+    Issue: delivery-commit-page-limit

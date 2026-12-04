@@ -20,8 +20,6 @@ import (
 // the same pool, so the rows are drained first and the work done after.
 type pendingEvent struct {
 	event model.Event
-	// owner is the issue key, document id or project key whose events this one is ordered among,
-	// and empty for an event with none.
 	owner string
 	// due is whether the event may be sent now: it was never tried, or its back-off has passed.
 	// An event that is not due is read only as a blocker of its owner's later events

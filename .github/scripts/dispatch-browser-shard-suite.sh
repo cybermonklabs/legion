@@ -64,6 +64,10 @@ legs=$4
 # step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
 export TMPDIR="$RUNNER_TEMP"
+# The stacks' logs stay after a green run as well as a red one (e2e/global-teardown.ts), so the
+# record step after this one keeps each stack's postgres.log, which holds every reset's own lines
+# (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
+export DISPATCH_E2E_KEEP_LOGS=1
 # The two directories this step's output is sorted into, each of them one artifact
 # below: the leg's report, which the merge job reads, and the record of what the run
 # left behind. One directory per artifact because only the first line of a multi-line

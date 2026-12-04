@@ -7,12 +7,22 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log/slog"
+	"maps"
 	"os"
+	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"golang.org/x/oauth2/google"
+	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
@@ -20,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestGCPLive runs the store against a real Secret Manager project under Application Default
@@ -36,8 +47,7 @@ func TestGCPLive(t *testing.T) {
 	if err := ValidKeyName(key); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	client, err := NewClient(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -105,24 +115,19 @@ func TestGCPLive(t *testing.T) {
 	}
 
 	// The listing is eventually consistent; the broker's policy anchors on that too.
-	var byID map[string]secretstore.Listing
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		listings, err := store.List(ctx, prefix)
+	byID := testwait.Until(t, "Secret Manager to list the 4 secrets with no expire_time", func() (map[string]secretstore.Listing, bool) {
+		listings, err := store.List(ctx, prefix, secretstore.ReadOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		byID = map[string]secretstore.Listing{}
+		found := map[string]secretstore.Listing{}
 		for _, ls := range listings {
-			byID[ls.ID] = ls
+			found[ls.ID] = ls
 		}
-		if len(byID) == 4 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(3 * time.Second)
-	}
-	if _, listed := byID[expiring]; len(byID) != 4 || listed {
-		t.Fatalf("List answered %d secrets within 90s, want the 4 with no expire_time: %+v", len(byID), byID)
+		return found, len(found) == 4
+	})
+	if _, listed := byID[expiring]; listed {
+		t.Fatalf("List answered the secret with an expire_time: %+v", byID)
 	}
 	onKey := func(ls secretstore.Listing) bool {
 		t.Helper()
@@ -144,26 +149,26 @@ func TestGCPLive(t *testing.T) {
 	if ls := byID[disabled]; !onKey(ls) || ls.HasCurrentValue {
 		t.Fatalf("disabled = %+v; want on the key with no value", ls)
 	}
-	if _, err := store.Describe(ctx, expiring); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Describe(ctx, expiring, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Describe(expiring) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Read(ctx, expiring); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, expiring, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(expiring) = %v, want ErrNotFound: Secret Manager still holds its value, and the store must not release it", err)
 	}
 
-	if ls, err := store.Describe(ctx, served); err != nil || !onKey(ls) || !ls.HasCurrentValue {
+	if ls, err := store.Describe(ctx, served, secretstore.ReadOptions{}); err != nil || !onKey(ls) || !ls.HasCurrentValue {
 		t.Fatalf("Describe(served) = %+v, %v", ls, err)
 	}
-	if _, err := store.Describe(ctx, prefix+"missing"); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Describe(ctx, prefix+"missing", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Describe(missing) = %v, want ErrNotFound", err)
 	}
-	if v, err := store.Read(ctx, served); err != nil || v != "live-value" {
+	if v, err := store.Read(ctx, served, secretstore.ReadOptions{}); err != nil || v != "live-value" {
 		t.Fatalf("Read(served) = %d bytes, %v", len(v), err)
 	}
-	if _, err := store.Read(ctx, disabled); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, disabled, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(disabled) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Read(ctx, noVersion); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, noVersion, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(no-version) = %v, want ErrNotFound", err)
 	}
 }
@@ -249,16 +254,6 @@ func TestGCPLiveRunsTheStoreContract(t *testing.T) {
 						t.Fatalf("create %s: %v", id, err)
 					}
 					held[name] = true
-				} else if f.Deleted {
-					// A held secret is replaced as the fixture says; scheduling its deletion is the
-					// one change the contract makes to one.
-					update := &secretmanagerpb.UpdateSecretRequest{
-						Secret:     &secretmanagerpb.Secret{Name: name, Expiration: &secretmanagerpb.Secret_ExpireTime{ExpireTime: timestamppb.New(time.Now().Add(time.Hour))}},
-						UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"expire_time"}},
-					}
-					if _, err := client.UpdateSecret(ctx, update); err != nil {
-						t.Fatalf("schedule the deletion of %s: %v", id, err)
-					}
 				}
 				if f.Value != "" {
 					if _, err := client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{Parent: name, Payload: &secretmanagerpb.SecretPayload{Data: []byte(f.Value)}}); err != nil {
@@ -273,6 +268,137 @@ func TestGCPLiveRunsTheStoreContract(t *testing.T) {
 					t.Fatalf("delete %s: %v", name, err)
 				}
 				delete(held, name)
+			},
+		}
+	})
+}
+
+// liveRun runs a gcloud the live writer's sign-in starts, its wait for output bounded to a second
+// once gcloud has exited. The CLI's own tracker (runChild) and its tests cover the process group.
+func liveRun(cmd *exec.Cmd) error {
+	cmd.WaitDelay = time.Second
+	return cmd.Run()
+}
+
+// liveArm is the one-shot failure a live writer contract case arms on the next Secret Manager call
+// of one method (liveArms): lose, the call applies and its answer is lost, as a connection that
+// drops after the store acted, which sets fired; else denied, the call is refused
+// PERMISSION_DENIED with message as the service's own text, before it reaches the service.
+type liveArm struct {
+	lose    bool
+	fired   *atomic.Bool
+	message string
+}
+
+// liveArms are the failures armed, by the method's short name, which the call they fire on clears.
+type liveArms struct {
+	mu   sync.Mutex
+	arms map[string]liveArm
+}
+
+func (a *liveArms) set(method string, arm liveArm) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.arms[method] = arm
+}
+
+// intercept runs between the writer's own interceptor, which words what it answers, and the wire,
+// so an armed failure reads to the writer as the service's own would.
+func (a *liveArms) intercept(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	short := method[strings.LastIndex(method, "/")+1:]
+	a.mu.Lock()
+	arm, armed := a.arms[short]
+	delete(a.arms, short)
+	a.mu.Unlock()
+	switch {
+	case !armed:
+		return invoker(ctx, method, req, reply, cc, opts...)
+	case arm.lose:
+		if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
+			return err
+		}
+		arm.fired.Store(true)
+		return status.Error(codes.Unavailable, "the live test lost this call's answer")
+	default:
+		return status.Error(codes.PermissionDenied, "Permission denied"+arm.message)
+	}
+}
+
+// TestGCPLiveRunsTheWriterContract runs the writer contract on the GCP writer OpenWriter opens
+// against the live Secret Manager of the project BROKER_GCP_LIVE_PROJECT names, signed in from
+// this machine's environment as agent-secrets signs in: each case writes under a random
+// broker-live-<hex>- prefix of its own, and every secret under it is deleted when the case ends. A
+// lost answer and a refusal are armed between the writer's interceptor and the wire (liveArms), so
+// each reaches the writer as the service's own would; another writer's retag is an UpdateSecret of
+// the test's own client. With either variable unset each case skips, which
+// scripts/store-live-check.sh counts as a failed run.
+func TestGCPLiveRunsTheWriterContract(t *testing.T) {
+	secretstoretest.WriterContract(t, "gcp", func(t *testing.T) secretstoretest.WriterRig {
+		project, key := envOrSkip(t, "BROKER_GCP_LIVE_PROJECT"), envOrSkip(t, "BROKER_GCP_LIVE_KMS_KEY")
+		ctx := context.Background()
+		client, err := NewClient(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		parent, idPrefix, prefix := livePrefix(t, project)
+		t.Cleanup(func() {
+			it := client.ListSecrets(context.Background(), &secretmanagerpb.ListSecretsRequest{Parent: parent, Filter: "name:" + idPrefix})
+			for {
+				secret, err := it.Next()
+				if errors.Is(err, iterator.Done) {
+					return
+				}
+				if err != nil {
+					t.Errorf("list the secrets under %s to delete them: %v (delete them by hand)", prefix, err)
+					return
+				}
+				if !strings.HasPrefix(secret.GetName(), prefix) {
+					continue
+				}
+				if err := client.DeleteSecret(context.Background(), &secretmanagerpb.DeleteSecretRequest{Name: secret.GetName()}); err != nil && status.Code(err) != codes.NotFound {
+					t.Errorf("delete %s: %v (delete it by hand)", secret.GetName(), err)
+				}
+			}
+		})
+		arms := &liveArms{arms: map[string]liveArm{}}
+		// The live writer reaches the real Google: only its client dial is its own, chaining the arms.
+		live := Options{ClientDial: func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+			return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
+				option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor, arms.intercept)))
+		}}
+		settings := secretstore.Settings{Store: Name, Prefix: prefix, Fields: map[string]string{"gcp_project": project, "kms_key_name": key}}
+		w, err := Backend{}.OpenWriter(ctx, settings, secretstore.WriterOptions{Run: liveRun, Stores: []secretstore.StoreOptions{live}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.Close() })
+		methods := map[string]string{"create": "CreateSecret", "set": "AddSecretVersion", "tags": "UpdateSecret", "delete": "UpdateSecret", "restore": "UpdateSecret"}
+		return secretstoretest.WriterRig{
+			Writer: w, Prefix: prefix,
+			LoseNextAnswer: func(call string) func() bool {
+				fired := &atomic.Bool{}
+				arms.set(methods[call], liveArm{lose: true, fired: fired})
+				return fired.Load
+			},
+			DenyNext: func(call, message string) { arms.set(methods[call], liveArm{message: ": " + message}) },
+			Retag: func(t *testing.T, id string, tags map[string]string) {
+				t.Helper()
+				secret, err := client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: id})
+				if err != nil {
+					t.Fatalf("read %s to retag it: %v", id, err)
+				}
+				annotations := maps.Clone(secret.GetAnnotations())
+				if annotations == nil {
+					annotations = map[string]string{}
+				}
+				maps.Copy(annotations, tags)
+				if _, err := client.UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
+					Secret:     &secretmanagerpb.Secret{Name: id, Annotations: annotations, Etag: secret.GetEtag()},
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"annotations"}},
+				}); err != nil {
+					t.Fatalf("retag %s: %v", id, err)
+				}
 			},
 		}
 	})
