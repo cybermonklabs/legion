@@ -585,12 +585,12 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # Provisional: not yet measured; set above any expected time so the first runs are not cut.
+  # 360 + 333 + 120 + 240 = 1,053 s -> 18 min.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -657,8 +657,8 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Browser-test dispatch dashboard against its baselines
-        # Provisional: not yet measured; set above any expected time so the first runs are not cut.
-        timeout-minutes: 25
+        # 298 x 1.15 = 343 s -> 6 min.
+        timeout-minutes: 6
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}" ${{ inputs.visual-update && '--update-snapshots' || '' }}
         working-directory: packages/dispatch

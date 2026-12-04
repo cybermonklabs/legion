@@ -1411,7 +1411,7 @@ packages/dispatch/e2e/review-routes.ts, compared in light and in dark by section
 committed baselines under
 `packages/dispatch/web/src/features/<owner>/__screenshots__/<project>/` (each route's sections
 are listed in packages/dispatch/e2e/visual-sections.ts), plus two full-page shell layouts
-(desktop and phone `not-found`, in light and dark): 206 section PNGs and 4 layout PNGs, 210
+(desktop and phone `not-found`, in light and dark): 270 section PNGs and 4 layout PNGs, 274
 comparisons in all.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
@@ -1441,23 +1441,23 @@ report holds rows no leg printed; the multiprocess job writes none for the same 
 job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
 red visual job fail the workflow.
 
-The visual job's budgets before the provisional ones at the end of this section, its
-`timeout-minutes` and its browser step's, were measured, from these runs of this job, in seconds.
-Later runs do not make this list stale: it names what those numbers were derived from, and a run
-that outran a budget failed the step by name, which was the signal to derive them again.
+The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these
+runs of this job, in seconds. Later runs do not make this list stale: it names what the numbers
+were derived from, and a run that outran a budget fails the step by name, which is the signal to
+derive them again.
 
-  step                              job 128655164325  128661965627  128664453706  128713801668  128720753224  129152410516
-  checkout                                         8             7             -             7             7             8
-  setup-go                                         7             9             -             6             9             9
-  the go cache restore                             1             2             -             2             2            17
-  setup-bun                                        2             1             -           218           131             2
-  bun install                                      5             7             -             3             -             7
-  the contracts build                              0             0             -             0             -             0
-  the dashboard build                             33            37             -            23             -            30
-  the image pull                                  33            26            32            32             -            35
-  the browser step                                90           106            78             -             -            62
-  the upload                                       1             1             -             2             1             1
-  the whole job                                  180           201           163           318           272           172
+  step                              job 128655164325  128661965627  128664453706  128713801668  128720753224  129152410516  145041995670  145109031559  145167132029
+  checkout                                         8             7             -             7             7             8            20            20            24
+  setup-go                                         7             9             -             6             9             9             9             8             8
+  the go cache restore                             1             2             -             2             2            17            19            27            22
+  setup-bun                                        2             1             -           218           131             2             3             2             3
+  bun install                                      5             7             -             3             -             7             7             8            12
+  the contracts build                              0             0             -             0             -             0             0             0             0
+  the dashboard build                             33            37             -            23             -            30             -             -             -
+  the image pull                                  33            26            32            32             -            35            26            35            30
+  the browser step                                90           106            78             -             -            62           298           289           286
+  the upload                                       1             1             -             2             1             1             5             2             3
+  the whole job                                  180           201           163           318           272           172           404           411           404
 
 The rule is in this file's head. The browser step's maximum was 106 s, so 106 x 1.15 = 122 s
 -> 3 min, and the job budget was that step's 180 s plus the measured maximum of every step
@@ -1503,12 +1503,18 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads summed to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s, and the job allowed
-15 minutes until the provisional budgets below.
+15 minutes before the move to per-section baselines below.
 
 With the move to per-section baselines and per-section coverage, independence and granularity
-checks, the browser step's budget (25 minutes) and the job's budget (40 minutes) are provisional:
-not yet measured, set above any expected time so the first runs are not cut, until re-derived
-from measured runs by the rule above.
+checks, the last three columns above (runs 47326311697, 47347375821 and 47363777699; jobs
+145041995670, 145109031559 and 145167132029) measured the browser step at 286-298 s, so
+298 x 1.15 = 343 s -> 6 min (360 s). Those three columns also raised four unbudgeted rows of the
+table (`checkout` from 8 to 24 s, `the go cache restore` from 17 to 27 s, `bun install` from 7 to
+12 s and `the upload` from 2 to 5 s, +34 s), and the unbudgeted connections read measured 1-2 s
+(2 s maximum, while dashboard placement held at 0-1 s and the Postgres image pull at 6-8 s,
+inside its 120 s allowance), bringing the steps without a budget from 297 s to 333 s. The
+browser step, those steps, the Postgres image pull and both downloads sum to
+360 + 333 + 120 + 240 = 1,053 s, or 17 min 33 s, so the job allows 18 minutes.
 
 ## Why the visual job restores go-envoy-test
 
