@@ -182,7 +182,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 
 	peers := make([]*docstest.Peer, 4)
 	for number := range peers {
-		peers[number] = connectPeer(t, server.URL, artifactID, "alice")
+		peers[number] = connectWriter(t, server.URL, artifactID, "alice")
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
 	for round := range 3 {
@@ -414,7 +414,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	}
 	answers := make([]func() time.Duration, len(rungs))
 	for i, rung := range rungs {
-		injector := connectPeer(t, server.URL, rung.room, "alice")
+		injector := connectWriter(t, server.URL, rung.room, "alice")
 		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
 			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
 		}
