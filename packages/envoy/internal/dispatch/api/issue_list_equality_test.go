@@ -241,25 +241,26 @@ var main8d354c25PinnedListing string
 //go:embed testdata/listing-main-8d354c25-pinned-paged.sql
 var main8d354c25PinnedPagedListing string
 
-// mainListingText is main's text at 8d354c25 of sent, one of the four listing statements, the
-// oracle the listing's comparisons hold its answers to (compareWithMergeBase). The command bar
-// reads each listed issue's project (issueSummaryColumns' i.project_key, model.IssueSummary's
-// Project), so the oracle reads that one column too, after i.key as the listing does, and its
-// answer has the listing's shape; nothing else of main's text moves.
+// mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
+// /api/v1 texts, walked or stored), the oracle the listing's comparisons hold its answers to
+// (compareWithMergeBase). The command bar reads each listed issue's project
+// (issueSummaryColumns' i.project_key, model.IssueSummary's Project), so the oracle reads that one
+// column too, after i.key as the listing does, and its answer has the listing's shape; nothing
+// else of main's text moves.
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
 	var text string
 	switch sent {
-	case listIssuesQuery:
+	case listIssuesQuery, listIssuesStoredQuery:
 		text = main8d354c25Listing
-	case listIssuesPageQuery:
+	case listIssuesPageQuery, listIssuesPageStoredQuery:
 		text = main8d354c25PagedListing
-	case listPinnedIssuesQuery:
+	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery:
 		text = main8d354c25PinnedListing
-	case listPinnedIssuesPageQuery:
+	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery:
 		text = main8d354c25PinnedPagedListing
 	default:
-		t.Fatalf("the listing sent a statement that is none of its four texts")
+		t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts")
 	}
 	const mainColumns = "i.key, i.title, i.status, i.priority,"
 	if n := strings.Count(text, mainColumns); n != 1 {
