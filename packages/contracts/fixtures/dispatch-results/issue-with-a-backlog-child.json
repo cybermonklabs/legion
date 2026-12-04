@@ -1,6 +1,15 @@
 {
   "advances": [],
   "advances_revision": 0,
+  "approval_gate": [
+    {
+      "approval": {
+        "latest_version": 1,
+        "state": "draft"
+      },
+      "artifact_id": "00000000-0000-4000-8000-000000000001"
+    }
+  ],
   "artifacts": [
     {
       "approval": {
