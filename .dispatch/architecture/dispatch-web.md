@@ -21,11 +21,13 @@ The page is built with the block schema manifest `packages/envoy/internal/dispat
 
 `renderTypedBlock` (`features/doc/typed-block-drawing.ts`) draws the header of each typed block other than `ask`, whose header is an empty slot that the ask card fills (`renderAskBlockShell`). The header shows `kind` as a badge and `title` as its text. The header does not show the block's identity (`blockId`) or an attribute that the type's schema marks `server` (`drawnAttributes`). It does not show an attribute with no value or with an empty string, or a `block[]` attribute that names no block. It shows each other attribute, with the name of the attribute. So the header of a plan task that holds `owner` shows the name `owner`. `BLOCK_ATTRIBUTE_LABELS` (`features/issue-page/page-words.ts`) gives `owner` the label "task owner", since the issue has an owner of its own. No part of the page shows that label now. The code that reads the table shows the facts of a check and of a result (`NodeFacts.tsx`, through `nodeFactLabel`) and the label of a plan task's `needs` chip (`tree-drafts.ts`), and finds that chip by its label (`plan-filter/plan-order.ts`). `page-words.test.ts` fails for an attribute of the manifest that has no label ("every block attribute the schema declares has a label, and one it does not still reads"). It also fails for a label that holds a hyphenated word ("no phrase of the list holds an internal word", which reads each table of `UNASKED_SOURCES`, `BLOCK_ATTRIBUTE_LABELS` among them).
 
-The document and priority description editors share `packages/proof-editor/src/list-tab.ts`.
+The document, priority description and issue outline row editors share `packages/proof-editor/src/list-tab.ts`.
 Its DOM keydown handler calls `readThePage` to update the editor's selection before any keymap reads it.
 The reference picker runs before the list handler.
 The list handler declines table-cell selections, so the table keymap still takes them.
-It uses ProseMirror's `sinkListItem` and `liftListItem` on sibling items with a selection in their own paragraphs.
+The handler uses ProseMirror's `sinkListItem` and `liftListItem` on selected sibling items in one list tree.
+It moves parents before their descendants and skips descendants that moved with a parent.
+It maps the original selection through the moves and dispatches one transaction.
 Numbered lists count on without gaps.
 Indenting with Tab into a new numbered sublist starts it at 1.
 Indenting into a final sublist of the same kind adds the items to that sublist.

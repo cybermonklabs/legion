@@ -19,7 +19,9 @@ you go.
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
 
-Put the caret in a list item's paragraph, or select several items in the same list.
+Put the caret in a list item's paragraph, or select several items in a list and its nested lists.
+Each selected item moves one level where it can.
+If an item moves, its children move with it.
 `Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
 `Shift+Tab` moves nested items out one level, just after their parent item.
 Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
@@ -34,6 +36,8 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
 
 A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
 or failed. Point at it to read which. A document left open stays connected while nobody types in

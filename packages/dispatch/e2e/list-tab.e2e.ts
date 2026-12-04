@@ -1,5 +1,12 @@
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createPriority, createProject, getArtifactText } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createPriority,
+  createProject,
+  getArtifact,
+  getArtifactText,
+} from "./api";
 import {
   composer,
   documentEditor,
@@ -10,7 +17,11 @@ import {
 } from "./editor";
 import { askCard } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { gotoIssue } from "./issue-page";
+import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
@@ -565,6 +576,74 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   await expect(editor.locator(":scope > ol")).toHaveCount(1);
   await expect(editor.locator("strong")).toHaveText("Second item");
 });
+
+for (const [kind, first, second, nested] of [
+  [
+    "bullet",
+    ["First row item", null],
+    ["Second row item", null],
+    ["Second row item", "First row item"],
+  ],
+  [
+    "numbered",
+    ["First row item", null, 4],
+    ["Second row item", null, 5],
+    ["Second row item", "First row item", 1],
+  ],
+] satisfies [string, Item, Item, Item][]) {
+  // SLOW(>=2s): Opens the live row editor, drives the keys, then reopens it to read the list.
+  test(`the issue-page row editor keeps a top-level ${kind} item in its list`, async ({ page }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      title: "A note row with a list",
+      spec: [
+        ':::callout{#summary kind="note"}',
+        "Issue summary.",
+        ":::",
+        "",
+        ':::callout{#row-list kind="note"}',
+        "List in the note.",
+        "",
+        `${first[2] === undefined ? "-" : `${first[2]}.`} ${first[0]}`,
+        `${second[2] === undefined ? "-" : `${second[2]}.`} **${second[0]}**`,
+        ":::",
+        "",
+      ].join("\n"),
+    });
+    const { slug } = await getArtifact(issue.primary_artifact_id);
+    await withIssuePage(page.context(), "alice");
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await expectOpeningLanded(page);
+    const row = await focusRow(page, blockNode(slug, "row-list"));
+    const editor = row.getByRole("textbox", { name: "Document editor" });
+    const note = editor.locator('[data-block-id="row-list"]');
+
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await placeCaret(page, "after", second[0], note);
+    await page.keyboard.press("Tab");
+    expect(await listItems(note)).toEqual([first, nested]);
+    await expect(note.locator("strong")).toHaveText(second[0]);
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    expect(await listItems(note)).toEqual([first, second]);
+    await expect(editor).toBeFocused();
+
+    await page.keyboard.press("Shift+Tab");
+    const focus = await settledState("after Shift+Tab on a top-level item", [
+      ["row", row.and(page.locator(":focus"))],
+      ["editor", editor.and(page.locator(":focus"))],
+    ]);
+    // On main the editor stays open and changes the item into a paragraph. On the fixed
+    // build focus goes back to the row; reopen it to read the unchanged list.
+    if (focus === "row") await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    expect(await listItems(note)).toEqual([first, second]);
+    expect(focus).toBe("row");
+    await expect(note.locator("strong")).toHaveText(second[0]);
+  });
+}
 
 test("the document reference picker takes Tab before list indent", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });

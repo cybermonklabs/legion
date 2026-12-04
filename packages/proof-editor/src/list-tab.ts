@@ -1,5 +1,5 @@
 import { schemaCtx } from "@milkdown/core";
-import type { Node, NodeType, ResolvedPos } from "@milkdown/kit/prose/model";
+import { type Node, type NodeType, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
   type Command,
   EditorState,
@@ -7,6 +7,7 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
+import { Mapping, ReplaceStep } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
@@ -16,26 +17,45 @@ function isList(node: Node): boolean {
   return node.type.name === "bullet_list" || node.type.name === "ordered_list";
 }
 
-/** Both ends must be in direct paragraphs of items in the same list. */
-function selectedListDepth(selection: TextSelection, itemType: NodeType): number | undefined {
-  const { $from, $to } = selection;
+function hasOuterList($pos: ResolvedPos, depth: number, itemType: NodeType): boolean {
+  return depth >= 3 && $pos.node(depth - 1).type === itemType && isList($pos.node(depth - 2));
+}
+
+function outerListDepth($pos: ResolvedPos, itemType: NodeType): number | undefined {
   if (
-    $from.depth < 3 ||
-    $from.depth !== $to.depth ||
-    $from.parent.type.name !== "paragraph" ||
-    $to.parent.type.name !== "paragraph" ||
-    $from.node(-1).type !== itemType ||
-    $to.node(-1).type !== itemType ||
-    $from.start(-2) !== $to.start(-2) ||
-    !isList($from.node(-2))
+    $pos.depth < 3 ||
+    $pos.parent.type.name !== "paragraph" ||
+    $pos.node(-1).type !== itemType ||
+    !isList($pos.node(-2))
   ) {
     return undefined;
   }
-  const listDepth = $from.depth - 2;
-  for (let level = listDepth - 1; level > 0; level--) {
+  let depth = $pos.depth - 2;
+  while (hasOuterList($pos, depth, itemType)) {
+    depth -= 2;
+  }
+  return depth;
+}
+
+/** Both ends must be in direct item paragraphs in the same tree of lists. */
+function sharedListDepth(selection: TextSelection, itemType: NodeType): number | undefined {
+  const { $from, $to } = selection;
+  const root = outerListDepth($from, itemType);
+  if (
+    root === undefined ||
+    root !== outerListDepth($to, itemType) ||
+    $from.start(root) !== $to.start(root)
+  ) {
+    return undefined;
+  }
+  for (let level = root - 1; level > 0; level--) {
     if ($from.node(level).type.name === "ask") return undefined;
   }
-  return listDepth;
+  // A range contained in a sublist cannot touch any of its ancestors' own paragraphs.
+  for (let depth = $from.depth - 2; depth > root; depth -= 2) {
+    if ($to.pos < $from.end(depth)) return depth;
+  }
+  return root;
 }
 
 function countsTowardNesting(node: Node): boolean {
@@ -71,28 +91,124 @@ function canIndent($from: ResolvedPos, $to: ResolvedPos, listDepth: number): boo
   return true;
 }
 
-function liftKeepingFollowingBlocks(
-  lift: Command,
-  state: EditorState,
-  dispatch: (tr: Transaction) => void,
-  listDepth: number
-): boolean {
-  const { $from } = state.selection;
-  const itemDepth = listDepth - 1;
-  const start = $from.after(listDepth);
-  const end = $from.end(itemDepth);
-  if (start === end) return lift(state, dispatch);
+function touchesParagraph(item: Node, pos: number, from: number, to: number): boolean {
+  pos++;
+  for (let index = 0; index < item.childCount && pos < to; index++) {
+    const block = item.child(index);
+    pos += block.nodeSize;
+    if (block.type.name === "paragraph" && from < pos) return true;
+  }
+  return false;
+}
 
-  // Native lift would leave these blocks behind in a new item, or refuse if they cannot
-  // start an item. Lift with the list as the last child, then reattach the original blocks.
-  const following = state.doc.slice(start, end);
-  const tr = state.tr.delete(start, end);
-  const trimmed = EditorState.create({ doc: tr.doc, selection: tr.selection });
-  return lift(trimmed, (lifted) => {
-    for (const step of lifted.steps) tr.step(step);
-    const lastLiftedEnd = tr.selection.$to.end(itemDepth);
-    dispatch(tr.replace(lastLiftedEnd, lastLiftedEnd, following).scrollIntoView());
-  });
+function moveSelectedItems(
+  state: EditorState,
+  selection: TextSelection,
+  sharedDepth: number,
+  itemType: NodeType,
+  command: Command,
+  outdent: boolean
+): Transaction | undefined {
+  const { $from, from, to } = selection;
+  const tr = state.tr;
+  let relocated: Mapping | undefined;
+
+  function appendSteps(move: Transaction): void {
+    for (const step of move.steps) {
+      tr.step(step);
+      relocated?.appendMap(tr.mapping.maps[tr.steps.length - 1]);
+    }
+  }
+
+  function moveRun(first: number, last: number): boolean {
+    const mapping = relocated ?? tr.mapping;
+    // Anchor inside each item's first paragraph, not at a wrapper boundary that can be replaced.
+    const $first = tr.doc.resolve(mapping.map(first + 2));
+    const depth = $first.depth - 2;
+    // Never use the native command's other mode, which turns list items into blocks.
+    if (outdent && !hasOuterList($first, depth, itemType)) return false;
+    const $last = first === last ? $first : tr.doc.resolve(mapping.map(last + 2));
+    if (!outdent && !canIndent($first, $last, depth)) return false;
+
+    const group = EditorState.create({ doc: tr.doc, selection: new TextSelection($first, $last) });
+    if (!outdent) return command(group, appendSteps);
+    const itemDepth = depth - 1;
+    const start = $first.after(depth);
+    const end = $first.end(itemDepth);
+    if (start === end) return command(group, appendSteps);
+
+    // Native lift would leave following blocks in a new item, or refuse if they cannot
+    // start an item. Lift with the list as the last child, then reattach the original blocks.
+    const following = group.doc.slice(start, end);
+    const trim = group.tr.step(new ReplaceStep(start, end, Slice.empty));
+    const trimmed = EditorState.create({ doc: trim.doc, selection: trim.selection });
+    return command(trimmed, (lifted) => {
+      if (relocated === undefined) {
+        relocated = new Mapping();
+        relocated.appendMapping(tr.mapping);
+      }
+      const removed = tr.steps.length;
+      appendSteps(trim);
+      appendSteps(lifted);
+      const at = lifted.selection.$to.end(itemDepth);
+      tr.step(new ReplaceStep(at, at, following));
+      // Pair the deletion and insertion so anchors inside those blocks keep their offsets.
+      relocated.appendMap(tr.mapping.maps[tr.steps.length - 1], removed);
+    });
+  }
+
+  function visitList(list: Node, start: number): void {
+    const left = Math.max(0, from - start);
+    const right = Math.min(list.content.size, to - start);
+    let first = -1;
+    let last = -1;
+    let after = -1;
+    // Each item starts with a paragraph, so any items between the first and last hits also hit.
+    list.nodesBetween(
+      left,
+      right,
+      (item, pos) => {
+        if (touchesParagraph(item, pos, from, to)) {
+          if (first === -1) first = pos;
+          last = pos;
+          after = pos + item.nodeSize;
+        }
+        return false;
+      },
+      start
+    );
+
+    // Try the shallower run first. If it moves, skip its descendants; otherwise they can move
+    // independently. Keep walking the original tree so newly inserted siblings are not selected.
+    const moved = first !== -1 && moveRun(first, last);
+    if (moved && first <= from && to < after) return;
+    list.nodesBetween(
+      left,
+      right,
+      (item, pos) => {
+        if (!moved || pos < first || pos >= after) {
+          const content = pos + 1;
+          item.nodesBetween(
+            Math.max(0, from - content),
+            Math.min(item.content.size, to - content),
+            (block, at) => {
+              if (isList(block)) visitList(block, at + 1);
+              return false;
+            },
+            content
+          );
+        }
+        return false;
+      },
+      start
+    );
+  }
+
+  visitList($from.node(sharedDepth), $from.start(sharedDepth));
+  if (!tr.docChanged) return undefined;
+  if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
+  if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+  return tr.scrollIntoView();
 }
 
 function tabKey(event: KeyboardEvent): boolean {
@@ -121,29 +237,22 @@ export const listTabPlugin = $prose((ctx) => {
       handleKeyDown(view, event) {
         if (!tabKey(event) || !view.editable || view.composing || !view.hasFocus()) return false;
         const { state } = view;
-        const { selection, storedMarks } = state;
+        const { selection } = state;
         if (!(selection instanceof TextSelection)) return false;
-        const listDepth = selectedListDepth(selection, itemType);
-        if (listDepth === undefined) return false;
-        const { $from, $to } = selection;
-        if (event.shiftKey) {
-          // Never use the native command's other mode, which turns list items into blocks.
-          if (
-            listDepth < 2 ||
-            $from.node(listDepth - 1).type !== itemType ||
-            !isList($from.node(listDepth - 2))
-          ) {
-            return false;
-          }
-        } else if (!canIndent($from, $to, listDepth)) {
-          return false;
-        }
-        const dispatch = storedMarks
-          ? (tr: Transaction) => view.dispatch(tr.setStoredMarks(storedMarks))
-          : view.dispatch;
-        return event.shiftKey
-          ? liftKeepingFollowingBlocks(lift, state, dispatch, listDepth)
-          : sink(state, dispatch);
+        const depth = sharedListDepth(selection, itemType);
+        if (depth === undefined) return false;
+        const outdent = event.shiftKey;
+        const tr = moveSelectedItems(
+          state,
+          selection,
+          depth,
+          itemType,
+          outdent ? lift : sink,
+          outdent
+        );
+        if (!tr) return false;
+        view.dispatch(tr);
+        return true;
       },
     },
   });
