@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // openBoxApprove records a new box's first trade. An already-expired fixture inserts
@@ -107,7 +107,7 @@ func TestASignInApproveDecisionBindsPersonCodeAndKey(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			in, req := openBoxApprove(t, svc, row.expired)
 			if row.revoked {
-				if err := revokeBox(t.Context(), svc, in, boxSignInID(t, svc, in)); err != nil {
+				if _, err := revokeBox(t.Context(), svc, in, boxSignInID(t, svc, in)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -187,7 +187,8 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		revoked <- revokeBox(ctx, svc, in, id)
+		_, err := revokeBox(ctx, svc, in, id)
+		revoked <- err
 	}()
 	close(start)
 	if err := testwait.Receive(t, "decision to finish", decided); err != nil && !errors.Is(err, ErrSignInEnded) {
@@ -207,35 +208,30 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 
 // TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits: a trade's transaction holds the sign-in's
 // row (store.RecordPersonSignIn) and has written the approve token it mints; the revoke waits on a
-// lock that transaction holds, which the test reads from pg_locks (lockwaittest.Waiting); then the
-// trade commits. No live access token of the person and the box key is left, whether the revoke
-// is the store's own (store.RevokePersonSignInTx, as revokeBox calls it) or the Settings route's
-// (enroll.Service.RevokePersonSignIn, which counts the trade's token among those it ended), and
-// the next trade of that key is refused (store.ErrSignInRevoked). While the revoke locked the row
-// and ended the tokens in one statement, that statement read the tokens from a snapshot taken
-// before its wait, and the test found the trade's token live.
+// lock that transaction holds, which the test reads from the lock queue
+// (storetest.LockWaitersBehind); then the trade commits. Whether the revoke is the store's own
+// (store.RevokePersonSignInTx, as revokeBox calls it) or the Settings route's
+// (enroll.Service.RevokePersonSignIn), no live access token of the person and the box key is left,
+// the revoke counts the trade's token among those it ended, and the next trade of that key is
+// refused (store.ErrSignInRevoked).
 func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 	type revokeResult struct {
 		ended int
 		err   error
 	}
 	for _, tc := range []struct {
-		name       string
-		revoke     func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error)
-		checkEnded bool
+		name   string
+		revoke func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error)
 	}{
 		{
-			name: "store.RevokePersonSignInTx",
-			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
-				return 0, revokeBox(ctx, svc, in, id)
-			},
+			name:   "store.RevokePersonSignInTx",
+			revoke: revokeBox,
 		},
 		{
 			name: "enroll.Service.RevokePersonSignIn",
 			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
 				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, record.HumanActor(in.Person))
 			},
-			checkEnded: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,19 +263,15 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 				revoked <- revokeResult{ended: ended, err: err}
 			}()
 
-			tradePID := int32(tradeTx.Conn().PgConn().PID())
-			testwait.Until(t, "revoke to wait on a lock held by the trade transaction", func() (int, bool) {
+			tradePID := tradeTx.Conn().PgConn().PID()
+			testwait.Until(t, "revoke to wait on a lock held by the trade transaction", func() ([]int32, bool) {
 				select {
 				case res := <-revoked:
 					t.Fatalf("revoke returned (%d, %v) before waiting on a lock held by the trade transaction", res.ended, res.err)
 				default:
 				}
-				var waiting int
-				if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-					where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))`, tradePID).Scan(&waiting); err != nil {
-					t.Fatalf("inspect database locks: %v", err)
-				}
-				return waiting, waiting > 0
+				waiting := storetest.LockWaitersBehind(t, svc.Store.Pool, tradePID)
+				return waiting, len(waiting) > 0
 			})
 
 			if err := tradeTx.Commit(ctx); err != nil {
@@ -296,7 +288,7 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 				in.Person, in.Thumbprint).Scan(&active); err != nil || active != 0 {
 				t.Fatalf("live access tokens left after revoke = %d, %v; want zero", active, err)
 			}
-			if tc.checkEnded && res.ended != 1 {
+			if res.ended != 1 {
 				t.Fatalf("revoke tokens ended = %d; want 1", res.ended)
 			}
 			err = pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
@@ -326,12 +318,16 @@ func boxSignInID(t *testing.T, svc *Service, in store.SignInTrade) string {
 	return ""
 }
 
-// revokeBox ends the sign-in and its tokens in a single transaction, as the Settings route does.
-func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) error {
-	return pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
-		_, _, err := store.RevokePersonSignInTx(ctx, tx, id, in.Person)
+// revokeBox ends the sign-in and its tokens in a single transaction, as the Settings route does,
+// and returns how many tokens it ended.
+func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
+	var ended int
+	err := pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
+		var err error
+		_, ended, err = store.RevokePersonSignInTx(ctx, tx, id, in.Person)
 		return err
 	})
+	return ended, err
 }
 
 // insertApproveToken writes, in tx, the person-and-approve access token a trade of in mints.
