@@ -1055,19 +1055,24 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 // record of that end (judge, compactionLostProcess, Machine.lostCompaction), so the false death
 // records no turn. The pacing parks its relaunch, whose turn the lifecycle recheck refuses, so the
 // claim stands working over the process, and a read then finds the process running, which ends
-// the death (reportedProcess). In every row the compaction is held running until after the real
-// death has relaunched the claim, so no end of it moves the claim first; its end then finds no
-// compaction of the claim's and answers ErrCompactProcessGone (ownsCompaction).
+// the death and, where no turn has cleared the dropped compaction, puts it back in flight, since
+// it is still held (reportedProcess, compactionKeptProcess). In every row the compaction is held
+// running until after the real death has relaunched the claim, so no end of it moves the claim
+// first; its end then finds no compaction of the claim's and answers ErrCompactProcessGone
+// (ownsCompaction).
 //
-// What the real death records of the working the claim stands in is endState's to read, and the
-// dropped compaction, while it stands, reads that working as the idle the compaction took the
-// claim from. A turn that starts over the claim clears it (turnStartedWhileBusy, as turnStarted
-// and turnEnded clear it at a turn's start over a ready or idle claim and at a turn's end), so the
-// death in that turn is recorded as one that cut it off (endState). The first row's turn starts
-// between the false death and the read, while the dropped compaction stands, so only that start's
-// clear keeps the turn from being read as the idle; the second row's starts after the read. With
-// no turn started, the dropped compaction still stands for the working, so the third row's death
-// is recorded as no turn.
+// What the real death records of the working the claim stands in is endState's to read, and a
+// compaction with no turn started under it, in flight or dropped, reads that working as the idle
+// the compaction took the claim from. A turn that starts over the claim clears the dropped one
+// (turnStartedWhileBusy, as turnStarted and turnEnded clear it at a turn's start over a ready or
+// idle claim and at a turn's end), and a turn that starts under the one in flight is marked on it
+// (turnStartedWhileBusy, compacting.inTurn), so the death in that turn is recorded as one that
+// cut it off (endState). The first row's turn starts between the false death and the read, while
+// the dropped compaction stands, so only that start's clear keeps the turn from being read as the
+// idle, and the read finds no compaction to put back. The second row's starts after the read put
+// the compaction back in flight, so the turn is marked on it, and the real death drops it again
+// with that mark. With no turn started, the read puts the compaction back and the real death
+// drops it again with no turn under it, so the third row's death is recorded as no turn.
 //
 // The negative controls: at the merge base the first and second rows fail, the death recorded as
 // one that cut no turn; on the head with the clears of Machine.lostCompaction taken out of
