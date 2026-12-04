@@ -356,7 +356,9 @@ function CommentThreadBody({
   });
   useInboxOpenResult(
     timing.open,
-    timing.open !== undefined && comments.data?.some((comment) => comment.id === thread.thread_id)
+    comments.isSuccess &&
+      timing.open !== undefined &&
+      comments.data.some((comment) => comment.id === thread.thread_id)
       ? comments.data
       : undefined,
     thread.thread_id
@@ -478,7 +480,11 @@ function MessageThreadBody({
     queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
   const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
-  useInboxOpenResult(timing.open, read === undefined ? undefined : messages.data, thread.thread_id);
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -564,7 +570,11 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  useInboxOpenResult(open, read.data, thread.thread_id);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id
+  );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -634,7 +644,11 @@ function AgentThreadBody({
   const read: MessageRead | undefined = messages.data?.find(
     (candidate) => candidate.message.id === thread.thread_id
   );
-  useInboxOpenResult(timing.open, read === undefined ? undefined : messages.data, thread.thread_id);
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   if (messages.isError) {

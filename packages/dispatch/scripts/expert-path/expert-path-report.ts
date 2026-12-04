@@ -53,6 +53,7 @@ function missingStep(step: Step, withRum: boolean): string {
     return withRum
       ? `No exact element draw in a ${TIMING_MARK.firstScreen} action`
       : `No historical navigation-to-draw mark. The ${TIMING_MARK.firstScreen} RUM action adds it`;
+  if (withRum && step === "inbox-open") return "No observed draw in a valid Inbox open RUM action";
   return withRum
     ? "No exact request join with an observed draw in the named RUM actions"
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";

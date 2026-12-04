@@ -615,6 +615,7 @@ export interface Mark {
   requestId: string | undefined;
   requestRoute: string | undefined;
   requestMs: number | undefined;
+  requestlessInbox?: true;
   pressToMark: number | undefined;
   render: RenderSource | undefined;
   renderBound: number | undefined;
@@ -675,9 +676,16 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const render = context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
+  const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
+  // A rejected claim is not a requestless press, even if none of its fields can be projected.
+  const requestlessInbox =
+    inboxPress &&
+    !Object.hasOwn(context, "request_id") &&
+    !Object.hasOwn(context, "request_route") &&
+    !Object.hasOwn(context, "request_ms");
   const namedRequest =
     name === TIMING_MARK.inboxOpen
-      ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
+      ? inboxPress && isInboxPressRoute(requestRoute)
       : isWritePressName(name) &&
         view === WRITE_PRESS_VIEWS[name] &&
         requestRoute === TIMED_WRITE_ROUTES[name];
@@ -693,7 +701,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     requestId: namedRequest ? text(context.request_id, timingIdPattern) : undefined,
     requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
     requestMs: namedRequest ? number(context.request_ms) : undefined,
-    pressToMark: namedRequest ? number(context.press_to_mark_ms) : undefined,
+    ...(requestlessInbox ? { requestlessInbox: true as const } : {}),
+    pressToMark: namedRequest || requestlessInbox ? number(context.press_to_mark_ms) : undefined,
     render:
       render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
     renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,

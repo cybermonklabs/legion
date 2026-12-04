@@ -125,8 +125,13 @@ function formatCoverage(coverage: Coverage): string[] {
       const { steps, unassigned } = namedPresses[cohort];
       for (const step of PRESS_STEPS) {
         const { marks, observed, bounded, excluded } = steps[step];
+        const joined = step === "inbox-open" ? "" : " joined";
+        const evidence =
+          step === "inbox-open"
+            ? "Marks with no request claim contribute browser timing only. Missing, mismatched or duplicate claimed request evidence gives no named timing."
+            : "Missing, mismatched or duplicate evidence gives no named timing.";
         notes.push(
-          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed} joined with an observed draw, ${bounded} joined with a draw estimate, ${excluded} excluded. Missing, mismatched or duplicate evidence gives no named timing.`
+          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed}${joined} with an observed draw, ${bounded}${joined} with a draw estimate, ${excluded} excluded. ${evidence}`
         );
       }
       notes.push(

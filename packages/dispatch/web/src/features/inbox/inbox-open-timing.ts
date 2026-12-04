@@ -1,45 +1,75 @@
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, use, useLayoutEffect } from "react";
+import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
-import { beginNamedPress, drawNamedResult, type NamedPress } from "../../lib/browser-timings";
+import {
+  beginNamedPress,
+  drawInboxOpenResult,
+  type NamedInboxPress,
+} from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { type BlockAsk, isDecisionAsk } from "./ask-decision";
 
 export interface InboxOpenTiming {
-  readonly press: NamedPress;
+  readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
+  readonly canTimeRead: (queryHash: string) => boolean;
   result?: object;
 }
 
-export interface InboxOpenSelection {
+interface InboxOpenSelection {
   readonly id: string;
+  readonly priorReads: ReadonlySet<string>;
   readonly timing: InboxOpenTiming;
 }
 
-type InboxOpenSlot = { current: InboxOpenSelection | undefined };
-
-/** A timed open cannot follow the selection to another row. */
-export function retainInboxOpenTiming(slot: InboxOpenSlot, selectedId: string | undefined): void {
-  if (slot.current?.id !== selectedId) slot.current = undefined;
-}
-
-/** Pressing the already selected row does not start a read or replace its pending timing. */
-export function startInboxOpenTiming(
-  slot: InboxOpenSlot,
+export function useInboxOpenTiming(
   selectedId: string | undefined,
-  id: string,
-  event: Event | undefined
-): void {
-  if (id === selectedId) return;
-  const press = beginNamedPress(TIMING_MARK.inboxOpen, event);
-  if (press === undefined) {
-    slot.current = undefined;
-    return;
-  }
-  const timing: InboxOpenTiming = { isCurrent: () => slot.current?.timing === timing, press };
-  slot.current = { id, timing };
+  paneRef: RefObject<HTMLElement | null>
+) {
+  const client = useQueryClient();
+  const slot = useRef<InboxOpenSelection | undefined>(undefined);
+  useLayoutEffect(() => {
+    // A filter can remove the pane while the selection still holds the row's ID.
+    if (slot.current?.id !== selectedId || paneRef.current === null) slot.current = undefined;
+  });
+  useLayoutEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) slot.current = undefined;
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      slot.current = undefined;
+    };
+  }, []);
+
+  const start = (id: string, event: Event | undefined) => {
+    // A second press on this row does not replace its open.
+    if (id === selectedId) {
+      if (slot.current?.id !== id) slot.current = undefined;
+      return;
+    }
+    const press = beginNamedPress(TIMING_MARK.inboxOpen, event);
+    if (press?.name !== TIMING_MARK.inboxOpen) {
+      slot.current = undefined;
+      return;
+    }
+    // The thread can mount later, after a read that was in flight here has already settled.
+    const priorReads = new Set<string>();
+    for (const query of client.getQueryCache().getAll()) {
+      if (query.state.data !== undefined || query.state.fetchStatus !== "idle") {
+        priorReads.add(query.queryHash);
+      }
+    }
+    const timing: InboxOpenTiming = {
+      canTimeRead: (hash) => slot.current?.timing === timing && !slot.current.priorReads.has(hash),
+      isCurrent: () => slot.current?.timing === timing,
+      press,
+    };
+    slot.current = { id, priorReads, timing };
+  };
+  return { slot, start };
 }
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);
@@ -51,18 +81,26 @@ export function useInboxOpenRead(queryKey: QueryKey) {
   const cold = before === undefined || (before.data === undefined && before.fetchStatus === "idle");
   return {
     open,
-    read: <T>(request: (press?: NamedPress) => Promise<T>): Promise<T> => {
+    read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
       if (
         !cold ||
         open === undefined ||
         !open.isCurrent() ||
         open.press.attempted ||
-        client.getQueryData(queryKey) !== undefined
+        open.press.drawn
+      ) {
+        return request();
+      }
+      const query = client.getQueryCache().find({ exact: true, queryKey });
+      if (
+        query === undefined ||
+        query.state.data !== undefined ||
+        !open.canTimeRead(query.queryHash)
       ) {
         return request();
       }
       return request(open.press).then((data) => {
-        if (open.press.request !== undefined && typeof data === "object" && data !== null) {
+        if (open.press.request !== undefined) {
           open.result = data;
         }
         return data;
@@ -82,25 +120,21 @@ export function useInboxAskRead(threadId: string) {
   return { open, thread };
 }
 
-/** The document's card draws only a decision result; ordinary asks are timed by ThreadBody. */
-export function inboxDecisionResult(data: { ask: BlockAsk } | undefined): object | undefined {
-  return data !== undefined && isDecisionAsk(data.ask) ? data : undefined;
-}
-
 export function useInboxOpenResult(
   open: InboxOpenTiming | undefined,
   data: object | undefined,
   threadId: string,
-  target: "thread" | "decision" = "thread"
+  target: "thread" | "ask" = "thread"
 ): void {
+  const hasResult = data !== undefined;
+  const matchesResponse = hasResult && open?.result === data;
   useLayoutEffect(() => {
-    if (open === undefined || data === undefined || open.result !== data || !open.isCurrent())
-      return;
+    if (open === undefined || !hasResult) return;
     const id = CSS.escape(threadId);
     const selector =
-      target === "decision"
-        ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"])`
-        : `[data-inbox-thread="${id}"]`;
-    return drawNamedResult(open.press, selector, open.isCurrent);
-  }, [data, open, target, threadId]);
+      target === "ask"
+        ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"])`
+        : `#inbox-pane [data-inbox-thread="${id}"]`;
+    return drawInboxOpenResult(open.press, selector, open.isCurrent, matchesResponse);
+  }, [hasResult, matchesResponse, open, target, threadId]);
 }

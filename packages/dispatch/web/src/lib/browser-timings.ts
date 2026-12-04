@@ -215,9 +215,13 @@ interface PressState {
   request?: { id: string; route: PressRoute; at: number; ms: number };
 }
 
-export type NamedPress = PressState &
+export type NamedInboxPress = PressState & {
+  readonly name: typeof TIMING_MARK.inboxOpen;
+  drawn?: true;
+};
+
+type NamedWritePress = PressState &
   (
-    | { readonly name: typeof TIMING_MARK.inboxOpen }
     | { readonly name: typeof TIMING_MARK.liveSend }
     | { readonly name: typeof TIMING_MARK.issueComment }
     | {
@@ -226,7 +230,7 @@ export type NamedPress = PressState &
         readonly previousAnswerAt: string | undefined;
       }
   );
-type NamedWritePress = Exclude<NamedPress, { name: typeof TIMING_MARK.inboxOpen }>;
+export type NamedPress = NamedInboxPress | NamedWritePress;
 
 const CONVERSATION_PANEL = "#issue-conversation-panel";
 
@@ -317,30 +321,37 @@ function finishNamedRequest(press: NamedPress, route: PressRoute, id: string | n
   }
 }
 
-/** Redisplay from a different cache entry, route, or already painted row is not this result. */
-export function drawNamedResult(
-  press: NamedPress,
+/** This watches a committed result. A reused node's paint for the previous row is too old. */
+export function drawInboxOpenResult(
+  press: NamedInboxPress,
   selector: string,
-  isCurrent?: () => boolean
+  isCurrent: () => boolean,
+  matchesResponse: boolean
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
-  const request = press.request;
-  if (root === null || request === undefined || !recent(press)) return;
+  if (root === null || press.drawn || !recent(press) || !isCurrent()) return;
+  const request = matchesResponse ? press.request : undefined;
+  const committedAt = performance.now();
   if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.cancel();
-  const route = press.visit;
   const cancel = draws.waitForDraw(
-    () => stillHere(route),
-    request.at,
+    () => !press.drawn && recent(press) && isCurrent(),
+    committedAt,
     root,
     selector,
     (draw) => {
-      if (press.request === request && recent(press) && isCurrent?.() !== false) {
-        emitNamedResult(press, draw);
+      if (!press.drawn && recent(press) && isCurrent()) {
+        press.drawn = true;
+        delete press.request;
+        const context = namedResultContext(press, draw);
+        rumMark(
+          press.name,
+          request === undefined ? context : { ...context, ...requestFields(request) }
+        );
       }
     },
     {
       stopped: () => namedDraws.delete(watcher),
-      timeoutMs: PRESS_LIMIT_MS - (performance.now() - press.started),
+      timeoutMs: PRESS_LIMIT_MS - (committedAt - press.started),
       watchScroll: true,
     }
   );
@@ -349,24 +360,32 @@ export function drawNamedResult(
   return cancel;
 }
 
-function emitNamedResult(press: NamedPress, draw: Draw, viewTiming?: PressEventTiming): void {
+function requestFields(request: NonNullable<PressState["request"]>) {
+  return { request_id: request.id, request_ms: request.ms, request_route: request.route };
+}
+
+function emitNamedResult(press: NamedWritePress, draw: Draw, viewTiming?: PressEventTiming): void {
   const request = press.request;
   if (request === undefined) return;
   delete press.request;
+  rumMark(press.name, {
+    ...namedResultContext(press, draw, viewTiming),
+    ...requestFields(request),
+  });
+}
+
+function namedResultContext(press: NamedPress, draw: Draw, viewTiming?: PressEventTiming) {
   const onPressView = stillHere(press.visit, "allow-hidden");
   const timing = visit === press.visit ? namedPressEventTiming(press) : viewTiming;
   const { issueKey, pattern } = press.visit;
-  rumMark(press.name, {
+  return {
     ...draw.context,
     duration_ms: draw.at - press.started,
-    request_id: request.id,
-    request_ms: request.ms,
-    request_route: request.route,
     ...timing,
     ...(issueKey === undefined ? {} : { issue_key: issueKey }),
     press_to_mark_ms: performance.now() - press.started,
     ...(onPressView ? {} : { press_view: pattern }),
-  });
+  };
 }
 
 function namedPressEventTiming(press: NamedPress): PressEventTiming | undefined {

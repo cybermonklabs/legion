@@ -56,13 +56,13 @@ export type PressEventTiming = {
 
 type FirstScreenTiming = RenderTiming & { duration_ms: number; issue_key?: string };
 type NamedPressTiming = FirstScreenTiming &
-  Partial<PressEventTiming> & {
-    request_id: string;
-    request_ms: number;
-    request_route: string;
-    press_to_mark_ms: number;
-    press_view?: string;
-  };
+  Partial<PressEventTiming> & { press_to_mark_ms: number; press_view?: string };
+type PressRequest = {
+  request_id: string;
+  request_ms: number;
+  request_route: string;
+};
+type NoPressRequest = { [Field in keyof PressRequest]?: never };
 type SendTiming = {
   message_id: string;
   request_attempts: number;
@@ -92,7 +92,8 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
-export type TimingMarkContexts = Record<NamedPressName, NamedPressTiming> & {
+export type TimingMarkContexts = Record<WritePressName, NamedPressTiming & PressRequest> & {
+  [TIMING_MARK.inboxOpen]: NamedPressTiming & (PressRequest | NoPressRequest);
   [TIMING_MARK.firstScreen]: FirstScreenTiming;
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;

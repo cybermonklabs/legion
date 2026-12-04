@@ -35,8 +35,8 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
-import { InboxOpenContext, type InboxOpenTiming } from "./inbox-open-timing";
-import type { InboxListRow } from "./list-row";
+import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -467,7 +467,11 @@ function ApprovalBody({
      *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
      *  reads as it was written, and a rule tells it from the document's first paragraph. */
     const question = (
-      <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
+      <div
+        className={`mb-3 border-b pb-3 ${borderDefault}`}
+        data-inbox-approval-question={ask.id}
+        data-testid="pane-approval-question"
+      >
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -622,6 +626,7 @@ export function ReadingPane({
   row,
   viewer,
 }: ReadingPaneProps): ReactNode {
+  useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
     return (
       <InboxOpenContext value={openTiming}>

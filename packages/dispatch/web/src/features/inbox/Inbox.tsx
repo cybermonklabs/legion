@@ -72,11 +72,7 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import {
-  type InboxOpenSelection,
-  retainInboxOpenTiming,
-  startInboxOpenTiming,
-} from "./inbox-open-timing";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
@@ -1191,12 +1187,12 @@ export function Inbox({
     reach,
     viewRef: paneRef,
   });
-  const openTiming = useRef<InboxOpenSelection | undefined>(undefined);
-  useLayoutEffect(() => {
-    retainInboxOpenTiming(openTiming, paneSelection.id);
-  }, [paneSelection.id]);
+  const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
+    paneSelection.id,
+    paneRef
+  );
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
-    startInboxOpenTiming(openTiming, paneSelection.id, id, event);
+    startOpenTiming(id, event);
     landOnRow(id, target);
   };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
@@ -1368,10 +1364,9 @@ export function Inbox({
    *  second spelling of the way back for the two of them to disagree over. */
   const paneWayBack = (): HTMLElement | null =>
     originRow(paneReturn.current) ?? paneSelection.selectedRow();
-  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or
-   *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
-   *  asks again. */
-  const stepInMode = keysOnShownRow ? paneSelection.step : step;
+  const stepPane = (delta: 1 | -1, event: Event) => {
+    paneSelection.step(delta, (id) => startOpenTiming(id, event));
+  };
   /** That step, taken from wherever the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
    *  editable target, and a step from an approval to a question the column draws as a card
@@ -1380,11 +1375,12 @@ export function Inbox({
    *  nothing. The reader then stands exactly where a click and then `j` leaves them today. A
    *  reading view below 1280 px has no row in sight to come back to, and its Escape goes to the
    *  list rather than to a row, so the step alone is taken. */
-  const move = (delta: 1 | -1) => {
+  const move = (delta: 1 | -1, event: Event) => {
     if (mode === "columns" && focusInPane()) {
       paneSelection.selectedRow()?.focus();
     }
-    stepInMode(delta);
+    if (keysOnShownRow) stepPane(delta, event);
+    else step(delta);
   };
   /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
    *  holding the focus. */
@@ -1459,7 +1455,7 @@ export function Inbox({
       keys: "j",
       label: "Next row",
       palette: false,
-      run: () => move(1),
+      run: (event) => move(1, event),
       when: () => rows().length > 0,
     },
     {
@@ -1468,7 +1464,7 @@ export function Inbox({
       keys: "k",
       label: "Previous row",
       palette: false,
-      run: () => move(-1),
+      run: (event) => move(-1, event),
       when: () => rows().length > 0,
     },
     {
@@ -1476,7 +1472,7 @@ export function Inbox({
       id: "arrows",
       keys: ["ArrowDown", "ArrowUp"],
       label: `Next / previous row while ${arrowsWhen}`,
-      run: (event) => move(event.key === "ArrowDown" ? 1 : -1),
+      run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
       when: arrowsMove,
     },
     {
@@ -1526,7 +1522,7 @@ export function Inbox({
       run: (event) => {
         const index = Number(event.key) - 1;
         if (mode === "list") {
-          if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" });
+          if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" }, event);
           return;
         }
         const options = answerHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
@@ -1571,9 +1567,9 @@ export function Inbox({
       // An Agent row has no reference of its own - its thread is a message to a session - so
       // it draws no copy control and this stands down on it.
       label: `Copy the ${acted} row's reference`,
-      run: () => {
+      run: (event) => {
         if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) {
-          openFocused({ kind: "copy-ref" });
+          openFocused({ kind: "copy-ref" }, event);
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
@@ -1720,13 +1716,13 @@ export function Inbox({
       keys: "h",
       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
       label: "Snooze the focused ask, or every selected ask",
-      run: () => {
+      run: (event) => {
         if (selectedAsks.length > 0) {
           bulkPicker()?.focus();
           return;
         }
         if (mode === "list") {
-          openFocused({ kind: "snooze" });
+          openFocused({ kind: "snooze" }, event);
           return;
         }
         // The short row carries no Snooze of its own: the reading column's head does, for the
@@ -2178,11 +2174,11 @@ export function Inbox({
                         next:
                           paneSelection.neighbour(1) === undefined
                             ? undefined
-                            : () => paneSelection.step(1),
+                            : (event) => stepPane(1, event),
                         previous:
                           paneSelection.neighbour(-1) === undefined
                             ? undefined
-                            : () => paneSelection.step(-1),
+                            : (event) => stepPane(-1, event),
                       }}
                       viewRef={holdPane}
                     >

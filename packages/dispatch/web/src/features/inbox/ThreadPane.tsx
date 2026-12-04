@@ -23,7 +23,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
-import { inboxDecisionResult, useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
+import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
@@ -171,8 +171,14 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const ask = read.data?.ask;
-  useInboxOpenResult(open, inboxDecisionResult(read.data), thread.thread_id, "decision");
-  if (ask !== undefined && isDecisionAsk(ask)) {
+  const decision = ask !== undefined && isDecisionAsk(ask);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && decision && ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id,
+    "ask"
+  );
+  if (decision) {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}

@@ -100,7 +100,7 @@ export interface PaneSelection {
   selectedRow: () => HTMLElement | null;
   /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
    *  and the arrows do while the reading column is on, in place of roving the focus. */
-  step: (delta: 1 | -1) => void;
+  step: (delta: 1 | -1, beforeOpen?: (id: string) => void) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
@@ -254,9 +254,11 @@ export function usePaneSelection({
     return next === undefined ? undefined : rowId(next.row);
   };
 
-  const step = (delta: 1 | -1): void => {
+  const step = (delta: 1 | -1, beforeOpen?: (id: string) => void): void => {
     const next = neighbour(delta);
-    if (next !== undefined) select(next);
+    if (next === undefined) return;
+    beforeOpen?.(next);
+    select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */

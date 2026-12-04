@@ -244,6 +244,73 @@ test("an issue press without a selected issue is counted but has no issue row", 
   expect(coverage.namedPresses?.all.unassigned).toBe(1);
 });
 
+test("valid requestless Inbox opens contribute only browser draw and Event Timing samples", () => {
+  const input = allSteps();
+  const ranked = required(input.marks.find((mark) => mark.id === "inbox-open-18"));
+  const project = (id: string, patch: Record<string, unknown> = {}, view = "/credentials/*") =>
+    required(
+      projectMark(
+        markEnvelope(id, ranked.at, ranked.name, view, login, {
+          duration_ms: ranked.elapsed,
+          press_to_mark_ms: ranked.pressToMark,
+          render_source: "element",
+          event_duration_ms: ranked.eventDuration,
+          ...patch,
+        }),
+        scope
+      )
+    );
+  const observed = project(ranked.id);
+  const estimated = project("requestless-estimate", {
+    render_source: "frame_bound",
+    render_bound_ms: 16,
+  });
+  const rejected = [
+    project("wrong-view", {}, issue),
+    project("no-span", { press_to_mark_ms: undefined }),
+    project("partial-id", { request_id: null }),
+    project("partial-route", { request_route: ROUTES.ask }),
+    project("partial-duration", { request_ms: 12 }),
+    project("malformed-request", {
+      request_id: "invalid",
+      request_ms: "12",
+      request_route: "/not-an-inbox-read",
+    }),
+    project("unmatched-request", {
+      request_id: uuid(9999),
+      request_ms: 12,
+      request_route: ROUTES.ask,
+    }),
+  ];
+  const { rows, coverage } = makeReport({
+    ...input,
+    marks: [
+      ...input.marks.map((mark) => (mark === ranked ? observed : mark)),
+      estimated,
+      ...rejected,
+    ],
+  });
+  expect(figures(rows, "inbox-open", "configured").count).toBe(20);
+  expect(figures(rows, "inbox-open", "configured", "Draw estimate").count).toBe(1);
+  expect(figures(rows, "inbox-open", "configured", "Event Timing duration").count).toBe(21);
+  expect(figures(rows, "inbox-open", "configured", "Browser request").count).toBe(19);
+  expect(figures(rows, "inbox-open", "configured", `Server GET ${ROUTES.ask}`).count).toBe(19);
+  expect(
+    rows
+      .find(
+        (row) =>
+          row.step === "inbox-open" && row.cohort === "configured" && row.part === "Whole step"
+      )
+      ?.rankedSample?.map(({ id }) => id)
+  ).toEqual(["rum:inbox-open-18"]);
+  expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
+    marks: 21 + rejected.length,
+    observed: 20,
+    bounded: 1,
+    excluded: rejected.length,
+  });
+});
+
 test("a named press draw estimate stays separate while its exact request still counts", () => {
   const input = allSteps();
   const marks = input.marks.map(
@@ -263,15 +330,13 @@ test("a named press draw estimate stays separate while its exact request still c
     excluded: 0,
   });
   expect(renderReport(summary, [], [])).toContain(
-    "19 joined with an observed draw, 1 joined with a draw estimate"
+    "19 with an observed draw, 1 with a draw estimate"
   );
 });
 
-// These named presses wait for a read or a write: opening a row in the Inbox, answering an ask
-// and posting a comment on the issue page, and Send in the live view. Each joins the log line of
-// the request it waited for. A press that waits for no request (a filter, disclosure or help
-// panel) is RUM's own Interaction to Next Paint, not a named press with a 200 ms target.
-test("the record times each named press that waits for a request, with that request's server part", () => {
+// Named presses are based on the action. An Inbox open may draw without its own request.
+// Filter, disclosure and help actions are not named presses.
+test("the record times each named press and reports the server part for joined requests", () => {
   const markdown = renderReport(makeReport(allSteps()), [], []);
   const rows = markdown
     .split("\n")

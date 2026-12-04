@@ -144,7 +144,17 @@ export function collectNamedPresses(
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
     const issueMatches = mark.name !== TIMING_MARK.issueComment || row?.issue === mark.issue;
+    const validDraw =
+      elapsed !== undefined &&
+      elapsed > 0 &&
+      pressToMark !== undefined &&
+      elapsed <= pressToMark &&
+      pressToMark < PRESS_LIMIT_MS &&
+      (render === RENDER_SOURCE.element ||
+        (render === RENDER_SOURCE.frameBound &&
+          (renderBound === undefined || renderBound <= elapsed)));
     const joined =
+      validDraw &&
       row !== undefined &&
       row !== null &&
       part !== undefined &&
@@ -155,49 +165,53 @@ export function collectNamedPresses(
       row.caller === mark.login &&
       row.build === build &&
       issueMatches &&
-      elapsed !== undefined &&
-      elapsed > 0 &&
-      pressToMark !== undefined &&
-      elapsed <= pressToMark &&
-      pressToMark < PRESS_LIMIT_MS &&
       requestMs !== undefined &&
       requestMs > 0 &&
       requestMs <= pressToMark &&
       row.elapsed <= requestMs &&
-      handlerFitsPress(mark.at, pressToMark, elapsed, row) &&
-      (render === RENDER_SOURCE.element ||
-        (render === RENDER_SOURCE.frameBound &&
-          (renderBound === undefined || renderBound <= elapsed)));
-    const bucket = !joined ? "excluded" : render === RENDER_SOURCE.element ? "observed" : "bounded";
+      handlerFitsPress(mark.at, pressToMark, elapsed, row);
+    const accepted = joined || (step === "inbox-open" && mark.requestlessInbox === true);
+    const bucket =
+      !validDraw || !accepted
+        ? "excluded"
+        : render === RENDER_SOURCE.element
+          ? "observed"
+          : "bounded";
     for (const cohort of COHORTS) {
       if (cohort === "configured" && mark.login !== input.login) continue;
       const counts = coverage[cohort].steps[step];
       ++counts.marks;
       ++counts[bucket];
     }
-    if (!joined) continue;
+    if (!validDraw || !accepted) continue;
+    const evidence = [input.sources.rum(mark)];
+    if (joined) evidence.push(input.sources.request(row));
     const sample = {
       at: mark.at,
       login: mark.login,
       ms: elapsed,
-      evidence: [input.sources.rum(mark), input.sources.request(row)],
+      evidence,
     };
     collect(
       step,
       render === RENDER_SOURCE.element ? PRIMARY : DRAW_BOUND_PART,
       build,
-      `RUM ${mark.name}: press to visible result, joined to its exact request log line`,
+      step === "inbox-open"
+        ? `RUM ${mark.name}: press to visible result, with an exact request log line when claimed`
+        : `RUM ${mark.name}: press to visible result, joined to its exact request log line`,
       sample
     );
-    collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
-      ...sample,
-      ms: row.elapsed,
-      request: row,
-    });
-    collect(step, PRESS_REQUEST_PART, build, "RUM: request start through response body", {
-      ...sample,
-      ms: requestMs,
-    });
+    if (joined) {
+      collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
+        ...sample,
+        ms: row.elapsed,
+        request: row,
+      });
+      collect(step, PRESS_REQUEST_PART, build, "RUM: request start through response body", {
+        ...sample,
+        ms: requestMs,
+      });
+    }
     for (const [label, field] of PRESS_TIMING_PARTS) {
       const timing = mark[field];
       if (timing !== undefined) {

@@ -1098,14 +1098,17 @@ Only custom RUM actions contribute timing rows. The Inbox includes `/credentials
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
 answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
 Issue B, and sending a message in the live view. Neither issue's rows include the other issue.
-The report requires one RUM mark and one successful request log line with the same timing ID.
-The browser opts in with `Dispatch-Timing: 1` and uses the UUID Dispatch sends back in
-`Dispatch-Timing-Id`. Older servers and keyed replays return no timing ID and produce no named mark.
+An Inbox open that draws its result counts even when the cache or an already running read serves it.
+Those marks have no request fields and add no browser request or server timing.
+For any press that claims a request, the report requires one RUM mark and one successful request
+log line with the same timing ID. The browser opts in with `Dispatch-Timing: 1` and uses the UUID
+Dispatch sends back in `Dispatch-Timing-Id`. An older server or a keyed replay provides no timing ID.
+Without a timing ID, only an Inbox open with a visible result can produce a named mark.
 The route, method, login and exact browser asset must agree. When the response arrives on
 another page, the mark names the fixed route pattern at the press, not the page at emission.
 The issue press mark names a selected issue. The comment's request must name that same issue.
 The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
-The ranked sample links both the RUM action and the request log line when links are available.
+The ranked sample links the RUM action and, for a joined request, its log line when links are available.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
@@ -1115,7 +1118,7 @@ The reader uses the press-to-emission span to reconstruct the press time. Both b
 must fit within that span. With up to five seconds of clock skew, the handler must start between
 the press and draw and finish before the mark. The log read includes up to 20 seconds before
 the start of the mark window to allow for that span and skew.
-Older exact builds without this span still use the draw as the end of the press interval.
+Named press marks without a valid press-to-emission span do not contribute timing.
 Event Timing rows describe the browser interaction when those parts are available.
 These intervals can overlap. Do not add them.
 
