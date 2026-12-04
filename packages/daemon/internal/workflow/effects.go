@@ -188,18 +188,32 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
 // phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
-// role's row now, read with no walk (phaseRowNow). It answers that row too, so the silence repair
-// reads it once.
+// role's row now among the rows of the task issue is a copy of (rowsOfTask), read with no walk: the
+// row of that task's step, never the row of another task's step entered later, and for a copy read
+// for no task the role's row now. It answers that row too, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	row, err := phaseRowNow(ctx, store, tx, issue, role)
+	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
+	row := record.PhaseRowOf(rowsOfTask(rows, issue.ViewTask), role)
+	row.Issue, row.Role = issue.Key, role
 	return row, row.CompletedAt.IsZero(), nil
+}
+
+// rowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
+// a step's row until its entry moves them to the step (record.RowOfNoStep), so the role's row now
+// among them is the row of task's step and not the row of another task's step entered later; every
+// row where task is "", a run with no plan rows or a copy read for no task.
+func rowsOfTask(rows []record.PhaseRow, task string) []record.PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row record.PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {

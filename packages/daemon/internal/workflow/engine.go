@@ -4146,18 +4146,6 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return targets, nil
 }
 
-// phaseRowNow is role's row now among issue's phases rows (record.PhaseRowOf), read with no walk and
-// stamped with the issue and the role, also where the record holds none.
-func phaseRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
-	rows, err := store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return record.PhaseRow{}, err
-	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue.Key, role
-	return row, nil
-}
-
 // phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
 // stamped with the issue and the role, also where the record holds none: every caller that writes
 // the row back writes the row the role's next entry raises, and a caller that only reads it reads
