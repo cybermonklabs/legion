@@ -1,12 +1,19 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { definePeriod } from "../../lib/periods";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
+
+const motionHold = definePeriod("motionHold", 400);
 
 /**
  * Holds list data while a pointer is travelling across the list. Adoption happens once the
  * pointer has been still for `settleMs`, leaves the list, or presses inside it.
  */
-export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
+export function useMotionHold<T>(
+  data: T,
+  root: RefObject<HTMLElement | null>,
+  settleMs = motionHold()
+): T {
   const [adopted, setAdopted] = useState(data);
   const [moving, setMoving] = useState(false);
   const movingNow = useRef(false);

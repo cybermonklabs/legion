@@ -8,6 +8,7 @@ import {
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
 
+import { definePeriod } from "../lib/periods";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
@@ -69,6 +70,7 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // the refresh scheduler (`api/query-refresh.ts`) as one batch, 100ms after the first event of the
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
+const eventBatchWindow = definePeriod("eventBatchWindow", BATCH_WINDOW_MS);
 
 // Only an incomplete replay refreshes the whole cache, including backlink reads but not GitHub's
 // own answers (`query-refresh.ts`). Repeated gaps share one leading/trailing throttle so a rolling
@@ -77,6 +79,7 @@ export const BATCH_WINDOW_MS = 100;
 // Exported for the one test that deliberately runs at the production window rather than an
 // injected one, so it reads the real number instead of keeping a copy that drifts.
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
+const wholeCacheRefresh = definePeriod("wholeCacheRefresh", WHOLE_CACHE_REFRESH_MS);
 
 /**
  * An ask event that arrives while the Inbox is fetching, for a thread the cache does not hold
@@ -143,7 +146,7 @@ function eventPosition(id: string): bigint | null {
  * 5 s window. Production calls this with no argument.
  */
 export function useEventFeed({
-  wholeCacheRefreshMs = WHOLE_CACHE_REFRESH_MS,
+  wholeCacheRefreshMs = wholeCacheRefresh(),
 }: {
   wholeCacheRefreshMs?: number;
 } = {}): void {
@@ -182,7 +185,7 @@ export function useEventFeed({
         pendingAll = false;
         pending = [];
         refreshQueries(queryClient, targets);
-      }, BATCH_WINDOW_MS);
+      }, eventBatchWindow());
     };
 
     /**

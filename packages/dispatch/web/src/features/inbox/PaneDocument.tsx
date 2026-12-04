@@ -15,6 +15,7 @@ import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { definePeriod } from "../../lib/periods";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -34,6 +35,7 @@ import { holdSection, type SectionHold } from "./pane-placement";
  * holding `j` down a list of thirty questions opens one room, not thirty.
  */
 export const DOCUMENT_SETTLE_MS = 200;
+const documentSettle = definePeriod("documentSettle", DOCUMENT_SETTLE_MS);
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -133,7 +135,7 @@ export function useSettledOnDocument(artifactId: string): boolean {
     if (settled === artifactId) {
       return;
     }
-    const timer = window.setTimeout(() => setSettled(artifactId), DOCUMENT_SETTLE_MS);
+    const timer = window.setTimeout(() => setSettled(artifactId), documentSettle());
     return () => window.clearTimeout(timer);
   }, [artifactId, settled]);
   return settled === artifactId;
@@ -395,7 +397,7 @@ function useDocumentAtBlock({
       placement.current?.hold.release();
       placement.current = undefined;
       // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
-      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
+      // landing watch's limit. Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
   }, [item]);

@@ -22,7 +22,7 @@ import {
   usedOn,
   type WriteAnswer,
 } from "./field-arrival";
-import { ChangedMeanwhile, SAVE_AFTER_MS } from "./InPlaceField";
+import { ChangedMeanwhile, saveAfter } from "./InPlaceField";
 
 const NONE_WRITTEN = "No description is written.";
 /** The writing list's row of a priority's description, whose picker the editor hosts
@@ -393,7 +393,7 @@ export function PriorityDescription({
       stop(current);
       current.timer = window.setTimeout(
         () => rest(current, latest.current, setFailure),
-        SAVE_AFTER_MS
+        saveAfter()
       );
     };
     const mount = async () => {

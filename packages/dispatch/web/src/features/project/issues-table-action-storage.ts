@@ -16,6 +16,7 @@
  * value is a table with no saved preferences, never an exception out of a click.
  */
 import { readStore, writeStore } from "../../components/table-storage";
+import { definePeriod } from "../../lib/periods";
 
 /** The one key the List keeps a project's table under in the browser: the reader's layout, and
  *  the record of an action a reload interrupted. */
@@ -46,6 +47,7 @@ export interface TableAction {
  *  and a new action may begin, because the writes it named have long since landed or been
  *  discarded in Pending changes. */
 export const ACTION_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const actionLifetime = definePeriod("actionLifetime", ACTION_LIFETIME_MS);
 
 /** The action record a reload interrupted, kept beside the reader's layout under the project's
  *  one storage key, and read back only where every field is the kind it was written as. */
@@ -64,7 +66,7 @@ export function readTableAction(project: string): TableAction | undefined {
     (action.target === undefined || typeof action.target === "string") &&
     (action.startedAt === undefined ||
       (typeof action.startedAt === "number" &&
-        Date.now() - action.startedAt < ACTION_LIFETIME_MS)) &&
+        !actionLifetime.reached(Date.now() - action.startedAt, action.startedAt))) &&
     (action.reasonBody === undefined || typeof action.reasonBody === "string") &&
     (action.title === undefined || typeof action.title === "string") &&
     (action.kind !== "merge" ||

@@ -11,6 +11,7 @@ import {
 
 import type { ArtifactOwner } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import { textareaValue } from "./block-spans";
 import {
   type AskOptionDraft,
@@ -370,7 +371,7 @@ export interface KeptDrafts {
 /** How long after the last keystroke what the reader wrote over a refusal is written back to the
  *  held send, which is what a reload restores (`write-storage.ts`). Short enough that a reader who
  *  stops typing and reloads keeps their words, long enough that a burst of typing writes once. */
-const KEEP_DRAFT_MS = 300;
+const keepDraftPeriod = definePeriod("keepDraft", 300);
 
 /**
  * Keeps what the reader wrote in a composer and did not send for the address it was written at,
@@ -530,7 +531,7 @@ export function useKeptDrafts({
   useEffect(() => () => keepDraft.current(), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
   useEffect(() => {
-    const write = window.setTimeout(() => keepDraft.current(), KEEP_DRAFT_MS);
+    const write = window.setTimeout(() => keepDraft.current(), keepDraftPeriod());
     return () => window.clearTimeout(write);
   }, [askOptions, body, multiple, replacement, urgency]);
   useEffect(() => {

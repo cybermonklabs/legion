@@ -14,6 +14,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { shortCommit } from "../../lib/commits";
+import { defineSchedule } from "../../lib/periods";
 import {
   badgeMed,
   successText,
@@ -361,10 +362,13 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
  *  its record. A write that lane fails waits at most 64 s before it is tried again, so the list
  *  covers a record that needed one or two retries. A record later than the last read shows at the
  *  next start. */
-const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
+const catchUpReads = defineSchedule(
+  "catchUpReads",
+  [2_000, 5_000, 15_000, 45_000, 120_000, 300_000]
+);
 
 /**
- * Reads the issue's records at once and at each of `CATCH_UP_READS_MS` after every start: the tab
+ * Reads the issue's records at once and at each of `catchUpReads()` after every start: the tab
  * shown, the page shown again, and each refresh that reaches this read - an event of the issue
  * that comes with a phase moving (`changesSteps` in `api/event-refresh.ts`), a refresh of every
  * `["issue"]` read, which the feed asks where an event may have moved any issue (a parent,
@@ -392,7 +396,7 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
     const start = () => {
       stop();
       owner.read();
-      timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
+      timers = catchUpReads().map((ms) => window.setTimeout(owner.read, ms));
     };
     const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
     start();

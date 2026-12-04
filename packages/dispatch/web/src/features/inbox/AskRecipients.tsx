@@ -12,6 +12,7 @@ import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { definePeriod } from "../../lib/periods";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
@@ -23,6 +24,7 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
+const askRecipientsStale = definePeriod("askRecipientsStale", 30_000);
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -256,7 +258,7 @@ export function AskRecipients({
       }
       return subscription.list();
     },
-    staleTime: 30_000,
+    staleTime: askRecipientsStale(),
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();

@@ -7,6 +7,7 @@ import type {
 import type { Doc } from "yjs";
 
 import type { BlockSchema } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { AnchoredBlock, AskStateOf } from "./ask-block";
@@ -61,6 +62,8 @@ export const editorAttributes = {
   role: "textbox",
 } as const;
 
+const touchSelectionSettle = definePeriod("touchSelectionSettle", 400);
+
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
 // Every editor's mermaid blocks (the live document, a read-only one, a past version) draw through
@@ -82,6 +85,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
     ...options,
+    touchSelectionSettleMs: options.touchSelectionSettleMs ?? touchSelectionSettle(),
     beforeBuild: (view) => {
       installTypedBlocks(
         view,

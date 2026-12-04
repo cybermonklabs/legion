@@ -6,7 +6,7 @@ import {
   ApiError,
   api,
   apiErrorMessage,
-  REQUEST_DEADLINE_MS,
+  requestDeadline,
   statusChangeRequest,
 } from "../../../api/client";
 import { mergeIssue } from "../../../api/issue-cache";
@@ -73,7 +73,7 @@ export function dryRunStatusChange(
   input: StatusChangeInput
 ): Promise<StatusChangeAnswer> {
   return api.send(statusChangeRequest(key, { ...input, dry_run: true }), {
-    deadlineMs: REQUEST_DEADLINE_MS,
+    deadlineMs: requestDeadline(),
     key: newSendKey(),
     login: signedInLogin(client),
   });

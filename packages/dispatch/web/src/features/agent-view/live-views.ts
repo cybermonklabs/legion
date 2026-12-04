@@ -27,6 +27,9 @@
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { definePeriod } from "../../lib/periods";
+
+const agentStreamWatchTtl = definePeriod("agentStreamWatchTtl", AGENT_STREAM_WATCH_TTL_MS);
 
 /** Where a reader was in a view's transcript: the turn they were reading, by the key it carries
  *  in `data-message-id`, and where that turn sat on their screen. `use-live-follow.ts` measures
@@ -134,7 +137,7 @@ export class LiveViews {
           this.#linger = undefined;
           this.#sleep(lingering);
           this.#changed();
-        }, AGENT_STREAM_WATCH_TTL_MS);
+        }, agentStreamWatchTtl());
       }
     }
     this.#changed();

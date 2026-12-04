@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import { rowAnsweredWithError } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered
  *  the switch's send. The session answers a built-in `/model` or `/effort` at once, even mid-turn,
  *  so a switch with no answer by then is one whose session is not running it. */
-const SWITCH_ANSWER_DEADLINE_MS = 30_000;
+const switchAnswerDeadline = definePeriod("switchAnswerDeadline", 30_000);
 
 /** A switch the header asks for: the model, as `provider/id` exactly as the session listed it, or
  *  the thinking level, as one of the levels its `/effort` offers. */
@@ -83,7 +84,7 @@ export interface SessionSwitch {
   ) => Promise<Message | null>;
 }
 
-const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
+const NO_ANSWER = `No answer came from the session within ${switchAnswerDeadline.defaultMs / 1000} seconds. The header shows the model and thinking level the session last reported.`;
 
 const ANSWER_LOST =
   "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
@@ -233,7 +234,7 @@ export function useSessionSwitch(
             ? { ...previous, phase: "unanswered", status: { words: NO_ANSWER } }
             : previous
         );
-      }, SWITCH_ANSWER_DEADLINE_MS);
+      }, switchAnswerDeadline());
       return answer;
     },
     [sessionId]

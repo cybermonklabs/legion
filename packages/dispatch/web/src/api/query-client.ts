@@ -1,7 +1,4 @@
-import {
-  IDEMPOTENCY_KEY_TTL_MS,
-  SEARCH_DEGRADED_MEANING_TIMEOUT,
-} from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import {
   CancelledError,
   type DefaultError,
@@ -20,21 +17,25 @@ import {
   type Updater,
 } from "@tanstack/react-query";
 
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { idempotencyKeyTtl, sendDeadline } from "../features/writes/keyed-write";
+import { definePeriod } from "../lib/periods";
 import { ApiError, isEventHeadUnavailable, isRetryableQueryError, isSearchTimeout } from "./client";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
 export const QUERY_RETRY_DELAY_MS = 500;
+const queryRetryBase = definePeriod("queryRetryDelay", QUERY_RETRY_DELAY_MS);
 
 /** The longest `Retry-After` a retry honours. With its jitter of up to as much again, a read
  *  refused by a proxy that answers a day (or more than `setTimeout` can hold) still retries within
  *  a minute rather than spinning with no error and no Retry for as long as it says. */
-const RETRY_AFTER_CEILING_MS = 30_000;
+const retryAfterCeiling = definePeriod("retryAfterCeiling", 30_000);
 
 /** The longest wait between two asks of a read that answers `EVENT_HEAD_UNAVAILABLE`: 500 ms,
  *  doubling, up to this. */
 export const EVENT_HEAD_RETRY_CEILING_MS = 5_000;
+const eventHeadRetryCeiling = definePeriod("eventHeadRetryCeiling", EVENT_HEAD_RETRY_CEILING_MS);
+const queryStale = definePeriod("queryStale", 30_000);
 
 /**
  * Whether a failed query is asked again (`retry` in `APP_QUERY_DEFAULTS`). A definitive outcome
@@ -51,7 +52,7 @@ export function queryRetry(failureCount: number, error: unknown): boolean {
 /**
  * The wait before every query's retry (`retryDelay` in `APP_QUERY_DEFAULTS`). A server refusing
  * excess load (503 `OVERLOADED`, `DATABASE_BUSY` or `REQUEST_TIMEOUT`) says how long to stay away
- * in `Retry-After`: the retry waits that long, at most `RETRY_AFTER_CEILING_MS`, plus a random
+ * in `Retry-After`: the retry waits that long, at most `retryAfterCeiling()`, plus a random
  * share of it again, so the tabs it refused together do not all come back in the same instant,
  * and the whole wait stays under a minute. `EVENT_HEAD_UNAVAILABLE` waits 500 ms doubling to
  * `EVENT_HEAD_RETRY_CEILING_MS`. Any other failure waits 500 ms. `random` is a test seam;
@@ -63,13 +64,13 @@ export function queryRetryDelay(
   random: () => number = Math.random
 ): number {
   if (isEventHeadUnavailable(error)) {
-    return Math.min(QUERY_RETRY_DELAY_MS * 2 ** failureCount, EVENT_HEAD_RETRY_CEILING_MS);
+    return Math.min(queryRetryBase() * 2 ** failureCount, eventHeadRetryCeiling());
   }
   if (error instanceof ApiError && error.retryAfterMs !== undefined) {
-    const retryAfterMs = Math.min(error.retryAfterMs, RETRY_AFTER_CEILING_MS);
+    const retryAfterMs = Math.min(error.retryAfterMs, retryAfterCeiling());
     return retryAfterMs + Math.floor(random() * retryAfterMs);
   }
-  return QUERY_RETRY_DELAY_MS;
+  return queryRetryBase();
 }
 
 /** The defaults every query of the page takes: `main.tsx` builds the page's client with them, and
@@ -85,7 +86,7 @@ export const APP_QUERY_DEFAULTS = {
   // invalidated the moment a relevant event arrives. This just avoids an unconditional
   // refetch-on-mount for data the feed keeps current.
   refetchOnWindowFocus: true,
-  staleTime: 30_000,
+  staleTime: queryStale,
 } as const;
 
 /** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
@@ -672,14 +673,15 @@ export function holdBackReads(client: QueryClient, hold: ReadHold): EndReadHold 
   ours.held.add(held);
   // What ends it short of its events: its deadline, then for a write still out the key's lifetime,
   // and once the answer is in, `SEND_DEADLINE_MS` after it.
+  const limit = sendDeadline();
   let ends = setTimeout(() => {
     if (held.eventsDue === 0) {
       held.drop();
       return;
     }
     letReadsGo(client, ours, held);
-    ends = setTimeout(held.drop, IDEMPOTENCY_KEY_TTL_MS - SEND_DEADLINE_MS);
-  }, SEND_DEADLINE_MS);
+    ends = setTimeout(held.drop, idempotencyKeyTtl() - limit);
+  }, limit);
   return (refused = 0) => {
     if (held.answered) return;
     held.answered = true;
@@ -690,7 +692,7 @@ export function holdBackReads(client: QueryClient, hold: ReadHold): EndReadHold 
     }
     letReadsGo(client, ours, held);
     clearTimeout(ends);
-    ends = setTimeout(held.drop, SEND_DEADLINE_MS);
+    ends = setTimeout(held.drop, sendDeadline());
   };
 }
 

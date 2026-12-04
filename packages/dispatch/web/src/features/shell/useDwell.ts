@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef } from "react";
+import { definePeriod } from "../../lib/periods";
 
 /** How much of an element must be on screen, and for how long, before it counts as read. The
  *  time is exported for the end-to-end specs, which spend that second on the page's own clock. */
 const DWELL_THRESHOLD = 0.75;
 export const DWELL_MS = 1_000;
+const dwell = definePeriod("dwell", DWELL_MS);
 
 /** The visible shares at which the observer reports, every 5% (0.75 among them), so an element's
  *  share is read again as it scrolls rather than only as it crosses one line. */
@@ -148,7 +150,7 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
         void Promise.resolve()
           .then(() => latest.current.onDwell(target))
           .catch(() => schedule(target));
-      }, DWELL_MS);
+      }, dwell());
       timers.set(target, timer);
     };
     const onEntry = (entry: IntersectionObserverEntry) => {

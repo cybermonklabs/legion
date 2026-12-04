@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 
 import { copyText } from "../lib/clipboard";
+import { definePeriod } from "../lib/periods";
+
+const copyFeedback = definePeriod("copyFeedback", 1500);
 
 export type CopyStatus = "idle" | "copied" | { failed: string };
 
@@ -19,7 +22,7 @@ export function useCopyFeedback(): {
     if (status !== "copied") {
       return;
     }
-    const timeout = window.setTimeout(() => setStatus("idle"), 1500);
+    const timeout = window.setTimeout(() => setStatus("idle"), copyFeedback());
     return () => window.clearTimeout(timeout);
   }, [status]);
   const copy = (text: string) => {

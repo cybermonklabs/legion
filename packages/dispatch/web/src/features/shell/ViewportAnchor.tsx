@@ -2,6 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
+import { definePeriod } from "../../lib/periods";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
@@ -225,7 +226,7 @@ const probeStepPx = 8;
  *  first scroll event in the frame after it, and a smooth scroll, a drag's or a touch's fling one
  *  event a frame until it stops, so the window spans a few slow frames; a key that scrolls
  *  nothing, as Shift does, leaves no act behind once it has passed. */
-const READER_SCROLL_MS = 500;
+const readerScroll = definePeriod("readerScroll", 500);
 
 /** What the reader does on the page that can scroll the box the host names: a turn of the wheel,
  *  a key (one that scrolls, or Tab, which brings the control it focuses into the view), and a
@@ -1115,7 +1116,7 @@ export class ViewportAnchor extends Component<
   private readerScrolls(): boolean {
     const at = this.readerActedAt;
     const now = performance.now();
-    const reader = this.readerPressing || (at !== null && now - at <= READER_SCROLL_MS);
+    const reader = this.readerPressing || (at !== null && !readerScroll.exceeded(now - at, at));
     if (reader) this.readerActedAt = now;
     return reader;
   }

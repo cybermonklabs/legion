@@ -79,11 +79,7 @@ import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
-import {
-  SIGN_OUT_SETTLE_MS,
-  SignInChannel,
-  type UnsentChange,
-} from "./features/shell/sign-in-channel";
+import { SignInChannel, signOutSettle, type UnsentChange } from "./features/shell/sign-in-channel";
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
@@ -1374,7 +1370,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   let who = await signedInNow();
   if (who === login) {
     const settled = Promise.withResolvers<void>();
-    setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
+    setTimeout(settled.resolve, signOutSettle());
     await settled.promise;
     who = await signedInNow();
   }

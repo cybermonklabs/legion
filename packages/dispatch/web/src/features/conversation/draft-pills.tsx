@@ -2,6 +2,7 @@ import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { useSettled } from "../../hooks/useSettled";
+import { definePeriod } from "../../lib/periods";
 import {
   badgeMed,
   controlHoverBorder,
@@ -18,6 +19,8 @@ import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useTextReferences } from "../refs/useTextReferences";
 import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-model";
+
+const draftPillsDebounce = definePeriod("draftPillsDebounce", SEARCH_DEBOUNCE_MS);
 
 /** One pill under the draft: a reference as a reader of the stored text will read it - what it
  *  names, the page it opens, the words the draft wrote it in, whether those words are its address
@@ -86,7 +89,7 @@ export function draftSource(
  * draws as the picture - at its first appearance, however often the body repeats it.
  */
 export function useDraftPills(draft: string, source: DraftSource): readonly ReferencePill[] {
-  const text = useSettled(draft, draft === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const text = useSettled(draft, draft === "" ? 0 : draftPillsDebounce());
   const writesQuestion = useMemo(() => readTextReferences(text).needs.questions, [text]);
   const specOf =
     source !== undefined && "needsSpecOf" in source && writesQuestion

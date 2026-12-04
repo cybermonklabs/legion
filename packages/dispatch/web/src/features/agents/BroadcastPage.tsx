@@ -14,6 +14,7 @@ import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { useNavigationState } from "../../lib/page-address";
+import { definePeriod } from "../../lib/periods";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -50,7 +51,7 @@ import { useMarkShownRepliesRead } from "./unread";
 
 /** How long the server leaves a delivery claim before another sender may take it
  *  (`model.DeliveryClaimFreeSQL`, one minute). Past it, a pending attempt is nobody's. */
-const CLAIM_LEASE_MS = 60_000;
+const claimLease = definePeriod("claimLease", 60_000);
 
 /** How many recipients have answered: a recipient whose thread carries a message the session
  *  itself wrote. The human's own follow-ups in that thread are not answers. */
@@ -105,8 +106,9 @@ function BroadcastRecipientRow({
   // timestamp, which is never later than the claim, so at worst the retry is offered a moment
   // early - and a same-mode retry of a send that landed is recognised as a repeat and dropped
   // (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), so early is safe.
+  const claimedAt = latest?.state === "pending" ? Date.parse(latest.createdAt) : undefined;
   const stranded =
-    latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
+    claimedAt !== undefined && claimLease.exceeded(Date.now() - claimedAt, claimedAt);
   const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>

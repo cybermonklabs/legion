@@ -10,6 +10,7 @@ import {
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import type { AdvancesListing } from "../features/project/issues-table-data";
+import { definePeriod } from "../lib/periods";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -545,8 +546,9 @@ const LIVE = {
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
-    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+    isGitHubTokenUnavailable(query.state.error) ? false : githubRefetch(),
 } as const;
+const githubRefetch = definePeriod("githubRefetch", 30_000);
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {

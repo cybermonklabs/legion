@@ -1,9 +1,11 @@
 import { type ReactNode, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { definePeriod } from "../../lib/periods";
 import { relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
+const timestampTick = definePeriod("timestampTick", TICK_INTERVAL_MS);
 
 // Every mounted <Timestamp> - or, for one handed its clock reading (`now`), the host that handed
 // it - subscribes to one shared tick instead of running its own setInterval, so a page with
@@ -21,7 +23,7 @@ function scheduleTick(): void {
       listener();
     }
     scheduleTick();
-  }, TICK_INTERVAL_MS);
+  }, timestampTick());
 }
 
 function subscribe(listener: () => void): () => void {

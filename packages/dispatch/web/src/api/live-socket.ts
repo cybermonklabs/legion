@@ -24,6 +24,7 @@ import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { definePeriod } from "../lib/periods";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
@@ -47,17 +48,20 @@ import type {
  *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
  *  the page the socket's own pings. */
 export const LIVE_SOCKET_SILENT_MS = 45_000;
+const liveSocketSilent = definePeriod("liveSocketSilent", LIVE_SOCKET_SILENT_MS);
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
 export const LIVE_SOCKET_STUCK_MS = 120_000;
+const liveSocketStuck = definePeriod("liveSocketStuck", LIVE_SOCKET_STUCK_MS);
 
 /** The window the first reconnect after a dropped connection is spread over: uniformly in
  *  [0, 2 s), a mean of 1 s. A Dispatch restart or roll drops every tab at the same moment;
  *  spread, their reconnects and the refreshes that follow each one reach the new process over two
  *  seconds instead of in one burst. */
 export const RECONNECT_SPREAD_MS = 2_000;
-const BASE_RECONNECT_DELAY_MS = 1_000;
-const MAX_RECONNECT_DELAY_MS = 30_000;
+const reconnectSpread = definePeriod("reconnectSpread", RECONNECT_SPREAD_MS);
+const reconnectBase = definePeriod("reconnectBase", 1_000);
+const reconnectMax = definePeriod("reconnectMax", 30_000);
 
 /**
  * The wait before reconnect attempt `attempt` (0 for the first after a connection was lost).
@@ -67,16 +71,16 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
  */
 export function reconnectDelayMs(attempt: number, random: () => number = Math.random): number {
   if (attempt === 0) {
-    return random() * RECONNECT_SPREAD_MS;
+    return random() * reconnectSpread();
   }
-  const ceiling = Math.min(BASE_RECONNECT_DELAY_MS * 2 ** attempt, MAX_RECONNECT_DELAY_MS);
+  const ceiling = Math.min(reconnectBase() * 2 ** attempt, reconnectMax());
   return ceiling / 2 + random() * (ceiling / 2);
 }
 
 /** How often the socket is checked for silence, from its creation until the page lets it go. */
-const SILENCE_CHECK_MS = 15_000;
+const silenceCheck = definePeriod("silenceCheck", 15_000);
 /** A lost sign-in is checked at most this often, however often the socket fails. */
-const SIGN_IN_CHECK_MS = 30_000;
+const signInCheckInterval = definePeriod("signInCheckInterval", 30_000);
 /** Dispatch closes every socket with this code when it shuts down: the page reconnects within the
  *  first attempt's spread (`reconnectDelayMs(0)`), whatever backoff earlier failures built. */
 const SERVICE_RESTART = 1012;
@@ -253,8 +257,11 @@ function after(ms: number, fn: () => void): () => void {
  *  `refusals`-th in a row: 1 s doubling to 30 s, give or take a quarter, so pages Dispatch refused
  *  together do not all ask again at the same moment. The socket is still open, so this is not a
  *  reconnect and keeps no first-attempt spread. */
+const resubscribeBase = definePeriod("resubscribeBase", reconnectBase.defaultMs);
+const resubscribeMax = definePeriod("resubscribeMax", reconnectMax.defaultMs);
+
 function resubscribeDelayMs(refusals: number): number {
-  const ceiling = Math.min(BASE_RECONNECT_DELAY_MS * 2 ** refusals, MAX_RECONNECT_DELAY_MS);
+  const ceiling = Math.min(resubscribeBase() * 2 ** refusals, resubscribeMax());
   return ceiling * (0.75 + Math.random() * 0.5);
 }
 
@@ -557,7 +564,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
    *  page (`AuthGate`), at any point of an outage. */
   const checkSignIn = () => {
     const now = Date.now();
-    if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
+    if (!signInCheckInterval.reached(now - signInCheckedAt, signInCheckedAt)) return;
     signInCheckedAt = now;
     void askSignInAgain(queryClient);
   };
@@ -565,7 +572,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const reconnecting = () => {
     if (current.state === "reconnecting") return;
     update({ since: Date.now(), state: "reconnecting" });
-    cancelStuck = after(LIVE_SOCKET_STUCK_MS, () => update({ stuck: true }));
+    cancelStuck = after(liveSocketStuck(), () => update({ stuck: true }));
   };
 
   /** Lets go of the current socket, whose events the page ignores from now on, and stops checking
@@ -592,7 +599,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const replaceIfSilent = () => {
-    if (socket === null || Date.now() - lastFrameAt <= LIVE_SOCKET_SILENT_MS) return;
+    if (socket === null || !liveSocketSilent.exceeded(Date.now() - lastFrameAt, lastFrameAt))
+      return;
     letGo();
     open();
   };
@@ -629,7 +637,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // A handshake that never ends is as silent as an open socket that carries nothing.
     lastFrameAt = Date.now();
     stopSilenceCheck?.();
-    const check = setInterval(replaceIfSilent, SILENCE_CHECK_MS);
+    const check = setInterval(replaceIfSilent, silenceCheck());
     stopSilenceCheck = () => clearInterval(check);
     // Each listener ignores a socket the page has already let go, whose events still arrive.
     next.addEventListener("open", () => {

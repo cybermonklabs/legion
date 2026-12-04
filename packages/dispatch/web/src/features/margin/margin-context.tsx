@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
+import { definePeriod } from "../../lib/periods";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -148,7 +149,7 @@ export const REANCHOR_IN_PROGRESS = (kind: ComposerKind): string =>
 /** How long the margin waits for the mark it wrote again to reach the server before it sends the
  *  draft again. The document's pending count holds every tab's rows, and this page cannot make
  *  the server take another tab's, so the wait always ends and the retry goes either way. */
-const REANCHOR_SEND_WAIT_MS = 5000;
+const reanchorSendWait = definePeriod("reanchorSendWait", 5000);
 
 /** How long a refused send waits for a document to register its bridge before the margin tells
  *  the reader the document is not open. The bridge binds only once the document has synced and
@@ -159,6 +160,7 @@ const REANCHOR_SEND_WAIT_MS = 5000;
  *  document at all is not left waiting for a recovery that cannot come. Exported for the margin
  *  row that drives that bound. */
 export const BRIDGE_BIND_WAIT_MS = 10_000;
+const bridgeBindWait = definePeriod("bridgeBindWait", BRIDGE_BIND_WAIT_MS);
 
 /** What the composer says when a compose that names its text by quote - a closed issue's
  *  document's, which holds no provisional mark - is asked to change kind. */
@@ -443,7 +445,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       const bound = setTimeout(() => {
         bridgeWaiters.current.delete(waiter);
         resolve(bridgeRef.current);
-      }, BRIDGE_BIND_WAIT_MS);
+      }, bridgeBindWait());
       bridgeWaiters.current.add(waiter);
     });
   }, []);
@@ -500,7 +502,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         // when the retry's own outcome comes.
         setAnchorRefusal({ markId: outcome.markId, text: REANCHOR_IN_PROGRESS(kind) });
         store.readdress(held.mutationKey, { ...request, anchor: anchorAt(anchor, outcome) });
-        await bridge.whenSent(REANCHOR_SEND_WAIT_MS);
+        await bridge.whenSent(reanchorSendWait());
         // The retry carries the draft the store holds, and the composer writes what the reader
         // has typed there only a short wait after each keystroke (`KEEP_DRAFT_MS`): words typed
         // while the margin waited would go nowhere, and the landed send would then clear the

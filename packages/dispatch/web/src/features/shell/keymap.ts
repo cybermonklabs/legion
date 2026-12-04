@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { definePeriod } from "../../lib/periods";
 
 /**
  * One keyboard registry for the SPA. Components register bindings under a scope
@@ -98,7 +99,7 @@ const IS_MAC = navigator.userAgent.includes("Mac");
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 /** How `Alt` is shown to the reader: the Option glyph on a Mac, `Alt` elsewhere. */
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
-const CHORD_TIMEOUT_MS = 1000;
+const chordTimeout = definePeriod("chordTimeout", 1000);
 
 interface KeyCombo {
   alt: boolean;
@@ -630,7 +631,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         pendingTimer = schedule(() => {
           pendingTimer = undefined;
           clearPending();
-        }, CHORD_TIMEOUT_MS);
+        }, chordTimeout());
         notify();
         return;
       }

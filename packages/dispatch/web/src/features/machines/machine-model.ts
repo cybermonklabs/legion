@@ -1,4 +1,5 @@
 import type { Agent, TmuxPlace } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 
 /**
  * The model the machine pages draw, built from the agent list alone: `/machines` lists what
@@ -16,6 +17,7 @@ import type { Agent, TmuxPlace } from "../../api/types";
  * one the hops are behind on.
  */
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;
+const machineDrawingStaleAfter = definePeriod("machineDrawingStaleAfter", DRAWING_STALE_AFTER_MS);
 
 /** One machine on `/machines`. */
 export interface MachineSummary {
@@ -270,7 +272,7 @@ export function machineDrawingAge(
   if (oldestSeen === undefined) {
     return undefined;
   }
-  return { oldestSeen, stale: now - oldestSeen > DRAWING_STALE_AFTER_MS };
+  return { oldestSeen, stale: machineDrawingStaleAfter.exceeded(now - oldestSeen, oldestSeen) };
 }
 
 /** Every machine the agent list names, by name, with how many of its sessions are in tmux. */

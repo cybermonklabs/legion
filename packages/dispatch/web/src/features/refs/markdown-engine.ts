@@ -20,6 +20,7 @@ import type {
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { definePeriod, setPeriodForTests } from "../../lib/periods";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
@@ -182,6 +183,7 @@ export async function warmMarkdownRenderer(): Promise<void> {
  *  moment the worker can start on that body, never while its chunk is still downloading, as the
  *  diagram renderer's own limit does (`mermaid-diagrams.ts`). */
 const PARSE_TIME_LIMIT_MS = 10_000;
+const parseDeadline = definePeriod("parseDeadline", PARSE_TIME_LIMIT_MS);
 
 /** How many parsed documents the answer cache keeps; the one read longest ago goes first. A long
  *  body's document is large, and the renders that read one again are a page's own repaints, so a
@@ -244,8 +246,6 @@ interface SentBody extends WorkerJob {
 }
 
 let createParseWorker: ParseWorkerFactory | undefined;
-/** `PARSE_TIME_LIMIT_MS`, unless a test shortened it through `setParseDeadline`. */
-let deadlineMs = PARSE_TIME_LIMIT_MS;
 const answers = new Map<string, ParsedAnswer>();
 
 /** Parses `body` here, for a worker that could not: the reader waits for a parse on their own
@@ -317,7 +317,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
     return (createParseWorker ?? newParseWorker)();
   },
   limitMs() {
-    return deadlineMs;
+    return parseDeadline();
   },
   noWorkerFrom(error) {
     console.error(
@@ -356,7 +356,7 @@ export function setParseWorkerFactory(factory: ParseWorkerFactory | undefined): 
  *  `resetMermaidDiagrams` does for the diagram renderer's limit. With no argument it puts the
  *  page's own deadline back. */
 export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
-  deadlineMs = limitMs;
+  setPeriodForTests("parseDeadline", limitMs);
 }
 
 /** What a caller of `renderWithEngine` wants beyond the rendering itself. */

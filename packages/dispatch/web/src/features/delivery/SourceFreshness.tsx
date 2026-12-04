@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
 import { useLiveSocketState } from "../../api/live-socket";
+import { definePeriod } from "../../lib/periods";
 import {
   connectionDotConnected,
   connectionDotFailed,
@@ -8,6 +9,8 @@ import {
 } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { type DeliveryFreshness, sourceFreshness } from "./lib/freshness";
+
+const sourceFreshnessTick = definePeriod("sourceFreshnessTick", 1000);
 
 /** One row naming each source with how long ago it was checked (sourceFreshness): red, with its
  *  last error in the text and on hover, when its last check failed or it has gone stale. While the
@@ -27,7 +30,7 @@ export function SourceFreshness({
   const live = useLiveSocketState();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(Date.now()), sourceFreshnessTick());
     return () => clearInterval(id);
   }, []);
 

@@ -149,7 +149,12 @@ function directMover(source: ts.SourceFile): boolean {
 }
 
 export function findClockMoversInVirtualFiles(files: ReadonlyMap<string, string>): string[] {
-  const sources = new Map([...files].map(([file, source]) => [file, parseSource(file, source)]));
+  return findClockMoversInSources(
+    new Map([...files].map(([file, source]) => [file, parseSource(file, source)]))
+  );
+}
+
+export function findClockMoversInSources(sources: ReadonlyMap<string, ts.SourceFile>): string[] {
   const tests = [...sources.keys()].filter((file) => collectedTestFile.test(file));
   const testSide = new Set(
     [...sources.keys()].filter(
@@ -206,8 +211,13 @@ export function findClockMoverFiles(webSrcDir: string): string[] {
     directory: (name) => name !== "node_modules" && !name.startsWith("."),
     file: (name) => typescriptFile.test(name) || collectedTestFile.test(name),
   });
-  return findClockMoversInVirtualFiles(
-    new Map(files.map((file) => [`web/src/${file}`, readFileSync(join(webSrcDir, file), "utf8")]))
+  return findClockMoversInSources(
+    new Map(
+      files.map((file) => {
+        const path = join(webSrcDir, file);
+        return [`web/src/${file}`, parseSource(path, readFileSync(path, "utf8"))];
+      })
+    )
   );
 }
 

@@ -1,11 +1,12 @@
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
-import { REQUEST_DEADLINE_MS } from "../api/client";
+import { requestDeadline } from "../api/client";
 import { moveTheBox, placeInView } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { sendDeadline } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { definePeriod } from "../lib/periods";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 
@@ -299,7 +300,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * the press that armed it is live (`causedByReader`), so where the bar owes nothing by then and
  * the focus is still on the body, the hand-off answers it as it answers any loss. The press's end
  * ends that wait: a frame and a task after its arm where nothing holds it (`armHandOff`), and
- * never later than its bound (`ACTION_BOUND_MS`), so a loss held back never waits longer.
+ * never later than its bound (`actionBoundMs()`), so a loss held back never waits longer.
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
@@ -980,7 +981,7 @@ function isHeld(element: Element): boolean {
  *  way. So an action of several writes, as the List's Start next, keeps its press live while it
  *  writes and ends it that long after the last write it began, and a single write longer than
  *  that ends it there. */
-const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
+const actionBoundMs = () => sendDeadline() + requestDeadline();
 
 /** The keys that only modify another key: one pressed alone acts on nothing, so it leaves an
  *  armed press armed (`armHandOff`), and the selection bar's hand-off owes its landing through it
@@ -1056,7 +1057,7 @@ interface ArmedPress {
    *  button takes none in WebKit. A press that drops the focus onto the body fires no `focusin`,
    *  and keeps it. */
   takenFrom: Element | null;
-  /** Counts the press's action bound (`ACTION_BOUND_MS`) from now, as its action begins another
+  /** Counts the press's action bound (`actionBoundMs()`) from now, as its action begins another
    *  write (`actionWriteBegins`); nothing once the bound has passed or the press has ended. */
   readonly wrote: () => void;
   /** For a press on a row's mark, what says whether the selection bar's own landing is owed
@@ -1116,7 +1117,7 @@ let armed: ArmedPress | null = null;
  * live. The control's hold is watched rather than polled, with a watch on the page's
  * `aria-disabled`, `disabled` and children, so the control going, its fieldset enabled again or
  * its write refused ends that hold. Nothing pulls the focus back to a control a refused write lets
- * go. At `ACTION_BOUND_MS` from the arm, or from the last write its action began where the action
+ * go. At `actionBoundMs()` from the arm, or from the last write its action began where the action
  * says so (`actionWriteBegins`), the press stops counting whatever is still on and ends a frame
  * and a task later.
  *
@@ -1245,7 +1246,7 @@ export function pressOfWrite(): WritePress {
 /** Begins a hold on what answers the write `press` began (`pressOfWrite`), or, with no `press`
  *  given, on what answers the press armed now, for a hold that begins as its write does. Begun
  *  while that press is live, it keeps the press live until the function it answers runs, up to
- *  `ACTION_BOUND_MS` from the arm or from the last write its action began
+ *  `actionBoundMs()` from the arm or from the last write its action began
  *  (`actionWriteBegins`), and from its start the press's control's own hold counts no longer. A
  *  hold of a press that has ended, or of none, does nothing: a later press of the reader's is
  *  never kept live by an earlier write's hold. Every hold on what answers a write begins one: the
@@ -1265,11 +1266,11 @@ export function holdHandOff(press?: WritePress): () => void {
   return held === null ? () => undefined : held.hold();
 }
 
-/** Counts the bound of `press` (`ACTION_BOUND_MS`) from now, as the action that holds it
+/** Counts the bound of `press` (`actionBoundMs()`) from now, as the action that holds it
  *  (`holdHandOff`) begins another write: the project List's actions say so before each write
  *  they send, of the press the action began under (`issues-table-actions.ts`'s `perform`). So a
  *  press stays live while its action writes - Start next writes one step at a time, each step a
- *  write and its re-read within the bound - and ends `ACTION_BOUND_MS` after the last write its
+ *  write and its re-read within the bound - and ends `actionBoundMs()` after the last write its
  *  action began. No other write of the page moves it. A press that has ended, or whose bound has
  *  passed, is left as it is: a single write longer than the bound still ends the press there. */
 export function actionWriteBegins(press: WritePress): void {
@@ -1356,7 +1357,7 @@ function armPress(
    *  control's hold counts no longer either, so once every such hold has ended the press ends as
    *  one that holds nothing does. */
   let answerBegun = false;
-  /** Whether the action bound has passed (`ACTION_BOUND_MS`): from then on nothing that is still
+  /** Whether the action bound has passed (`actionBoundMs()`): from then on nothing that is still
    *  on keeps the press live, and no write of its action counts the bound again (`wrote`). */
   let pastBound = false;
   /** Whether a Tab of the reader's is still to land while the press's write is out. */
@@ -1526,14 +1527,14 @@ function armPress(
     wrote: () => {
       if (over || pastBound) return;
       window.clearTimeout(bound);
-      bound = window.setTimeout(atBound, ACTION_BOUND_MS);
+      bound = window.setTimeout(atBound, actionBoundMs());
     },
     yieldsTo: null,
   };
   const deadline = window.setTimeout(() => {
     late = true;
     changed();
-  }, SEND_DEADLINE_MS);
+  }, sendDeadline());
   /** The action bound: whatever is still on counts no longer, and the press ends a frame and a
    *  task later. */
   const atBound = () => {
@@ -1544,7 +1545,7 @@ function armPress(
     ending?.();
     ending = afterComponents(end);
   };
-  let bound = window.setTimeout(atBound, ACTION_BOUND_MS);
+  let bound = window.setTimeout(atBound, actionBoundMs());
   document.addEventListener("pointerdown", onPointer, true);
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("keyup", onKeyUp, true);
@@ -1753,10 +1754,10 @@ function rowControls(row: Element): Element[] {
  *  (`afterComponents`). WebKit can hold a page's frames back while nothing on it is drawn -
  *  measured in headless WebKit, one wait for a frame lasted 775 ms, and another had none in 2 s
  *  while the page's timers ran - and a press is not to stay live that long past its answer. */
-const FRAME_WAIT_MS = 100;
+const frameWait = definePeriod("frameWait", 100);
 
 /** Runs `then` once the components have had their turn with what a press did: a frame, or
- *  `FRAME_WAIT_MS` where no frame comes, and then a task later. Answers what cancels it.
+ *  `frameWait()` where no frame comes, and then a task later. Answers what cancels it.
  *
  *  That is after the commit a press of the reader's makes and after its effects: React commits
  *  an update made in an event of theirs before the next paint and runs its passive effects at
@@ -1782,7 +1783,7 @@ function afterComponents(then: () => void): () => void {
     }, 0);
   };
   const frame = window.requestAnimationFrame(go);
-  const late = window.setTimeout(go, FRAME_WAIT_MS);
+  const late = window.setTimeout(go, frameWait());
   return () => {
     cancelled = true;
     window.cancelAnimationFrame(frame);

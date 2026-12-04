@@ -3,10 +3,11 @@ import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query
 
 import { api } from "../../api/client";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 
 /** How long after an answer is drawn the ids it left, and the entries past one request's
  *  `HANDOFF_BODIES_MAX_IDS`, are asked for where the reader has not scrolled (R6). */
-const LEFT_WAIT_MS = 2_000;
+const leftWait = definePeriod("leftWait", 2_000);
 
 export function handoffBodyKey(id: string): readonly ["handoff-body", string] {
   return ["handoff-body", id];
@@ -114,7 +115,7 @@ export class HandoffBodyLoader {
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#askLeft();
-    }, LEFT_WAIT_MS);
+    }, leftWait());
   }
 
   /** The history has landed, on the handoff `first` where an address names one: the loader

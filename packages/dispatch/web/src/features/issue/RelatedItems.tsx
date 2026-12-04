@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { definePeriod } from "../../lib/periods";
 import { badgeLow } from "../../theme/classes";
 import {
   linkHoverText,
@@ -18,6 +19,8 @@ import { AskHitStatus } from "../search/AskHitStatus";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 
+const relatedDebounce = definePeriod("relatedDebounce", RELATED_DEBOUNCE_MS);
+
 /**
  * The check's answer for the title in the box, and whether that answer is still out. The query
  * key holds the title it answers, so react-query aborts a superseded check's request (its
@@ -27,7 +30,7 @@ function useRelatedItems(project: string, title: string) {
   const trimmed = title.trim();
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
-    const timeout = window.setTimeout(() => setDebounced(trimmed), RELATED_DEBOUNCE_MS);
+    const timeout = window.setTimeout(() => setDebounced(trimmed), relatedDebounce());
     return () => window.clearTimeout(timeout);
   }, [trimmed]);
   const enabled = project !== "" && debounced.length >= RELATED_TITLE_MIN;

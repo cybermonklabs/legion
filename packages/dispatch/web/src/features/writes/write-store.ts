@@ -17,20 +17,20 @@ import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
-  KEYED_SEND_ATTEMPT_MS,
+  keyedSendAttempt,
   retriesUnderItsKey,
-  SEND_DEADLINE_MS,
   SendStoppedError,
+  sendDeadline,
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
 import type { Shape } from "./tab-storage";
 import {
-  KEPT_SEND_RESUME_MS,
   type KeptState,
   type KeptWrite,
   keptRefusal,
   keptRequest,
+  keptSendResume,
   type Presentation,
   refusalFrom,
   requestFrom,
@@ -1017,7 +1017,7 @@ export class Writes {
   releaseUnsettled(login: string, held?: number): void {
     const mark = this.#signingOutElsewhere.get(login);
     if (mark === undefined || (held !== undefined && mark !== held)) return;
-    this.#unsettledSignOuts.set(login, Date.now() + KEYED_SEND_ATTEMPT_MS);
+    this.#unsettledSignOuts.set(login, Date.now() + keyedSendAttempt());
     this.release(login, held);
   }
 
@@ -1187,7 +1187,7 @@ export class Writes {
     settled.promise.catch(() => {});
     entry.turn = { from, settled };
     if (entry.write.presentation === "quiet" && entry.expiry === undefined) {
-      const left = entry.write.pressedAt + KEPT_SEND_RESUME_MS - Date.now();
+      const left = entry.write.pressedAt + keptSendResume() - Date.now();
       entry.expiry = setTimeout(() => this.#drop([entry]), Math.max(0, left));
     }
     this.#update(entry, entry.write);
@@ -1280,7 +1280,7 @@ export class Writes {
             if (current() && entry.write.status === "sending") {
               this.#update(entry, { ...baseOf(entry.write), status: "late", stopping: false });
             }
-          }, SEND_DEADLINE_MS)
+          }, sendDeadline())
         : undefined;
     const decided = (): Promise<void> =>
       writeUnderKey(entry.attempt, entry.write.key, {

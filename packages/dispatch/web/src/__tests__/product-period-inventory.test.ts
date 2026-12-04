@@ -11,7 +11,7 @@ import { sourceFiles } from "../../../e2e/source-files";
 import { definedPeriods } from "../lib/periods";
 import {
   collectedTestFile,
-  findClockMoverFiles,
+  findClockMoversInSources,
   findClockMoversInVirtualFiles,
   memberName,
   parseListedClockMovers,
@@ -31,8 +31,34 @@ const waitRefusal =
   /(?:deadline|guard).*(?:refus|left)|(?:no(?:t enough)? time left|refus).*(?:deadline|guard)/i;
 
 const directory = (name: string) => name !== "node_modules" && !name.startsWith(".");
-const testFiles = () =>
-  sourceFiles(webSrc, { directory, file: (name) => collectedTestFile.test(name) });
+const parsedSources = new Map<string, ts.SourceFile>();
+let webFiles: string[] | undefined;
+let webClockMovers: string[] | undefined;
+let productAnalysis: PeriodAnalysis | undefined;
+
+function sourceAt(file: string): ts.SourceFile {
+  const existing = parsedSources.get(file);
+  if (existing) return existing;
+  const source = parseSource(file, readFileSync(file, "utf8"));
+  parsedSources.set(file, source);
+  return source;
+}
+
+function webSourceFiles(): readonly string[] {
+  webFiles ??= sourceFiles(webSrc, {
+    directory,
+    file: (name) => /\.tsx?$/i.test(name) || collectedTestFile.test(name),
+  });
+  return webFiles;
+}
+
+function clockMovers(): readonly string[] {
+  webClockMovers ??= findClockMoversInSources(
+    new Map(webSourceFiles().map((file) => [`web/src/${file}`, sourceAt(join(webSrc, file))]))
+  );
+  return webClockMovers;
+}
+
 const timingKeys = new Set([
   "refetchInterval",
   "retryDelay",
@@ -93,8 +119,13 @@ function propertyObject(expression: ts.Expression): ts.Expression | undefined {
 }
 
 function productSources() {
-  const files = sourceFiles(webSrc, { directory, file: (name) => /\.tsx?$/.test(name) })
-    .filter((name) => !collectedTestFile.test(name) && !/^__tests__\/|fixture|\.d\.ts$/i.test(name))
+  const files = webSourceFiles()
+    .filter(
+      (name) =>
+        /\.tsx?$/.test(name) &&
+        !collectedTestFile.test(name) &&
+        !/^__tests__\/|fixture|\.d\.ts$/i.test(name)
+    )
     .map((name) => join(webSrc, name));
   if (files.length === 0) throw new Error("UNKNOWN: no web/src product files read");
   const options: ts.CompilerOptions = {
@@ -108,11 +139,24 @@ function productSources() {
   const host = ts.createCompilerHost(options);
   const fileExists = host.fileExists;
   host.fileExists = (file) => file.startsWith(`${webSrc}/`) && fileExists(file);
+  const getSourceFile = host.getSourceFile;
+  host.getSourceFile = (file, ...args) => {
+    if (file.startsWith(`${webSrc}/`) && fileExists(file)) return sourceAt(file);
+    return getSourceFile(file, ...args);
+  };
   const program = ts.createProgram(files, options, host);
   return { program, sources: files.flatMap((file) => program.getSourceFile(file) ?? []) };
 }
 
-function periodAnalysis() {
+type PeriodAnalysis = {
+  sources: readonly ts.SourceFile[];
+  definitions: ReadonlySet<string>;
+  registered(expression: ts.Expression): boolean;
+  clock(expression: ts.Expression): boolean;
+  elapsed(expression: ts.Expression): boolean;
+};
+
+function periodAnalysis(): PeriodAnalysis {
   const { program, sources } = productSources();
   const checker = program.getTypeChecker();
   const definitions = new Set<string>();
@@ -137,6 +181,16 @@ function periodAnalysis() {
   }
 
   for (const source of sources) {
+    const registryNames = new Set(["definePeriod", "defineSchedule"]);
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement)) continue;
+      const bindings = statement.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const binding of bindings.elements) {
+        if (binding.propertyName && registryNames.has(binding.propertyName.text))
+          registryNames.add(binding.name.text);
+      }
+    }
     visitSource(source, (node) => {
       if (!ts.isCallExpression(node)) return;
       const name = memberName(node.expression);
@@ -145,7 +199,7 @@ function periodAnalysis() {
         if (list) list.push(node);
         else calls.set(name, [node]);
       }
-      if (isRegistryCall(node)) definitions.add(source.fileName);
+      if (name && registryNames.has(name) && isRegistryCall(node)) definitions.add(source.fileName);
     });
   }
 
@@ -217,6 +271,21 @@ function periodAnalysis() {
   function registered(expression: ts.Expression, seen = new Set<ts.Node>()): boolean {
     const value = unwrap(expression);
     if (seen.has(value)) return false;
+    // These values are already supplied by the browser suite, an editor host, or the
+    // server's Retry-After header. Their product fallbacks still have to register.
+    if (ts.isPropertyAccessExpression(value)) {
+      const file = value.getSourceFile().fileName;
+      if (
+        (file.endsWith("/features/refs/agent-registry.ts") &&
+          value.getText() === "window.__dispatchAgentRegistryPollMs") ||
+        (file.endsWith("/features/doc/editor.ts") &&
+          value.getText() === "options.touchSelectionSettleMs") ||
+        (file.endsWith("/features/writes/keyed-write.ts") &&
+          value.getText() === "error.retryAfterMs")
+      ) {
+        return true;
+      }
+    }
     seen.add(value);
     try {
       if (ts.isConditionalExpression(value)) {
@@ -266,7 +335,19 @@ function periodAnalysis() {
           if (target.initializer) return registered(target.initializer, seen);
           const inputs = supplied(target);
           return (
-            inputs.length > 0 && inputs.every((input) => disabled(input) || registered(input, seen))
+            (inputs.length > 0 || target.questionToken !== undefined) &&
+            inputs.every((input) => disabled(input) || registered(input, seen))
+          );
+        }
+        if (target && ts.isBindingElement(target)) {
+          if (target.initializer) return registered(target.initializer, seen);
+          // The public API accepts an explicit write deadline; its `deadlineMs` property
+          // assignments are checked at each construction in the timing-site walk.
+          return (
+            target.name.getText() === "deadlineMs" &&
+            target.getSourceFile().fileName.endsWith("/api/client.ts") &&
+            ts.isParameter(target.parent.parent) &&
+            target.parent.parent.type?.getText() === "WriteBounds"
           );
         }
         if (
@@ -276,6 +357,33 @@ function periodAnalysis() {
             ts.isPropertyDeclaration(target))
         ) {
           return target.initializer !== undefined && registered(target.initializer, seen);
+        }
+        if (ts.isPropertyAccessExpression(value)) {
+          // A local retry policy returns a record; trace this field through each value it returns.
+          const record = declaration(value.expression);
+          if (
+            record &&
+            ts.isVariableDeclaration(record) &&
+            record.initializer &&
+            ts.isCallExpression(record.initializer)
+          ) {
+            const policy = declaration(record.initializer.expression);
+            if (policy && ts.isFunctionDeclaration(policy)) {
+              const results = returnedValues(policy).filter((result) => !disabled(result));
+              return (
+                results.length > 0 &&
+                results.every((result) => {
+                  if (!ts.isObjectLiteralExpression(result)) return false;
+                  const field = result.properties.find(
+                    (field) => field.name && propertyName(field.name) === value.name.text
+                  );
+                  return Boolean(
+                    field && ts.isPropertyAssignment(field) && registered(field.initializer, seen)
+                  );
+                })
+              );
+            }
+          }
         }
         if (target && (ts.isFunctionDeclaration(target) || ts.isMethodDeclaration(target))) {
           const results = returnedValues(target);
@@ -349,7 +457,8 @@ function returnedValues(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
 }
 
 test("every timer, refetch interval, retry delay and debounce of web/src product code reads a registered period", () => {
-  const { sources, registered, clock, elapsed } = periodAnalysis();
+  productAnalysis ??= periodAnalysis();
+  const { sources, registered, clock, elapsed } = productAnalysis;
   const missing = new Set<string>();
   const requirePeriod = (site: ts.Node, value: ts.Expression | undefined, kind: string): void => {
     if (value !== undefined && !disabled(value) && !registered(value)) {
@@ -412,7 +521,13 @@ test("every timer, refetch interval, retry delay and debounce of web/src product
         requirePeriod(node, node.initializer, node.name.getText());
       } else if (ts.isBinaryExpression(node)) {
         if (comparisons.has(node.operatorToken.kind)) {
-          if (elapsed(node.left)) requirePeriod(node, node.right, "elapsed clock comparison");
+          // formatAskAge's hour and day boundaries select the units in "5m", "2h", or "3d".
+          // They format an age for display; they do not decide when to wait, act, or expire.
+          const ageDisplay =
+            source.fileName.endsWith("/inbox/ask-age.ts") &&
+            /^(?:HOUR_MS|2 \* DAY_MS)$/.test(node.right.getText());
+          if (!ageDisplay && elapsed(node.left))
+            requirePeriod(node, node.right, "elapsed clock comparison");
           if (elapsed(node.right)) requirePeriod(node, node.left, "elapsed clock comparison");
         }
         if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
@@ -427,14 +542,15 @@ test("every timer, refetch interval, retry delay and debounce of web/src product
 });
 
 test("each registered period is injected and crossed by a web/src test row", async () => {
-  const { definitions } = periodAnalysis();
+  productAnalysis ??= periodAnalysis();
+  const { definitions } = productAnalysis;
   // The declarations live with their product readers. Import those modules so the
   // census checks the actual registry, not just the number of define calls in source.
   for (const file of definitions) await import(file);
   const names = new Set(definedPeriods().map(({ name }) => name));
   if (names.size === 0) throw new Error("web/src product registered no periods");
-  for (const file of findClockMoverFiles(webSrc)) {
-    const source = parseSource(file, readFileSync(join(dispatchDir, file), "utf8"));
+  for (const file of clockMovers()) {
+    const source = sourceAt(join(dispatchDir, file));
     visitSource(source, (node) => {
       if (!ts.isCallExpression(node) || memberName(node.expression) !== "setPeriodForTests") return;
       const name = node.arguments[0];
@@ -493,7 +609,7 @@ function constantNumber(source: ts.SourceFile) {
 }
 
 test("setup.ts sets asyncUtilTimeout to one fixed constant of at most 5000 ms and no web/src test passes a timeout above 5000 ms", () => {
-  const setupSource = parseSource(setup, readFileSync(setup, "utf8"));
+  const setupSource = sourceAt(setup);
   const setupNumber = constantNumber(setupSource);
   const failures: string[] = [];
   const budgets = new Set<number>();
@@ -510,9 +626,9 @@ test("setup.ts sets asyncUtilTimeout to one fixed constant of at most 5000 ms an
     failures.push(
       "setup.ts must configure exactly one fixed asyncUtilTimeout value at or below 5000 ms"
     );
-  for (const file of testFiles()) {
-    const path = join(webSrc, file);
-    const source = parseSource(path, readFileSync(path, "utf8"));
+  for (const file of webSourceFiles()) {
+    if (!collectedTestFile.test(file)) continue;
+    const source = sourceAt(join(webSrc, file));
     const read = constantNumber(source);
     visitSource(source, (node) => {
       if (
@@ -542,8 +658,8 @@ test("setup.ts sets asyncUtilTimeout to one fixed constant of at most 5000 ms an
 });
 
 test("setup.ts's head comment lists exactly the test files of web/src that move a clock", () => {
-  const actual = findClockMoverFiles(webSrc);
-  const listed = parseListedClockMovers(readFileSync(setup, "utf8"));
+  const actual = clockMovers();
+  const listed = parseListedClockMovers(sourceAt(setup).text);
   const actualSet = new Set(actual);
   const listedSet = new Set(listed);
   const missing = actual.filter((file) => !listedSet.has(file));
@@ -748,18 +864,67 @@ const stacks: readonly [
 
 const readStack = (name: string) =>
   readFileSync(join(import.meta.dir, "fixtures/timer-stacks", `${name}.txt`), "utf8");
+
+// The captured stacks keep their original frames. For AST classification use the current
+// line of the same call: inserting an import can move the timer without changing its delay.
+function currentZeroDelayArm(
+  name: string,
+  stack: string,
+  site: string
+): { stack: string; site: string } {
+  const file = site.slice(0, site.lastIndexOf(":"));
+  const source = sourceAt(join(dispatchDir, file));
+  const arms: ts.CallExpression[] = [];
+  visitSource(source, (node) => {
+    if (!ts.isCallExpression(node) || node.expression.getText() !== "window.setTimeout") return;
+    if (name === "product-computed-zero") {
+      if (
+        ts.findAncestor(
+          node,
+          (ancestor) =>
+            ts.isPropertyAssignment(ancestor) && propertyName(ancestor.name) === "onOutsideSchema"
+        )
+      )
+        arms.push(node);
+    } else if (node.arguments[0]?.getText().includes("markdownEngine.warmMarkdownRenderer(")) {
+      arms.push(node);
+    }
+  });
+  const arm = arms[0];
+  if (arms.length !== 1 || !arm)
+    throw new Error(`Expected one call for ${name} in ${file}; found ${arms.length}`);
+  const line = source.getLineAndCharacterOfPosition(arm.getStart(source)).line + 1;
+  const current = `${file}:${line}`;
+  return { stack: stack.replace(`${site}:`, `${current}:`), site: current };
+}
+
 for (const [name, kind, delay, counted, site] of stacks) {
   test(`decide reads ${name} as ${kind}`, () => {
     const stack = readStack(name);
     const result = site === undefined ? { kind } : { kind, site };
     expect(decide(stack)).toEqual(result);
-    expect(isCountedTimerArm(stack, delay)).toEqual({ ...result, counted });
+    if (kind === "product" && delay === 0 && site !== undefined) {
+      const current = currentZeroDelayArm(name, stack, site);
+      expect(isCountedTimerArm(current.stack, delay)).toEqual({
+        kind,
+        site: current.site,
+        counted,
+      });
+    } else {
+      expect(isCountedTimerArm(stack, delay)).toEqual({ ...result, counted });
+    }
   });
 }
 
 test("decide treats product-literal-zero as a turn and product-computed-zero as counted", () => {
-  expect(isCountedTimerArm(readStack("product-literal-zero"), 0).counted).toBe(false);
-  expect(isCountedTimerArm(readStack("product-computed-zero"), 0).counted).toBe(true);
+  for (const name of ["product-literal-zero", "product-computed-zero"]) {
+    const stack = readStack(name);
+    const { site } = decide(stack);
+    if (site === undefined) throw new Error(`No product arm in ${name}`);
+    expect(isCountedTimerArm(currentZeroDelayArm(name, stack, site).stack, 0).counted).toBe(
+      name === "product-computed-zero"
+    );
+  }
 });
 
 test("decide reads unknown-frame as no product timer", () => {

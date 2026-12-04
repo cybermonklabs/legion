@@ -5,6 +5,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { definePeriod } from "../../lib/periods";
 import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
@@ -35,10 +36,11 @@ const FORMAT_VERSION = 1;
  *  something they did that long ago may no longer be what they mean. A write the reader never
  *  sees (`quiet`) is let go instead. */
 export const KEPT_SEND_RESUME_MS = 5 * 60_000;
+export const keptSendResume = definePeriod("keptSendResume", KEPT_SEND_RESUME_MS);
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
 export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
-  return now - pressedAt <= KEPT_SEND_RESUME_MS;
+  return !keptSendResume.exceeded(now - pressedAt, pressedAt);
 }
 
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
