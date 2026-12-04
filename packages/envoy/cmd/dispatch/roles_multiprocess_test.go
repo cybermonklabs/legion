@@ -1237,6 +1237,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
+	// SIGSTOP stops C's process, not its Postgres backends.
+	rig.cancelStagedWaiters(seed)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
@@ -1618,6 +1620,52 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	r.appendEvent(tx, "TAKE-1", "issue.updated", map[string]any{"key": "TAKE-1", "title": takeoverOutboxTitle})
 	return tx
 }
+
+// cancelStagedWaiters cancels each statement of C that waits on a lock the staged transaction
+// holds, and waits until none is left and no statement of C still runs, so that no update C sent
+// before it stopped commits after the staged work: SIGSTOP stops C's process, not its Postgres
+// backends. A statement of C that waits on another session's lock is left alone. The wait holds
+// once its read has found nothing for stagedWaitersQuiet, which a statement C sent just before it
+// stopped reaches its backend within.
+func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
+	r.t.Helper()
+	ctx := testwait.Context(r.t)
+	var blocker int32
+	if err := seed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
+	}
+	var quietSince time.Time
+	testwait.Until(r.t, "no statement of C that the staged transaction blocks or that still runs",
+		func() ([]string, bool) {
+			var pending []string
+			if err := r.database.Pool.QueryRow(ctx, `
+				with activity as materialized (
+					select pid, application_name, query, state,
+					       case when wait_event_type = 'Lock' then pg_blocking_pids(pid) end as blockers
+					from pg_stat_activity
+					where datname = current_database() and starts_with(application_name, $1)
+				)
+				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
+				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
+				                              else 'still running' end, query))
+				from activity
+				where $2 = any(blockers) or (state = 'active' and coalesce(cardinality(blockers), 0) = 0)
+			`, takeoverWorkerC, blocker).Scan(&pending); err != nil {
+				r.t.Fatalf("read C's statements before committing the staged work: %v", err)
+			}
+			if len(pending) > 0 {
+				quietSince = time.Time{}
+				return pending, false
+			}
+			if quietSince.IsZero() {
+				quietSince = time.Now()
+			}
+			return nil, time.Since(quietSince) >= stagedWaitersQuiet
+		})
+}
+
+// stagedWaitersQuiet is how long cancelStagedWaiters reads no statement of C before it holds.
+const stagedWaitersQuiet = 100 * time.Millisecond
 
 func (r *workerTakeoverRig) begin() pgx.Tx {
 	r.t.Helper()
