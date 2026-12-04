@@ -74,9 +74,9 @@ const collapsed = (file: string) => readFileSync(file, "utf8").replace(/\s+/g, "
 
 // Only a review that requests changes counts a review round (the daemon's recordRound): a tester's
 // fail and a move back, the architect's from `accepting` among them, count none, as the architect's
-// prompt parts say (`go/architect-common.md`). The two guides that say what the cap counts say so
-// too, and each sentence that counted every move back is gone. Only an open, unwithdrawn
-// merge request at the head excuses a review round or the work-back pair.
+// prompt parts say (`go/architect-common-acceptance.md`). The two guides that say what the cap
+// counts say so too, and each sentence that counted every move back is gone. Only an open,
+// unwithdrawn merge request at the head excuses a review round or the work-back pair.
 // The guides are read where they live in the repository.
 test("the guides say only a review that requests changes counts a round", () => {
   const guide = (relative: string, duties: RegExp[]) => {

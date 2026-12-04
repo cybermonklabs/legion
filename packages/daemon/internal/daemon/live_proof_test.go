@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,10 +75,42 @@ type composedRole struct {
 // conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
 // their own.
 var composedParts = map[composedRole][]string{
-	{claim.RoleArchitect, true}:  {"shared/architect-root.md", "go/architect-root.md", "go/architect-common.md"},
-	{claim.RoleArchitect, false}: {"shared/architect.md", "go/architect.md", "go/architect-common.md"},
+	{claim.RoleArchitect, true}:  slices.Concat([]string{"shared/architect-root.md", "go/architect-root.md"}, ownersParts),
+	{claim.RoleArchitect, false}: slices.Concat([]string{"shared/architect.md", "go/architect.md"}, ownersParts),
 	{claim.RolePlanner, false}:   {"shared/core/common.md", "shared/core/planner.md", "shared/mechanics/headless.md", "shared/planner.md", "go/planner.md", "go/worker-common.md"},
 	{claim.RoleMerger, false}:    {"shared/mechanics/headless.md", "shared/merger.md", "go/merger.md", "go/worker-common.md"},
+}
+
+// ownersParts is the owners' part every owner composes, the composer's ownersParts in its order, as
+// paths below the state directory's prompts/: the architect's composition in composedParts ends
+// with it, and so does TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile's. It is
+// this package's one copy of that list.
+var ownersParts = []string{
+	"go/architect-common-plan.md",
+	"go/architect-common-stop-task.md",
+	"go/architect-common-task-decisions.md",
+	"go/architect-common-task-stopped.md",
+	"go/architect-common-separate-pod.md",
+	"go/architect-common-ending-children.md",
+	"go/architect-common-rerun-child.md",
+	"go/architect-common-skill-disagrees.md",
+	"go/architect-common-notices.md",
+	"go/architect-common-acceptance.md",
+	"go/architect-common-design-news.md",
+	"go/architect-common-production-check.md",
+	"go/architect-common-merge-forward.md",
+	"go/architect-common-ci-settlement.md",
+	"go/architect-common-review-rounds.md",
+	"go/architect-common-merge-state.md",
+	"go/architect-common-ci-waits.md",
+	"go/architect-common-sessions.md",
+	"go/architect-common-worker-questions.md",
+	"go/architect-common-children.md",
+	"go/architect-common-write-notices.md",
+	"go/architect-common-update-message.md",
+	"go/architect-common-lifecycle-status.md",
+	"go/architect-common-commands.md",
+	"go/architect-common-times.md",
 }
 
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the

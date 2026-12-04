@@ -230,8 +230,8 @@ const (
 
 // The sentence of each arm's prompt the run reads back from the file a pane's command line names:
 // the head's carries it and the base commit's does not. The architect's is its answer to a version
-// the daemon sends no news of (prompts/go/architect-common.md); a phase worker's is its answer to a
-// news task (prompts/go/worker-common.md).
+// the daemon sends no news of (prompts/go/architect-common-design-news.md); a phase worker's is
+// its answer to a news task (prompts/go/worker-common.md).
 const (
 	sessionsArchitectMark = "Send that news yourself: for a version of a child's documents"
 	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."

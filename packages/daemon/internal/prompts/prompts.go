@@ -140,7 +140,7 @@ type composition struct {
 var compositions = map[claim.Role]composition{
 	claim.RoleArchitect: {
 		shared: func(isRoot bool) []string { return []string{architectPart(isRoot)} },
-		daemon: func(isRoot bool) []string { return []string{architectPart(isRoot), "architect-common.md"} },
+		daemon: func(isRoot bool) []string { return slices.Concat([]string{architectPart(isRoot)}, ownersParts) },
 	},
 	claim.RolePlanner:     stepComposition(claim.RolePlanner),
 	claim.RoleImplementer: stepComposition(claim.RoleImplementer),
@@ -159,6 +159,36 @@ func architectPart(isRoot bool) string {
 		return "architect-root.md"
 	}
 	return "architect.md"
+}
+
+// ownersParts are the owners' part, which every owner composes (the architect of a tree's root and
+// of a child, and every sub-owner): one file per topic, in the order a launch joins them.
+var ownersParts = []string{
+	"architect-common-plan.md",
+	"architect-common-stop-task.md",
+	"architect-common-task-decisions.md",
+	"architect-common-task-stopped.md",
+	"architect-common-separate-pod.md",
+	"architect-common-ending-children.md",
+	"architect-common-rerun-child.md",
+	"architect-common-skill-disagrees.md",
+	"architect-common-notices.md",
+	"architect-common-acceptance.md",
+	"architect-common-design-news.md",
+	"architect-common-production-check.md",
+	"architect-common-merge-forward.md",
+	"architect-common-ci-settlement.md",
+	"architect-common-review-rounds.md",
+	"architect-common-merge-state.md",
+	"architect-common-ci-waits.md",
+	"architect-common-sessions.md",
+	"architect-common-worker-questions.md",
+	"architect-common-children.md",
+	"architect-common-write-notices.md",
+	"architect-common-update-message.md",
+	"architect-common-lifecycle-status.md",
+	"architect-common-commands.md",
+	"architect-common-times.md",
 }
 
 // stepComposition is the composition of one of Legion's step roles: the phase workers' common
@@ -180,8 +210,8 @@ func ComposedRoles() []claim.Role {
 }
 
 // Compose returns the shared role parts followed by this daemon's parts: the role's own, then the
-// text every owner (architect-common.md, which ComposeSubOwner joins for a sub-owner too) or every
-// phase worker (worker-common.md) shares. The runtime appends addressing and deployment
+// text every owner (the owners' part, ownersParts, which ComposeSubOwner joins for a sub-owner too)
+// or every phase worker (worker-common.md) shares. The runtime appends addressing and deployment
 // instructions after these paths.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
@@ -201,7 +231,7 @@ var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.R
 
 // ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
 // the shared parts Compose gives that role, the sub-architect's for architect, then the owners'
-// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is one of
+// part (ownersParts), then the sub-owner's own (sub-owner.md). The role is one of
 // subOwnerRoles, and any other role answers an error that names it and lists subOwnerRoles.
 // Neither the role's own part of this daemon nor worker-common.md is joined: a sub-owner writes
 // the parts of its task and works no step.
@@ -218,7 +248,7 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
-	return c.parts(composed.shared(false), []string{"architect-common.md", "sub-owner.md"}), nil
+	return c.parts(composed.shared(false), slices.Concat(ownersParts, []string{"sub-owner.md"})), nil
 }
 
 // parts is the snapshot path of each shared part, then of each of this daemon's parts, in order.

@@ -271,8 +271,9 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 }
 
 // A default operator claim has no arbitrary prompt file. It must receive the shared role prompt
-// followed by the Go daemon parts, the role's own and the one every architect shares, so tmux can
-// concatenate them before addressing and deployment instructions into its single OMP flag.
+// followed by the Go daemon parts, the role's own and each file of the owners' part every architect
+// shares (ownersParts), so tmux can concatenate them before addressing and deployment instructions
+// into its single OMP flag.
 func TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -284,7 +285,9 @@ func TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile(t *testing.T
 	want := []string{
 		filepath.Join(cfg.StateDir, "prompts", "shared", "architect-root.md"),
 		filepath.Join(cfg.StateDir, "prompts", "go", "architect-root.md"),
-		filepath.Join(cfg.StateDir, "prompts", "go", "architect-common.md"),
+	}
+	for _, part := range ownersParts {
+		want = append(want, filepath.Join(cfg.StateDir, "prompts", filepath.FromSlash(part)))
 	}
 	if !reflect.DeepEqual(spec.Prompt.RolePromptPaths, want) {
 		t.Fatalf("RolePromptPaths = %q, want %q", spec.Prompt.RolePromptPaths, want)

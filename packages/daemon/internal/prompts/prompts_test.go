@@ -52,8 +52,8 @@ func TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts(t *testing.T) {
 		shared  []string
 		goParts []string
 	}{
-		{"root architect", claim.RoleArchitect, true, []string{"architect-root.md"}, []string{"architect-root.md", "architect-common.md"}},
-		{"sub-architect", claim.RoleArchitect, false, []string{"architect.md"}, []string{"architect.md", "architect-common.md"}},
+		{"root architect", claim.RoleArchitect, true, []string{"architect-root.md"}, slices.Concat([]string{"architect-root.md"}, ownersParts)},
+		{"sub-architect", claim.RoleArchitect, false, []string{"architect.md"}, slices.Concat([]string{"architect.md"}, ownersParts)},
 		{"planner", claim.RolePlanner, false, []string{"core/common.md", "core/planner.md", "mechanics/headless.md", "planner.md"}, []string{"planner.md", "worker-common.md"}},
 		{"implementer", claim.RoleImplementer, false, []string{"core/common.md", "core/implementer.md", "mechanics/headless.md", "implementer.md"}, []string{"implementer.md", "worker-common.md"}},
 		{"tester", claim.RoleTester, false, []string{"core/common.md", "core/tester.md", "mechanics/headless.md", "tester.md"}, []string{"tester.md", "worker-common.md"}},
@@ -130,15 +130,15 @@ func newlinesWhereTheyMeet(before, after string) int {
 }
 
 // The prompt of the sub-owner of a task, for each role of subOwnerRoles, is the shared parts of the
-// role its task names, then the owners' part every architect composes (go/architect-common.md),
-// then the sub-owner's own (go/sub-owner.md), in that order. The shared parts are those Compose
+// role its task names, then the owners' part every architect composes (ownersParts, each file below
+// go/), then the sub-owner's own (go/sub-owner.md), in that order. The shared parts are those Compose
 // gives the role, the sub-architect's for architect, and the table names them for each role of
 // subOwnerRoles and for no other. It joins neither the role's own part of this daemon
 // (go/architect.md, go/architect-root.md, go/<role>.md) nor the phase workers' (go/worker-common.md),
-// and its two daemon parts meet at one blank line, as Compose's do. Any other role has no such
-// prompt, and the error names it: a role nobody defines, acceptance, which has no prompt in this
-// release, the merger and the controller. This reads the paths ComposeSubOwner answers and the
-// newlines where two parts meet, never the words of a part.
+// and the last file of the owners' part meets go/sub-owner.md at one blank line, as Compose's parts
+// do. Any other role has no such prompt, and the error names it: a role nobody defines, acceptance,
+// which has no prompt in this release, the merger and the controller. This reads the paths
+// ComposeSubOwner answers and the newlines where two parts meet, never the words of a part.
 func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
@@ -170,13 +170,16 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 				t.Fatalf("ComposeSubOwner(%q): %v", role, err)
 			}
 			got := parts.RolePromptPaths
-			want := make([]string, 0, len(roleShared)+2)
+			want := make([]string, 0, len(roleShared)+len(ownersParts)+1)
 			for _, part := range roleShared {
 				want = append(want, shared(part))
 			}
-			want = append(want, daemon("architect-common.md"), daemon("sub-owner.md"))
+			for _, part := range ownersParts {
+				want = append(want, daemon(part))
+			}
+			want = append(want, daemon("sub-owner.md"))
 			if !slices.Equal(got, want) {
-				t.Errorf("ComposeSubOwner(%q) = %q, want the role's shared parts, then go/architect-common.md, then go/sub-owner.md: %q", role, got, want)
+				t.Errorf("ComposeSubOwner(%q) = %q, want the role's shared parts, then each file of the owners' part (ownersParts), then go/sub-owner.md: %q", role, got, want)
 			}
 			own, err := composer.Compose(role, false)
 			if err != nil {
@@ -187,8 +190,9 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 			}
 		})
 	}
-	if gap := newlinesWhereTheyMeet(readJoined(t, daemon("architect-common.md")), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
-		t.Errorf("go/architect-common.md meets go/sub-owner.md with %d newlines, want one blank line", gap)
+	last := ownersParts[len(ownersParts)-1]
+	if gap := newlinesWhereTheyMeet(readJoined(t, daemon(last)), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
+		t.Errorf("go/%s, the last file of the owners' part (ownersParts), meets go/sub-owner.md with %d newlines, want one blank line", last, gap)
 	}
 	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
 		t.Run("refuses "+role, func(t *testing.T) {

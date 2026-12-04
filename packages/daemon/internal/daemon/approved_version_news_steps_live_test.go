@@ -227,8 +227,8 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 
 // publishedBy reads the transcript of the architect named who for its envoy_publish of the change
 // to the role topic of role on member, which the architect's prompt asks for
-// (prompts/go/architect-common.md). It prints the call it found as evidence and answers "", or
-// answers why the step failed.
+// (prompts/go/architect-common-design-news.md). It prints the call it found as evidence and
+// answers "", or answers why the step failed.
 func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, member *sessionsMember, role claim.Role, change []string) string {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(member, role))

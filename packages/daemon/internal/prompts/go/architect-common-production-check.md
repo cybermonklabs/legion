@@ -1,0 +1,2 @@
+
+Your `Production check` line, the last sentence of your `Legion addressing` line, says whether this project checks production after a merge. When that line names a role, write one `after_merge` check for the production check in each Verification document you write. Write it with the spec and while the issue is open, because a closed issue refuses every new document. Under `Production check: off`, write none.

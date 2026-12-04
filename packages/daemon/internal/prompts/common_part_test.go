@@ -11,15 +11,16 @@ import (
 )
 
 // Every composition this daemon makes composes one of the two parts it writes for every role of a
-// kind, and not the other: an owner composes architect-common.md, and the agent of a step composes
-// worker-common.md. The table is the inventory of the compositions: each role Compose takes
+// kind, and not the other: an owner composes the owners' part (ownersParts), and the agent of a step
+// composes worker-common.md. The table is the inventory of the compositions: each role Compose takes
 // (ComposedRoles), an owner as the architect of a tree's root and of a child, and the sub-owner of
 // each role a sub-owner can have (subOwnerRoles, ComposeSubOwner), which composes the owners' part
 // whatever its role's kind. A role Compose takes that owners does not classify fails the test by
 // its name, and so do a role ComposeSubOwner composes that subOwnerRoles does not name and a role
-// subOwnerRoles names that Compose does not take. The test plants a marker of its own in each
-// common part of the snapshot a launch reads (New's state directory), then reads which marker each
-// composed prompt holds. It reads no word of Legion's own texts, and no composition holds either
+// subOwnerRoles names that Compose does not take. The test plants a marker of its own in each file
+// of each common part of the snapshot a launch reads (New's state directory), then reads which
+// marker each composed prompt holds, and how often: an owner's holds the owners' marker once for
+// each file of ownersParts. It reads no word of Legion's own texts, and no composition holds either
 // marker before the planting. It shows which common part each composition holds, and nothing of
 // what the part says.
 func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
@@ -100,7 +101,11 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 			}
 		}
 	}
-	for part, marker := range map[string]string{"architect-common.md": ownersMarker, "worker-common.md": workersMarker} {
+	planted := map[string]string{"worker-common.md": workersMarker}
+	for _, part := range ownersParts {
+		planted[part] = ownersMarker
+	}
+	for part, marker := range planted {
 		path := filepath.Join(stateDir, "prompts", "go", part)
 		body, err := os.ReadFile(path)
 		if err != nil {
@@ -113,15 +118,20 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			composed := text(t, c)
-			want, wantPart, other, otherPart := workersMarker, "go/worker-common.md", ownersMarker, "go/architect-common.md"
 			if c.owner {
-				want, wantPart, other, otherPart = ownersMarker, "go/architect-common.md", workersMarker, "go/worker-common.md"
+				if got := strings.Count(composed, ownersMarker); got != len(ownersParts) {
+					t.Errorf("the composed %s prompt holds the marker planted in each file of the owners' part (ownersParts) %d times, want %d, once for each file", c.name, got, len(ownersParts))
+				}
+				if strings.Contains(composed, workersMarker) {
+					t.Errorf("the composed %s prompt holds the marker planted in go/worker-common.md, the other kind's part", c.name)
+				}
+				return
 			}
-			if !strings.Contains(composed, want) {
-				t.Errorf("the composed %s prompt holds no marker planted in %s", c.name, wantPart)
+			if !strings.Contains(composed, workersMarker) {
+				t.Errorf("the composed %s prompt holds no marker planted in go/worker-common.md", c.name)
 			}
-			if strings.Contains(composed, other) {
-				t.Errorf("the composed %s prompt holds the marker planted in %s, the other kind's part", c.name, otherPart)
+			if strings.Contains(composed, ownersMarker) {
+				t.Errorf("the composed %s prompt holds the marker planted in the owners' part (ownersParts), the other kind's part", c.name)
 			}
 		})
 	}

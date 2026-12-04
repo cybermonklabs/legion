@@ -919,12 +919,12 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // (config.Project.ProductionCheckWord), the role that works the production check a merge closing
 // one of the project's issues opens, or `off` for the empty role. It is the "Production check" line
 // the architect prompts read (prompts/roles/architect-root.md, prompts/roles/architect.md and
-// prompts/go/architect-common.md): where it names a role, the architect writes one `after_merge`
-// check for that check in each Verification document it writes, while the issue is open, since a
-// closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
-// R7). A root architect is told it after the design gate steps, and a sub-architect, which is
-// told no steps, after its addressing. The controller writes no Verification document and is
-// told nothing of it.
+// prompts/go/architect-common-production-check.md): where it names a role, the architect writes
+// one `after_merge` check for that check in each Verification document it writes, while the issue
+// is open, since a closed issue takes no new document; where it reads `off`, it writes none
+// (dispatch://INFRA-175 R7). A root architect is told it after the design gate steps, and a
+// sub-architect, which is told no steps, after its addressing. The controller writes no
+// Verification document and is told nothing of it.
 func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
