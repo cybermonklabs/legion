@@ -145,7 +145,7 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     ended, by the shim's kill after its grace at a stop, or whose call fails after the exit,
 //     whether the exit made that call or it was a report already on its way then: no send follows
 //     the exit, so what that call puts back (post) is never sent. Beside what Dropped drops, that
-//     is the one loss the rules' check allows (the page's "What a test round checks").
+//     is the one loss.
 //   - A stall or an outage of the daemon. Fresh requests still leave by their moments and each call
 //     ends by its timeout, so until Claude Code's end the calls open at once are no more than the
 //     fresh chunks of the last 10 s and one chunk of put-back requests, whatever the length of the

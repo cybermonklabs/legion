@@ -254,7 +254,7 @@ Each admission pass then writes entries of what it computed:
 - for `provider` `headroom`, a value entry only at a pass that gives out or takes back a slot, and at a pass where its hold changes, so the series records the headroom at each slot decision rather than at every minute.
 
 A pass writes these entries while the rule is off too, each hold then 0, so the record shows each signal before a person turns the rule on.
-No entry is written because a clock reached a time, and one pass writes at most 16 entries: five series, three kinds, and the switch.
+No entry is written because a clock reached a time, and one pass writes at most two entries of each of the five series.
 A restart keeps the record and the settings.
 
 ### The daemon's log

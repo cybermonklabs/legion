@@ -248,15 +248,14 @@ func TestSignalChanges(t *testing.T) {
 			expect(t, name+" under a limit raised above it", pass(held, false, true, seriesAt(name, below, limit(row.base+row.step), true)),
 				valueWord(name, below), holdsWord(name, false))
 		}
-		// All five series starting to hold at one pass write ten entries, within the 16 kinds of
-		// entry (five series, three kinds and the switch); the switch and the limits are their
-		// change's own.
+		// All five series starting to hold at one pass write ten entries; the switch and the limits
+		// are their change's own.
 		var all []SeriesReading
 		for _, name := range signals.Names() {
 			all = append(all, seriesAt(name, changeRows[name].base, limit(changeRows[name].base), true))
 		}
-		if got := passChanges(LiveReading{At: fixedNow, On: true, Series: all}, false, nil); len(got) != 10 || len(got) > 16 {
-			t.Errorf("every series starting to hold wrote %d entries, want 10, at most 16: %q", len(got), entryWords(got))
+		if got := passChanges(LiveReading{At: fixedNow, On: true, Series: all}, false, nil); len(got) != 10 {
+			t.Errorf("every series starting to hold wrote %d entries, want 10: %q", len(got), entryWords(got))
 		}
 	})
 	// no-extras: a pass that computes what the record holds writes nothing, at the same moment or

@@ -798,17 +798,17 @@ type openAsksResponse struct {
 	// last step of askedOfPersonExpression. A Legion daemon needs that person when it boots, and
 	// its credential holds no `person` scope. Every credential that may read the project's open
 	// asks, which is any authenticated one (listOpenAsks), reads that person here, also where no
-	// open ask waits on that person. Before the field, a credential without the `person` scope saw
-	// that person only as the waiting_on_person of such an ask, and as the assignee of an issue
-	// created with no assignee. This read is all such a credential gains: the routes that list
-	// every project's default and move one stay a person's (project_default_assignee.go). It holds
-	// the login, or null where no project has the key, so that absent, null and a login stay three
+	// open ask waits on that person. A credential without the `person` scope reads that person
+	// elsewhere only as the waiting_on_person of an ask that waits on them, and as the assignee of
+	// an issue created with no assignee, and this read is all it gains: the routes that list every
+	// project's default and move one stay a person's (project_default_assignee.go). It holds the
+	// login, or null where no project has the key, so that absent, null and a login stay three
 	// states (rawFieldSchemas). A ?author_session= read spans projects and leaves it out, which keeps
-	// that answer the one a reader before the field got. A read at a cut answers the project as it
-	// stood at the cut: null where no project had the key then, and the member left out and named
-	// absent where the records at the cut do not give the project's default (openAsksAtTheCut).
-	// Every project stores a default (the column is not null, migration 20261111210103), so a read
-	// with no cut answers a login for each project that has the key.
+	// that answer to the members a reader that knows no default_assignee reads. A read at a cut
+	// answers the project as it stood at the cut: null where no project had the key then, and the
+	// member left out and named absent where the records at the cut do not give the project's
+	// default (openAsksAtTheCut). Every project stores a default (the column is not null, migration
+	// 20261111210103), so a read with no cut answers a login for each project that has the key.
 	DefaultAssignee json.RawMessage `json:"default_assignee,omitempty"`
 }
 

@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// openAsksMembersBefore are the members GET /api/v1/asks/open answered before default_assignee,
-// and openAskRowMembersBefore those of each of its rows: what a reader built before the field
-// reads, which every answer still carries.
+// openAsksMembersBefore are members of GET /api/v1/asks/open's answer, and openAskRowMembersBefore
+// members of each of its rows, that a reader which knows no default_assignee reads: every answer
+// carries them.
 var (
 	openAsksMembersBefore = []string{
 		"session_id", "as_of", "opened_since", "count", "waiting_on_human", "waiting_on_agent", "asks",

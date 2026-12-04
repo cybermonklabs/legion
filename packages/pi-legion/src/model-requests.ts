@@ -96,8 +96,7 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  *   and the timer is armed for none of it; since no later send comes, the stall's bound on open
  *   calls (next) does not apply at a shutdown. So a request is lost at the end whose call is still
  *   open when that wait ends or the host ends its process, or whose call, made at the shutdown or
- *   already on its way then, fails; beside what *Dropped* drops, that is the one loss the rules'
- *   check allows.
+ *   already on its way then, fails; beside what *Dropped* drops, that is the one loss.
  * - *A stall or an outage of the daemon.* Fresh requests still leave by their moments and each call
  *   ends by its limit, so while the host runs, until a shutdown, the calls open at once are no more
  *   than the fresh reports of the last 10 s and one report of put-back requests per owner, whatever

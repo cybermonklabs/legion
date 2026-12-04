@@ -92,8 +92,7 @@ func signalsMoved(reading LiveReading, newest map[string]store.SeriesEntries) bo
 // pass that moved a slot or changed its hold, and then its hold where it changed. A hold is 0
 // while admission by signals is off and for a value the daemon cannot compute (SeriesReading.Holds).
 // The switch and the limits are written with their change (keepSignalSetting), so a pass writes
-// at most two entries of each of the five series, within the 16 kinds of entry (five series, three
-// kinds of each and the switch).
+// at most two entries of each of the five series.
 func passChanges(reading LiveReading, moved bool, newest map[string]store.SeriesEntries) []store.SignalChange {
 	var entries []store.SignalChange
 	for _, series := range reading.Series {

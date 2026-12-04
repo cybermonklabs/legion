@@ -187,7 +187,9 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // writer that runs none (startsBelowP0 false), at the moment it read; commitDeadline states what
 // that writer writes. Where admission keeps no live signals, it keeps nothing. While the project is
 // paused it keeps no mark, reads no series and hands nothing to commitDeadline, whether admission
-// by signals is on or off; commitDeadline states the pause.
+// by signals is on or off, since no pass of a paused project writes the newest entries
+// signalsMoved compares with, and the resume's own pass (intake.ProjectResumed) reads the series
+// and writes them.
 //
 // While admission by signals is off, it reads the switch and, where readOff is not nil, the pause
 // and what readOff reads at the admission's clock, no more than the one series the fact moves, and

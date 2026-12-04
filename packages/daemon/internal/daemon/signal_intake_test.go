@@ -733,11 +733,11 @@ func (s *failsFirstDeadlineRead) SignalDeadline(ctx context.Context, tx pgx.Tx, 
 	return s.Store.SignalDeadline(ctx, tx, project)
 }
 
-// S5: the daemon keeps one timer for each project, and its firing runs an admission pass. A
-// daemon that boots again over a committed deadline, and whose boot's read of that deadline fails
-// once, still fires it at its moment: its boot's pass computes the same deadline and so changes
-// nothing, and the timer must be armed for the committed deadline all the same, or the crossing
-// runs no pass until some other fact changes the deadline.
+// The daemon keeps one timer for each project, and its firing runs an admission pass (admit's
+// commitDeadline). A daemon that boots again over a committed deadline, and whose boot's read of
+// that deadline fails once, still fires it at its moment: its boot's pass computes the same
+// deadline and so changes nothing, and the timer must be armed for the committed deadline all the
+// same, or the crossing runs no pass until some other fact changes the deadline.
 func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 	t.Parallel()
 	r := newSignalRig(t, map[string]float64{signals.Kills: 1})

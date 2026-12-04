@@ -238,12 +238,12 @@ test("retry and next batch", async () => {
   expect(batches()).toHaveLength(3);
 });
 
-// S1 against a daemon that takes 6 s of the rig's clock to answer each report: a report that falls
-// due while another is on its way goes at once, in a call of its own that carries only what no
-// report on its way carries, and waits for no answer. The second request's `message_end` is read
-// while the first report is on its way, stamped 12 s before (a request read late, as the tester
-// measured on the Claude Code bridge): it falls due while the daemon holds the first answer, and
-// every request reaches the daemon before the bound of its end.
+// `MODEL_REQUEST_REPORT_BOUND_MS` ("When it is sent" in `./model-requests.ts`) against a daemon
+// that takes 6 s of the rig's clock to answer each report: a report that falls due while another is
+// on its way goes at once, in a call of its own that carries only what no report on its way
+// carries, and waits for no answer. The second request's `message_end` is read while the first
+// report is on its way, stamped 12 s before: it falls due while the daemon holds the first answer,
+// and every request reaches the daemon before the bound of its end.
 test("a report that falls due while another is on its way goes at once", async () => {
   const answerMs = 6_000;
   /** Each report: the ids it carries, and when the daemon took it and answered it, on the rig's
@@ -295,12 +295,11 @@ test("a report that falls due while another is on its way goes at once", async (
   }
 });
 
-// S1 bounds the send, not the timer: a host sends a request's report within 15 s of the request's
-// end. A timer never fires early, and the call that carries the report starts only once it has
-// fired, so a timer armed for the end plus the bound sends every report after the bound. On the
-// pinned Oh My Pi, against a stand-in daemon, the timer's reports reached the daemon 15.003 s and
-// 15.005 s after their requests' ends. The Claude Code bridge leaves room for this
-// (`requestSendMargin`, in packages/daemon/internal/claudebridge/modelrequests.go); this
+// `MODEL_REQUEST_REPORT_BOUND_MS` ("When it is sent" in `./model-requests.ts`) bounds the send, not
+// the timer: a host sends a request's report within 15 s of the request's end. A timer never fires
+// early, and the call that carries the report starts only once it has fired, so a timer armed for
+// the end plus the bound sends every report after the bound. The Claude Code bridge leaves room for
+// this (`requestSendMargin`, in packages/daemon/internal/claudebridge/modelrequests.go); this
 // reporter's timer must leave the same room before the bound.
 test("the timer sends a request's report with room before the bound, for the send itself", async () => {
   const { reporter, batches, advance, now } = rig();

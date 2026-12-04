@@ -77,18 +77,19 @@ function stalled(
   return { ...reporterOn(clock, { fetch }, { log }), calls, warned };
 }
 
-// S1 against a daemon that takes each report's connection and never answers, as a stalled or
-// restarting one does: each report's call is aborted `MODEL_REQUEST_REPORT_TIMEOUT_MS` after it
-// left, a failed call, while requests no call carried keep their own deadlines. A turn runs on for
-// two minutes, a request ending every 5 s. The first request after a deadline's send sets the next
-// deadline, a period after the one before: the bound less the margin rounded up to the 5 s between
-// requests, 15 s, so every third request. Each call aborts 5 s before the next deadline, and in
-// this row the requests it put back go with that deadline's send, in its one report of put-back
-// requests beside the report of the requests no call carried ("When it is sent" in
-// `./model-requests.ts`): so from the second deadline on two calls are open at once, until a run's
-// end fires halfway through the last deadline's calls, where three are. Once no new requests
-// arrive, the put-back requests wait a full bound after their abort before going again: a stalled
-// daemon is never called in a loop, and open calls do not grow with the stall.
+// `MODEL_REQUEST_REPORT_BOUND_MS` ("When it is sent" in `./model-requests.ts`) against a daemon
+// that takes each report's connection and never answers, as a stalled or restarting one does: each
+// report's call is aborted `MODEL_REQUEST_REPORT_TIMEOUT_MS` after it left, a failed call, while
+// requests no call carried keep their own deadlines. A turn runs on for two minutes, a request
+// ending every 5 s. The first request after a deadline's send sets the next deadline, a period
+// after the one before: the bound less the margin rounded up to the 5 s between requests, 15 s, so
+// every third request. Each call aborts 5 s before the next deadline, and in this row the requests
+// it put back go with that deadline's send, in its one report of put-back requests beside the
+// report of the requests no call carried ("When it is sent" in `./model-requests.ts`): so from the
+// second deadline on two calls are open at once, until a run's end fires halfway through the last
+// deadline's calls, where three are. Once no new requests arrive, the put-back requests wait a full
+// bound after their abort before going again: a stalled daemon is never called in a loop, and open
+// calls do not grow with the stall.
 test("a report the daemon never answers is aborted at its timeout and goes again after the hold", async () => {
   const clock = fakeClock();
   const { reporter, calls, warned } = stalled(clock);

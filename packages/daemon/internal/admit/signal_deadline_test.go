@@ -384,7 +384,7 @@ func TestSignalReportPredicate(t *testing.T) {
 	// to 12:01:00 as moves-nothing's does, and then a slot holder's turn edge after the holder's turn
 	// moved the idle share by its step against the last committed pass, which would run the pass,
 	// each keep no mark that would run one and read no series, and the report sets no deadline
-	// (commitDeadline states the pause).
+	// (signalFactMoved's doc states why).
 	t.Run("paused", func(t *testing.T) {
 		pool := migratedPool(t)
 		ctx := context.Background()
