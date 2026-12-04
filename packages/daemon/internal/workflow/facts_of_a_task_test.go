@@ -120,8 +120,8 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
-				return failedClaim("LEGION-208", claim.RoleReviewer)
+			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
+				return failedClaimOf(t, "LEGION-208", claim.RoleReviewer, "reviewer-2")
 			}, state: record.TaskHeld, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {

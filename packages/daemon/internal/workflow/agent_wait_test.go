@@ -376,8 +376,7 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
 // in task id order, waits for k. The issue's running steps hold m's and not a's; the boot's resume
 // reaches the claim that works k's step, the implementer's, once, at m's phase; and a failed claim
-// of the implementer, a fact that names no claim and so reaches the first running step of its role,
-// holds m and leaves a waiting.
+// of k, the agent of the first running step of k (failedClaimOf), holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not.
 //
@@ -417,7 +416,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 			t.Fatalf("the boot's owners of %s = %+v, want the implementer's claim once, at m's implementing", root.Key, owners.suspended)
 		}
 
-		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "m", stepPlace(1), "")
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
