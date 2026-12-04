@@ -237,6 +237,10 @@ function page(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
+  // The row builds it after the row is drawn, and a build that ends after a test row's last wait
+  // sets the page's state outside act, which fails that test row: so a test whose page draws a
+  // description, a row drawn again included, waits for that editor to hold its text
+  // (`editors.named`) before it ends.
   const editors = recordedEditors();
   // What runs in the commit the next read the page takes draws, before the page's effects: after
   // the page's render of it, before the page's effects take it in (`beforeEffects`).
@@ -1822,7 +1826,7 @@ function keepRefused(key: string, attribute: "description" | "title", text: stri
 // priority's own page takes it.
 test("a refused description of a row the table does not draw stays on the shell's line, the row drawn again takes it, and a refused title stays there", async () => {
   const user = userEvent.setup();
-  const { client } = page(FIFTEEN);
+  const { client, editors } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
@@ -1848,6 +1852,7 @@ test("a refused description of a row the table does not draw stays on the shell'
   expect(within(kept).getByText("Mine.")).toBeDefined();
   expect(row("resumed-rename")).toMatchObject({ claimed: false, status: "refused" });
   expect(screen.queryByRole("alert", { name: /^Title of/ })).toBeNull();
+  await editors.named("Description of #2");
 });
 
 test("a description is written on the open row: the empty editor under the prompt that says none is", async () => {
