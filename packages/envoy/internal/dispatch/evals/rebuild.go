@@ -1588,21 +1588,19 @@ func readOverlayGroups(ctx context.Context, q delivery.Querier, rb int64, scope 
 // ranges that hold them (queueFigureEnds). Then each project's queued end days, a run of
 // consecutive ones at a time, folded again (stageFigures) in a transaction that drops them from the
 // queue: first those a refold record queued, of every eval of the project and then of each eval
-// alone, at a refold's pace and none of them of the gap's batch, as refoldStaleCuts folds a stale
-// cut (refold runs): the first run of each in the pass one end day, and each later one as many as
-// the schedule's budget holds at the time per end day of the run before it (refoldBatchDays), at
-// most the pass's batch size; once the refold runs of the pass have taken the schedule's gap
-// (refresh.gap), it begins none, and leaves their end days to the next pass. Then the others, as
-// the walks take their days (check runs). A day that holds a row of every eval (eval "") is folded
-// once, for every eval, with that row, which drops every row of the day, so no run of one eval
-// folds it. So no transaction holds more than a batch of days or of end days, and a pass that ends
-// between two leaves the queue holding what is left. Each run yields to a person's write
-// (rebuildBatch, flip_yield.go): one that waits holds it back, one that arrives while it runs rolls
-// it back whole, its days left on the queue and in the pass's batch, and the pass ends. A day whose
-// input moves a first input day rb found (one before it, or a first input day that holds no input
-// of it any more) walks rb back to it instead (walkBack), and the days after it are built by the
-// walk again. It answers whether the queue holds days it left, it walked rb back or a person's
-// write ended the pass: each keeps rb from its flip.
+// alone, none of them of the gap's batch (refold runs), each run up to the pass's batch size of
+// end days (refresh.batch, walkBatch in the server), as a check run's; once the refold runs of the
+// pass have taken the schedule's gap (refresh.gap), it begins none, and leaves their end days to
+// the next pass. Then the others, as the walks take their days (check runs). A day that holds a
+// row of every eval (eval "") is folded once, for every eval, with that row, which drops every row
+// of the day, so no run of one eval folds it. So no transaction holds more than a batch of days or
+// of end days, and a pass that ends between two leaves the queue holding what is left. Each run
+// yields to a person's write (rebuildBatch, flip_yield.go): one that waits holds it back, one that
+// arrives while it runs rolls it back whole, its days left on the queue and in the pass's batch,
+// and the pass ends. A day whose input moves a first input day rb found (one before it, or a first
+// input day that holds no input of it any more) walks rb back to it instead (walkBack), and the
+// days after it are built by the walk again. It answers whether the queue holds days it left, it
+// walked rb back or a person's write ended the pass: each keeps rb from its flip.
 func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, error) {
 	queued, err := r.store.readQueued(ctx, rb.id, walkDelivery, walkLegion)
 	if err != nil {
@@ -1664,7 +1662,7 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 		key := walkKey{family: walkFigures, project: project}
 		records, ends := refoldEnds(byProject[project])
 		for _, eval := range slices.Sorted(maps.Keys(records)) {
-			days, size := records[eval], 1
+			days := records[eval]
 			for len(days) > 0 {
 				if r.gap > 0 && refolding >= r.gap {
 					left = true
@@ -1673,17 +1671,24 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 				if r.yields(ctx) {
 					return true, nil
 				}
-				folded := min(consecutive(days), size)
+				// A refold run folds up to the pass's batch size of consecutive end days, as a check
+				// run does, its scope's first in the pass too, and no time budget sizes it
+				// (refoldBatchBudget, refoldBatchDays). That budget keeps short the batches that hold
+				// the locks of the logged evals they fold for their whole transaction (refoldCut,
+				// buildFigures), which a readings write of one of those evals waits on; stageFigures
+				// takes neither those locks nor the figures lock, so the budget guards nothing here. A
+				// person's write meets a refold run only through its watch (rebuildBatch), as it meets
+				// a check run. A run of one end day would spend most of its time on what every run
+				// costs.
+				folded := min(consecutive(days), max(r.batch, 1))
 				began := time.Now()
 				if yielded, err := r.rebuildBatch(ctx, rb, batchRefold, key, folded, func(ctx context.Context) error {
 					return r.stageFigures(ctx, rb, project, eval, days[0].day, days[folded-1].day, nil, days[:folded])
 				}); yielded || err != nil {
 					return yielded, err
 				}
-				took := time.Since(began)
-				refolding += took
+				refolding += time.Since(began)
 				r.walkBuilt++
-				size = refoldBatchDays(folded, took, r.refoldBudget, r.batch)
 				days = days[folded:]
 			}
 		}

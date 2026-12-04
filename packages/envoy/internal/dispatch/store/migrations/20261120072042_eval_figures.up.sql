@@ -227,7 +227,7 @@
 -- mode) that eval alone, while a rebuild builds; evals.queueRefolds queues the record's figures end
 -- days from evals.refoldStart's earliest day of its eval or project, each under the record's eval
 -- and with refold set (a day a trigger queued already taking refold), in its own transaction, and
--- drops the records; the flip's pass folds them at a refold's pace, a run of one eval folding that
+-- drops the records; the flip's pass folds them in refold runs, a run of one eval folding that
 -- eval alone (evals.verifyQueued); and T0 checks under evals.refoldLockNamespace that no `refold`
 -- record stands before committing (evals.refoldsQueued), rolling back if one does.
 --
@@ -339,8 +339,8 @@ alter table eval_rebuild_reverify drop constraint eval_rebuild_reverify_family_c
 
 -- eval_rebuild_reverify takes the eval a row folds again, '' for every eval of the project, and
 -- whether a refold record wrote it (above): a register write's record, and each end day of the
--- figures its queue queues, names its eval, refold set, so the flip's pass folds that eval alone at
--- a refold's pace; a default move's names every eval, refold set, and so does each end day its
+-- figures its queue queues, names its eval, refold set, so the flip's pass folds that eval alone in
+-- refold runs; a default move's names every eval, refold set, and so does each end day its
 -- queue queues, an end day a trigger queued already among them; a trigger's row names every eval,
 -- refold unset. The key takes the eval, so a day queued for every eval and for one eval, or for two
 -- evals, is a row of each.

@@ -110,8 +110,8 @@ const RefresherLease = "eval-days"
 // the cuts it marks once that work is done. Nor does a gap pace a rebuild's refold runs, which fold
 // the end days a default move's or a register write's refold record queued, the rebuild's side of
 // the stale cuts that write marks (verifyQueued): their batches are none of the gap's either, each
-// sized to the refold's budget, and a pass begins none once those it ran have taken one gap of
-// their own time, leaving the rest to the next pass, which the loop then starts at once
+// up to walkBatch end days as a check run is, and a pass begins none once those it ran have taken
+// one gap of their own time, leaving the rest to the next pass, which the loop then starts at once
 // (runRefresher).
 //
 // A batch's walks stop between two days when a wake is owed (duty.WakeOwed), once the pass has
@@ -199,10 +199,9 @@ type RefresherDeps struct {
 // their own time a pass's refold runs of a rebuild take before it leaves the rest to the next
 // (refresh.gap, verifyQueued). refoldBudget is about how long each batch of a stale cut's refold
 // after the pass's first takes, and each batch of a project's figures walk after the project's
-// first, since each holds the locks of the project's logged evals for its whole transaction, and
-// each refold run of a rebuild after the first of its eval or project, as a refold's batch
-// (refoldBatchDays); none, which a test's schedule leaves, bounds no batch by time, and each such
-// batch folds batch end days. wall is the clock the loop paces itself by (when a pass starts, the
+// first (refoldBatchDays), since each holds the locks of the project's logged evals for its whole
+// transaction; none, which a test's schedule leaves, bounds no batch by time, and each such batch
+// folds batch end days. wall is the clock the loop paces itself by (when a pass starts, the
 // gap since the last that began a batch of the walks, the due times it asks for), the wall clock
 // where it is nil, which a test moves by hand to begin the next batch without waiting out the gap.
 type refresherSchedule struct {
@@ -215,8 +214,7 @@ type refresherSchedule struct {
 }
 
 // serverRefresherSchedule is the pace the server runs the loop at, which holds each batch of a
-// stale cut's refold, of a project's figures walk and of a rebuild's refold runs to about 250 ms
-// (refoldBatchBudget).
+// stale cut's refold and of a project's figures walk to about 250 ms (refoldBatchBudget).
 var serverRefresherSchedule = refresherSchedule{
 	gap:          RefresherGap,
 	page:         refresherPage,

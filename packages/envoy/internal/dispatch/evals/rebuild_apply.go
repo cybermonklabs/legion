@@ -62,8 +62,8 @@ import (
 // move can drop rows a project read, whose figures the fold again then deletes), through the last:
 // right after a move's commit, at the start of every pass, and in the flip's pass before it reads
 // the queue, so no record a process left between a commit and its queue stands past the next pass.
-// The pass folds those end days at a refold's pace, before the other queued end days and none of
-// them of the gap's batch (verifyQueued). The flip's first transaction checks, as its last
+// The pass folds those end days in refold runs, before the other queued end days and none of them
+// of the gap's batch (verifyQueued). The flip's first transaction checks, as its last
 // statement before its commit, that no such record stands (refoldsQueued), under a lock a register
 // write takes in share mode as it records one (refoldLockNamespace), and rolls back where one does,
 // logging the records it found: the next pass queues them, folds them again and flips. Only a
@@ -169,9 +169,9 @@ var refoldQueueHook func(ctx context.Context, tx pgx.Tx) error
 // recordDefinitionRefold) or every eval of its project ("", a default move's, recordMovedRefolds),
 // from the scope's start (refoldStart) through the last end day figures are stored for (FigureLead
 // days after today), each under the record's eval and marked a refold record's (refold), for the
-// rebuild's figures walk to fold again at a refold's pace (verifyQueued), and drops the records it
+// rebuild's figures walk to fold again in refold runs (verifyQueued), and drops the records it
 // read. An end day a trigger queued already (eval "", not a refold record's) takes the mark, so a
-// project's record folds it at a refold's pace too; a trigger's later insert of it does nothing. A
+// project's record folds it in a refold run too; a trigger's later insert of it does nothing. A
 // scope's start is the earliest of three first end days, so the fold again reaches every figure the
 // record may have moved: that of the rows it reads now (figuresStart's), that of its stored
 // figures, and that of the figures the rebuild staged of it. A move can drop rows a project read, so
