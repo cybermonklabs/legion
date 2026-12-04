@@ -190,7 +190,16 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
  *  which the settle wait counts as moving the Inbox number (`e2e/review-routes.ts`). One of the
  *  six, sent as the row moved to its next load, was never answered, and the wait timed out on it.
  *  Answered here, the mark lands once and nothing is sent again. A recording run reaches the
- *  server, which answers it, so this does nothing there. */
+ *  server, which answers it, so this does nothing there.
+ *
+ *  A mark the row's next load cuts before its answer stays kept in the tab, and a later load
+ *  takes it up as its landing seeds the page (`readLanding`, `web/src/api/queries.ts`). With no
+ *  press waiting for it, its landing refreshes every read the page holds (`Writes.#landed`), each
+ *  through its own route; a cold load's recording holds none of those, since the landing seeded
+ *  them, so the stub aborted each one and the page drew "Couldn't load this issue" in place of
+ *  the page the row measures. So each document of a replayed row starts with no kept write
+ *  (`dispatch.write:<key>`, as `e2e/keyed-writes.ts` reads it), so no load takes up a write an
+ *  earlier load left. */
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
   await page.route(/\/api\/v1\/me\/issues\/[^/]+\/state$/, async (route) => {
@@ -202,5 +211,14 @@ export async function answerIssueReadMarks(page: Page): Promise<void> {
     await route.fulfill({
       json: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0, ...wrote },
     });
+  });
+  await page.addInitScript(() => {
+    try {
+      for (const key of Object.keys(window.sessionStorage)) {
+        if (key.startsWith("dispatch.write:")) window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // This frame has no storage of its own, and keeps no write.
+    }
   });
 }
