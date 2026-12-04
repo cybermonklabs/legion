@@ -5,7 +5,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -14,11 +13,7 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,8 +29,9 @@ type phraseCase struct {
 
 // requirePhraseHits fails t unless the keyword search of q, at cut where cut is not nil and at
 // the present where it is, finds exactly the comments of cases that the search is meant to find,
-// both as a search that ranks each post kind first and as one that reads each post kind whole,
-// narrowed to the author of every comment (ranksFirstAtACut).
+// both as a search that narrows by nothing and as one narrowed to the author of every comment.
+// The first ranks each post kind first only where q has a word to rank by, and reads each post
+// kind whole where it has none; the second reads each post kind whole (ranksFirstAtACut).
 func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cut, cases []phraseCase) {
 	t.Helper()
 	whole := keywords(q)
@@ -136,8 +132,8 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 // word alone (`-harbor`, which websearch_to_tsquery reads as !'harbor' and whose querytree is T,
 // no part an index can answer) finds at a cut each comment whose version at the cut lacks the
 // word and no comment whose version at the cut holds it, whatever an edit after the cut did. The
-// keyword table's match reads such a query whole, as it reads every query that has no word
-// (searchAsOfVersions): T is no query of the words, and read as one it is the lexeme t, which no
+// keyword table's match reads such a query whole, as it reads every query whose querytree is T
+// (searchAsOfVersions): T is no query of the words, and read as one it is the lexeme T, which no
 // comment here holds, so a match by it would find none of them. The present answers the two
 // comments edited after the cut the other way, so the answer is the cut's.
 func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *testing.T) {
@@ -360,43 +356,22 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	}
 }
 
-// phraseKeywordStatement sends GET target as alice and answers the one statement among those
-// recorded from before it whose text is want, with the arguments it was sent with less the query
-// mode the store puts in front of a bound statement's (cutReadsMeaningStatement). It fails the
-// test unless the search answers 200, names cut in Dispatch-As-Of where cut is not empty, and
-// finds the needles (the comments of needles marked true) and nothing else of needles.
+// phraseKeywordStatement is the one statement that the search of GET target sent whose text is
+// want (searchStatementSent). It fails the test unless the search finds the needles (the comments
+// of needles marked true) and nothing else of needles.
 func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, want string, needles map[string]bool) explaintest.Statement {
 	t.Helper()
-	mark := statements.mark()
-	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
-	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut {
-		t.Fatalf("GET %s: %s is %q, want %q", target, contracts.DispatchAsOfHeader, named, cut)
-	}
-	answer := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, response)}
-	for id, needle := range needles {
-		if found := answer.hit("comment", id) != nil; found != needle {
-			t.Fatalf("GET %s finds the comment %s: %t, want %t", target, id, found, needle)
-		}
-	}
-	statements.mu.Lock()
-	defer statements.mu.Unlock()
-	var matched []sentStatement
-	for _, sent := range statements.sent[mark:] {
-		if sent.sql == want {
-			matched = append(matched, sent)
-		}
-	}
-	if len(matched) != 1 {
-		t.Fatalf("GET %s sent %d statements of the text the read path picks, want 1", target, len(matched))
-	}
-	args := slices.DeleteFunc(slices.Clone(matched[0].args), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	return explaintest.Statement{SQL: matched[0].sql, Args: args}
+	return searchStatementSent(t, statements, handler, target, cut, "statements of the text the read path picks",
+		func(sql string) bool { return sql == want },
+		func(response model.SearchResponse) string {
+			answer := searchAnswer{SearchResponse: response}
+			for id, needle := range needles {
+				if found := answer.hit("comment", id) != nil; found != needle {
+					return fmt.Sprintf("finds the comment %s: %t, want %t", id, found, needle)
+				}
+			}
+			return ""
+		})
 }
 
 // The names phraseLegBlocks gives the keyword legs, in the order the statements union them: a
@@ -413,33 +388,16 @@ const (
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings with jit off (asOfJITOff says why), twice in one transaction of its
-// own, and answers the shared buffers each keyword leg of the second run's plan hit and read, by
-// the leg's name (phraseLegNames), and the plan. A leg is a child of the first Append under the
-// plan named `CTE legs`, with its whole subtree, as kindsArms takes a meaning statement's arms:
-// the select of one arm, the visibility test Postgres pushes into it (searchSplitPlanOf), and,
-// for the first arm to scan a CTE, that CTE's plan, which runs as the scan pulls its rows
-// (explaintest's Node).
+// keyword scan's settings (explainSearchTwice), and answers the shared buffers each keyword leg
+// of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
+// is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
+// kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
+// pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that CTE's plan, which
+// runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction the keyword statement is explained in: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(searchKeywordScan, time.Minute), "set local jit = off") {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
-		}
-	}
-	var raw []byte
-	for range 2 {
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
-			t.Fatalf("explain the keyword statement: %v", err)
-		}
-	}
-	tree := newSearchPlanTree(t, explaintest.OnePlan(t, raw))
+	plan := explainSearchTwice(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement")
+	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
 		for queue := []int{cte}; len(queue) > 0; queue = queue[1:] {
@@ -451,7 +409,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		}
 	}
 	if union < 0 {
-		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, explaintest.OnePlan(t, raw)))
+		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, plan))
 	}
 	legs := map[string]float64{}
 	issues := 0
@@ -476,7 +434,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 			name = phraseLegDocumentAfter
 		}
 		if _, twice := legs[name]; twice {
-			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
+			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))
 		}
 		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
 	}

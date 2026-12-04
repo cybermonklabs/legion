@@ -163,13 +163,14 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 //   - events_created_at holds every event by its time. PostgreSQL keeps no statistics of
 //     payload->>'id', so it takes a post to have hundreds of state events, and a comparison of
 //     created_at beside the post's id can read as the cheaper scan through that index: with the
-//     cut near the end of the log, where few events are after it, and with the time
-//     post_body_history began, a subquery's value, which it prices as a fixed share of the log.
-//     That scan reads every event of the range for each post.
+//     cut near the start of the log, where few events are before it, or near its end, where few
+//     are after it, and with the time post_body_history began, a subquery's value, which it
+//     prices as a fixed share of the log. That scan reads every event of the range for each post.
 //
-// Each read is bound to a cut where it names a shadowed table, and planned at two cuts: amid the
-// seeded events, and near their end, where 36 of them are after the cut. Both run on the
-// statistics of a log of production's size (postEditStatistics).
+// Each read is bound to a cut where it names a shadowed table, and planned at three cuts: near
+// the start of the seeded events, where 162 of them are at or before the cut, amid them, and near
+// their end, where 36 of them are after the cut. Each runs on the statistics of a log of
+// production's size (postEditStatistics).
 func TestAPostsEditsAreReadThroughItsOwnStateIndex(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -179,7 +180,7 @@ func TestAPostsEditsAreReadThroughItsOwnStateIndex(t *testing.T) {
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 	const post = "00000000-0000-4000-8000-000000000007"
 
-	for _, at := range []string{"2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z"} {
+	for _, at := range []string{"2026-11-01T00:03:00Z", "2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z"} {
 		cut := mustCut(t, at)
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
@@ -215,15 +216,28 @@ func TestAPostsEditsAreReadThroughItsOwnStateIndex(t *testing.T) {
 					index:     "events_comment_state",
 				},
 				{
+					// Which comments' anchors no record dates at the cut (api's commentsAtTheCut).
+					name:      "the comment anchors orphaned with no event",
+					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
+					arguments: []any{[]string{post}, cut.Time()},
+					index:     "events_comment_state",
+				},
+				{
+					name:      "the comment anchor blocks pinned with no event",
+					statement: asof.CommentAnchorBlocksNotGivenStatement,
+					arguments: []any{[]string{post}, cut.Time()},
+					index:     "events_comment_state",
+				},
+				{
 					// The history rows of a post at the cut (api's postHistory).
 					name:      "a comment's history rows",
-					statement: `select ` + asof.CommentHistoryRowsAtCut + ` from comments p where p.id = $1`,
+					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
 					index:     "events_comment_state",
 				},
 				{
 					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut + ` from messages p where p.id = $1`,
+					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
 					arguments: []any{post},
 					index:     "events_message_state",
 				},

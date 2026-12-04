@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -332,14 +333,15 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 	return strings.Join(counts, ", ")
 }
 
-// cutReadsMeaningStatement sends GET target as alice and answers the one meaning statement the
-// search sent, of those statements recorded from before it: the one that holds
-// meaning_comment_candidates, which only a meaning statement names, at the present as the pool
-// sends it and at a cut as the store binds it (asof.Bind). The query mode the store puts in front
-// of a bound statement's arguments (store's boundArgs) is no argument of the statement, and is
-// left out. It fails the test unless the search answers 200 undegraded, with results, and, where
-// cut is not empty, names cut in Dispatch-As-Of.
-func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut string) explaintest.Statement {
+// searchStatementSent sends GET target as alice and answers the one statement, of those recorded
+// from before it, that match holds of (what names such statements in a failure): at the present
+// as the pool sends it and at a cut as the store binds it (asof.Bind). The query mode the store
+// puts in front of a bound statement's arguments (store's boundArgs) is no argument of the
+// statement, and is left out. It fails the test unless the search answers 200, names cut in
+// Dispatch-As-Of where cut is not empty and none where it is, and check finds no problem in its
+// answer (check answers the problem, or "" for none).
+func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
+	match func(sql string) bool, check func(answer model.SearchResponse) string) explaintest.Statement {
 	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -349,26 +351,40 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut {
 		t.Fatalf("GET %s: %s is %q, want %q", target, contracts.DispatchAsOfHeader, named, cut)
 	}
-	answer := decodeBody[model.SearchResponse](t, response)
-	if answer.Degraded != "" || len(answer.Results) == 0 {
-		t.Fatalf("GET %s answered degraded %q with %d results: its meaning arms found nothing to read", target, answer.Degraded, len(answer.Results))
+	if problem := check(decodeBody[model.SearchResponse](t, response)); problem != "" {
+		t.Fatalf("GET %s %s", target, problem)
 	}
 	statements.mu.Lock()
 	defer statements.mu.Unlock()
 	var matched []sentStatement
 	for _, sent := range statements.sent[mark:] {
-		if strings.Contains(sent.sql, "meaning_comment_candidates") {
+		if match(sent.sql) {
 			matched = append(matched, sent)
 		}
 	}
 	if len(matched) != 1 {
-		t.Fatalf("GET %s sent %d meaning statements, want 1", target, len(matched))
+		t.Fatalf("GET %s sent %d %s, want 1", target, len(matched), what)
 	}
 	args := slices.DeleteFunc(slices.Clone(matched[0].args), func(argument any) bool {
 		_, mode := argument.(pgx.QueryExecMode)
 		return mode
 	})
 	return explaintest.Statement{SQL: matched[0].sql, Args: args}
+}
+
+// cutReadsMeaningStatement is the one meaning statement that the search of GET target sent
+// (searchStatementSent): the one that holds meaning_comment_candidates, which only a meaning
+// statement names. It fails the test unless the search answers undegraded, with results.
+func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut string) explaintest.Statement {
+	t.Helper()
+	return searchStatementSent(t, statements, handler, target, cut, "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
+		func(answer model.SearchResponse) string {
+			if answer.Degraded != "" || len(answer.Results) == 0 {
+				return fmt.Sprintf("answered degraded %q with %d results: its meaning arms found nothing to read", answer.Degraded, len(answer.Results))
+			}
+			return ""
+		})
 }
 
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
@@ -397,33 +413,43 @@ func (a cutReadsArm) perWindow() float64 {
 // to its test, as a plan names it (e, or e_<n> where the statement holds several).
 var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 
-// cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON), under the meaning
-// scan's settings with jit off (asOfJITOff says why), twice in one transaction of its own, and
-// answers each meaning arm of the second run's plan by its window kind (meaningArms).
-func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
+// explainSearchTwice runs statement as EXPLAIN (options, FORMAT JSON), under the settings of scan
+// (searchScanSettings) with jit off (asOfJITOff says why), twice in one transaction of its own,
+// the first run to warm the buffers and the second to count them, and answers the second run's
+// plan. what names the statement in a failure.
+func explainSearchTwice(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string) json.RawMessage {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction the meaning statement is explained in: %v", err)
+		t.Fatalf("begin the transaction the %s is explained in: %v", what, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(searchMeaningScan, time.Minute), "set local jit = off") {
+	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
 	var raw []byte
 	for range 2 {
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
-			t.Fatalf("explain the meaning statement: %v", err)
+		if err := tx.QueryRow(ctx, "explain ("+options+", format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+			t.Fatalf("explain the %s: %v", what, err)
 		}
 	}
-	tree := newSearchPlanTree(t, explaintest.OnePlan(t, raw))
+	return explaintest.OnePlan(t, raw)
+}
+
+// cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
+// scan's settings (explainSearchTwice), and answers each meaning arm of the second run's plan by
+// its window kind (meaningArms).
+func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
+	t.Helper()
+	plan := explainSearchTwice(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement")
+	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)
 	if !found {
-		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, explaintest.OnePlan(t, raw)))
+		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {

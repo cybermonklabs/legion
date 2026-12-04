@@ -61,33 +61,34 @@ import (
 //     it reaches the table's indexes. The arm of the issues the query names by key, the meaning
 //     arms and the snippets read it.
 //   - text_matched, its versions that the query matches, which the keyword arms read. It is
-//     MATERIALIZED: it reads the table's GIN index once, by the words alone. As one relation
-//     joined by each arm, the planner took the table's versions at the cut as the outer side, for
-//     an estimate of a few dozen rows (it cannot read how many versions a later version ends),
-//     joined each version to its item's shadow, and tested the match last: on a copy of
-//     production's event log, every comment of a cut, and more than two minutes for a search at
-//     the newest cut. It carries each match's rank (searchKeywordRank) in place of its vector, so
-//     its rows are small, and not the relation's deleted_at, which the relation reads from the
-//     post's present row by its primary key: text_standing reads the index of the deleted posts
-//     when ranksFirst, and text_posts reads that column from the row itself when not. When
-//     ranksFirst, it carries the version's project_key too, which text_standing narrows by.
+//     MATERIALIZED: it reads the table's GIN index once, by the words alone, unless the query's
+//     querytree is T. As one relation joined by each arm, the planner took the table's versions
+//     at the cut as the outer side, for an estimate of a few dozen rows (it cannot read how many
+//     versions a later version ends), joined each version to its item's shadow, and tested the
+//     match last: on a copy of production's event log, every comment of a cut, and more than two
+//     minutes for a search at the newest cut. It carries each match's rank (searchKeywordRank) in
+//     place of its vector, so its rows are small, and not the relation's deleted_at, which the
+//     relation reads from the post's present row by its primary key: text_standing reads the
+//     index of the deleted posts when ranksFirst, and text_posts reads that column from the row
+//     itself when not. When ranksFirst, it carries the version's project_key too, which
+//     text_standing narrows by.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
 //   - text_issues, the issues of text_posts at the cut (searchAsOfIssues).
 //
-// text_matched reads the GIN index by the query's words alone and tests the whole query on the
-// versions at the cut alone. The table holds every version of every item, and its GIN index
-// cannot answer a phrase (<-> or <N>) by itself: a read of it by the whole query would test the
-// vector of each version the index gives, a long text's stored out of line, before it could leave
-// out the versions not at the cut, and so read the vector of every version that holds the words,
-// whenever it started and whatever later version replaced it. The words alone
-// (searchAsOfQueryWords) are the query's querytree, which leaves out each negated part, with each
-// phrase operator made &: lexemes, & and | alone, which the index answers with no vector read. The
-// first select's subquery keeps of the versions the index gives those at the cut (text_versions'
-// started_at test and its test for a later version) of the kinds the search asks for; OFFSET 0
-// keeps it a subquery of its own, so no test of the select over it is pushed into it. That select
-// tests the whole query on those versions alone and ranks them.
+// text_matched reads the GIN index by the query's words alone, unless the query's querytree is T,
+// and tests the whole query on the versions at the cut alone. The table holds every version of
+// every item, and its GIN index cannot answer a phrase (<-> or <N>) by itself: a read of it by the
+// whole query would test the vector of each version the index gives, a long text's stored out of
+// line, before it could leave out the versions not at the cut, and so read the vector of every
+// version that holds the words, whenever it started and whatever later version replaced it. The
+// words alone (searchAsOfQueryWords) are the query's querytree, which leaves out each negated
+// part, with each phrase operator made &: lexemes, & and | alone, which the index answers with no
+// vector read. The first select's subquery keeps of the versions the index gives those at the cut
+// (text_versions' started_at test and its test for a later version) of the kinds the search asks
+// for; OFFSET 0 keeps it a subquery of its own, so no test of the select over it is pushed into
+// it. That select tests the whole query on those versions alone and ranks them.
 //
 // The answer is the whole query's over the versions at the cut, since the words alone match every
 // version the whole query matches. querytree reads a negated part as true, so it drops it from an
@@ -102,7 +103,7 @@ import (
 // its querytree is, and matches nothing either way.
 //
 // A query whose querytree is T - every part of it negated (-word), or an | with a negated
-// operand - has no part the index can answer, and T cast to tsquery is the lexeme t. The second
+// operand - has no part the index can answer, and T cast to tsquery is the lexeme T. The second
 // select reads such a query: it tests the whole query and ranks in one select over text_versions.
 // Each select is gated by the query's querytree (searchAsOfQueryTree), a scalar subquery of q that
 // PostgreSQL computes once and tests as a one-time filter, so the select that does not apply reads
