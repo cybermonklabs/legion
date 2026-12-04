@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -133,7 +132,6 @@ type handler struct {
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
-	inFlight       atomic.Int64
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
@@ -360,7 +358,15 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll fills cached answers before asking Git for the remaining questions.
+// answerAll fills cached answers before asking Git for the remaining questions. It first lands
+// each distinct (below, head) of the prepared questions (landAll), each in a slot of its own and
+// as many at once as there are slots, because a sub-batch lands its questions' heads one after
+// another: left to the sub-batches, a request's heads would land serially, and a sub-batch whose
+// head another sub-batch is landing would hold its slot while it waits for that landing. It then
+// splits the questions into parallel sub-batches, each of which takes a slot as one frees: with
+// as many sub-batches as slots, every request in flight has sub-batches waiting, so a slot whose
+// sub-batch ends takes the next waiting one instead of idling while the request it served waits
+// on its slowest sub-batch.
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
@@ -401,9 +407,8 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	if len(prepared) == 0 {
 		return
 	}
-	active := int(h.inFlight.Add(1))
-	defer h.inFlight.Add(-1)
-	subBatches := min(len(prepared), max(1, (h.parallel+active-1)/active))
+	h.landAll(ctx, repo, req, prepared)
+	subBatches := min(len(prepared), h.parallel)
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches
 	var wg sync.WaitGroup
@@ -424,6 +429,29 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 			}
 			defer h.release()
 			h.answerBatch(ctx, repo, req, batch, answers)
+		})
+	}
+	wg.Wait()
+}
+
+// landAll keeps, in repo's kept landings, the landing of each prepared question that repo does
+// not keep yet, each landing within a comparison slot of its own. A landing that fails is not
+// kept, so the sub-batch that judges its question lands it again and answers its error.
+func (h *handler) landAll(ctx context.Context, repo *repository, req Request, prepared []int) {
+	keys := make([]landingKey, len(prepared))
+	for k, idx := range prepared {
+		q := req.Questions[idx]
+		keys[k] = landingKey{base: req.Base, below: q.Below, head: q.Head}
+	}
+	_, missing := repo.landings.lookupBatch(keys)
+	var wg sync.WaitGroup
+	for _, key := range missing {
+		wg.Go(func() {
+			if h.acquire(ctx) != nil {
+				return
+			}
+			defer h.release()
+			repo.landOne(ctx, req.FetchToken, key)
 		})
 	}
 	wg.Wait()

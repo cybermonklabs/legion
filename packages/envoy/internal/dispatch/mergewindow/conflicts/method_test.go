@@ -484,6 +484,58 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	}, 4)
 }
 
+// TestARequestLandsEachLandingOnce asks one request whose questions name several heads, unstacked
+// and stacked, each against several protected heads, of a NewHandler with parallel 4 and of
+// NewUnchangedHandler. The answers match, and the changed handler lands each distinct (base,
+// below, head), and the (base, "", below) a stack lands below it, once: not once per sub-batch
+// whose questions name it.
+func TestARequestLandsEachLandingOnce(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	heads := []string{o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("m_apart"), o.SHA("m_moved"), o.SHA("m_samename"), o.SHA("p40"), o.SHA("x_one")}
+	stacks := [][2]string{{o.SHA("x_one"), o.SHA("p50")}, {o.SHA("x_one"), o.SHA("p40")}}
+	// Each protected head asks every head, so every sub-batch of the request names every head.
+	var questions []conflicts.Question
+	for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), o.SHA("p14"), o.SHA("p17")} {
+		for _, head := range heads {
+			questions = append(questions, conflicts.Question{Head: head, Protected: prot})
+		}
+		for _, stack := range stacks {
+			questions = append(questions, conflicts.Question{Below: stack[0], Head: stack[1], Protected: prot})
+		}
+	}
+	type landingKey struct{ below, head string }
+	landings := make(map[landingKey]bool)
+	for _, q := range questions {
+		landings[landingKey{q.Below, q.Head}] = true
+		if q.Below != "" {
+			landings[landingKey{"", q.Below}] = true
+		}
+	}
+
+	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 4)
+	changedServer := httptest.NewServer(changedHandler)
+	defer changedServer.Close()
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 4))
+	defer unchangedServer.Close()
+	req := conflicts.Request{Repo: "o/r", Base: base, Questions: questions}
+	got, err := conflicts.NewClient(changedServer.URL, changedServer.Client()).Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client()).Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Answers) != len(questions) || !answersEqual(got.Answers, want.Answers) {
+		t.Fatalf("%d questions:\n  changed:   %+v\n  unchanged: %+v", len(questions), got.Answers, want.Answers)
+	}
+	if misses := conflicts.LandingMisses(changedHandler); misses != int64(len(landings)) {
+		t.Fatalf("LandingMisses = %d for %d questions, want %d: one per distinct landing", misses, len(questions), len(landings))
+	}
+}
+
 func TestParseMergeTreeFullStdin(t *testing.T) {
 	t.Parallel()
 	treeA := strings.Repeat("a", 40)

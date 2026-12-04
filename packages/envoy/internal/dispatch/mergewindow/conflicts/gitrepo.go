@@ -558,6 +558,22 @@ func (r *repository) returnComparison(dir string) {
 	r.compMu.Unlock()
 }
 
+// landOne keeps the landing of key in r's kept landings, landing it as judgeBatch does: under the
+// store's read lock, in a pooled comparison repository. It answers nothing, since a landing that
+// fails is not kept and the judgeBatch that asks for it lands it again and answers its error, and
+// counts no work for maintenance, which that judgeBatch counts per question.
+func (r *repository) landOne(ctx context.Context, token string, key landingKey) {
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		return
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	_, _ = r.land(ctx, g, key.base, key.below, key.head)
+}
+
 // judgeBatch answers a sub-batch of questions using a pooled comparison repository, kept landings
 // per (base, below, head), exact disjoint-path short-circuiting, batched full Step-1 and Step-3
 // merge-tree --stdin calls, and kept step-2 base merges per (parent, protected).
