@@ -97,7 +97,7 @@ export function SettingsPage(): ReactNode {
 
   return (
     <section className="max-w-4xl">
-      <header className="mb-6">
+      <header className="mb-6 pt-10">
         <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
           Manage the projects, the agent tokens and the settings of this Dispatch.
