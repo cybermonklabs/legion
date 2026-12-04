@@ -393,6 +393,40 @@ test.each(["content shrinks", "viewport grows"] as const)(
   }
 );
 
+test("the live viewport keeps its position while a Send becomes stored", () => {
+  const live = startHarness([...SIX]);
+  const held = [...SIX, "send:k1"];
+
+  try {
+    live.layout({ extraHeight: 36 });
+    live.update({ contentIds: held });
+    const heldTop = live.position();
+    expect(heldTop).toBe(436);
+
+    // The accepted Send loses its controls before the runtime draws the stored row.
+    live.layout({ extraHeight: 16 });
+    live.update({ ownSendCount: 1 });
+    expect(live.position()).toBe(heldTop);
+
+    // The stored row loses the pending label but keeps its key.
+    live.layout({ extraHeight: 0 });
+    live.update({ contentIds: [...held] });
+    expect(live.position()).toBe(heldTop);
+
+    // Output grows before either browser callback has read the swap.
+    live.layout({ extraHeight: 46 });
+    expect(live.position()).toBe(heldTop);
+    live.scroll();
+    expect(live.atEnd()).toBe(true);
+
+    live.resize();
+    expect(live.position()).toBe(446);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
 test.each(["before scroll", "after scroll", "with resize before scroll"] as const)(
   "a programmatic scroll to an older turn stays put when growth arrives %s",
   (order) => {

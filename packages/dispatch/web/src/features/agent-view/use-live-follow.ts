@@ -166,7 +166,6 @@ export function useLiveFollow({
   const following = useRef(initialPlace === null);
   const lastScrollTop = useRef(0);
   const scrollFloor = useRef(0);
-  const lastLayout = useRef({ clientHeight: 0, contentHeight: 0, valid: false, viewportHeight: 0 });
   const seen = useRef<ReadonlySet<string>>(new Set<string>());
   // The transcript `seen` was built from, so `follow()` rebuilds the set only when the transcript
   // itself is a new array: it is called from every scroll event at the live end and from the
@@ -187,6 +186,7 @@ export function useLiveFollow({
   const pendingRebuild = useRef(false);
   const armedIds = useRef<readonly string[]>([]);
   const rebuildWatcher = useRef<MutationObserver | null>(null);
+  const resizeWatcher = useRef<ResizeObserver | null>(null);
   // The scroll listener, the resize observer and the `jumpToEnd` the caller holds all outlive the
   // render that made them, and `contentIds` is a fresh array on every render: they read the
   // transcript through this ref instead of a closure, so none of them is torn down and rebuilt
@@ -232,11 +232,20 @@ export function useLiveFollow({
 
   /** Follow from here: every turn on screen is a turn the reader has seen. */
   const follow = useCallback(
-    (element: HTMLElement, top: number) => {
+    (element: HTMLElement, top: number, reconciled = false) => {
       restoringDispatch.current = false;
       following.current = true;
       lastScrollTop.current = top;
-      setScrollFloor(element, inFront.current ? top : 0);
+      const extent = inFront.current ? top : 0;
+      const raised = extent > scrollFloor.current;
+      setScrollFloor(element, extent);
+      if (raised && !reconciled) {
+        // A later commit can return to the last observed size before paint. Request a callback
+        // even then, so a reservation raised between observations cannot leave a blank gap.
+        const sizes = resizeWatcher.current;
+        sizes?.unobserve(element);
+        sizes?.observe(element);
+      }
       remember(null);
       takeAsSeen();
       setAtEnd(true);
@@ -253,40 +262,27 @@ export function useLiveFollow({
   }, []);
 
   const moveToLiveEnd = useCallback(
-    (element: HTMLElement) => {
+    (element: HTMLElement, reconcileShrink = false) => {
       const floor = scrollFloor.current;
       let scrollHeight = element.scrollHeight;
-      const clientHeight = element.clientHeight;
-      const contentHeight = element.firstElementChild?.getBoundingClientRect().height ?? 0;
-      const viewportHeight = element.getBoundingClientRect().height;
-      const last = lastLayout.current;
-      const sameLayout =
-        last.valid &&
-        last.clientHeight === clientHeight &&
-        last.contentHeight === contentHeight &&
-        last.viewportHeight === viewportHeight;
 
-      // Above the floor, scrollHeight already describes the real end. At the floor, it can
-      // hide a shrink. Only take it away to measure again if the layout may have changed.
-      if (scrollHeight - clientHeight <= Math.ceil(floor)) {
-        if (sameLayout && element.scrollTop === floor) {
+      // Above the floor, scrollHeight already describes the real end. At the floor, a commit
+      // can be one of several that shrink and grow the transcript before paint. Keep both the
+      // reservation and the position until ResizeObserver has checked for a reader's scroll.
+      if (floor > 0 && scrollHeight - element.clientHeight <= Math.ceil(floor)) {
+        if (reconcileShrink) {
+          setScrollFloor(element, 0);
+          scrollHeight = element.scrollHeight;
+        } else if (element.scrollTop === floor) {
           follow(element, floor);
           return;
         }
-        if (floor > 0 && !sameLayout) {
-          setScrollFloor(element, 0);
-          scrollHeight = element.scrollHeight;
-        }
       }
-      last.clientHeight = clientHeight;
-      last.contentHeight = contentHeight;
-      last.valid = true;
-      last.viewportHeight = viewportHeight;
 
       // The browser resolves the exact end (which can be fractional). Record this as the page's
       // own move even when removing the old floor has already clamped the position there.
       putTheBoxAt(element, scrollHeight);
-      follow(element, element.scrollTop);
+      follow(element, element.scrollTop, reconcileShrink);
     },
     [follow, setScrollFloor]
   );
@@ -322,8 +318,6 @@ export function useLiveFollow({
       // scroll event is not a return to the live end; the reader has to move down to it.
       if (top > previousTop && isAtLiveEnd(top, liveEndTop(element))) {
         // Keep the exact position the reader set, without recording it as a page scroll.
-        // The next layout reconciliation has not yet measured the range behind this floor.
-        lastLayout.current.valid = false;
         follow(element, top);
         return true;
       }
@@ -482,15 +476,19 @@ export function useLiveFollow({
       // because its reader is there: it holds what it holds until it is in front again.
       // The resize can arrive before a queued scroll. Read the position before writing it.
       if (following.current && inFront.current && observe(element)) {
-        moveToLiveEnd(element);
+        moveToLiveEnd(element, true);
       }
     });
+    resizeWatcher.current = sizes;
     sizes.observe(element);
     const content = element.firstElementChild;
     if (content !== null) {
       sizes.observe(content);
     }
-    return () => sizes.disconnect();
+    return () => {
+      sizes.disconnect();
+      resizeWatcher.current = null;
+    };
   }, [moveToLiveEnd, observe, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
