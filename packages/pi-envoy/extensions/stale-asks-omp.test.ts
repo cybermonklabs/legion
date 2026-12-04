@@ -21,6 +21,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 
 // The turn-end stale-ask check (src/stale-asks-stop.ts) on the real Oh My Pi: only the real binary
@@ -130,6 +131,10 @@ const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
+
+/** A directory of a row's own, outside the case's root, for what the row hands omp before omp
+ *  starts: row (c)'s count of stop passes. */
+const makeDirectory = temporaryDirectories("stale-asks-omp");
 
 /**
  * The stand-in: the gateway, which answers each turn `reply(step, turn)` or `Answer N.` and the
@@ -519,8 +524,11 @@ test.skipIf(skipped)(
   async () => {
     // A stand-in `yield` tool: a non-error result from a tool named `yield` routes the run's end
     // to `successful-yield`, where the host runs every `session_stop` handler and drops every
-    // continuation.
-    const yieldTool = `export default function yieldTool(pi) {
+    // continuation. Beside it, a `session_stop` handler that answers nothing and appends one line
+    // to the file `STALE_ASKS_STOP_PASSES` names: run with every other handler there, it counts
+    // the passes the host ran.
+    const yieldTool = `import { appendFileSync } from "node:fs";
+export default function yieldTool(pi) {
   pi.registerTool({
     name: "yield",
     label: "yield",
@@ -528,24 +536,32 @@ test.skipIf(skipped)(
     parameters: pi.zod.object({}),
     execute: async () => ({ content: [{ type: "text", text: "Yielded." }] }),
   });
+  pi.on("session_stop", () => {
+    appendFileSync(process.env.STALE_ASKS_STOP_PASSES, "pass\\n");
+  });
 }
 `;
+    const stopPasses = path.join(makeDirectory("passes"), "stop-passes");
+    await writeFile(stopPasses, "");
     const session = await staleSession(binary(), {
       extension: yieldTool,
+      env: { STALE_ASKS_STOP_PASSES: stopPasses },
       reply: (step, turn) =>
         step === 1 && turn === 0 ? [{ type: "tool_use", name: "yield", input: {} }] : undefined,
     });
     const id = String((await session.command({ type: "get_state" })).sessionId);
     session.state.asOf = T;
 
-    // Step 1 yields: on the pinned Oh My Pi (from 18.18.6-sami.20261128-225428 on, which CI
-    // installs) `successful-yield` runs the `session_stop` pass and drops its continuation, so
-    // one stop read runs, no second turn runs and no stamp is written; earlier builds skip the
-    // pass on yield.
+    // Step 1 yields. Each pass the host runs on `successful-yield` makes one stop read, and the
+    // host drops its continuation, so no second turn runs and no stamp is written. The pinned Oh
+    // My Pi (from 18.18.6-sami.20261128-225428 on, which CI installs) runs the pass once, so on CI
+    // the row proves the drop; the pod's older binary runs no pass on a yield, and reads nothing.
     await session.prompt("Yield now.");
     const yielded = session.stepOf(1);
-    if (onActions) expect(yielded.after).toHaveLength(1);
-    else expect(yielded.after.length).toBeLessThanOrEqual(1);
+    const passes = (await readFile(stopPasses, "utf8")).split("\n").filter(Boolean).length;
+    expect([0, 1]).toContain(passes);
+    if (onActions) expect(passes).toBe(1);
+    expect(yielded.after).toHaveLength(passes);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
     expect(await stamps(session.sessions)).toEqual([]);
 
