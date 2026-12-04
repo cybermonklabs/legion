@@ -98,8 +98,11 @@ Keep those records under the same access restrictions as the original case.
 ## Search real reviewer and tester cases
 
 `own-work-search.ts` finds the real cases of `v-own-work` (three kinds) and `c-own-pass` in cybermonklabs/legion, and writes each as a case file for `rebuild.ts`.
-`rebuild.ts` stages none of them yet: its `RebuildCase` has no `tester` role, no testing moment and no `world.evidence.ownWork`, which INFRA-5581's C4 adds.
-It reads whole UTC days back from the date it is given (today by default), until each kind holds at least ten cases or 90 days are read, and takes every case of each day it reads.
+`rebuild.ts stage` accepts reviewer cases at the reviewing moment and tester cases at the testing moment, with the scorer's `world.evidence.ownWork`.
+It captures the issue's spec, Verification text, and other listed Dispatch reads at the case cut.
+The case also carries the handoff versions that already existed at the cut, because Dispatch's handoff routes do not accept a cut.
+The search reads whole UTC days back from the date it is given (today by default), until each kind holds at least ten cases or 90 days are read.
+It takes every case of each day it reads.
 The output directory must be a new private directory of `mktemp -d` under `$TMPDIR` whose name starts with `own-work-search.`:
 
 ```sh
@@ -128,6 +131,22 @@ A saved judgment for the same input and rubric is reused.
 The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
 `queries.jsonl` records the reads, `drops.jsonl` records reasons for missing inputs, and `matched-turns.jsonl` indexes candidate turns.
 Keep the output directory outside the checkout: its private files can quote real sessions.
+
+To rebuild the cases listed in a saved record without using a model, run with the same libpq settings and a new output directory:
+
+```sh
+out=$(mktemp -d "$TMPDIR/own-work-search.XXXXXX")
+bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/record.md
+```
+
+The command reads the case identifiers and verdicts, then compares each rebuilt file's SHA-256 with the recorded hash.
+Run only the files in `cases/`: `rebuild-check.jsonl` names every match, mismatch, or case that could not be rebuilt.
+Files with a different hash go in `not-to-run/`.
+
+To write the next version of the record, give the same command `--date YYYY-MM-DD`.
+It rereads the complete UTC day **before** that date, keeps listed verdicts, and judges only cases it discovers that were not listed.
+It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
+Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 
 ## Score rebuilt reviewer and tester runs
 

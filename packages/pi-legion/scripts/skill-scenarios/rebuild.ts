@@ -20,7 +20,7 @@ import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty, OwnWorkEvidence } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -48,13 +48,14 @@ function isJsonText(text: string): boolean {
 /** Text that is one JSON value, as Dispatch's API answers. */
 const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
 
-export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
+export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer", "tester"] as const;
 export const CASE_MOMENTS = [
   "retro",
   "merging",
   "notice",
   "accepting",
   "implementing",
+  "testing",
   "reviewing",
   "retro-closed",
   "retro-merged",
@@ -102,29 +103,64 @@ const CaseWorldFields = z.strictObject({
         .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
         .nonempty()
         .optional(),
+      ownWork: OwnWorkEvidence.optional(),
     })
     .optional(),
 });
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-);
+)
+  .refine(({ role, moment }) => (role === "tester") === (moment === "testing"), {
+    path: ["moment"],
+    message: "tester cases must be at the testing moment, and testing requires the tester role",
+  })
+  .refine(
+    ({ role, moment, evidence }) => {
+      const own = evidence?.ownWork;
+      return (
+        own === undefined ||
+        (own.kind === "own-work-3"
+          ? role === "tester"
+          : role === "reviewer" && moment === "reviewing")
+      );
+    },
+    {
+      path: ["evidence", "ownWork"],
+      message: "own-work evidence must match the case's role and moment",
+    }
+  );
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
-export const RebuildCase = z.strictObject({
-  id: ScratchName,
-  issue: z.strictObject({
-    key: issueKey,
-    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-  }),
-  commit: commitId,
-  patch: nonEmpty.optional(),
-  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-  dispatchReads: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
+export const RebuildCase = z
+  .strictObject({
+    id: ScratchName,
+    issue: z.strictObject({
+      key: issueKey,
+      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    }),
+    commit: commitId,
+    patch: nonEmpty.optional(),
+    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    dispatchReads: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .refine(
+    ({ world, commit }) =>
+      world.evidence?.ownWork === undefined || world.evidence.ownWork.head === commit,
+    {
+      path: ["world", "evidence", "ownWork", "head"],
+      message: "own-work evidence must name the case commit",
+    }
+  );
 export type RebuildCase = z.infer<typeof RebuildCase>;
+
+/** The issue and comments that rebuild always captures. */
+export function caseIssueReads(key: string): [string, string] {
+  const issue = `/api/v1/issues/${key}`;
+  return [issue, `${issue}/comments`];
+}
 
 const ReadAnswer = {
   path: ReadPath,
@@ -276,13 +312,13 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const issue = `/api/v1/issues/${input.issue.key}`;
+    const [issue, comments] = caseIssueReads(input.issue.key);
     let dispatch: RecordedRead[];
     let issueBody: string;
     try {
       dispatch = await deps.dispatch(
         env,
-        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        [...new Set([issue, comments, ...input.dispatchReads])],
         input.at
       );
       const issueRead = dispatch.find((read) => read.path === issue);

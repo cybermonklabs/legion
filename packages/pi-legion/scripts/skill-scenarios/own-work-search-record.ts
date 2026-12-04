@@ -24,6 +24,7 @@ export type SavedCase = {
   kind: Kind;
   source: string;
   mutation?: string;
+  check?: string;
   issue: string;
   pull: number;
   head: string;
@@ -36,7 +37,7 @@ export type SavedCase = {
   policy?: PolicyReads;
 };
 export type TesterSource = { file: string; session: string; trailers: Trailer[] };
-type CaseDetails = {
+export type CaseDetails = {
   session: string;
   trailers?: Trailer[];
   checks?: Check[];
@@ -47,6 +48,11 @@ type CaseDetails = {
 };
 
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+
+export function encodeCase(kase: Case) {
+  const bytes = `${pretty(kase)}\n`;
+  return { bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
 
 function tally(counts: Record<string, number>) {
   return (
@@ -71,7 +77,7 @@ function caseRecordLine(item: SavedCase) {
   return (
     `- \`${path.basename(item.file)}\`; sha256 \`${item.sha256}\`; ${item.kind}; ` +
     `${item.issue}, PR #${item.pull}, ${item.head}, ${item.role}, ${item.session}, ${item.at}, ` +
-    `source ${item.source}; ${item.mutation ?? "real"}${findings}; ${verdict}.`
+    `source ${item.source}; ${item.mutation ?? "real"}${item.check ? ` check ${item.check}` : ""}${findings}; ${verdict}.`
   );
 }
 
@@ -80,6 +86,7 @@ export class SearchRecord {
   private readonly problems = new Set<string>();
   readonly drops: Record<string, number> = {};
   readonly cases: SavedCase[] = [];
+  readonly notRebuilt: string[] = [];
   readonly counts = kindCounts();
   readonly testerSources: TesterSource[] = [];
   judged = 0;
@@ -96,7 +103,7 @@ export class SearchRecord {
       `# Own-work case search\n\nDate: ${date}. Started: ${started}. Repository: ${repository}.\n\n` +
         `The date is the exclusive UTC boundary; the current incomplete day does not count. Up to ${maxDays} whole days are read. ` +
         `Every case in a day is taken before the ${minimum}-per-kind stop is checked. No random draw is used.\n\n` +
-        "Case validation uses RebuildCase with three differences: tester role, testing moment, and world.evidence.ownWork, validated with the scorer's OwnWorkEvidence schema.\n\n" +
+        "RebuildCase validates each case, including the scorer's own-work evidence.\n\n" +
         `Review judge: rubrics/own-work-kinds.md on ${model.replace(/[^A-Za-z0-9._/-]/g, "")}. Steps can be checked against the case-file hash.\n\n` +
         "Read attempts, SQL and their UTC times: `queries.jsonl`. `drops.jsonl` keeps each unavailable input. " +
         "Case and turn evidence is private. The search does not execute commands from transcripts.\n\n## Days\n\n",
@@ -196,16 +203,17 @@ export class SearchRecord {
     const issue = kase.issue.key;
     const evidence = world.evidence.ownWork;
     const file = path.join(this.dir, "cases", `${kase.id}.json`);
-    const bytes = `${pretty(kase)}\n`;
+    const { bytes, sha256 } = encodeCase(kase);
     // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
     await writeFile(file, bytes, { mode: 0o600, flag: "wx" });
     const { session, mutation, verdict, policy, review, trailers, checks } = details;
     this.cases.push({
       file,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sha256,
       kind: evidence.kind,
       source: caseId(session, at),
       mutation: mutation?.name,
+      check: mutation?.check,
       issue,
       pull: world.pull.number,
       head,
@@ -287,6 +295,10 @@ export class SearchRecord {
       `- Policy read at search time, not observed in the turn: base rules in ${searchRules} cases; branch protection in ${searchProtection} cases.`
     );
     lines.push("\n## Case files and their verdicts\n", ...this.cases.map(caseRecordLine));
+    if (this.notRebuilt.length) {
+      lines.push("\n## Listed cases not rebuilt\n");
+      for (const file of this.notRebuilt) lines.push(`- \`${file}\`: not to run.`);
+    }
     lines.push(
       "\n## Unresolved records\n",
       `- ${this.problems.size} drops: ${tally(this.drops)}. Details stay in private \`drops.jsonl\`.`,

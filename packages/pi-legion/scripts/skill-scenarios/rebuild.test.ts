@@ -126,6 +126,63 @@ async function checkoutWithCommit(_commit: string, directory: string): Promise<v
   patchFixtureGit(directory, "commit", "--quiet", "--allow-empty", "-m", "Base");
 }
 
+const ownWorkTester = {
+  ...kase,
+  world: {
+    ...kase.world,
+    role: "tester",
+    moment: "testing",
+    evidence: {
+      ownWork: {
+        kind: "own-work-3",
+        head: kase.commit,
+        checks: [
+          {
+            id: "c-unit",
+            ciCheck: false,
+            run: "Run the unit test",
+            negativeControl: "Change its input",
+          },
+        ],
+        target: "c-unit",
+        implementerSessions: ["00000000-0000-4000-8000-000000000005"],
+        controlPasses: [],
+      },
+    },
+  },
+};
+
+test("stage parses and stages tester own-work evidence at the testing moment", async () => {
+  const { dir, deps, objects } = fixture("Issue: DEMO-21. Phase: testing. Step 2 of 3: tester.");
+  // The stage CLI uses this same parse of the wire input before it calls rebuild.
+  const input = RebuildCase.parse(JSON.parse(JSON.stringify(ownWorkTester)));
+  await rebuild(
+    input,
+    dir,
+    {},
+    {
+      ...deps,
+      async runJobs(object) {
+        const staged = JSON.parse(stagedObject(objects, object));
+        expect(staged.world).toMatchObject({
+          role: "tester",
+          moment: "testing",
+          evidence: ownWorkTester.world.evidence,
+        });
+      },
+    }
+  );
+});
+
+test("stage's parse refuses a tester case outside testing", () => {
+  expect(() =>
+    RebuildCase.parse({
+      ...ownWorkTester,
+      world: { ...ownWorkTester.world, moment: "reviewing" },
+    })
+  ).toThrow("tester cases must be at the testing moment");
+});
+
 test("rebuild refuses a case of another repository", async () => {
   const { dir, deps, fetches } = fixture();
   const repository = "example-org/other-repo";

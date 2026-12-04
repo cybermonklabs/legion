@@ -668,6 +668,8 @@ it("replays merge-gate and role-prompt reads through gh for a generated case", a
   const branch = "base/topic%231";
   const before = "2026-01-01T11:30:00Z";
   const after = "2026-01-01T12:30:00Z";
+  const beforeHandoff = { id: author, issue_key: issue, phase: "implement", created_at: before };
+  const laterHandoff = { ...beforeHandoff, id: reader, created_at: after };
   const cliEndpoint = `repos/${repo}`;
   const rulesJq =
     '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context';
@@ -703,6 +705,13 @@ it("replays merge-gate and role-prompt reads through gh for a generated case", a
   );
   class ReplaySources extends Sources {
     override async command(args: string[]) {
+      if (args[0] === "dispatch") {
+        if (args.at(-1) === `/api/v1/issues/${issue}/handoffs`)
+          return JSON.stringify([laterHandoff, beforeHandoff]);
+        if (args.at(-1) === `/api/v1/handoffs/${author}`)
+          return JSON.stringify({ ...beforeHandoff, body: '{"head":"example"}' });
+        throw new Error(`unexpected Dispatch read: ${args.at(-1)}`);
+      }
       const endpoint = args.at(-1)?.replace(`${cliEndpoint}/`, "");
       switch (endpoint) {
         case "pulls/12":
@@ -768,6 +777,26 @@ it("replays merge-gate and role-prompt reads through gh for a generated case", a
       findings: [{ path: "source.ts", line: 12, text: findingText, behavior: true }],
     } satisfies Candidate["evidence"][number];
     const kase = caseFor(candidate, evidence);
+    const issuePath = `/api/v1/issues/${issue}`;
+    expect(kase.dispatchReads).toEqual([
+      issuePath,
+      `${issuePath}/comments`,
+      `${issuePath}/artifacts`,
+      `${issuePath}/artifacts/spec/text`,
+      `${issuePath}/artifacts/verification-md/text`,
+      `${issuePath}/artifacts/plan-md/text`,
+      `${issuePath}/artifacts/legion-plan-md/text`,
+      `${issuePath}/results`,
+      `${issuePath}/events?limit=100`,
+      `${issuePath}/artifacts/verification-md/blocks`,
+    ]);
+    expect(kase.world.dispatch?.find(({ path }) => path === `${issuePath}/handoffs`)?.body).toBe(
+      JSON.stringify([beforeHandoff], null, 2)
+    );
+    expect(kase.world.dispatch?.map(({ path }) => path)).toContain(`/api/v1/handoffs/${author}`);
+    expect(kase.world.dispatch?.map(({ path }) => path)).not.toContain(
+      `/api/v1/handoffs/${reader}`
+    );
     const fixture = { current: 12, repo, routes: kase.world.github };
     await writeFile(
       path.join(dir, "fixtures.json"),

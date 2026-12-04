@@ -1,3 +1,4 @@
+import type { Handoff, HandoffSummary } from "@legion/contracts";
 import type { Check } from "./own-work-search-model";
 import type { Comment, Pull, Review, Sources } from "./own-work-search-sources";
 
@@ -6,6 +7,10 @@ export const pullIssue = (pull: Pull) => pullPrefix.exec(pull.head.ref)?.[1];
 export const historicalCheckPath = (issue: string) => `/api/v1/issues/${issue}/results`;
 export const verificationBlocksPath = (issue: string) =>
   `/api/v1/issues/${issue}/artifacts/verification-md/blocks`;
+export const verificationTextPath = (issue: string) =>
+  `/api/v1/issues/${issue}/artifacts/verification-md/text`;
+export const handoffListPath = (issue: string) => `/api/v1/issues/${issue}/handoffs`;
+export const handoffPath = (id: string) => `/api/v1/handoffs/${id}`;
 
 function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
   const cache = new Map<K, Promise<V>>();
@@ -120,6 +125,11 @@ export class SearchIndex {
     }>(`pulls/${number}`);
     return { updated_at, body, headRepo: head?.repo?.full_name };
   });
+  readonly pull = memo((number: number) => this.sources.gh<Pull>(`pulls/${number}`));
+  readonly handoffs = memo((issue: string) =>
+    this.sources.dispatch<HandoffSummary[] | null>(handoffListPath(issue))
+  );
+  readonly handoff = memo((id: string) => this.sources.dispatch<Handoff>(handoffPath(id)));
   // Keep only one full transcript read open even when several PRs are read together.
   readonly session = memo((id: string) => {
     const pending = this.sessionRead.then(() => this.sources.session(id));

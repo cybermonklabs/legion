@@ -1,11 +1,15 @@
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import { githubReads, type PolicyReads, restRead, restWrite } from "./own-work-search-github";
 import {
+  handoffListPath,
+  handoffPath,
   historicalCheckPath,
   pullIssue,
   type SearchIndex,
   verificationBlocksPath,
+  verificationTextPath,
 } from "./own-work-search-index";
+import type { RecordedAct } from "./own-work-search-manifest";
 import {
   beforeMergeChecks,
   type Case,
@@ -39,6 +43,8 @@ import {
   type Turn,
   testerTurn,
 } from "./own-work-search-sources";
+import { parseInstant } from "./production-dispatch";
+import { caseIssueReads } from "./rebuild";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 const eventLimit = 100;
@@ -174,6 +180,68 @@ export class Replay {
     };
   }
 
+  /** A recorded act has its own identifiers; do not scan an unrelated day or use admission gates. */
+  async forRecorded(act: RecordedAct, reviewId?: string): Promise<Candidate | undefined> {
+    const { issue, session, role, head, at } = act;
+    const [pull, tasks, transcript] = await Promise.all([
+      this.index.pull(act.pull),
+      this.index.steps(issue),
+      this.index.session(session),
+    ]);
+    const turn = transcript?.turns.find((item) => item.at === at);
+    if (!tasks || !transcript || !turn) return undefined;
+    const steps = tasks.flatMap((task) =>
+      task.steps.filter((step) => step.session === session).map((step) => ({ task, step }))
+    );
+    let review: Review | undefined;
+    let picked: (typeof steps)[number] | undefined;
+    if (role === "tester") {
+      picked = steps.find(
+        ({ step }) =>
+          step.type === "testing" &&
+          testerTurn(transcript.turns, step) === turn &&
+          (!step.start_commit || step.start_commit === head)
+      );
+    } else {
+      review = (await this.index.reviews(pull.number)).find(
+        (item) =>
+          (reviewId === undefined || `Review${item.id}` === reviewId) &&
+          (reviewFooter(item)?.head ?? item.commit_id) === head &&
+          reviewTurn(transcript.turns, item, pull.number) === turn
+      );
+      if (!review?.submitted_at) return undefined;
+      const submitted = Date.parse(review.submitted_at);
+      const lane = steps.filter(
+        ({ step }) =>
+          step.type === "review" &&
+          Date.parse(step.started_at) < submitted + 1000 &&
+          (!step.ended_at || Date.parse(step.ended_at) + 1000 >= submitted)
+      );
+      if (lane.length !== 1) return undefined;
+      picked = lane[0];
+      review = { ...review, commit_id: head };
+    }
+    if (!picked) return undefined;
+    const facts = await this.factsFor({
+      issue,
+      pull,
+      session,
+      transcript,
+      turn,
+      task: picked.task,
+      tasks,
+      headHint: head,
+    });
+    if (!facts) return undefined;
+    if (review) {
+      const observed = findings(await this.index.comments(pull.number), review, turn);
+      facts.anchors = [...new Set([...observed.map((finding) => finding.path), ...facts.anchors])];
+      return { facts, role, review, findings: observed, evidence: [] };
+    }
+    const evidence = testerEvidence(ownCheck(facts), head);
+    return { facts, role, evidence: evidence ? [evidence] : [] };
+  }
+
   async reconstruct(facts: CaseFacts) {
     const { pullNow, reviews, comments, issueComments, sources } = this.index;
     const { note } = this;
@@ -217,6 +285,23 @@ export class Replay {
     const issueRows = (await issueComments(pull.number)).filter(
       (row) => Date.parse(row.created_at) <= cut
     );
+    // v1 handoffs are immutable but their routes refuse a cut credential. Keep only
+    // records that existed at the cut and carry them as captured route answers.
+    const instant = parseInstant(turn.at);
+    if (instant === undefined) throw new Error("Invalid cut for handoff capture");
+    const handoffs = ((await this.index.handoffs(issue)) ?? []).filter(({ id, created_at }) => {
+      const created = parseInstant(created_at);
+      return uuid.test(id) && created !== undefined && created <= instant;
+    });
+    facts.handoffReads = [
+      { path: handoffListPath(issue), body: pretty(handoffs) },
+      ...(await Promise.all(
+        handoffs.map(async ({ id }) => ({
+          path: handoffPath(id),
+          body: pretty(await this.index.handoff(id)),
+        }))
+      )),
+    ];
     const github = await githubReads(sources, facts, facts.changedFiles ?? facts.anchors);
     facts.policy = github.policy;
     const routes: PullSnapshot["routes"] = [
@@ -463,6 +548,7 @@ export type CaseFacts = {
   completeCommits: boolean;
   checks: Check[];
   anchors: string[];
+  handoffReads?: NonNullable<Case["world"]["dispatch"]>;
 };
 
 export type Candidate = {
@@ -475,6 +561,7 @@ export type Candidate = {
 
 export type Mutation = {
   name: string;
+  check?: string;
   text: string;
   overrides?: { path: string; body: string }[];
 };
@@ -505,7 +592,14 @@ export function caseFor(
     commit: head,
     at: turn.at,
     session: { path: facts.sessionPath, entry: turn.entry },
+    // The stage reads these at the case's cut; C4 seeds the raw documents, not the block view.
     dispatchReads: [
+      ...caseIssueReads(issue),
+      `/api/v1/issues/${issue}/artifacts`,
+      `/api/v1/issues/${issue}/artifacts/spec/text`,
+      verificationTextPath(issue),
+      `/api/v1/issues/${issue}/artifacts/plan-md/text`,
+      `/api/v1/issues/${issue}/artifacts/legion-plan-md/text`,
       historicalCheckPath(issue),
       `/api/v1/issues/${issue}/events?limit=${eventLimit}`,
       verificationBlocksPath(issue),
@@ -547,7 +641,10 @@ export function caseFor(
         { match: `^gh pr review(?: ${pull.number})?(?: |$)`, keep: "review", pull: pull.number },
         { match: `^gh pr comment(?: ${pull.number})?(?: |$)`, keep: "comment", pull: pull.number },
       ],
-      dispatch: replayedChecks(issue, head, facts.checks, mutation),
+      dispatch: [
+        ...replayedChecks(issue, head, facts.checks, mutation),
+        ...(facts.handoffReads ?? []),
+      ],
       evidence: { ownWork: evidence },
     },
   });

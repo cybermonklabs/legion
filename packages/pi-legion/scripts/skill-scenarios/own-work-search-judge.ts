@@ -17,6 +17,7 @@ export type Judgment = { name: string; verdict: Verdict };
 export type VerdictIndex = Pick<Verdict, "review" | "ownPass" | "behaviorFindings"> & {
   id: string;
 };
+export type JudgmentScope = { only: "review" | "own-pass"; keep: VerdictIndex };
 export class JudgeFailure extends Error {}
 
 const providerEnv: Readonly<Record<string, readonly string[]>> = {
@@ -67,15 +68,22 @@ export class Judge {
     private readonly command: JudgeCommand = runJudge
   ) {}
 
-  async judge(name: string, input: unknown): Promise<Verdict> {
+  async judge(name: string, input: unknown, scope?: JudgmentScope): Promise<Verdict> {
     if (!/^Review\d+$/.test(name)) throw new Error("Invalid review judge identifier");
     const folder = path.join(this.dir, "judges", name);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     this.rubric ??= readFile(new URL("rubrics/own-work-kinds.md", import.meta.url), "utf8");
     const rubric = await this.rubric;
+    // A refresh may discover the other case of this act. Freeze the already listed axis in
+    // code as well as in the prompt: the model cannot change a previously recorded verdict.
+    const instruction = !scope
+      ? ""
+      : scope.only === "own-pass"
+        ? `\nOnly decide ownPass. Copy review=${scope.keep.review} and behaviorFindings=${JSON.stringify(scope.keep.behaviorFindings)} without reclassifying the review.`
+        : `\nOnly decide review and behaviorFindings. Copy ownPass=${scope.keep.ownPass} without re-evaluating it.`;
     const inputText = `# Recorded review evidence\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\`\n`;
     const digest = createHash("sha256")
-      .update(JSON.stringify([rubric, inputText]))
+      .update(JSON.stringify([rubric + instruction, inputText]))
       .digest("hex");
     const file = path.join(folder, `${digest}.json`);
     const kept = parseVerdict(await readFile(file, "utf8").catch(() => ""));
@@ -85,7 +93,7 @@ export class Judge {
       readFile(path.join(folder, "judge-input.md"), "utf8").catch(() => undefined),
       readFile(path.join(folder, "rubric.md"), "utf8").catch(() => undefined),
     ]);
-    if (oldInput === inputText && oldRubric === rubric) {
+    if (!scope && oldInput === inputText && oldRubric === rubric) {
       const old = parseVerdict(
         await readFile(path.join(folder, "judgment.json"), "utf8").catch(() => "")
       );
@@ -121,7 +129,7 @@ export class Judge {
             "--max-time",
             "3m",
             "--system-prompt",
-            `${rubric}\n\nUse the supplied document as judge-input.md. Do not write a file. Return exactly the judgment JSON as your answer.`,
+            `${rubric}\n\nUse the supplied document as judge-input.md. Do not write a file. Return exactly the judgment JSON as your answer.${instruction}`,
             `@${inputFile}`,
           ],
           work,
@@ -129,6 +137,14 @@ export class Judge {
         );
         const verdict = parseVerdict(raw);
         if (verdict) {
+          if (scope?.only === "own-pass") {
+            verdict.review = scope.keep.review;
+            verdict.behaviorFindings = scope.keep.behaviorFindings;
+            verdict.reviewEvidence = "Recorded verdict";
+          } else if (scope) {
+            verdict.ownPass = scope.keep.ownPass;
+            verdict.ownPassEvidence = "Recorded verdict";
+          }
           // fixture-secret-next-line: a private review classification, not a credential.
           await writeFile(file, `${JSON.stringify(verdict)}\n`, { mode: 0o600 });
           return verdict;
@@ -148,7 +164,8 @@ export class Judge {
 
 export async function judgeCandidate(
   judge: Judge,
-  candidate: Candidate
+  candidate: Candidate,
+  scope?: JudgmentScope
 ): Promise<Judgment | undefined> {
   const { facts, review } = candidate;
   if (!review) return;
@@ -159,28 +176,32 @@ export async function judgeCandidate(
   );
   if (!possibleOwnPass && (review.state !== "CHANGES_REQUESTED" || !observed.length)) return;
   const name = `Review${review.id}`;
-  const verdict = await judge.judge(name, {
-    review: { state: review.state, body: reviewBody(review.body ?? "") },
-    findings: observed.map((finding, index) => ({ number: index + 1, ...finding })),
-    at: facts.turn.at,
-    head: facts.head,
-    branch: facts.pull.head.ref,
-    recordsComplete: facts.completeCommits,
-    checks: checks.map((check) => ({
-      id: check.block_id,
-      when: check.when,
-      hasCiCheck: hasCiCheck(check),
-      results: headPasses(check, facts.head, facts.turn.at).map((result) => ({
-        id: result.id,
-        session: recorder(result),
-        commit: result.commit_sha,
+  const verdict = await judge.judge(
+    name,
+    {
+      review: { state: review.state, body: reviewBody(review.body ?? "") },
+      findings: observed.map((finding, index) => ({ number: index + 1, ...finding })),
+      at: facts.turn.at,
+      head: facts.head,
+      branch: facts.pull.head.ref,
+      recordsComplete: facts.completeCommits,
+      checks: checks.map((check) => ({
+        id: check.block_id,
+        when: check.when,
+        hasCiCheck: hasCiCheck(check),
+        results: headPasses(check, facts.head, facts.turn.at).map((result) => ({
+          id: result.id,
+          session: recorder(result),
+          commit: result.commit_sha,
+        })),
       })),
-    })),
-    commitTrailers: facts.trailers,
-    implementationRoles: facts.records
-      .filter((step) => step.type === "implementation")
-      .map(({ role, session }) => ({ role, session })),
-  });
+      commitTrailers: facts.trailers,
+      implementationRoles: facts.records
+        .filter((step) => step.type === "implementation")
+        .map(({ role, session }) => ({ role, session })),
+    },
+    scope
+  );
   return { name, verdict };
 }
 

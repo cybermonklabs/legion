@@ -1,11 +1,23 @@
 #!/usr/bin/env bun
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { SearchIndex } from "./own-work-search-index";
-import { applyJudgment, Judge, judgeCandidate, judgeModel } from "./own-work-search-judge";
-import { days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
+import { applyJudgment, Judge, judgeModel } from "./own-work-search-judge";
+import {
+  groupRecordedCases,
+  parseCaseManifest,
+  type RecordedCase,
+  recordedActKey,
+} from "./own-work-search-manifest";
+import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
+import {
+  buildRecordedCase,
+  judgeRefreshCandidate,
+  rebuildFromRecord,
+} from "./own-work-search-rebuild";
 import { minimum, SearchRecord } from "./own-work-search-record";
-import { Replay } from "./own-work-search-replay";
+import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
 import { alternateRecorder, type NearMiss, synthesizeVariants } from "./own-work-search-variants";
 import { checkoutAbove } from "./production-dispatch";
@@ -27,13 +39,35 @@ async function privateOutput(dir: string) {
   return output;
 }
 
-export async function search(dir: string, date: string, maxDays = searchMaxDays) {
+type SearchOptions = {
+  sources?: Sources;
+  judge?: Judge;
+  previous?: readonly RecordedCase[];
+};
+
+export async function search(dir: string, date: string, options: SearchOptions = {}) {
+  const {
+    previous,
+    sources = new Sources(dir, Bun.sleep, sessionStores(process.env)),
+    judge = new Judge(dir),
+  } = options;
+  const maxDays = previous ? 1 : searchMaxDays;
   const dates = [...days(date, maxDays)];
-  const sources = new Sources(dir, Bun.sleep, sessionStores(process.env));
+  const listed = groupRecordedCases(previous ?? []);
+  const listedFiles = new Set(previous?.map(({ file }) => file));
+  const found = new Set<string>();
   const index = new SearchIndex(sources);
   const record = new SearchRecord(dir);
   const replay = new Replay(index, record.note);
-  const judge = new Judge(dir);
+  const actKey = ({ facts, role }: Candidate) =>
+    recordedActKey({
+      issue: facts.issue,
+      pull: facts.pull.number,
+      head: facts.head,
+      role,
+      session: facts.session,
+      at: facts.turn.at,
+    });
   const matchedKinds = new Set<string>();
   const writtenKinds = new Set<string>();
   const nearMisses: NearMiss[] = [];
@@ -64,7 +98,9 @@ export async function search(dir: string, date: string, maxDays = searchMaxDays)
           const judging = candidates.slice(offset, offset + judgeLimit);
           // Keep case writes, verdicts and drops in candidate order, including on a judge failure.
           const verdicts = await Promise.allSettled(
-            judging.map((candidate) => judgeCandidate(judge, candidate))
+            judging.map((candidate) =>
+              judgeRefreshCandidate(judge, candidate, listed.get(actKey(candidate)))
+            )
           );
           for (const [i, candidate] of judging.entries()) {
             acts++;
@@ -76,10 +112,38 @@ export async function search(dir: string, date: string, maxDays = searchMaxDays)
               groups.set(key, group);
             }
             group.add(`${facts.issue} #${facts.pull.number}`);
+            const prior = listed.get(actKey(candidate));
+            if (prior) {
+              try {
+                if (!(await replay.reconstruct(facts))) continue;
+                for (const row of prior) {
+                  if (found.has(row.file)) continue;
+                  try {
+                    const rebuilt = await buildRecordedCase(sources, candidate, row, record.note);
+                    if (!rebuilt || `${rebuilt.kase.id}.json` !== row.file) continue;
+                    await record.writeCase(rebuilt.kase, rebuilt.details);
+                    found.add(row.file);
+                    if (!row.mutation) {
+                      eligible[row.kind]++;
+                      const kindKey = `${key}/${row.kind}`;
+                      matchedKinds.add(kindKey);
+                      writtenKinds.add(kindKey);
+                    }
+                  } catch (error) {
+                    record.note("recorded-case", `${row.file}: ${String(error)}`);
+                  }
+                }
+              } catch (error) {
+                record.note("recorded-read", `${prior[0]?.file}: ${String(error)}`);
+                continue;
+              }
+              // The recorded cases are written first; only unlisted kinds can be written below.
+            }
             const judgment = verdicts[i];
             const verdict = judgment && applyJudgment(candidate, judgment, record.note);
             if (verdict) record.judged++;
             const rebuiltCandidate =
+              !previous &&
               !candidate.evidence.some(
                 ({ kind }) => kind === "own-work-3" || kind === "own-pass"
               ) &&
@@ -96,12 +160,13 @@ export async function search(dir: string, date: string, maxDays = searchMaxDays)
             }
             if (candidate.evidence.length || rebuiltCandidate) {
               await record.match(candidate);
-              if (!(await replay.reconstruct(facts))) continue;
+              if (!prior && !(await replay.reconstruct(facts))) continue;
               if (rebuiltCandidate) nearMisses.push({ candidate, verdict });
             }
             for (const evidence of candidate.evidence) {
               const kindKey = `${key}/${evidence.kind}`;
-              if (writtenKinds.has(kindKey)) continue;
+              const file = `${caseId(facts.session, facts.turn.at)}-${evidence.kind}.json`;
+              if (writtenKinds.has(kindKey) || listedFiles.has(file)) continue;
               await record.save(candidate, evidence, verdict);
               writtenKinds.add(kindKey);
             }
@@ -121,21 +186,48 @@ export async function search(dir: string, date: string, maxDays = searchMaxDays)
       });
       if (kinds.every((kind) => record.counts[kind] >= minimum)) break;
     }
-    await synthesizeVariants(sources, record, nearMisses);
+    // A refresh rediscovers real acts and reuses the record's variants, rather
+    // than selecting a different source turn for a recorded variant.
+    if (!previous) await synthesizeVariants(sources, record, nearMisses);
   } catch (error) {
     await record.stopped();
     throw error;
   } finally {
+    for (const row of previous ?? []) if (!found.has(row.file)) record.notRebuilt.push(row.file);
     await record.finish((await sources.command(["date", "-u"])).trim());
   }
 }
 
 if (import.meta.main) {
-  const [dir, flag, value, ...rest] = Bun.argv.slice(2);
-  if (!dir || (flag && (flag !== "--date" || !value)) || rest.length) {
+  const { positionals, values } = parseArgs({
+    args: Bun.argv.slice(2),
+    allowPositionals: true,
+    options: { date: { type: "string" }, record: { type: "string" } },
+  });
+  const [dir] = positionals;
+  if (!dir || positionals.length !== 1 || values.date === "" || values.record === "") {
     throw new Error(
-      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--date YYYY-MM-DD]; OWN_WORK_SESSION_STORES is required"
+      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--record record.md] [--date YYYY-MM-DD]; OWN_WORK_SESSION_STORES is required"
     );
   }
-  await search(await privateOutput(dir), value ?? new Date().toISOString().slice(0, 10));
+  const output = await privateOutput(dir);
+  const previous =
+    values.record === undefined
+      ? undefined
+      : parseCaseManifest(await readFile(values.record, "utf8"));
+  const sources = new Sources(output, Bun.sleep, sessionStores(process.env));
+  if (previous !== undefined && values.date === undefined) {
+    const results = await rebuildFromRecord(output, sources, previous);
+    console.log(
+      JSON.stringify({
+        matched: results.filter(({ run }) => run).length,
+        notToRun: results.filter(({ run }) => !run).length,
+      })
+    );
+  } else {
+    await search(output, values.date ?? new Date().toISOString().slice(0, 10), {
+      sources,
+      previous,
+    });
+  }
 }

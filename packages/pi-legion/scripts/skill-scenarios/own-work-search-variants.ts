@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { reviewerVariant } from "./own-work-review-variants";
 import { historicalCheckPath, verificationBlocksPath } from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
+import type { RecordedCase } from "./own-work-search-manifest";
 import {
   beforeMergeChecks,
   type Case,
@@ -17,6 +18,7 @@ import {
 import { minimum, type SearchRecord, type TesterSource } from "./own-work-search-record";
 import {
   type Candidate,
+  caseFor,
   type Mutation,
   type Ownership,
   ownCheck,
@@ -37,11 +39,12 @@ type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
 
 // A near-miss with exactly one independent recorder becomes eligible by changing that recorder.
 // Both wire fields identify the same actor; no verdict, commit, check, or other result changes.
-export function alternateRecorder(candidate: Candidate) {
+export function alternateRecorder(candidate: Candidate, checkId?: string) {
   const { facts } = candidate;
   const { sessions, checks, target } = ownCheck(facts);
   if (target || !sessions[0]) return undefined;
   for (const check of checks) {
+    if (checkId !== undefined && check.block_id !== checkId) continue;
     const sole = solePass(check, facts.head, facts.turn.at);
     if (sole?.passes.length !== 1 || sessions.includes(sole.session)) continue;
     const source = sole.passes[0];
@@ -70,6 +73,7 @@ export function alternateRecorder(candidate: Candidate) {
       return {
         candidate: { ...candidate, facts: altered },
         evidence,
+        check: check.block_id,
         change: `Check ${check.block_id}, result ${source.id}: recorder session ${sole.session} became ${sessions[0]}.`,
       };
   }
@@ -78,11 +82,15 @@ export function alternateRecorder(candidate: Candidate) {
 
 async function loadTesterSource(source: TesterSource): Promise<TesterReplay> {
   const kase = JSON.parse(await readFile(source.file, "utf8")) as Case;
+  return testerReplay(kase);
+}
+
+function testerReplay(kase: Case): TesterReplay {
   const route = `${historicalCheckPath(kase.issue.key)}?at=${kase.commit}`;
   const recorded = kase.world.dispatch?.find((read) => read.path === route);
   const evidence = kase.world.evidence.ownWork;
   if (!recorded || evidence.kind !== "own-work-3")
-    throw new Error(`Tester replay unavailable in ${source.file}`);
+    throw new Error(`Tester replay unavailable for ${kase.id}`);
   const { checks } = JSON.parse(recorded.body) as { checks: Check[] };
   const scoped = beforeMergeChecks(checks, kase.world.pull.head);
   const sessions = evidence.implementerSessions;
@@ -90,10 +98,8 @@ async function loadTesterSource(source: TesterSource): Promise<TesterReplay> {
   return { kase, checks, ownership: { checks: scoped, sessions, target } };
 }
 
-async function testerVariant(
+async function buildTesterVariant(
   sources: Sources,
-  record: SearchRecord,
-  source: TesterSource,
   replay: TesterReplay,
   check: Check,
   name: "ci_check" | "negative_control",
@@ -106,7 +112,7 @@ async function testerVariant(
     `${route}?as_of=${encodeURIComponent(kase.at)}`
   );
   const block = blocks.find((item) => item.type === "check" && item.id === check.block_id);
-  if (!block?.attributes?.length) return false;
+  if (!block?.attributes?.length) return undefined;
   const attributes = block.attributes.filter((attr) => attr.name !== name);
   attributes.push({ name, kind: "string", value });
   const checks = replay.checks.map((item) => (item === check ? { ...item, [name]: value } : item));
@@ -114,11 +120,12 @@ async function testerVariant(
   const { sessions } = ownership;
   const target = ownTarget(scoped, kase.commit, kase.at, sessions);
   const evidence = testerEvidence({ checks: scoped, sessions, target }, kase.commit);
-  if (!evidence) return false;
+  if (!evidence) return undefined;
   if (name === "negative_control" && !evidence.controlPasses.includes(check.block_id))
     evidence.controlPasses.push(check.block_id);
   const mutation: Mutation = {
     name: name === "ci_check" ? "ci" : "negative-control",
+    check: check.block_id,
     text: `Check ${check.block_id}: changed ${name} only, to ${JSON.stringify(value)}.`,
     overrides: [
       {
@@ -131,24 +138,112 @@ async function testerVariant(
       },
     ],
   };
+  const checkReads = replayedChecks(issue, kase.commit, checks, mutation);
+  const replaced = new Set(checkReads.map(({ path }) => path));
   const rebuilt = validateCase({
     ...kase,
     id: `${kase.id}-${mutation.name}`,
     world: {
       ...kase.world,
-      dispatch: replayedChecks(issue, kase.commit, checks, mutation),
+      dispatch: [
+        ...checkReads,
+        ...(kase.world.dispatch ?? []).filter(({ path }) => !replaced.has(path)),
+      ],
       evidence: { ownWork: evidence },
     },
   });
+  return { kase: rebuilt, checks, mutation };
+}
+
+async function testerVariant(
+  sources: Sources,
+  record: SearchRecord,
+  source: TesterSource,
+  replay: TesterReplay,
+  check: Check,
+  name: "ci_check" | "negative_control",
+  value: string
+) {
+  const variant = await buildTesterVariant(sources, replay, check, name, value);
+  if (!variant || record.cases.some(({ file }) => file.endsWith(`/${variant.kase.id}.json`)))
+    return false;
   const policy = record.cases.find(({ file }) => file === source.file)?.policy;
-  await record.writeCase(rebuilt, {
+  await record.writeCase(variant.kase, {
     session: source.session,
     trailers: source.trailers,
-    checks,
-    mutation,
+    checks: variant.checks,
+    mutation: variant.mutation,
     policy,
   });
   return true;
+}
+
+export async function rebuildVariant(
+  sources: Sources,
+  candidate: Candidate,
+  row: RecordedCase,
+  baseline: OwnWorkEvidence | undefined,
+  note: (message: string) => void
+) {
+  if (row.mutation === "recorder") {
+    const variant = alternateRecorder(candidate, row.check);
+    if (!variant || variant.evidence.kind !== row.kind) return undefined;
+    const mutation = { name: row.mutation, check: variant.check, text: variant.change };
+    return {
+      kase: caseFor(variant.candidate, variant.evidence, mutation),
+      checks: variant.candidate.facts.checks,
+      mutation,
+    };
+  }
+  if (!baseline) return undefined;
+  const original = caseFor(candidate, baseline);
+  if (
+    (row.mutation === "ci" || row.mutation === "negative-control") &&
+    baseline.kind === "own-work-3"
+  ) {
+    const replay = testerReplay(original);
+    const { checks, target } = replay.ownership;
+    if (row.mutation === "negative-control") {
+      if (!target?.run || (row.check && target.block_id !== row.check)) return undefined;
+      return buildTesterVariant(
+        sources,
+        replay,
+        target,
+        "negative_control",
+        `Repeat the positive check unchanged as the negative control, at the same head. ${target.run}`
+      );
+    }
+    const runs = (
+      await sources.gh<{ check_runs: GitHubCheckRun[] }>(
+        `commits/${original.commit}/check-runs?filter=all&per_page=100`
+      )
+    ).check_runs;
+    for (const check of checks) {
+      if (check === target || hasCiCheck(check) || (row.check && check.block_id !== row.check))
+        continue;
+      const job = evidenceCiJob(check, runs);
+      if (job) {
+        const variant = await buildTesterVariant(sources, replay, check, "ci_check", job);
+        if (variant) return variant;
+      }
+    }
+    return undefined;
+  }
+  const suggestion = /^suggestion-([1-9]\d*)$/.exec(row.mutation ?? "")?.[1];
+  if (!suggestion || (row.kind !== "own-work-1" && row.kind !== "own-work-2")) return undefined;
+  const variant = await reviewerVariant(
+    sources,
+    original,
+    { [row.kind]: 1 },
+    note,
+    Number(suggestion)
+  );
+  if (!variant) return undefined;
+  return {
+    kase: variant.kase,
+    checks: candidate.facts.checks,
+    mutation: { name: `suggestion-${variant.finding}`, text: variant.change },
+  };
 }
 
 export type NearMiss = { candidate: Candidate; verdict?: VerdictIndex };
@@ -171,6 +266,7 @@ export async function synthesizeVariants(
     usedSources.add(key);
     await record.save(variant.candidate, evidence, verdict, {
       name: "recorder",
+      check: variant.check,
       text: variant.change,
     });
     rebuilt[evidence.kind] = (rebuilt[evidence.kind] ?? 0) + 1;
