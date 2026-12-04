@@ -7,10 +7,9 @@
 # formatShapes(seedShapes(t, database, run)) after its seed at 0.01, keeping the lines whose count is
 # above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedBuildsTermStatisticsOnMainsSchema$' ./cmd/dispatch-seed/
-# Migration 20261128230939_search_coverage_project_counts stops writing deployment-wide
-# search_coverage_deltas and writes per-project search_coverage_project_deltas instead, so the
-# seed shape holds search_coverage_project_deltas (count from the current small-scale seed) in
-# place of search_coverage_deltas.
+# Every count is that capture's but search_coverage_project_deltas's, which is the count CI's
+# envoy-go (leg 3) logged for this test's seed at scale 0.001 at commit
+# 5cd4de2965c1af9fb52e608df5580df187aea50c (job 144785626787).
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
