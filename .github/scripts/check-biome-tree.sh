@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The lint job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
-# pins, with Biome's own output and exit status, and a failure for each file that Biome skips for
-# its size.
+# pins, with Biome's own output and exit status, a failure for each file that Biome skips for
+# its size, and the policy of the sleep rule.
 #
 # Biome reads nothing of a file at or above files.maxSize. It prints a diagnostic ("The size of the
 # file is ..., which exceeds the configured maximum of ...") and still exits 0: an info up to Biome
@@ -15,11 +15,23 @@
 # (--max-diagnostics=none), since by default Biome prints only the first 20, and turns colours off
 # so that the lines it reads are plain text.
 #
+# The run's diagnostics include those of the sleep rule, .github/biome/no-test-sleep.grit, a Biome
+# plugin the configurations run on each test file outside packages/dispatch/e2e and
+# packages/dispatch/web/src that is not on the Bun list, .github/biome/bun-sleep-allowlist.json:
+# each real-clock sleep there is an error with its file and line. After the run, whatever its
+# status, check-biome-tree-sleeps.ts checks what would keep the rule from a test file, or the list
+# from only getting shorter, and says which it found: a missing matcher, list or
+# packages/dispatch/biome/fixed-waits.json, a list entry that is not valid, a test file Biome does
+# not read or no plugin override runs on, a "!" entry the list does not hold, a comment that
+# suppresses the rule, a listed file with no sleep left, and a key the list at the base lacks.
+#
 # Exits with Biome's status when Biome fails, after naming any file it skipped. Otherwise exits 1
-# when Biome skipped one or more files for their size, each named in a GitHub annotation. Exits 2
-# when the run cannot show what Biome read: node_modules holds no Biome, Biome printed no summary or
-# a summary of no file checked, or it printed a size diagnostic that this script cannot match to a
-# file. A run that read nothing is never reported clean.
+# when Biome skipped one or more files for their size, each named in a GitHub annotation, or when
+# the sleep policy is broken. Exits 2 when the run cannot show what Biome read: node_modules holds
+# no Biome, Biome printed no summary or a summary of no file checked, or it printed a size
+# diagnostic that this script cannot match to a file; and when the sleep policy cannot be read,
+# which a tree whose matcher, list and configuration references are all gone is. A run that read
+# nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
 # CI runs it in ci.yaml's lint job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
@@ -52,6 +64,9 @@ set -e
 skipped=()
 messages=()
 pending=""
+# What the run says of the tree beside Biome's own status: 1 for a file Biome skipped for its size,
+# 2 where this check cannot tell what Biome read.
+tree_status=0
 while IFS= read -r line; do
   if [[ "$line" =~ ^([^ ].*)\ check(\ .*)?$ ]]; then
     pending=${BASH_REMATCH[1]}
@@ -61,7 +76,8 @@ while IFS= read -r line; do
   if [[ "$line" =~ ^\ \ [^\ ]+\ (The\ size\ of\ the\ file\ is\ .*exceeds\ the\ configured\ maximum.*)$ ]]; then
     if [ -z "$pending" ]; then
       echo "check-biome-tree: Biome printed a size diagnostic with no file header before it, so this check cannot name the file Biome skipped: ${BASH_REMATCH[1]}" >&2
-      exit 2
+      tree_status=2
+      break
     fi
     skipped+=("$pending")
     messages+=("${BASH_REMATCH[1]}")
@@ -93,20 +109,45 @@ for i in "${!skipped[@]}"; do
   echo "::error file=$(escape_property "$path")::$(escape_message "$path: Biome reads none of this file and still exits 0. ${messages[$i]} Split the file, or raise files.maxSize in the Biome configuration that applies to it.")"
 done
 
-if [ "$biome_status" -ne 0 ]; then
+if [ "$tree_status" -eq 0 ] && [ "$biome_status" -eq 0 ]; then
+  if [ "${#skipped[@]}" -gt 0 ]; then
+    echo "check-biome-tree: Biome skipped ${#skipped[@]} file(s) for their size"
+    tree_status=1
+  # Biome's summary line, `Checked <n> file(s) in <time>.`, is the record that the run read the tree.
+  elif ! checked=$(grep -oE '^Checked [0-9]+ files? in ' "$log"); then
+    echo "check-biome-tree: Biome printed no summary line, so this check cannot tell what it read" >&2
+    tree_status=2
+  elif [[ "$checked" =~ ^Checked\ 0\  ]]; then
+    echo "check-biome-tree: Biome checked no file, so this check has nothing to call clean" >&2
+    tree_status=2
+  else
+    echo "check-biome-tree: Biome skipped no file for its size"
+  fi
+fi
+
+# The sleep policy runs whatever the run above found, so that one run names every fault. It reads
+# none of that run's output: it runs Biome itself for each output it needs.
+if command -v bun > /dev/null; then
+  set +e
+  bun .github/scripts/check-biome-tree-sleeps.ts
+  policy_status=$?
+  set -e
+else
+  echo "check-biome-tree: bun is not on PATH, so the sleep policy cannot be read" >&2
+  policy_status=2
+fi
+
+# A size diagnostic this check cannot match to a file exits 2; otherwise Biome's own status wins
+# when Biome failed, and else the worse of the tree's and the policy's, 2 before 1. A status of the
+# policy's other than 0 and 1, which only a crash of bun prints, reads as 2.
+if [ "$biome_status" -ne 0 ] && [ "$tree_status" -ne 2 ]; then
   exit "$biome_status"
 fi
-if [ "${#skipped[@]}" -gt 0 ]; then
-  echo "check-biome-tree: Biome skipped ${#skipped[@]} file(s) for their size"
-  exit 1
+case $policy_status in
+  0 | 1) ;;
+  *) policy_status=2 ;;
+esac
+if [ "$policy_status" -gt "$tree_status" ]; then
+  exit "$policy_status"
 fi
-# Biome's summary line, `Checked <n> file(s) in <time>.`, is the record that the run read the tree.
-if ! checked=$(grep -oE '^Checked [0-9]+ files? in ' "$log"); then
-  echo "check-biome-tree: Biome printed no summary line, so this check cannot tell what it read" >&2
-  exit 2
-fi
-if [[ "$checked" =~ ^Checked\ 0\  ]]; then
-  echo "check-biome-tree: Biome checked no file, so this check has nothing to call clean" >&2
-  exit 2
-fi
-echo "check-biome-tree: Biome skipped no file for its size"
+exit "$tree_status"

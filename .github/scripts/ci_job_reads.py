@@ -387,6 +387,7 @@ def biome(where):
     return reads(
         ("biome.json", f"{where}: Biome reads the root config"),
         (".gitignore", f"{where}: `biome.json#useIgnoreFile`, in its vcs block, reads the root .gitignore"),
+        (".github/biome/no-test-sleep.grit", f"{where}: Biome runs the sleep rule's plugin, which an override of the config names"),
     )
 
 

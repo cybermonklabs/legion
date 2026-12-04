@@ -12,11 +12,40 @@
 # when Biome prints no summary, checks no file, or prints a size diagnostic it cannot match to a
 # file. A tree with no Biome under node_modules exits 2 too.
 #
+# The sleep policy, which the script runs after Biome (check-biome-tree-sleeps.ts):
+#   * the matcher, .github/biome/no-test-sleep.grit, reports each of its 22 reporting shapes on its
+#     own line and none of its 10 silent ones;
+#   * a sleep is reported with its file and line under each of the three configuration shapes (the
+#     root's, packages/claude-envoy's and packages/test-fixtures'), in a new file of
+#     packages/dispatch outside its two excluded paths, and in a *.test.tsx and a *.e2e.ts file,
+#     and no file under packages/dispatch/e2e or packages/dispatch/web/src is read;
+#   * a tracked test file fails, named, when Biome's file discovery leaves it out (a files.includes
+#     force-ignore of the root or of a nested configuration, or a .gitignore), when its configuration
+#     has no plugin override (plant 7), when no plugin override includes it (a new top-level
+#     directory), and when the linter is off for it; the eight packages/proof-editor/src/tests copies
+#     the linter is turned back on for report a sleep and no other rule;
+#   * a listed file still fails Biome's other checks, and a missing
+#     packages/dispatch/biome/fixed-waits.json fails, named (plant 8);
+#   * the matcher, the list and every configuration reference all gone exits 2;
+#   * a list entry with no reason, a reason under eight words, a category of neither kind, a path
+#     of no tracked test file, unsorted keys, a "!" entry the list lacks and a list entry with no
+#     "!" entry, an unexpected directory or glob exclusion, a root override without one of its four
+#     scope exclusions, and a listed file the rule reports nothing in each fail;
+#   * each of the nine comments that suppress the rule fails, naming its line, while a string that
+#     holds one and a suppression of another rule pass;
+#   * the list only gets shorter against its base: a removal and a first list pass, an addition, a
+#     swap and a re-addition fail, and an unreadable base or a base list that is not JSON exits 2.
+#     The base is BIOME_SLEEP_BASE, the merge base of a pull request's head with origin/main (a
+#     one-commit-deep and a whole checkout of its merge ref), and a merge group's base commit;
+#   * through a stand-in Biome, a JSON report that is not JSON, a crash that prints no report, a
+#     plugin diagnostic with no file, and a verbose run with no "Files processed:" list each exit 2.
+#
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the copy puts at the fixture root. It is a copy, not a symbolic link: Biome 2.5.15
 # panics on a file symlink that points outside the project (biomejs/biome#12984,
-# .github/ci-notes/ci.md#why-biome-is-pinned). Every case but the stand-in ones also links in
+# .github/ci-notes/ci.md#why-biome-is-pinned). The policy script and the matcher are copied the
+# same way. Every case but the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
 # over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
 # "Check the whole tree with Biome"), on every change.
@@ -28,6 +57,8 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-biome-tree.sh"
+sleeps_script="$script_dir/check-biome-tree-sleeps.ts"
+matcher=$(cd "$script_dir/../biome" && pwd)/no-test-sleep.grit
 node_modules=$(cd "$script_dir/../.." && pwd)/node_modules
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -36,27 +67,100 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
+command -v bun > /dev/null || { echo "  FAIL: bun is required" >&2; exit 1; }
 [ -x "$node_modules/.bin/biome" ] || { echo "  FAIL: $node_modules/.bin/biome is missing; run bun install first" >&2; exit 1; }
+[ -f "$matcher" ] || { echo "  FAIL: $matcher is missing" >&2; exit 1; }
 
-# fixture <name> [max size]: a git repository whose biome.json sets files.maxSize (2000 bytes
-# unless given), with one small TypeScript file and this repository's node_modules. Echoes its root.
+# root_config <root> [max size] [files.includes entries] [overrides] [plugin override entries]:
+# writes the fixture's biome.json in the shape of the repository's: files.maxSize (2000 bytes unless
+# given), .github left out of what Biome reads (the copied scripts and matcher are larger than that
+# limit, and the repository's own run reads them), JSON left unformatted, so a case writes its
+# configurations as it likes, and the override that runs the matcher on the same paths as the
+# repository's, with its four scope exclusions. The three last arguments are JSON text: entries
+# added to files.includes and to the plugin override's includes, each starting with a comma, and
+# overrides put before the plugin override, each ending with one.
+root_config() {
+  cat > "$1/biome.json" <<JSON
+{
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "maxSize": ${2:-2000}, "includes": ["**", "!!.github"${3:-}] },
+  "formatter": { "indentStyle": "space" },
+  "json": { "formatter": { "enabled": false } },
+  "overrides": [${4:-}
+    {
+      "includes": [
+        "packages/**/*.test.ts", "packages/**/*.test.tsx", "packages/**/*.e2e.ts",
+        "scripts/**/*.test.ts", "scripts/**/*.test.tsx", "scripts/**/*.e2e.ts",
+        "tools/**/*.test.ts", "tools/**/*.test.tsx", "tools/**/*.e2e.ts",
+        "docs/**/*.test.ts", "docs/**/*.test.tsx", "docs/**/*.e2e.ts",
+        "*.test.ts", "*.test.tsx", "*.e2e.ts",
+        "!packages/dispatch/e2e/**", "!packages/dispatch/web/src/**",
+        "!packages/claude-envoy/**", "!packages/test-fixtures/**"${5:-}
+      ],
+      "plugins": ["./.github/biome/no-test-sleep.grit"]
+    }
+  ]
+}
+JSON
+}
+
+# envoy_config <root> [plugin override entries] [files.includes entries]: packages/claude-envoy's
+# shape, a nested configuration that extends nothing, with its own files.includes and its own
+# plugin override. The arguments are JSON text, each starting with a comma.
+envoy_config() {
+  mkdir -p "$1/packages/claude-envoy"
+  cat > "$1/packages/claude-envoy/biome.json" <<JSON
+{
+  "root": false,
+  "files": { "includes": ["**", "!!dist"${3:-}] },
+  "formatter": { "indentStyle": "space" },
+  "json": { "formatter": { "enabled": false } },
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"${2:-}],
+      "plugins": ["../../.github/biome/no-test-sleep.grit"]
+    }
+  ]
+}
+JSON
+}
+
+# fixtures_config <root> [plugin override entries]: packages/test-fixtures' shape, a nested
+# configuration that extends the root's, with its own plugin override.
+fixtures_config() {
+  mkdir -p "$1/packages/test-fixtures"
+  cat > "$1/packages/test-fixtures/biome.json" <<JSON
+{
+  "root": false,
+  "extends": "//",
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"${2:-}],
+      "plugins": ["../../.github/biome/no-test-sleep.grit"]
+    }
+  ]
+}
+JSON
+}
+
+# fixture <name> [max size]: a git repository shaped as this one for Biome and its sleep rule: the
+# scripts, the matcher, an empty Bun list, the root configuration of root_config, an empty
+# packages/dispatch/biome/fixed-waits.json, one small TypeScript file and this repository's
+# node_modules, all staged and none committed. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/src"
-  cp "$check_script" "$root/.github/scripts/check-biome-tree.sh"
+  mkdir -p "$root/.github/scripts" "$root/.github/biome" "$root/src" "$root/packages/dispatch/biome"
+  cp "$check_script" "$sleeps_script" "$root/.github/scripts/"
+  cp "$matcher" "$root/.github/biome/no-test-sleep.grit"
+  list "$root"
+  printf '{}\n' > "$root/packages/dispatch/biome/fixed-waits.json"
   ln -s "$node_modules" "$root/node_modules"
   printf 'node_modules\n' > "$root/.gitignore"
-  cat > "$root/biome.json" <<JSON
-{
-  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "maxSize": ${2:-2000} },
-  "formatter": { "indentStyle": "space" }
-}
-JSON
+  root_config "$root" "${2:-2000}"
   ts "$root/src/small.ts" 100
   git -C "$root" init -q
   git -C "$root" add .
@@ -64,10 +168,11 @@ JSON
 }
 
 # stand_in <root> <script body>: replaces the fixture's node_modules with one whose only Biome is
-# a script of the case's own.
+# a script of the case's own, beside the typescript package the policy reads comments with.
 stand_in() {
   rm "$1/node_modules"
   mkdir -p "$1/node_modules/.bin"
+  ln -s "$node_modules/typescript" "$1/node_modules/typescript"
   printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1/node_modules/.bin/biome"
   chmod +x "$1/node_modules/.bin/biome"
 }
@@ -91,12 +196,65 @@ ts() {
   }' > "$1"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
+# sleepy <file>: a formatted test file that sleeps on the real clock at line 4, column 9.
+sleepy() {
+  mkdir -p "$(dirname "$1")"
+  printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n});\n' > "$1"
+}
+
+# calm <file>: the same test file, waiting for nothing but a settled promise.
+calm() {
+  mkdir -p "$(dirname "$1")"
+  printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  await Promise.resolve();\n});\n' > "$1"
+}
+
+REASON="Waits on a loopback server in another process, whose clock no fake timer moves."
+
+# entry <path> [category] [reason]: one entry of the Bun list, as JSON text.
+entry() {
+  printf '"%s": { "category": "%s", "reason": "%s" }' "$1" "${2:-outside-process-or-server}" "${3-$REASON}"
+}
+
+# list <root> [entry...]: writes the fixture's Bun list, holding the entries given in that order.
+list() {
+  local root=$1
+  shift
+  local IFS=,
+  printf '{ "entries": { %s } }\n' "$*" > "$root/.github/biome/bun-sleep-allowlist.json"
+}
+
+# leaving_out <path>...: the "!" entries of a plugin override for those paths, as JSON text that
+# starts with a comma.
+leaving_out() {
+  local path
+  for path in "$@"; do
+    printf ', "!%s"' "$path"
+  done
+}
+
+# commit <root> <message>: commits all the fixture holds, and echoes the commit.
+commit() {
+  git -C "$1" add -A
+  git -C "$1" -c user.name=check-biome-tree.test -c user.email=harness@example.invalid commit -q -m "$2"
+  git -C "$1" rev-parse HEAD
+}
+
+# run_check <root> [NAME=value...]: sets `out` to the combined output and `status` to the exit code.
+# The check runs with no GITHUB_EVENT_NAME, GITHUB_EVENT_PATH or BIOME_SLEEP_BASE but the ones a
+# case gives, so the event of the CI job that runs this harness never reaches a case.
 run_check() {
+  local root=$1
+  shift
   set +e
-  out=$(cd "$1" && .github/scripts/check-biome-tree.sh 2>&1)
+  out=$(cd "$root" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH -u BIOME_SLEEP_BASE "$@" \
+    .github/scripts/check-biome-tree.sh 2>&1)
   status=$?
   set -e
+}
+
+# reported <path>: the line numbers of each diagnostic the rule printed for that file, one a line.
+reported() {
+  grep -oE "^$1:[0-9]+:[0-9]+ plugin" <<< "$out" | cut -d: -f2 | sort -un || true
 }
 
 echo "case: a clean tree passes, with Biome's own output"
@@ -105,6 +263,8 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "keeps Biome's summary" "$(contains "$out" '^Checked [0-9]* files in ')"
 check "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
+check "says the sleep policy is clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 0 test file(s) in scope, 0 listed; ')"
+check "says it compared the list with no base" "$(contains "$out" 'compared with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group)$')"
 
 echo "case: a TypeScript file above the limit fails, naming the file (the control)"
 root=$(fixture over)
@@ -223,5 +383,652 @@ rm "$root/node_modules"
 run_check "$root"
 check "exits 2" "$(is "$status" 2)"
 check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*run bun install first')"
+
+# ---- The sleep rule. Each case below runs the real matcher through the real script.
+
+# The matcher's boundary: one shape a line, each line marked with what the rule must do there. The
+# shapes' own lines are not formatted (one of them is an arrow parameter without parentheses), so
+# the fixture turns the formatter and the assist off for them, and leaves the linter on. The file
+# of shapes is larger than the fixtures' 2000 bytes, so this one takes the root's limit of 2 MiB.
+echo "case: the matcher reports each of its 22 reporting shapes and none of its 10 silent ones"
+root=$(fixture shapes 2097152)
+root_config "$root" 2097152 '' '
+    { "includes": ["packages/shapes/**"], "formatter": { "enabled": false }, "assist": { "enabled": false } },'
+mkdir -p "$root/packages/shapes"
+cat > "$root/packages/shapes/sleeps.test.ts" <<'TS'
+const page = { waitForTimeout: (ms: number) => Promise.resolve(ms) };
+const other = () => {};
+const tick = () => {};
+await Bun.sleep(1); // reports
+await Bun["sleep"](1); // reports
+await Bun?.sleep(1); // reports
+Bun.sleepSync(1); // reports
+await page.waitForTimeout(10); // reports
+await new Promise((r) => setTimeout(r, 10)); // reports
+await new Promise<void>((r) => { setTimeout(r, 10); }); // reports
+await new Promise((resolve) => setTimeout(() => resolve({ ok: 1 }), 10)); // reports
+await new Promise(function (resolve) { return globalThis.setTimeout(resolve, 10); }); // reports
+await new Promise((r) => void setTimeout(r)); // reports
+await new Promise(r => setTimeout(r, 10)); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve, 0); await promise; } // reports
+{ const { promise, resolve: wake } = Promise.withResolvers<void>(); setTimeout(wake, 10); await promise; } // reports
+{ const x = Promise.withResolvers<void>(); setTimeout(x.resolve, 10); await x.promise; } // reports
+{ const y = Promise.withResolvers<void>(); setTimeout(() => y.resolve(), 10); await y.promise; } // reports
+{ const z = Promise.withResolvers<void>(); setTimeout(() => { z.resolve(); }, 10); await z.promise; } // reports
+await new Promise<void>((r) => setTimeout(r, 10, undefined)); // reports
+{ const w = Promise.withResolvers<void>(); setTimeout(w.resolve, 10, undefined); await w.promise; } // reports
+await new Promise<void>((done) => { const g = Promise.withResolvers<void>(); setTimeout(g.resolve, 10); g.promise.then(done); }); // reports
+const text = "await Bun.sleep(1); new Promise((r) => setTimeout(r, 10))"; // silent
+await new Promise((_resolve, reject) => setTimeout(() => reject(new Error("timed out")), 10)).catch(() => text); // silent
+await new Promise((r) => setTimeout(() => { tick(); r(text); }, 10)); // silent
+await new Promise((r) => { const t = setTimeout(r, 10); clearTimeout(t); r(text); }); // silent
+{ const a = Promise.withResolvers<void>(); setTimeout(() => { tick(); a.resolve(); }, 10); await a.promise; } // silent
+setTimeout(other, 10); // silent
+{ const v = Promise.withResolvers<void>(); setTimeout(v.reject, 10); await v.promise.catch(other); } // silent
+{ const { promise, reject } = Promise.withResolvers<void>(); setTimeout(reject, 10); await promise.catch(other); } // silent
+{ const { promise, reject: fail } = Promise.withResolvers<void>(); setTimeout(fail, 10); await promise.catch(other); } // silent
+{ const guard = Promise.withResolvers<string>(); setTimeout(() => guard.resolve("never connected"), 100); await guard.promise; } // silent
+TS
+cat > "$root/packages/shapes/timers-named.test.ts" <<'TS'
+import { setTimeout } from "node:timers/promises";
+await setTimeout(10); // reports
+TS
+cat > "$root/packages/shapes/timers-namespace.test.ts" <<'TS'
+import * as timers from "node:timers/promises";
+import { setTimeout as delay } from "timers/promises";
+await timers.setTimeout(10); // reports
+await new Promise<void>((done) => delay(10).then(done)); // reports
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+shapes=0
+lines_reported=0
+for path in packages/shapes/sleeps.test.ts packages/shapes/timers-named.test.ts packages/shapes/timers-namespace.test.ts; do
+  lines=$(reported "$path")
+  lines_reported=$((lines_reported + $(grep -c . <<< "$lines" || true)))
+  while IFS=: read -r number text; do
+    shapes=$((shapes + 1))
+    check "reports $path:$number, ${text% // reports}" "$(grep -qx "$number" <<< "$lines" && echo true || echo false)"
+  done < <(grep -n ' // reports$' "$root/$path")
+  while IFS=: read -r number text; do
+    check "reports nothing at $path:$number, ${text% // silent}" "$(grep -qx "$number" <<< "$lines" && echo false || echo true)"
+  done < <(grep -n ' // silent$' "$root/$path")
+done
+check "the controls hold 22 reporting shapes" "$(is "$shapes" 22)"
+check "reports 22 lines, no more" "$(is "$lines_reported" 22)"
+check "says what each reported call is" "$(contains "$out" 'no-test-sleep: a resolver of Promise.withResolvers given to setTimeout in a test file')"
+
+echo "case: an unlisted sleep is reported with its file and line under each configuration shape and each suffix"
+root=$(fixture domains)
+envoy_config "$root"
+fixtures_config "$root"
+read_paths=(packages/contracts/src/scratch.test.ts packages/claude-envoy/tests/scratch.test.ts
+  packages/test-fixtures/src/scratch.test.ts packages/dispatch/scripts/scratch.test.ts
+  packages/contracts/src/scratch.test.tsx scripts/e2e/scratch.e2e.ts)
+unread_paths=(packages/dispatch/e2e/scratch.e2e.ts packages/dispatch/web/src/scratch.test.tsx)
+for path in "${read_paths[@]}" "${unread_paths[@]}"; do
+  sleepy "$root/$path"
+done
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the rule and what it found" "$(contains "$out" 'no-test-sleep: a call that sleeps on the real clock in a test file')"
+for path in "${read_paths[@]}"; do
+  check "reports $path:4" "$(contains "$out" "^$path:4:9 plugin")"
+done
+for path in "${unread_paths[@]}"; do
+  check "reads nothing of $path" "$(is "$(contains "$out" "$path")" false)"
+done
+check "counts the six test files in scope" "$(contains "$out" '^check-biome-tree: sleep policy clean: 6 test file(s) in scope, 0 listed; ')"
+
+echo "case: a tracked test file Biome's file discovery leaves out fails, naming the file"
+root=$(fixture discovery)
+root_config "$root" 2000 ', "!!packages/contracts/fixtures/classification"'
+envoy_config "$root" '' ', "!!tests/skipped"'
+printf 'node_modules\nscripts/ignored/\n' > "$root/.gitignore"
+calm "$root/packages/contracts/src/read.test.ts"
+left_out=(packages/contracts/fixtures/classification/scratch.test.ts packages/claude-envoy/tests/skipped/scratch.test.ts
+  scripts/ignored/scratch.test.ts)
+for path in "${left_out[@]}"; do
+  calm "$root/$path"
+done
+git -C "$root" add .
+git -C "$root" add -f scripts/ignored/scratch.test.ts
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+for path in "${left_out[@]}"; do
+  check "names $path" "$(contains "$out" "^check-biome-tree: $path: Biome does not read this test file")"
+done
+check "names no file Biome reads" "$(is "$(contains "$out" 'read.test.ts: Biome does not read')" false)"
+
+echo "case: a test file under a nested configuration with no plugin override fails, naming the configuration (plant 7)"
+root=$(fixture no-envoy-override)
+mkdir -p "$root/packages/claude-envoy"
+printf '{ "root": false, "files": { "includes": ["**", "!!dist"] }, "formatter": { "indentStyle": "space" }, "json": { "formatter": { "enabled": false } } }\n' \
+  > "$root/packages/claude-envoy/biome.json"
+sleepy "$root/packages/claude-envoy/tests/scratch.test.ts"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" '^packages/claude-envoy/tests/scratch.test.ts:4:9 plugin')" false)"
+check "names the file and the configuration" \
+  "$(contains "$out" '^check-biome-tree: packages/claude-envoy/tests/scratch.test.ts: packages/claude-envoy/biome.json holds no override whose plugins name .github/biome/no-test-sleep.grit')"
+
+echo "case: a test file under a new top-level directory, which no plugin override includes, fails"
+root=$(fixture new-top)
+sleepy "$root/newtop/scratch.test.ts"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" '^newtop/scratch.test.ts:4:9 plugin')" false)"
+check "names the file and the configuration" \
+  "$(contains "$out" '^check-biome-tree: newtop/scratch.test.ts: no plugin override of biome.json includes this file')"
+
+# The root biome.json's first override turns the linter off for packages/proof-editor/src, and a
+# later one turns it back on, with no rule of its own, for eight of the test files there.
+PROOF_OFF='
+    {
+      "includes": ["packages/proof-editor/src/**"],
+      "assist": { "enabled": false },
+      "formatter": { "enabled": false },
+      "linter": { "enabled": false }
+    },'
+COVERED_COPIES=(block-ids block-schema dispatch-action-bar-position dispatch-links headless-no-dom
+  raw-html-import soft-break-import typed-block-commands)
+covered_override() {
+  local name sep=""
+  printf '\n    {\n      "includes": ['
+  for name in "${COVERED_COPIES[@]}"; do
+    printf '%s"packages/proof-editor/src/tests/%s.test.ts"' "$sep" "$name"
+    sep=", "
+  done
+  printf '],\n      "linter": {\n        "enabled": true,\n'
+  printf '        "rules": { "preset": "none", "suspicious": { "noImportCycles": "off" }, "nursery": { "noFloatingPromises": "off" } }\n'
+  printf '      }\n    },'
+}
+
+echo "case: a test file the linter is off for fails, naming the file and the configuration"
+root=$(fixture linter-off)
+root_config "$root" 2000 '' "$PROOF_OFF"
+sleepy "$root/packages/proof-editor/src/tests/uncovered.test.ts"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" '^packages/proof-editor/src/tests/uncovered.test.ts:4:9 plugin')" false)"
+check "names the file, the configuration and the linter" \
+  "$(contains "$out" '^check-biome-tree: packages/proof-editor/src/tests/uncovered.test.ts: the linter is off for this file under biome.json')"
+
+echo "case: the eight packages/proof-editor/src/tests copies the linter is turned back on for report a sleep and no other rule"
+root=$(fixture proof-copies)
+root_config "$root" 2000 '' "$PROOF_OFF$(covered_override)"
+for name in "${COVERED_COPIES[@]}" control; do
+  path=packages/proof-editor/src/tests/$name.test.ts
+  [ "$name" = control ] && path=packages/contracts/src/debugger.test.ts
+  mkdir -p "$root/$(dirname "$path")"
+  printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n  debugger;\n});\n' > "$root/$path"
+done
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+for name in "${COVERED_COPIES[@]}"; do
+  check "reports packages/proof-editor/src/tests/$name.test.ts:4" \
+    "$(contains "$out" "^packages/proof-editor/src/tests/$name.test.ts:4:9 plugin")"
+done
+check "reports no other rule in them" \
+  "$(is "$(contains "$out" '^packages/proof-editor/src/tests/[a-z-]*\.test\.ts:[0-9]*:[0-9]* lint/')" false)"
+check "the same file elsewhere reports its debugger statement (the control)" \
+  "$(contains "$out" '^packages/contracts/src/debugger.test.ts:5:3 lint/suspicious/noDebugger')"
+check "counts them in scope and finds them covered" "$(contains "$out" '^check-biome-tree: sleep policy clean: 9 test file(s) in scope, 0 listed; ')"
+
+# listing <root> <path>...: makes each path a staged test file that sleeps, lists it with a valid
+# entry, in the order given, and leaves it out of the root's plugin override.
+listing() {
+  local root=$1 path entries=()
+  shift
+  root_config "$root" 2000 '' '' "$(leaving_out "$@")"
+  for path in "$@"; do
+    sleepy "$root/$path"
+    entries+=("$(entry "$path")")
+  done
+  list "$root" "${entries[@]}"
+  git -C "$root" add -A
+}
+
+A=packages/contracts/src/a.test.ts
+B=packages/contracts/src/b.test.ts
+C=packages/contracts/src/c.test.ts
+
+echo "case: a listed file with a valid entry and its one \"!\" entry passes (the control)"
+root=$(fixture listed)
+listing "$root" "$A"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "Biome reports no sleep there" "$(is "$(contains "$out" "^$A:4:9 plugin")" false)"
+check "counts it as listed" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 1 listed; ')"
+
+echo "case: a listed file still fails Biome's other checks (formatting)"
+root=$(fixture listed-format)
+listing "$root" "$A"
+printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  await   Bun.sleep(1);\n});\n' > "$root/$A"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "keeps Biome's formatting diagnostic" "$(contains "$out" 'Formatter would have printed the following content')"
+check "reports no sleep there" "$(is "$(contains "$out" "^$A:[0-9]*:[0-9]* plugin")" false)"
+check "finds the policy clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 1 listed; ')"
+
+echo "case: a missing packages/dispatch/biome/fixed-waits.json fails, naming it (plant 8)"
+root=$(fixture no-fixed-waits)
+rm "$root/packages/dispatch/biome/fixed-waits.json"
+git -C "$root" add -A
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" '^check-biome-tree: packages/dispatch/biome/fixed-waits.json: missing')"
+check "does not call the policy clean" "$(is "$(contains "$out" 'sleep policy clean')" false)"
+
+echo "case: the matcher, the list and every configuration reference all gone exits 2, never clean"
+root=$(fixture all-gone)
+rm "$root/.github/biome/no-test-sleep.grit" "$root/.github/biome/bun-sleep-allowlist.json"
+cat > "$root/biome.json" <<'JSON'
+{
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "maxSize": 2000, "includes": ["**", "!!.github"] },
+  "formatter": { "indentStyle": "space" },
+  "json": { "formatter": { "enabled": false } }
+}
+JSON
+sleepy "$root/packages/contracts/src/scratch.test.ts"
+git -C "$root" add -A
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "Biome alone finds the tree clean" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
+check "says it cannot read the policy, naming the matcher" \
+  "$(contains "$out" '^check-biome-tree: the sleep policy cannot be read: .github/biome/no-test-sleep.grit is missing')"
+check "does not call the policy clean" "$(is "$(contains "$out" 'sleep policy clean')" false)"
+
+LIST=.github/biome/bun-sleep-allowlist.json
+
+echo "case: a list entry with no reason fails"
+root=$(fixture no-reason)
+listing "$root" "$A"
+list "$root" "\"$A\": { \"category\": \"outside-process-or-server\" }"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry" "$(contains "$out" "^check-biome-tree: $LIST: $A: no reason")"
+
+echo "case: a list entry with a reason under eight words fails"
+root=$(fixture short-reason)
+listing "$root" "$A"
+list "$root" "$(entry "$A" outside-process-or-server "Waits on a real server.")"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and its count" "$(contains "$out" "^check-biome-tree: $LIST: $A: a reason of 5 words, under the 8 a reason takes")"
+
+echo "case: a list entry with a category of neither kind fails"
+root=$(fixture bad-category)
+listing "$root" "$A"
+list "$root" "$(entry "$A" flaky)"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and the two categories" \
+  "$(contains "$out" "^check-biome-tree: $LIST: $A: category \"flaky\" is neither outside-process-or-server nor timing-as-subject")"
+
+echo "case: a list entry whose path is no tracked test file in scope fails"
+root=$(fixture bad-paths)
+ghost=packages/contracts/src/ghost.test.ts
+helper=packages/contracts/src/helper.ts
+excluded=packages/dispatch/e2e/listed.e2e.ts
+root_config "$root" 2000 '' '' "$(leaving_out "$ghost" "$helper" "$excluded")"
+ts "$root/$helper" 100
+sleepy "$root/$excluded"
+list "$root" "$(entry "$ghost")" "$(entry "$helper")" "$(entry "$excluded")"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the untracked path" "$(contains "$out" "^check-biome-tree: $LIST: $ghost: no tracked file")"
+check "names the path of another suffix" "$(contains "$out" "^check-biome-tree: $LIST: $helper: no test file of a suffix the rule reads")"
+check "names the path the rule leaves out" \
+  "$(contains "$out" "^check-biome-tree: $LIST: $excluded: under packages/dispatch/e2e or packages/dispatch/web/src")"
+
+echo "case: list keys out of order fail"
+root=$(fixture unsorted)
+listing "$root" "$A" "$B"
+list "$root" "$(entry "$B")" "$(entry "$A")"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the key out of order" "$(contains "$out" "^check-biome-tree: $LIST: $A: listed after $B, so the keys are not sorted")"
+
+echo "case: a \"!\" entry of a plugin override that the list does not hold fails"
+root=$(fixture unlisted-exclusion)
+listing "$root" "$A"
+list "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "Biome alone reports no sleep there" "$(is "$(contains "$out" "^$A:4:9 plugin")" false)"
+check "names the configuration and the path" \
+  "$(contains "$out" "^check-biome-tree: biome.json: the plugin override leaves out $A, which $LIST does not list")"
+
+echo "case: a list entry that no plugin override leaves out fails"
+root=$(fixture list-only)
+sleepy "$root/$A"
+list "$root" "$(entry "$A")"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry" "$(contains "$out" "^check-biome-tree: $LIST: $A: listed, but no plugin override leaves it out")"
+
+echo "case: a listed file that another configuration's override leaves out fails, naming its own configuration"
+root=$(fixture other-config)
+envoy_path=packages/claude-envoy/tests/listed.test.ts
+envoy_config "$root"
+root_config "$root" 2000 '' '' "$(leaving_out "$envoy_path")"
+sleepy "$root/$envoy_path"
+list "$root" "$(entry "$envoy_path")"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names its configuration and the entry it lacks" \
+  "$(contains "$out" "^check-biome-tree: $envoy_path: listed, so the plugin override of packages/claude-envoy/biome.json must leave it out with exactly one \"!tests/listed.test.ts\" entry, and it has 0")"
+
+echo "case: a plugin override that leaves out a directory or a glob fails, at the root and in a nested configuration"
+root=$(fixture unexpected-exclusions)
+root_config "$root" 2000 '' '' ', "!packages/contracts/**", "!packages/legacy"'
+envoy_config "$root" ', "!tests/**"'
+for path in packages/legacy/a.test.ts packages/claude-envoy/tests/a.test.ts "$A"; do
+  calm "$root/$path"
+done
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the root glob" "$(contains "$out" '^check-biome-tree: biome.json: the plugin override leaves out "!packages/contracts/[*][*]", a glob')"
+check "names the root directory" "$(contains "$out" '^check-biome-tree: biome.json: the plugin override leaves out "!packages/legacy", a directory')"
+check "names the nested glob" \
+  "$(contains "$out" '^check-biome-tree: packages/claude-envoy/biome.json: the plugin override leaves out "!tests/[*][*]", a glob')"
+
+echo "case: a root plugin override without one of its four scope exclusions fails"
+root=$(fixture scope-exclusions)
+cat > "$root/biome.json" <<'JSON'
+{
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "maxSize": 2000, "includes": ["**", "!!.github"] },
+  "formatter": { "indentStyle": "space" },
+  "json": { "formatter": { "enabled": false } },
+  "overrides": [
+    {
+      "includes": [
+        "packages/**/*.test.ts", "!packages/dispatch/e2e/**", "!packages/dispatch/web/src/**",
+        "!packages/claude-envoy/**"
+      ],
+      "plugins": ["./.github/biome/no-test-sleep.grit"]
+    }
+  ]
+}
+JSON
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the scope exclusion it lacks" \
+  "$(contains "$out" '^check-biome-tree: biome.json: the plugin override does not leave out "!packages/test-fixtures/[*][*]", one of the four paths the root override leaves out')"
+
+echo "case: a listed file the rule reports no sleep in any more fails (a stale entry)"
+root=$(fixture stale)
+listing "$root" "$A"
+calm "$root/$A"
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the stale entry" "$(contains "$out" "^check-biome-tree: $A: listed, but the rule reports no sleep in it")"
+
+echo "case: each of the nine comments that suppress the rule fails, naming its file and line (plant 6)"
+root=$(fixture suppressions)
+suppressed_paths=()
+suppressed_lines=()
+suppressed_forms=()
+for kind in "" -all -start; do
+  for category in lint lint/plugin lint/plugin/no-test-sleep; do
+    path=packages/contracts/src/suppressed-$((${#suppressed_paths[@]} + 1)).test.ts
+    mkdir -p "$root/$(dirname "$path")"
+    case $kind in
+      "")
+        printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  // biome-ignore %s: scratch\n  await Bun.sleep(1);\n});\n' "$category" > "$root/$path"
+        line=4 ;;
+      -all)
+        printf '// biome-ignore-all %s: scratch\nimport { test } from "bun:test";\n\ntest("waits", async () => {\n  await Bun.sleep(1);\n});\n' "$category" > "$root/$path"
+        line=1 ;;
+      -start)
+        printf 'import { test } from "bun:test";\n\ntest("waits", async () => {\n  // biome-ignore-start %s: scratch\n  await Bun.sleep(1);\n  // biome-ignore-end %s: scratch\n});\n' "$category" "$category" > "$root/$path"
+        line=4 ;;
+    esac
+    suppressed_paths+=("$path")
+    suppressed_lines+=("$line")
+    suppressed_forms+=("biome-ignore$kind $category")
+  done
+done
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+for i in "${!suppressed_paths[@]}"; do
+  check "names ${suppressed_paths[$i]}:${suppressed_lines[$i]}, ${suppressed_forms[$i]}" \
+    "$(contains "$out" "^check-biome-tree: ${suppressed_paths[$i]}:${suppressed_lines[$i]}: a comment that suppresses the rule")"
+done
+check "names no end of a range" "$(is "$(contains "$out" ':6: a comment that suppresses the rule')" false)"
+
+echo "case: a string that holds a suppression, and a suppression of another rule, pass"
+root=$(fixture suppression-controls)
+mkdir -p "$root/packages/contracts/src"
+cat > "$root/packages/contracts/src/controls.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+
+const note = "// biome-ignore lint/plugin: no comment";
+
+test("reads", () => {
+  const template = `${note} /* biome-ignore-all lint: no comment */`;
+  // biome-ignore lint/suspicious/noExplicitAny: a rule of its own, not the sleep rule
+  const value: any = template;
+  expect(value).toContain("biome-ignore");
+});
+TS
+git -C "$root" add .
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "finds the policy clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 1 test file(s) in scope, 0 listed; ')"
+
+# ---- Shrink-only: the list at HEAD against the list at the base.
+
+echo "case: shrink-only: a removal against BIOME_SLEEP_BASE passes"
+root=$(fixture shrink-removal)
+listing "$root" "$A" "$B"
+base=$(commit "$root" "lists a and b")
+listing "$root" "$A"
+calm "$root/$B"
+git -C "$root" add -A
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "exits 0" "$(is "$status" 0)"
+check "says what it compared with" \
+  "$(contains "$out" "^check-biome-tree: sleep policy clean: 2 test file(s) in scope, 1 listed; no entry is new against the list at commit $base (BIOME_SLEEP_BASE=$base)$")"
+
+echo "case: shrink-only: an addition fails, though its reason is valid and its configuration matches"
+root=$(fixture shrink-addition)
+listing "$root" "$A" "$B"
+base=$(commit "$root" "lists a and b")
+listing "$root" "$A" "$B" "$C"
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "fails" "$(is "$status" 1)"
+check "names the new entry" "$(contains "$out" "^check-biome-tree: $LIST: $C: not on the list at commit $base (BIOME_SLEEP_BASE=$base); the list only gets shorter")"
+check "names no other" "$(is "$(grep -c 'not on the list at' <<< "$out")" 1)"
+
+echo "case: shrink-only: an equal-count swap fails"
+root=$(fixture shrink-swap)
+listing "$root" "$A" "$B"
+base=$(commit "$root" "lists a and b")
+listing "$root" "$A" "$C"
+calm "$root/$B"
+git -C "$root" add -A
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "fails" "$(is "$status" 1)"
+check "names the entry swapped in" "$(contains "$out" "^check-biome-tree: $LIST: $C: not on the list at commit $base (BIOME_SLEEP_BASE=$base)")"
+check "names no other" "$(is "$(grep -c 'not on the list at' <<< "$out")" 1)"
+
+echo "case: shrink-only: a removed entry added back fails"
+root=$(fixture shrink-readd)
+listing "$root" "$A" "$B"
+commit "$root" "lists a and b" > /dev/null
+listing "$root" "$A"
+calm "$root/$B"
+base=$(commit "$root" "converts b")
+listing "$root" "$A" "$B"
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "fails" "$(is "$status" 1)"
+check "names the entry added back" "$(contains "$out" "^check-biome-tree: $LIST: $B: not on the list at commit $base (BIOME_SLEEP_BASE=$base)")"
+
+echo "case: shrink-only: no list at the base (the first merge) passes"
+root=$(fixture shrink-first)
+rm "$root/.github/biome/bun-sleep-allowlist.json"
+base=$(commit "$root" "no list yet")
+listing "$root" "$A"
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "exits 0" "$(is "$status" 0)"
+check "says the base holds no list" "$(contains "$out" "; commit $base (BIOME_SLEEP_BASE=$base) holds no list, so this list is its first$")"
+
+echo "case: shrink-only: a base that cannot be read exits 2"
+root=$(fixture shrink-unreadable)
+run_check "$root" BIOME_SLEEP_BASE=no-such-commit
+check "exits 2" "$(is "$status" 2)"
+check "says it cannot read the base" \
+  "$(contains "$out" '^check-biome-tree: the sleep policy cannot be read: could not read the base, BIOME_SLEEP_BASE=no-such-commit: ')"
+
+echo "case: shrink-only: a list at the base that is not JSON exits 2"
+root=$(fixture shrink-malformed)
+printf '{ "entries": \n' > "$root/.github/biome/bun-sleep-allowlist.json"
+base=$(commit "$root" "a broken list")
+list "$root"
+git -C "$root" add -A
+run_check "$root" "BIOME_SLEEP_BASE=$base"
+check "exits 2" "$(is "$status" 2)"
+check "says the base's list is not JSON" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: $LIST at commit $base (BIOME_SLEEP_BASE=$base) is not JSON")"
+
+# The base of an event: an origin whose main moved on after two pull requests branched from it,
+# GitHub's merge ref of each (main's tip its first parent), and a merge queue branch. Each checkout
+# is made as actions/checkout makes one: the run's one commit, fetched from origin over file://.
+origin=$(fixture origin)
+git -C "$origin" symbolic-ref HEAD refs/heads/main
+listing "$origin" "$A" "$B"
+m0=$(commit "$origin" "main lists a and b")
+git -C "$origin" checkout -q -b adds-c
+listing "$origin" "$A" "$B" "$C"
+p1=$(commit "$origin" "pull request 1 lists c")
+git -C "$origin" checkout -q -b converts-b "$m0"
+listing "$origin" "$A"
+calm "$origin/$B"
+p2=$(commit "$origin" "pull request 2 converts b")
+git -C "$origin" checkout -q main
+ts "$origin/src/moved.ts" 100
+m1=$(commit "$origin" "main moves on")
+for pr in 1 2; do
+  head=$p1
+  [ "$pr" = 2 ] && head=$p2
+  git -C "$origin" checkout -q --detach main
+  git -C "$origin" -c user.name=check-biome-tree.test -c user.email=harness@example.invalid \
+    merge -q --no-ff -m "Merge $head into main" "$head"
+  git -C "$origin" update-ref "refs/pull/$pr/merge" HEAD
+done
+git -C "$origin" checkout -q main
+git -C "$origin" update-ref refs/heads/gh-readonly-queue/main/pr-1 refs/pull/1/merge
+git -C "$origin" config uploadpack.allowFilter true
+git -C "$origin" config uploadpack.allowAnySHA1InWant true
+
+# checkout_of <name> <ref> [depth]: a checkout of origin's <ref>, one commit deep unless the depth
+# given is 0 (the ref's whole history), with this repository's node_modules linked in. Echoes it.
+checkout_of() {
+  local root="$work/$1" depth=()
+  [ "${3:-1}" = 0 ] || depth=("--depth=${3:-1}")
+  git init -q "$root"
+  git -C "$root" remote add origin "file://$origin"
+  git -C "$root" fetch -q --no-tags "${depth[@]}" origin "$2"
+  git -C "$root" checkout -q --detach FETCH_HEAD
+  ln -s "$node_modules" "$root/node_modules"
+  echo "$root"
+}
+
+echo "case: shrink-only: a pull request's base is the merge base of its head with origin/main, in a one-commit-deep checkout"
+root=$(checkout_of pr-shallow refs/pull/1/merge)
+printf '{ "pull_request": { "head": { "sha": "%s" } } }\n' "$p1" > "$work/pr-1.json"
+check "the checkout is one commit deep" "$(is "$(git -C "$root" rev-parse --is-shallow-repository)" true)"
+run_check "$root" GITHUB_EVENT_NAME=pull_request "GITHUB_EVENT_PATH=$work/pr-1.json"
+check "fails" "$(is "$status" 1)"
+check "names the entry the pull request adds, against the merge base" \
+  "$(contains "$out" "^check-biome-tree: $LIST: $C: not on the list at commit $m0 (the merge base of the pull request's head $p1 with origin/main); ")"
+check "leaves the checkout no partial clone" "$(is "$(git -C "$root" config --get remote.origin.promisor || echo none)" none)"
+
+echo "case: shrink-only: the same base in a whole checkout, where a pull request that converts a listed file passes"
+root=$(checkout_of pr-whole refs/pull/2/merge 0)
+printf '{ "pull_request": { "head": { "sha": "%s" } } }\n' "$p2" > "$work/pr-2.json"
+run_check "$root" GITHUB_EVENT_NAME=pull_request "GITHUB_EVENT_PATH=$work/pr-2.json"
+check "exits 0" "$(is "$status" 0)"
+check "says what it compared with" \
+  "$(contains "$out" "; no entry is new against the list at commit $m0 (the merge base of the pull request's head $p2 with origin/main)$")"
+
+echo "case: shrink-only: a merge group's base is the group's base commit, fetched into a one-commit-deep checkout"
+root=$(checkout_of group refs/heads/gh-readonly-queue/main/pr-1)
+printf '{ "merge_group": { "base_sha": "%s", "head_sha": "%s" } }\n' "$m1" "$(git -C "$origin" rev-parse refs/pull/1/merge)" > "$work/group.json"
+run_check "$root" GITHUB_EVENT_NAME=merge_group "GITHUB_EVENT_PATH=$work/group.json"
+check "fails" "$(is "$status" 1)"
+check "names the entry the group adds, against its base" \
+  "$(contains "$out" "^check-biome-tree: $LIST: $C: not on the list at commit $m1 (the merge group's base); ")"
+
+# ---- Biome's two other outputs, in shapes a real run cannot be made to print (a stand-in Biome).
+
+VERBOSE_OK="printf '  i Files processed:\\n  \\n  - $A\\n  \\n'"
+
+# policy_stand_in <root> <lint --verbose body> <lint --reporter=json body>: a stand-in Biome whose
+# check prints a summary of files checked, and whose two lint runs do what the case gives.
+policy_stand_in() {
+  stand_in "$1" "case \"\$1\" in
+  check) echo 'Checked 3 files in 1ms. No fixes applied.' ;;
+  lint)
+    case \" \$* \" in
+      *' --verbose '*) $2 ;;
+      *) $3 ;;
+    esac ;;
+esac"
+}
+
+echo "case: a plugin-only report that is not JSON exits 2 (a stand-in Biome)"
+root=$(fixture json-malformed)
+listing "$root" "$A"
+policy_stand_in "$root" "$VERBOSE_OK" 'echo "{\"diagnostics\": ["; exit 1'
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "says the report is not JSON" "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's plugin-only run printed a report that is not JSON")"
+
+echo "case: a plugin-only run that crashes and prints no report exits 2 (a stand-in Biome)"
+root=$(fixture json-crash)
+listing "$root" "$A"
+policy_stand_in "$root" "$VERBOSE_OK" 'echo "thread main panicked" >&2; exit 101'
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "says Biome printed no report" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's plugin-only run exited 101 and printed no report")"
+
+echo "case: a plugin diagnostic that names no file exits 2 (a stand-in Biome)"
+root=$(fixture json-no-file)
+listing "$root" "$A"
+policy_stand_in "$root" "$VERBOSE_OK" \
+  'echo "{\"diagnostics\": [{\"category\": \"plugin\", \"severity\": \"error\", \"message\": \"no-test-sleep\", \"location\": {\"start\": {\"line\": 4, \"column\": 9}}}]}"; exit 1'
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "says a diagnostic names no file" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's plugin-only run printed a plugin diagnostic that names no file")"
+
+echo "case: a verbose run with no \"Files processed:\" list exits 2 (a stand-in Biome)"
+root=$(fixture no-files-processed)
+listing "$root" "$A"
+policy_stand_in "$root" 'echo "Checked 1 file in 1ms. No fixes applied."' 'exit 0'
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "says Biome printed no list" \
+  "$(contains "$out" "^check-biome-tree: the sleep policy cannot be read: Biome's verbose run printed no \"Files processed:\" list")"
 
 summary "check-biome-tree.sh"
