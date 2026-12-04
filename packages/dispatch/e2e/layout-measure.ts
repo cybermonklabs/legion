@@ -12,12 +12,13 @@
  *  - `box-scroll`: a box whose `overflow-x` is `auto` or `scroll` holds content wider than
  *    itself, so the box scrolls sideways. It is exempt only when everything that runs past its
  *    edges is, or sits in, a code block (`pre`; a `code` in a line of prose is none), a data table
- *    (`table`, `role=table`, `role=grid`), a board's lanes (a box marked
- *    `data-layout-scroll="board"`) or one picture (`img`, `picture`, `video`, `canvas`) the box
- *    scrolls no further than (with its own padding), or when the box is a code block scrolling its
- *    own lines, a data table's own box or the board box. Anything else that overflows - a row of
- *    chips next to a table, a strip of pictures narrow or wide, a picture pushed past the box by
- *    what stands beside it, an icon's `svg`, the box's own text - makes it a breach.
+ *    (`table`, `role=table`, `role=grid`), a board's lanes or an issue map's own box (a box marked
+ *    `data-layout-scroll="board"` or `data-layout-scroll="map"`) or one picture (`img`, `picture`,
+ *    `video`, `canvas`) the box scrolls no further than (with its own padding), or when the box is
+ *    a code block scrolling its own lines, a data table's own box, the board box or the map's box.
+ *    Anything else that overflows - a row of chips next to a table, a strip of pictures narrow or
+ *    wide, a picture pushed past the box by what stands beside it, an icon's `svg`, the box's own
+ *    text - makes it a breach.
  *  - `clipped`: something is cut off at a side with no sign of it, in one of four ways.
  *    - An element runs past the left or right edge of the ancestor that clips it (`overflow-x`
  *      `hidden` or `clip`): only the outermost such element is reported, since its children are
@@ -108,7 +109,8 @@ export function measureLayout(): LayoutReading {
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
   const CODE_OR_PICTURE = `pre, ${PICTURE_OR_ICON}`;
-  const SCROLLS_FOR = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
+  const SCROLLS_FOR =
+    "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board'], [data-layout-scroll='map']";
   /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };
   /** One pixel of slack on every edge: a box's edges are fractional, its scroll sizes whole. */
@@ -365,8 +367,9 @@ export function measureLayout(): LayoutReading {
         textRunsPast(inner)
     );
     const ownText = textRunsPast(el);
-    // Exempt only what a code block, a data table or a board's lanes inside this box hold: a
-    // strip in a table's cell or a board's card is no table and no board scrolling in its own box.
+    // Exempt only what a code block, a data table, a board's lanes or an issue map's box inside this
+    // box hold: a strip in a table's cell, a board's card or a map's card is no table, no board and
+    // no map scrolling in its own box.
     const isExemptOverflowSource = (inner: Element): boolean => {
       const holder = inner.closest(SCROLLS_FOR);
       if (holder !== null && el.contains(holder)) return true;
