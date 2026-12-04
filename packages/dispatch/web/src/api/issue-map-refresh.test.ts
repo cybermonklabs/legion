@@ -94,7 +94,7 @@ test("a reparent refreshes every map, since the event names only the chain it en
 
 // A card draws neither the components of its issue nor its repository, and both are inherited
 // downward, so such a move changes every descendant's detail and no card of another tree.
-test("a components move and a repository move refresh the maps above the issue alone", () => {
+test("a components move and a repository move refresh the maps above the issue and its own, and no other tree's", () => {
   const components = issueEvent("issue.updated", "CORE-4", {
     ancestors: ABOVE_CORE_4,
     changed: ["components"],

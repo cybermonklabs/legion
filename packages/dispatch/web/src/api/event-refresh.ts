@@ -911,11 +911,11 @@ function issueWriteTargets(
   // changes every descendant's detail, which gets no event of its own: every loaded detail
   // refreshes. A reparent takes every map with it, since the event names the chain the issue
   // ended under and not the one it left; a components or repository move takes the maps above the
-  // issue alone, since no card draws either field. Otherwise every write moves the issue's
-  // `updated_at`, the newest of which each ancestor's Children tab shows as its child's activity
-  // (`active_at` of the whole subtree), and a status rolls up into every ancestor's progress and
-  // child counts: every ancestor's detail and map refreshes, and the issue's own map with them. A
-  // new issue has no descendants.
+  // issue and its own, and no other tree's, since no card draws either field. Otherwise every
+  // write moves the issue's `updated_at`, the newest of which each ancestor's Children tab shows
+  // as its child's activity (`active_at` of the whole subtree), and a status rolls up into every
+  // ancestor's progress and child counts: every ancestor's detail and map refreshes, and the
+  // issue's own map with them. A new issue has no descendants.
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
   } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
