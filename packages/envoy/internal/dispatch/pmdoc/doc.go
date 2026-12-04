@@ -21,11 +21,7 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc has no Postgres, HTTP or ygo-server dependency. Besides the standard library, crdt,
-// goldmark, uuid and golang.org/x/text, it imports three other packages of the server: model,
-// text and the small byte-bounded cache bytelru. It also imports internal/contracts, the Go
-// package of the contracts component, for the size limit of a markdown document
-// (MaxDocumentBytes). The Dispatch server composes it.
+// pmdoc has no Postgres, HTTP or ygo-server dependency. The Dispatch server composes it.
 //
 // # Equivalence with the browser
 //
