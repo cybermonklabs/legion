@@ -1,21 +1,31 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issue, issueDecisions } from "../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveHeld } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { inboxQuery, issueQuery } from "../../api/queries";
 import type { ArtifactApprovalWithTrees, ArtifactReview, ArtifactV2 } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { issueAsk } from "../inbox/inbox-fixture";
+import { movableReadingPaneWidth, renderInbox, selectedIds } from "../inbox/inbox-page-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { referencesRead } from "../refs/reference-fixture";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
@@ -66,6 +76,16 @@ function renderChip(
       {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
+}
+
+/** Header chip reading its document from `GET /api/v2/artifacts/{id}`, so a review's refresh
+ *  updates the chip on screen just as on a document's page. */
+function LiveArtifactChip({ id }: { readonly id: string }): ReactNode {
+  const { data } = useQuery({
+    queryFn: () => api.getArtifact(id),
+    queryKey: ["artifact", id],
+  });
+  return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
 }
 
 test("renders nothing when the artifact carries no approval", () => {
@@ -197,31 +217,61 @@ test("the header's Approve reads the latest version for a stale approval", () =>
 
 test("clicking Approve posts an approved review and refreshes the issue and inbox", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "artifact-1",
-    ask_id: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: "2026-09-11T00:00:00Z",
-    id: "review-1",
-    kind: "person",
-    reason: null,
-    state: "approved",
-    version: 3,
+  let currentApproval: ArtifactApprovalWithTrees = { latest_version: 3, state: "awaiting" };
+  serve("get", "/api/v2/artifacts/{id}", () => artifact(currentApproval));
+  serve("get", "/api/v2/issues/{key}", issue({ key: "CORE-1" }));
+  serve("get", "/api/v2/asks", asksPage());
+  serve("post", "/api/v2/artifacts/{id}/reviews", () => {
+    currentApproval = { latest_version: 3, state: "approved", version: 3 };
+    return {
+      actor: { id: "alice", kind: "user" },
+      artifact_id: "artifact-1",
+      ask_id: null,
+      content_sha256: null,
+      content_sha256_source: null,
+      created_at: "2026-09-11T00:00:00Z",
+      id: "review-1",
+      kind: "person",
+      reason: null,
+      state: "approved",
+      version: 3,
+    };
   });
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const stopIssue = new QueryObserver(queryClient, issueQuery("CORE-1")).subscribe(() => {});
+  const stopInbox = new QueryObserver(queryClient, inboxQuery()).subscribe(() => {});
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <LiveArtifactChip id="artifact-1" />
+    </QueryClientProvider>
+  );
   try {
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    expect(createArtifactReview).toHaveBeenCalledWith(
-      "artifact-1",
-      { state: "approved" },
-      keyedAttempt
-    );
+    await waitFor(() => {
+      expect(received({ method: "get", route: "/api/v2/issues/{key}" })).toHaveLength(1);
+      expect(received({ method: "get", route: "/api/v2/asks" })).toHaveLength(1);
+    });
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("button", { name: "Approved v3" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Approve( v\d+)?$/ })).not.toBeInTheDocument();
+
+    expect(received({ method: "post", route: "/api/v2/artifacts/{id}/reviews" })).toEqual([
+      expect.objectContaining({
+        body: { state: "approved" },
+        idempotencyKey: expect.any(String),
+        params: { id: "artifact-1" },
+      }),
+    ]);
+    await waitFor(() => {
+      expect(received({ method: "get", route: "/api/v2/issues/{key}" })).toHaveLength(2);
+      expect(received({ method: "get", route: "/api/v2/asks" })).toHaveLength(2);
+    });
   } finally {
-    createArtifactReview.mockRestore();
+    stopIssue();
+    stopInbox();
     view.unmount();
+    queryClient.clear();
   }
 });
 
@@ -232,33 +282,36 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
 // meant now would be recorded nowhere, with the chip saying it was made. So it goes out under a
 // key of its own, though it carries what the stopped press carried.
 test("approving again after a stopped approval and a change request goes under its own key", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    new NetworkError("/api/v2/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
-  );
+  let currentApproval: ArtifactApprovalWithTrees = { latest_version: 3, state: "awaiting" };
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/artifacts/{id}", () => artifact(currentApproval));
+  // A held attempt would time out inside `SEND_DEADLINE_MS` and retry, so the transport fails
+  // every attempt until the reader stops the late Approve.
+  failTransport("post", "/api/v2/artifacts/{id}/reviews", "failed fetch");
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip
-        artifact={artifact({ latest_version: 3, state: "awaiting" })}
-        variant="header"
-      />
+      <LiveArtifactChip id="artifact-1" />
     </QueryClientProvider>
   );
 
   try {
+    await screen.findByRole("button", { name: "Approve" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await stopTheLateWrite(queryClient);
-    const stoppedKey = createArtifactReview.mock.calls[0]?.[2]?.key;
-    const stopped = createArtifactReview.mock.calls.length;
+    const stoppedReviews = received({ method: "post", route: "/api/v2/artifacts/{id}/reviews" });
+    const stoppedKey = stoppedReviews[0]?.idempotencyKey;
+    const stopped = stoppedReviews.length;
+    expect(stoppedKey).toBeDefined();
 
     // The change request lands. Its answer is held, as the next Approve's is, and given inside
     // `act` after its press, as docs/testing.md ("The act rule of a Dispatch unit test") says.
-    const review: ArtifactReview = {
+    const changesReview: ArtifactReview = {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
@@ -271,35 +324,49 @@ test("approving again after a stopped approval and a change request goes under i
       state: "changes_requested",
       version: 3,
     };
-    const changesAnswer = Promise.withResolvers<ArtifactReview>();
-    createArtifactReview.mockReturnValue(changesAnswer.promise);
+    const changesHeld = serveHeld("post", "/api/v2/artifacts/{id}/reviews");
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     await user.click(within(dialog).getByLabelText("Reason"));
     await user.paste("Needs another pass");
     await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await changesHeld.arrived();
+    currentApproval = { latest_version: 3, state: "changes_requested", version: 3 };
     await act(async () => {
-      changesAnswer.resolve(review);
+      changesHeld.release(changesReview);
     });
     await tick(1_000);
-    expect(createArtifactReview).toHaveBeenCalledTimes(stopped + 1);
+    expect(await screen.findByRole("button", { name: "Changes requested" })).toBeTruthy();
+    expect(received({ method: "post", route: "/api/v2/artifacts/{id}/reviews" })).toHaveLength(
+      stopped + 1
+    );
 
     // Approve again: the same values the stopped press carried, and a press of its own.
-    const approvalAnswer = Promise.withResolvers<ArtifactReview>();
-    createArtifactReview.mockReturnValue(approvalAnswer.promise);
+    const approveReview: ArtifactReview = {
+      ...changesReview,
+      id: "review-3",
+      reason: null,
+      state: "approved",
+    };
+    const approveHeld = serveHeld("post", "/api/v2/artifacts/{id}/reviews");
     await user.click(screen.getByRole("button", { name: "Approve" }));
+    await approveHeld.arrived();
+    currentApproval = { latest_version: 3, state: "approved", version: 3 };
     await act(async () => {
-      approvalAnswer.resolve(review);
+      approveHeld.release(approveReview);
     });
     await tick(1_000);
 
-    expect(createArtifactReview).toHaveBeenCalledTimes(stopped + 2);
-    const again = createArtifactReview.mock.calls.at(-1);
-    expect(again?.[1]).toEqual({ state: "approved" });
-    expect(again?.[2].key).not.toBe(stoppedKey);
+    expect(await screen.findByRole("button", { name: "Approved v3" })).toBeTruthy();
+    const allReviews = received({ method: "post", route: "/api/v2/artifacts/{id}/reviews" });
+    expect(allReviews).toHaveLength(stopped + 2);
+    const again = allReviews.at(-1);
+    expect(again?.body).toEqual({ state: "approved" });
+    expect(again?.idempotencyKey).toBeDefined();
+    expect(again?.idempotencyKey).not.toBe(stoppedKey);
   } finally {
-    createArtifactReview.mockRestore();
     view.unmount();
+    queryClient.clear();
     realClock();
   }
 });
@@ -309,9 +376,9 @@ test("approving again after a stopped approval and a change request goes under i
 test("a change request the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    new NetworkError("/api/v2/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
-  );
+  // A held attempt would time out inside `SEND_DEADLINE_MS` and retry, so the transport fails
+  // every attempt until the reader stops the late review.
+  failTransport("post", "/api/v2/artifacts/{id}/reviews", "failed fetch");
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -331,10 +398,9 @@ test("a change request the reader stopped says it may have been made, not that i
     await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
     await stopTheLateWrite(queryClient);
     expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review." })
+      "Dispatch has not confirmed your review: it may have been made. Request changes sends a new review."
     );
   } finally {
-    createArtifactReview.mockRestore();
     view.unmount();
     queryClient.clear();
     realClock();
@@ -834,7 +900,60 @@ test("clicking the chip opens a popover listing every review", async () => {
 // that the reader reviewed it here, so it can move on to the next item.
 test("a review the server records tells the host, once, that the document was reviewed", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+  const width = movableReadingPaneWidth(1280);
+  const doc = {
+    ...artifact({ latest_version: 3, state: "awaiting" }),
+    name: "spec.md",
+    primary: true,
+    ref_key: "CORE-1/spec",
+    slug: "spec",
+  };
+  const approvalAsk = issueAsk({
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 3, version: 3 }],
+      name: "spec.md",
+      requested_version: 3,
+      version: 3,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    id: "ask-1",
+    kind: "approval",
+    question: "Approve spec.md at version 3?",
+  });
+  const nextAsk = issueAsk({
+    id: "ask-2",
+    question: "Which follow-up ships next?",
+  });
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  // Both asks stay listed after the review so the reading pane advances from `onReviewed` itself
+  // rather than from the first row vanishing on refetch.
+  serve(
+    "get",
+    "/api/v2/asks",
+    asksPage({ count: 2, items: [approvalAsk, nextAsk], total: 2, waiting_on_human: 2 })
+  );
+  serve("get", "/api/v2/asks/{id}", ({ params }) =>
+    params.id === "ask-2" ? nextAsk : approvalAsk
+  );
+  serve("get", "/api/v2/artifacts/{id}", ({ query }) => {
+    const include = [query.include ?? []].flat().flatMap((value) => value.split(","));
+    return {
+      ...doc,
+      ...(include.includes("blocks") ? { blocks: [] } : {}),
+      ...(include.includes("text")
+        ? { markdown: "# Design notes", token: "sha256:spec", unsettled: false, version: 3 }
+        : {}),
+    };
+  });
+  serve("get", "/api/v2/artifacts/{id}/versions", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}", issue({ key: "CORE-1" }));
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions());
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("post", "/api/v2/artifacts/{id}/reviews", ({ body }) => ({
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
@@ -843,24 +962,38 @@ test("a review the server records tells the host, once, that the document was re
     created_at: "2026-09-11T00:00:00Z",
     id: "review-1",
     kind: "person",
-    reason: null,
-    state: "approved",
+    reason: body.reason ?? null,
+    state: body.state,
     version: 3,
-  });
-  let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
-    onReviewed: () => {
-      reviewed += 1;
-    },
-  });
+  }));
+  const runtime = fakeDocumentRuntime({ text: "# Design notes" });
+  const { queryClient, unmount } = renderInbox("/", { runtime: runtime.runtime });
   try {
-    expect(reviewed).toBe(0);
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(reviewed).toBe(1));
-    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-1"]));
+    const head = await screen.findByTestId("inbox-pane");
+    await user.click(await within(head).findByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.click(within(dialog).getByLabelText("Reason"));
+    await user.paste("Needs another pass");
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-2"]));
+    expect(
+      await within(await screen.findByTestId("inbox-pane")).findByText(
+        "Which follow-up ships next?"
+      )
+    ).toBeTruthy();
+    expect(received({ method: "post", route: "/api/v2/artifacts/{id}/reviews" })).toEqual([
+      expect.objectContaining({
+        body: { reason: "Needs another pass", state: "changes_requested" },
+        idempotencyKey: expect.any(String),
+        params: { id: "artifact-1" },
+      }),
+    ]);
   } finally {
-    createArtifactReview.mockRestore();
-    view.unmount();
+    unmount();
+    queryClient.clear();
+    width.restore();
   }
 });
 

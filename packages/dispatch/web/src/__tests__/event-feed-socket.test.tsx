@@ -13,14 +13,16 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB } from "../api/queries";
+import { GITHUB, issueQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
+import { issue } from "./fake-answers/issues";
 import { realClock, tick } from "./fake-clock";
+import { received, serve } from "./fake-server";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -716,21 +718,18 @@ test("an event during a list's first load keeps that load and fetches the list o
 
 test("a child's status move refreshes its parent's detail and no other issue's", async () => {
   jest.useFakeTimers();
+  serve("get", "/api/v2/issues/{key}", ({ params }) => issue({ key: params.key }));
   const queryClient = newClient();
-  const fetches: Record<string, number> = { "CORE-1": 0, "CORE-2": 0, "CORE-3": 0 };
-  const unsubscribes = Object.keys(fetches).map((key) =>
-    new QueryObserver(queryClient, {
-      queryFn: async () => {
-        fetches[key] += 1;
-        return { key };
-      },
-      queryKey: ["issue", key],
-    }).subscribe(() => {})
+  const keys = ["CORE-1", "CORE-2", "CORE-3"] as const;
+  const unsubscribes = keys.map((key) =>
+    new QueryObserver(queryClient, issueQuery(key)).subscribe(() => {})
   );
+  const issueReads = () =>
+    received({ method: "get", route: "/api/v2/issues/{key}" }).map((request) => request.params.key);
   let hook: { unmount: () => void } | undefined;
 
   try {
-    await waitFor(() => expect(fetches).toEqual({ "CORE-1": 1, "CORE-2": 1, "CORE-3": 1 }));
+    await waitFor(() => expect(issueReads()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
     hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
     const { socket, sub } = openFeed();
     // CORE-2 is CORE-1's child; its own `issue.updated` names the ancestors further up.
@@ -749,9 +748,9 @@ test("a child's status move refreshes its parent's detail and no other issue's",
       } as unknown as DispatchEvent)
     );
 
-    await waitFor(() => expect(fetches["CORE-1"]).toBe(2));
+    await waitFor(() => expect(issueReads()).toHaveLength(4));
     await advance(1_200);
-    expect(fetches).toEqual({ "CORE-1": 2, "CORE-2": 1, "CORE-3": 1 });
+    expect(issueReads()).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-1"]);
   } finally {
     realClock();
     hook?.unmount();

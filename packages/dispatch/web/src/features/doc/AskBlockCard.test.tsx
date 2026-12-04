@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -7,10 +7,13 @@ import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { received, serve } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { AskV2, AskWithThread, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { withThread } from "../refs/reference-fixture";
+import { referencesRead, withThread } from "../refs/reference-fixture";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import { type AskBlockHost, type ServedAsk, servedAskOf } from "./typed-block-drawing";
@@ -149,21 +152,21 @@ function reply(body: string): Comment {
 // Every test file shares one process and one `api`, so these spies are put back once the file is
 // done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
 // same method hands back this spy with those calls already counted.
-const answerAsk = spyOn(api, "answerAsk");
-const getAsk = spyOn(api, "getAsk");
-const createComment = spyOn(api, "createComment");
-const createArtifactComment = spyOn(api, "createArtifactComment");
+let answerAsk: Mock<typeof api.answerAsk>;
+let getAsk: Mock<typeof api.getAsk>;
+let createComment: Mock<typeof api.createComment>;
+let createArtifactComment: Mock<typeof api.createArtifactComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
-afterEach(() => {
-  answerAsk.mockReset();
-  getAsk.mockReset();
-  createComment.mockReset();
-  createArtifactComment.mockReset();
+beforeEach(() => {
+  answerAsk = spyOn(api, "answerAsk");
+  getAsk = spyOn(api, "getAsk");
+  createComment = spyOn(api, "createComment");
+  createArtifactComment = spyOn(api, "createArtifactComment");
 });
 
-afterAll(() => {
+afterEach(() => {
   answerAsk.mockRestore();
   getAsk.mockRestore();
   createComment.mockRestore();
@@ -178,6 +181,7 @@ function renderCard({
   owner,
   readOnly = false,
   rowResolution = false,
+  serveFakeServer = false,
   served,
   thread = withThread(indexed),
 }: {
@@ -191,11 +195,13 @@ function renderCard({
   /** Render as a closed issue's current document does. */
   rowResolution?: boolean;
   /** The server's read of the ask the block shows (`servedAskOf`). */
+  /** Skip the file's `getAsk` spy so the fake server answers the card's reads. */
+  serveFakeServer?: boolean;
   served?: ServedAsk;
   /** What `GET /asks/{id}` answers for the block's ask. */
   thread?: AskWithThread;
 }) {
-  getAsk.mockResolvedValue(thread);
+  if (!serveFakeServer) getAsk.mockResolvedValue(thread);
   const section = document.createElement("section");
   const header = document.createElement("div");
   const footer = document.createElement("div");
@@ -722,33 +728,52 @@ test("Ask back on an issue document's decision posts a clarification on the issu
 });
 
 test("Ask back on a project document's decision posts the clarification on the document", async () => {
+  answerAsk.mockRestore();
+  getAsk.mockRestore();
+  createComment.mockRestore();
+  createArtifactComment.mockRestore();
   const documentAsk: AskV2 = {
     ...ask,
     artifact_id: "doc-1",
     block_artifact: { id: "doc-1", primary: false, slug: "design" },
     issue_key: null,
   };
-  createArtifactComment.mockResolvedValue({
-    ...reply("Before or after the freeze?"),
-    artifact_id: "doc-1",
-    issue_key: null,
+  let replies: Comment[] = [];
+  serve("get", "/api/v2/asks/{id}", () => withThread(documentAsk, { replies }));
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("post", "/api/v2/artifacts/{id}/comments", ({ body }) => {
+    const created: Comment = {
+      ...reply(body.body ?? ""),
+      artifact_id: "doc-1",
+      issue_key: null,
+    };
+    replies = [...replies, created];
+    return created;
   });
   const card = renderCard({
     ask: documentAsk,
     node: askNode({ urgency: "med" }),
     owner: { project: "CORE", slug: "design" },
+    serveFakeServer: true,
   });
   try {
-    await card.user.click(await card.answerField());
+    const field = await card.answerField();
+    await card.user.click(field);
     await card.user.paste("Before or after the freeze?");
     await card.user.click(card.footer.getByRole("button", { name: "Ask back" }));
-    await waitFor(() => expect(createArtifactComment).toHaveBeenCalledTimes(1));
-    expect(createArtifactComment.mock.calls[0]).toEqual([
-      "doc-1",
-      { ask_id: "ask-1", body: "Before or after the freeze?" },
-      keyedAttempt,
+
+    await waitFor(() => expect(field.value).toBe(""));
+    await waitFor(() => expect(card.footer.getByText("Before or after the freeze?")).toBeDefined());
+    expect(card.footer.getByRole("button", { name: "Answer" })).toBeDefined();
+    expect(received({ method: "post", route: "/api/v2/artifacts/{id}/comments" })).toEqual([
+      expect.objectContaining({
+        body: { ask_id: "ask-1", body: "Before or after the freeze?" },
+        idempotencyKey: expect.any(String),
+        params: { id: "doc-1" },
+      }),
     ]);
-    expect(createComment).not.toHaveBeenCalled();
+    expect(received({ method: "post", route: "/api/v2/issues/{key}/comments" })).toEqual([]);
   } finally {
     card.unmount();
   }

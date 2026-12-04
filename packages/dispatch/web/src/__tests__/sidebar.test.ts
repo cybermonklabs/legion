@@ -10,6 +10,10 @@ import { whoAmIQuery } from "../api/queries";
 import type { CredentialPendingRow, IssueSummary, PrioritiesV2, ProjectV2 } from "../api/types";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { asksPage } from "./fake-answers/asks";
+import { whoami } from "./fake-answers/auth";
+import { projectsPage } from "./fake-answers/projects";
+import { received, serve } from "./fake-server";
 
 /** The summary read the rail makes (`limit=0`): the two fault counts beside no priority row, and
  *  `empty` where the deployment has written no priority at all. */
@@ -281,20 +285,75 @@ test("sidebar marks the current project", async () => {
 });
 
 test("sidebar never requests the full issue list", async () => {
-  const sidebar = renderSidebar();
+  const pinnedIssue = issue();
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve(
+    "get",
+    "/api/v2/asks",
+    asksPage({
+      count: 2,
+      items: [
+        issueAsk({
+          author: { id: "alice", kind: "user" },
+          created_at: "2026-09-10T00:00:00Z",
+          id: "ask-1",
+          issue: { assignee: "alice", key: "CORE-1", title: "Pinned work" },
+          question: "Ship?",
+          waiting_on_person: "alice",
+        }),
+        issueAsk({
+          author: { id: "agent-2", kind: "session" },
+          created_at: "2026-09-10T00:00:00Z",
+          id: "ask-3",
+          issue: { assignee: "alice", key: "OPS-2", title: "Operations work" },
+          issue_key: "OPS-2",
+          opened_event_id: 3,
+          question: "Confirm?",
+          waiting_on_person: "alice",
+        }),
+      ],
+      total: 2,
+      waiting_on_human: 2,
+    })
+  );
+  serve("get", "/api/v2/issues", { items: [pinnedIssue], limit: 50, offset: 0, total: 1 });
+  serve(
+    "get",
+    "/api/v2/projects",
+    projectsPage({
+      items: [project(), project({ key: "OPS", name: "Operations", open_asks: 0 })],
+      total: 2,
+    })
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/"] },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Sidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+      )
+    )
+  );
 
   try {
     await screen.findByRole("link", { name: /CORE.*Core/ });
-    expect(sidebar.listIssues).toHaveBeenCalledTimes(1);
-    expect(sidebar.listIssues).toHaveBeenCalledWith({ pinned: true });
-    expect(sidebar.getIssue).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "Inbox 2" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /CORE-1.*Pinned work/ })).toHaveTextContent("1");
+    expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+
+    const issueReads = received({ method: "get", route: "/api/v2/issues" });
+    expect(issueReads).toHaveLength(1);
+    expect(issueReads[0]?.query.pinned).toBe("true");
+    expect(issueReads.filter((request) => request.query.pinned !== "true")).toEqual([]);
+    expect(received({ method: "get", route: "/api/v2/issues/{key}" })).toEqual([]);
   } finally {
-    sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
-    sidebar.getIssue.mockRestore();
-    sidebar.listIssues.mockRestore();
-    sidebar.listProjects.mockRestore();
+    view.unmount();
   }
 });
 
