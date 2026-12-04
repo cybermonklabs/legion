@@ -9,16 +9,17 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
+// Load reads the file and nothing it names: a path key (`instructions`, `plan_guidance`,
+// `private_name_rules_file`, `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
 // `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
 // `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
-// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
-// then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart.
+// ReadSecretPointer, Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt,
+// ReadRolePrompt, the daemon's read of the private-name rule file (internal/daemon's
+// launchSecrets), and the runtime's client, so a configuration loads on a machine that has none of
+// the files it names; `legion config check` then reads them as boot does (daemon.CheckStart). The
+// daemon reads an instructions file and the plan guidance again at each launch, so an edit of one
+// needs no restart.
 package config
 
 import (
@@ -132,6 +133,14 @@ type Config struct {
 	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
 	// the file's directory, which is no value of the operator's.
 	instructionsUnshaped bool
+	// PlanGuidancePath is the operator's guidance for the plans of the deployment's owners, "" when
+	// none; boot copies it to `<state_dir>/plan-guidance.md` (WritePlanGuidance) and reads it with
+	// ReadPlanGuidance.
+	PlanGuidancePath string
+	// planGuidanceUnshaped is whether the file writes `plan_guidance` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
+	// judged on the path as written, as instructionsUnshaped is.
+	planGuidanceUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -491,6 +500,7 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
+	PlanGuidance     *string
 	WorkerStreamPort *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
@@ -1875,6 +1885,10 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
+	}
+	if file.PlanGuidance != nil {
+		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
+		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {
