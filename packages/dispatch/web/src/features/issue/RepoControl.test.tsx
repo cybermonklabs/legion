@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts";
+import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -12,6 +12,7 @@ import {
 } from "../../__tests__/commits";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
@@ -368,12 +369,7 @@ test("RepoControl's pattern, as a browser compiles it, takes exactly the rows th
     const compiled = new RegExp(`^(?:${box().getAttribute("pattern") ?? ""})$`, "v");
     expect(
       GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
-    ).toEqual(
-      GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({
-        value,
-        takes: repository !== null,
-      }))
-    );
+    ).toEqual(serverTakes);
   } finally {
     unmount();
   }
@@ -443,23 +439,10 @@ test("RepoControl's line wraps, and each refusal is an item of its own beside a 
   }
 });
 
-/** Each row of the shared table as the box reads it: the box trims what is typed, as the server
- *  trims what it is sent, so a row is read by the table's row for its trimmed value. An emptied
- *  box is a clear, which no rule judges, so its answer is `"clear"`. */
-const answers = new Map(GITHUB_REPOSITORY_NAMES.map((row) => [row.value, row.repository]));
-const typedRows = GITHUB_REPOSITORY_NAMES.map(({ value }) => {
-  const typed = value.trim();
-  const repository = typed === "" ? ("clear" as const) : answers.get(typed);
-  if (repository === undefined) {
-    throw new Error(`the table holds no row for ${JSON.stringify(typed)}, the trim of a row`);
-  }
-  return { repository, typed, value };
-});
-
 // The box holds what is typed to the server's own rule: a value the server would refuse reaches
 // the box's refusal rather than a round trip, with what was typed still in it, and a value it
 // takes is written as it was typed, whatever its case or its `.git`.
-test.each(typedRows)("RepoControl reads $value by the server's rule", async (row) => {
+test.each(rowsAsTyped)("RepoControl reads $value by the server's rule", async (row) => {
   // The repository the server stores for the row, which it answers the write with.
   const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
   const stored = taken === null ? null : `${taken.owner}/${taken.name}`;

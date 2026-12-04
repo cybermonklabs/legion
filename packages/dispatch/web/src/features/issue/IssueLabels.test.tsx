@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { GITHUB_ADDRESSES } from "@legion/contracts";
-import { githubAddressURL } from "@legion/contracts/github-addresses";
+import { GITHUB_ADDRESSES, githubAddressURL } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

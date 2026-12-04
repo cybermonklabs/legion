@@ -103,8 +103,7 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
  *  the CLI or an agent sends with no kind as `url`, so a pull request linked that way is told by
  *  its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
-  const href = safeExternalHref(link.url);
-  return href !== null && parseGitHubAddress(href)?.kind === "pull";
+  return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
 /**
@@ -130,7 +129,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
-  const address = href === null ? undefined : parseGitHubAddress(href);
+  const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
   const githubReference = useQuery({
     ...GITHUB,

@@ -196,6 +196,12 @@ export default defineConfig({
       "@legion/contracts/dispatch-writing-boxes": fileURLToPath(
         new URL("../../contracts/src/dispatch-writing-boxes.ts", import.meta.url)
       ),
+      "@legion/contracts/github-addresses": fileURLToPath(
+        new URL("../../contracts/src/github-addresses.ts", import.meta.url)
+      ),
+      "@legion/contracts/github-repository-names": fileURLToPath(
+        new URL("../../contracts/src/github-repository-names.ts", import.meta.url)
+      ),
       "@legion/contracts/legion-roles": fileURLToPath(
         new URL("../../contracts/src/legion-roles.ts", import.meta.url)
       ),

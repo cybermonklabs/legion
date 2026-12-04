@@ -1,5 +1,4 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -10,6 +9,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
+import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -195,19 +195,8 @@ test("the deploy repository box takes exactly the repositories the server takes"
   try {
     renderForm();
     await screen.findByRole("button", { name: "Save delivery settings" });
-    const box = field("Deploy repository");
-    const takes: { value: string; takes: boolean }[] = [];
-    for (const { value } of GITHUB_REPOSITORY_NAMES) {
-      await user.clear(box);
-      if (value !== "") await fill(user, "Deploy repository", value);
-      takes.push({ value, takes: box.validity.valid });
-    }
-    expect(takes).toEqual(
-      GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({
-        value,
-        takes: repository !== null,
-      }))
-    );
+    const box = screen.getByLabelText<HTMLInputElement>("Deploy repository");
+    expect(await boxTakes(user, box)).toEqual(serverTakes);
   } finally {
     cleanup();
     getDeliverySettings.mockRestore();

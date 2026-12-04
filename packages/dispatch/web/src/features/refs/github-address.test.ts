@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { GITHUB_ADDRESSES } from "@legion/contracts";
-import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+import {
+  GITHUB_ADDRESSES,
+  githubAddressURL,
+  parseGitHubAddress,
+} from "@legion/contracts/github-addresses";
 
 // Every place the web app reads a GitHub issue or pull-request address reads it by the one parser
 // of `@legion/contracts`, held here to the shared table, which the server's own test holds its

@@ -4,8 +4,11 @@
  * `SplitGitHubRepo` and `gitHubName` in `repos.go`), written once here for every client that
  * checks a repository before it sends one, so a box refuses what the server refuses and takes
  * what it takes. The server trims the space around a value (`strings.TrimSpace`) before it reads
- * it, and every box trims what is typed (`.trim()`) before it checks it, so the rule reads a
- * value already trimmed: a space left at either end is refused.
+ * it. Of Dispatch's boxes, RepoControl's and ProjectsSection's default-repository cell trim what
+ * is typed (`.trim()`) before they check it, and the repository boxes of
+ * ArchitectureSourcesSection and DeliverySettingsForm are held by their `pattern` attribute
+ * alone, which a browser checks against the value as typed. So the rule reads a value already
+ * trimmed, and refuses a space left at either end.
  *
  * The rule: the whole value is an owner, one `/` and a name. The owner is a letter or digit and
  * then up to 38 letters, digits, hyphens and underscores, which is how GitHub serves logins and

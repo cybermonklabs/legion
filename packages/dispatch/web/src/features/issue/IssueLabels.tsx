@@ -53,7 +53,8 @@ function includesLabel(labels: readonly string[], label: string): boolean {
  *  person's or another issue's, is held to 20 labels and 40 characters, so the web counts what
  *  the server counts, and a save it allows is not refused. The server's pattern also takes links
  *  no import records, which this refuses, so beside one the web counts a label the server does
- *  not: the number 0, a number with a leading zero, and an owner or a name of other characters
+ *  not: the number 0, a number with a leading zero, a number past `Number.MAX_SAFE_INTEGER`, a
+ *  `.` or `..` half, which `new URL` resolves away, and an owner or a name of other characters
  *  than a GitHub address holds. */
 function ownRepoLabelKey(
   labels: readonly string[],

@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts";
 import {
   GITHUB_REPOSITORY_NAME_PATTERN,
+  GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 
 import { keyedAttempt } from "../__tests__/keyed-attempt";
+import { boxTakes, rowsAsTyped, serverTakes } from "../__tests__/repository-rows";
 import { api } from "../api/client";
 import { repoParams } from "../api/paths";
 import type { Project } from "../api/types";
@@ -29,19 +30,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Each row of the table as a box that trims what is typed reads it, as the server trims what it
- *  is sent: by the table's row for the trimmed value. An emptied box clears the setting, which no
- *  rule judges, so its answer is `"clear"`. */
-const answers = new Map(GITHUB_REPOSITORY_NAMES.map((row) => [row.value, row.repository]));
-const asTyped = GITHUB_REPOSITORY_NAMES.map(({ value }) => {
-  const typed = value.trim();
-  const repository = typed === "" ? ("clear" as const) : answers.get(typed);
-  if (repository === undefined) {
-    throw new Error(`the table holds no row for ${JSON.stringify(typed)}, the trim of a row`);
-  }
-  return { repository, typed, value };
-});
-
 test("the rule the web imports reads each row as the server does", () => {
   expect(
     GITHUB_REPOSITORY_NAMES.map(({ value }) => ({
@@ -57,9 +45,7 @@ test("the boxes' pattern, as a browser compiles it, takes exactly the rows the s
   const compiled = new RegExp(`^(?:${GITHUB_REPOSITORY_NAME_PATTERN})$`, "v");
   expect(
     GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
-  ).toEqual(
-    GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({ value, takes: repository !== null }))
-  );
+  ).toEqual(serverTakes);
 });
 
 /** What `repoParams` does with `value`: the path parameters it answers, or the message it throws. */
@@ -89,7 +75,7 @@ test("repoParams answers each accepted row's halves, and refuses each refused ro
 // when the box holds what the project holds already.
 test("the default-repository cell sends each row the server takes, and refuses each it refuses", async () => {
   const user = userEvent.setup();
-  let projects: Project[] = asTyped.map((_, index) => ({
+  let projects: Project[] = rowsAsTyped.map((_, index) => ({
     created_at: "2026-09-01T00:00:00Z",
     gated_steps: [],
     key: `R${index}`,
@@ -118,7 +104,7 @@ test("the default-repository cell sends each row the server takes, and refuses e
     );
     // Each row's project, and the cell its value was saved in.
     const pressed: { cell: HTMLElement; project: string; value: string }[] = [];
-    for (const [index, { value }] of asTyped.entries()) {
+    for (const [index, { value }] of rowsAsTyped.entries()) {
       const project = `R${index}`;
       const box = await screen.findByRole<HTMLInputElement>("textbox", {
         name: `Default repository of ${project}`,
@@ -142,7 +128,7 @@ test("the default-repository cell sends each row the server takes, and refuses e
         sent: put.mock.calls.filter((call) => call[0] === project).map((call) => call[1]),
       }))
     ).toEqual(
-      asTyped.map(({ repository, typed, value }) => ({
+      rowsAsTyped.map(({ repository, typed, value }) => ({
         value,
         refusal: repository === null ? NOT_OWNER_NAME : null,
         // An emptied box clears the default, which the project does not hold: nothing is sent.
@@ -185,19 +171,7 @@ test("the architecture source form's repository box takes exactly the rows the s
       )
     );
     const box = await screen.findByLabelText<HTMLInputElement>("Source repository");
-    const takes: { value: string; takes: boolean }[] = [];
-    for (const { value } of GITHUB_REPOSITORY_NAMES) {
-      await user.clear(box);
-      await user.click(box);
-      if (value !== "") await user.paste(value);
-      takes.push({ value, takes: box.validity.valid });
-    }
-    expect(takes).toEqual(
-      GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({
-        value,
-        takes: repository !== null,
-      }))
-    );
+    expect(await boxTakes(user, box)).toEqual(serverTakes);
   } finally {
     cleanup();
     queryClient.clear();

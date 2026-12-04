@@ -342,9 +342,10 @@ export function RepoControl({
       return;
     }
     const typed = draft.trim();
-    // The box reads what is typed by the server's own rule, which reads the name as it stores it,
-    // with one `.git` trimmed, so a clone URL's name is no longer to the box than to the server.
-    // What is written is what was typed, which the server stores in that form.
+    // A draft the server would refuse is refused here, by the server's own rule
+    // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
+    // trimmed, so a clone URL's name is no longer to the box than to the server. What was typed
+    // is written as typed, and the server stores and answers its canonical form.
     if (typed !== "" && parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return;
