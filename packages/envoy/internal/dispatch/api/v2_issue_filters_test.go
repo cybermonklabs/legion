@@ -1064,12 +1064,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		fixture.change(fixture.flat...)
 		_, rep := measure(fromCursor("/api/v2/issues?status=retro&limit=50", cursor))
 		requireExaminedAtMost(t, "status=retro", rep, changedAfterBound)
-		for _, kind := range []string{"custom", "generic"} {
-			if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
-				t.Errorf("status=retro (%s): a statement read %.0f rows of issues for its walk, want at most %d\n%s", kind, start, changedAfterBound, rep.summary())
-			}
-		}
-		requireLastEventStartAtMost(t, "status=retro", rep, changedAfterBound)
+		requireStartAtMost(t, "status=retro", rep, changedAfterBound)
 
 		// ancestor= of 1,500 changed descendants: at most 1,000 examined; beside them the subtree's
 		// rows and the page's own rows alone.
@@ -1097,12 +1092,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			fixture.change(append(append(slices.Clone(fixture.flat[:1200]), row.match), fixture.flat[1200:1499]...)...)
 			_, rep = measure(fromCursor("/api/v2/issues?"+row.query+"&limit=50", cursor))
 			requireExaminedAtMost(t, row.query, rep, changedAfterBound)
-			for _, kind := range []string{"custom", "generic"} {
-				if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
-					t.Errorf("%s (%s): a statement read %.0f rows of issues for its walk, want at most %d\n%s", row.query, kind, start, changedAfterBound, rep.summary())
-				}
-			}
-			requireLastEventStartAtMost(t, row.query, rep, changedAfterBound)
+			requireStartAtMost(t, row.query, rep, changedAfterBound)
 		}
 
 		// key= of the one key behind 1,500 other changes: that key's row and its chain alone.
@@ -1953,6 +1943,19 @@ func requireLastEventStartAtMost(t *testing.T, label string, rep issueScanReport
 	}
 }
 
+// requireStartAtMost fails unless, under each plan, no statement of rep read more than bound rows
+// of issues, or more than bound entries of issue_last_event (requireLastEventStartAtMost), for its
+// starting set: a changed_after read's walk.
+func requireStartAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
+	t.Helper()
+	for _, kind := range []string{"custom", "generic"} {
+		if start := rep.maxStatementRows(kind, issueScanStart); start > bound {
+			t.Errorf("%s (%s): a statement read %.0f rows of issues for its walk, want at most %.0f\n%s", label, kind, start, bound, rep.summary())
+		}
+	}
+	requireLastEventStartAtMost(t, label, rep, bound)
+}
+
 // totalIssueRows sums every scan of issues under planKind, whatever part it fits.
 func totalIssueRows(rep issueScanReport, planKind string) float64 {
 	return totalRowsOf(rep, planKind, issuesTable)
@@ -1968,8 +1971,8 @@ func totalRowsOf(rep issueScanReport, planKind, relation string) float64 {
 }
 
 // totalIssueRowsWithoutHeapFetches sums, over every scan of issues under planKind, the rows each
-// scan returned or removed by its filter or index recheck, times its loops: totalIssueRows less
-// the heap fetches of index-only scans, which visit again a row the scan already counts.
+// scan read (collectIssueScans) less its heap fetches: totalIssueRows less the heap fetches of
+// index-only scans, which visit again a row the scan already counts.
 func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) float64 {
 	scans := rep.Custom
 	if planKind == "generic" {
@@ -1978,7 +1981,7 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	total := 0.0
 	for _, s := range scans {
 		if s.Relation == issuesTable {
-			total += math.Round(s.Node.Loops * (s.Node.Rows + s.Node.RowsRemovedByFilter + s.Node.RowsRemovedByIndexRecheck))
+			total += s.RowsRead - s.Node.HeapFetches
 		}
 	}
 	return total
@@ -2565,12 +2568,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				page, rep := measured(t, owner, fromCursor("/api/v2/issues?"+row.query+"&limit=50", from))
 				label := fmt.Sprintf("%s page %d", row.name, pages)
 				requireExaminedAtMost(t, label, rep, changedAfterBound)
-				for _, kind := range []string{"custom", "generic"} {
-					if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
-						t.Errorf("%s (%s): a statement read %.0f rows of issues for its walk, want at most %d\n%s", label, kind, start, changedAfterBound, rep.summary())
-					}
-				}
-				requireLastEventStartAtMost(t, label, rep, changedAfterBound)
+				requireStartAtMost(t, label, rep, changedAfterBound)
 				keys = append(keys, page.keys()...)
 				if page.ChangedComplete {
 					if page.ChangedThrough != horizon {
@@ -2718,12 +2716,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				first.keys(), first.Total, first.ChangedThrough, first.ChangedComplete, ids[fixture.flat[changedAfterBound-1]])
 		}
 		requireExaminedAtMost(t, "route_status=live", rep, changedAfterBound)
-		for _, kind := range []string{"custom", "generic"} {
-			if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
-				t.Errorf("route_status=live (%s): a statement read %.0f rows of issues for its walk, want none past the 1,000 examined\n%s", kind, start, rep.summary())
-			}
-		}
-		requireLastEventStartAtMost(t, "route_status=live", rep, changedAfterBound)
+		requireStartAtMost(t, "route_status=live", rep, changedAfterBound)
 		next := read(t, owner, fromCursor("/api/v2/issues?route_status=live", first.ChangedThrough))
 		if !slices.Equal(next.keys(), []string{fixture.live}) || !next.ChangedComplete || next.ChangedThrough != horizon {
 			t.Fatalf("route_status=live from changed_through: %v changed_through=%d changed_complete=%v, want [%s], the horizon %d and true",

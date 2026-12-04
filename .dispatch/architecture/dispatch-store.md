@@ -126,7 +126,8 @@ The append's `update issues` (`events.Broker.QueueAppendWithLogins`, `dispatch-e
 An indexed `last_event_id` on `issues` made every append's update of its issue write into every index of `issues`, its search index (a GIN over the issue's text) among them.
 In four load runs with one seed, one request mix and a 10-minute window, two without that column and two with it, the heap-only share of the updates of `issues` was 72.74% and 73.08% without it and 38.63% and 38.66% with it.
 The runs with it wrote about 10.2 million WAL records against about 7.1 million, and the seed's events took the search index from about 2,850 KiB to about 10,000 KiB.
-`issue_last_event` takes the index writes of each append onto its own two small indexes.
+`issue_last_event` takes the index writes of each append onto its own three small indexes: its primary key and its two indexes on `last_event_id`.
+The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Three statement triggers on `events` keep the table for every writer (`20261203094525_events_issue_last_event`), so a process of an earlier build, a `COPY` with explicit ids and a bare insert keep it too.
 The `after insert` trigger (`events_issue_last_event_insert`) reads the statement's new rows (`referencing new table as appended`) and writes, for each of their issues, the largest id the statement inserted for it, only where the issue has no row or a lower id, so an insert beside another writer of the row keeps the higher of the two.

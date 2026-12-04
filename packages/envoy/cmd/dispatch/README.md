@@ -3442,7 +3442,8 @@ Its census answers `0`: it reads no existing row, refuses none and rewrites none
 The event append's `update issues` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes only `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, which no index of `issues` covers, so Postgres can make it a heap-only (HOT) update, which adds no entry to any index of `issues`.
 An indexed `last_event_id` on `issues` made every append write into every index of `issues`, the search index among them.
 In four load runs with one seed, one request mix and a 10-minute window, the column took the heap-only share of the updates of `issues` from 72.74% and 73.08% to 38.63% and 38.66%, and the WAL records from about 7.1 million to about 10.2 million.
-`issue_last_event` takes the index writes of each append onto its own two small indexes.
+`issue_last_event` takes the index writes of each append onto its own three small indexes: its primary key and its two indexes on `last_event_id`.
+The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for every writer of an event.
 The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.

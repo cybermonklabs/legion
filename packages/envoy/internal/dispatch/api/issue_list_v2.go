@@ -263,22 +263,33 @@ func issueLastEventIDColumn(alias string) string {
 }
 
 // issueFilteredStartTerms writes the terms of the set a filtered /api/v2 text starts from in place
-// of `issues i`, which end in `candidates`, and names the table the text's parent chains climb
-// (chainSource, which issueFilteredChainTerm walks): the walk's own rows for ancestor=
-// (ancestor_nodes, so a chain reads no issue outside the subtree and the anchor's own chain), and
-// issues otherwise. A changed_after set's candidates carry each issue's last_event_id
-// (issueLastEventIDColumn), read by the issue's key for the issues of the set alone. A set with
-// neither ancestor= nor key= starts from no such term: terms is empty, and a changed_after text
-// then walks issue_last_event itself (issueChangedCandidatesTerm).
-func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (terms, chainSource string) {
+// of `issues i`, which end in `candidates`, and returns chainTerm, which writes each walk up the
+// parent chains in the text: the walk named chain up the parent chains of the issues from names.
+// Under ancestor= it joins the walk's own rows (refs.IssueChainTermOver over ancestor_nodes), so a
+// chain reads no issue outside the subtree and the anchor's own chain. Otherwise it reads each
+// parent from issues by its key (refs.IssueChainTermByKey), so the walk of a page's subjects, or of
+// the rows the filter chain tests, probes issues_pkey for their parents alone on every plan. A
+// changed_after set's candidates carry each issue's last_event_id (issueLastEventIDColumn), read by
+// the issue's key for the issues of the set alone. A set with neither ancestor= nor key= starts
+// from no such term: terms is empty, and a changed_after text then walks issue_last_event itself
+// (issueChangedCandidatesTerm).
+func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (terms string, chainTerm func(chain, from string) string) {
+	// lastEvent is the candidates' last_event_id column of the issue aliased alias, which a
+	// changed_after set's candidates alone carry.
+	lastEvent := func(alias string) string {
+		if !f.ChangedAfter {
+			return ""
+		}
+		return ",\n\t\t       " + issueLastEventIDColumn(alias)
+	}
 	switch {
 	case f.Ancestor:
-		candidateWhere, lastEvent := "", ""
+		candidateWhere := ""
 		if f.Key {
 			candidateWhere = fmt.Sprintf("\n\t\twhere w.key = any(%s::text[])", keyParam)
 		}
-		if f.ChangedAfter {
-			lastEvent = ",\n\t\t       " + issueLastEventIDColumn("w")
+		overAncestorNodes := func(chain, from string) string {
+			return refs.IssueChainTermOver(chain, from, "ancestor_nodes")
 		}
 		// ancestor_walk starts at depth 0 (the anchor itself by issues_pkey) and walks down
 		// issues_parent_key to depth parentDepthCap. ancestor_all keeps depth > 0 (the anchor is
@@ -322,36 +333,33 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (
 		select %[5]s%[7]s
 		from ancestor_all w%[6]s
 	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
-			issueFilteredCandidateColumns, candidateWhere, lastEvent), "ancestor_nodes"
+			issueFilteredCandidateColumns, candidateWhere, lastEvent("w")), overAncestorNodes
 	case f.Key:
-		lastEvent := ""
-		if f.ChangedAfter {
-			lastEvent = ",\n\t\t       " + issueLastEventIDColumn("i")
-		}
 		return fmt.Sprintf(`candidates as materialized (
 		select %s%s
 		from unnest(%s::text[]) as req(key)
 		join issues i on i.key = req.key
-	)`, issueFilteredCandidateColumnsOf("i"), lastEvent, keyParam), "issues"
+	)`, issueFilteredCandidateColumnsOf("i"), lastEvent("i"), keyParam), refs.IssueChainTermByKey
 	}
-	return "", "issues"
+	return "", refs.IssueChainTermByKey
 }
 
-// issueFilteredMatchTerms writes base_matched, the filter chain and filtered over from (a term of
-// candidate rows aliased i): base_matched holds the row-local filters, the pinned join and the
-// reader's access, and filtered tests priority= and advances= (with own=) on base_matched's own
-// rows through their parent chains alone, never by the project-wide priority_candidates or
-// advancing terms; filtered answers filteredColumns. The chain is gated on either filter being
-// active, so a request without priority= or advances= reads no chain for its filters. A routes
-// text leaves out the move read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep
-// the parameter types ($1..$19) of the paged and the routes texts the same.
+// issueFilteredMatchTerms writes base_matched, the filter chain (the walk chainTerm writes, from
+// issueFilteredStartTerms) and filtered over from (a term of candidate rows aliased i):
+// base_matched holds the row-local filters, the pinned join and the reader's access, and filtered
+// tests priority= and advances= (with own=) on base_matched's own rows through their parent chains
+// alone, never by the project-wide priority_candidates or advancing terms; filtered answers
+// filteredColumns. The chain is gated on either filter being active, so a request without
+// priority= or advances= reads no chain for its filters. A routes text leaves out the move read
+// (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
+// ($1..$19) of the paged and the routes texts the same.
 //
-// cursorOrder is the order of a cursor read (changedAfterOrder), in which from comes: base_matched
-// keeps it, since a materialized term's scan is in order only where its own query orders it, and
-// filtered is left for the page to inline, so the page reads base_matched, and through it from, in
-// that order and stops at its limit. Without one, filtered is materialized, read whole by the
-// page's sort and by its count.
-func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, filteredColumns, cursorOrder string) string {
+// cursorOrder is the order of a cursor read (changedAfterOrderOf), in which from comes:
+// base_matched keeps it, since a materialized term's scan is in order only where its own query
+// orders it, and filtered is left for the page to inline, so the page reads base_matched, and
+// through it from, in that order and stops at its limit. Without one, filtered is materialized,
+// read whole by the page's sort and by its count.
+func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from string) string, routes bool, filteredColumns, cursorOrder string) string {
 	materialized, ordered := " materialized", ""
 	if cursorOrder != "" {
 		materialized, ordered = "", "\n\t\torder by "+cursorOrder
@@ -363,7 +371,7 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 	)`
 
 	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
-	filterChainTerms := issueFilteredChainTerm("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
+	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
 		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
@@ -458,18 +466,6 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	return "subjects s join issues i on i.key = s.key"
 }
 
-// issueFilteredChainTerm is the walk named chain up the parent chains of the issues from names, in
-// a filtered /api/v2 text, over chainSource (issueFilteredStartTerms). Over issues it reads each
-// parent by its key (refs.IssueChainTermByKey), so the walk of a page's subjects, or of the rows
-// the filter chain tests, probes issues_pkey for their parents alone on every plan; over a term of
-// the statement (ancestor_nodes) it joins that term's rows (refs.IssueChainTermOver).
-func issueFilteredChainTerm(chain, from, chainSource string) string {
-	if chainSource == "issues" {
-		return refs.IssueChainTermByKey(chain, from)
-	}
-	return refs.IssueChainTermOver(chain, from, chainSource)
-}
-
 // issueFilteredListingV2Query writes one arm-free /api/v2 listing statement for a non-empty subset
 // of the starting filters `ancestor=` and `key=` (a changed_after set has its own,
 // issueChangedAfterListingV2Query), pinned or not, either paged (full summaries with
@@ -512,9 +508,9 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
 	}
-	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam)
 	terms := startTerms + `, ` +
-		issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, routes, "i.key, i.status, i.rank, i.created_at, i.route", "")
+		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, "i.key, i.status, i.rank, i.created_at, i.route", "")
 
 	if routes {
 		return `with recursive ` + terms + `
@@ -540,7 +536,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
-	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + columns + `
 	from listed join issues i on i.key = listed.key
 	` + issueSummaryJoins(issueProgressLateral, true) + `
@@ -553,14 +549,14 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 // changed issues match cannot make one read examine every change after the cursor.
 const changedAfterExamined = 1000
 
-// changedAfterOrder is the order of a changed_after read over the issue aliased `i`, which carries
-// the id of its newest event (last_event_id) from the walk of issue_last_event or from its
-// candidates: that id, then its key, the order the index issue_last_event_last_event_id holds.
-const changedAfterOrder = `i.last_event_id, i.key`
-
-// changedAfterWalkOrder is changedAfterOrder over issue_last_event aliased `l`, the order the walk
-// of its index reads entries in (issueChangedCandidatesTerm).
-const changedAfterWalkOrder = `l.last_event_id, l.key`
+// changedAfterOrderOf is the order of a changed_after read over the row aliased alias, which
+// carries an issue's key and the id of its newest event (last_event_id): that id, then the key, the
+// order the index issue_last_event_last_event_id holds. The read orders so the issues aliased `i`
+// from the walk of issue_last_event or from its candidates, the walk's entries of issue_last_event
+// aliased `l` (issueChangedCandidatesTerm) and the page's items.
+func changedAfterOrderOf(alias string) string {
+	return alias + ".last_event_id, " + alias + ".key"
+}
 
 // issueFilterChainGate is true where a request names priority= or advances=, which a filtered text
 // tests through the filter chain of its rows (issueFilteredMatchTerms).
@@ -568,9 +564,9 @@ const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or 
 
 // issueChangedCandidatesTerm writes changed_candidates, the at most changedAfterExamined issues a
 // changed_after read examines: those with last_event_id above the cursor and not above the horizon,
-// in changedAfterOrder. Under ancestor= or key= it keeps them from candidates, the set the read
-// starts from, whose rows carry their last_event_id (issueFilteredStartTerms), so it reads no
-// change of another issue.
+// in changedAfterOrderOf's order. Under ancestor= or key= it keeps them from candidates, the set
+// the read starts from, whose rows carry their last_event_id (issueFilteredStartTerms), so it
+// reads no change of another issue.
 //
 // With neither, it walks issue_last_event through its index issue_last_event_last_event_id, or for
 // one project (f.ProjectScan, whose key is the first of projectsParam) through
@@ -593,7 +589,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 		where i.last_event_id > %s and i.last_event_id <= %s
 		order by %s
 		limit %d
-	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, changedAfterOrder, changedAfterExamined)
+	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, changedAfterOrderOf("i"), changedAfterExamined)
 	}
 	scope := ""
 	if f.ProjectScan {
@@ -610,7 +606,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 		entry := `select l.key, l.last_event_id
 			from issue_last_event l
 			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
-			order by ` + changedAfterWalkOrder + `
+			order by ` + changedAfterOrderOf("l") + `
 			limit 1`
 		if !issueRows {
 			return entry
@@ -636,8 +632,9 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 // comes first, and computes nothing over the examined (no count, no aggregate), then reads the
 // summaries of the page's items alone; or routes, the keys-and-routes read of a route_status
 // request, every candidate of the examined that the other filters and the reader's access keep,
-// in changedAfterOrder, whose page the roster's reach chooses in Go. Where priority= or advances=
-// is given, the walk examines on to changedAfterExamined, since the filter chain decides those.
+// in changedAfterOrderOf's order, whose page the roster's reach chooses in Go. Where priority= or
+// advances= is given, the walk examines on to changedAfterExamined, since the filter chain decides
+// those.
 //
 // Parameters: $1 to $19 as issueFilteredListingV2Query's; then in order anchor text (if
 // f.Ancestor), keys text[] (if f.Key), the cursor bigint, the horizon bigint, login text (if
@@ -664,9 +661,10 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		passes = "(" + issueFilteredRowFilter(false) + pinnedPasses + ")"
 		goOn = "w.passed < " + limitParam + " or " + issueFilterChainGate
 	}
-	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam)
+	order := changedAfterOrderOf("i")
 	terms := issueChangedCandidatesTerm(f, "$1", cursorParam, horizonParam, passes, goOn, true) + `, ` +
-		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainSource, routes, "i.key, i.route, i.last_event_id", changedAfterOrder)
+		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainTerm, routes, "i.key, i.route, i.last_event_id", order)
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
 	}
@@ -675,23 +673,23 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		return `with recursive ` + terms + `
 	select i.key, i.route, i.last_event_id
 	from filtered i
-	order by ` + changedAfterOrder + `
+	order by ` + order + `
 `
 	}
 
 	const chain = "subjects_chain"
 	return `with recursive ` + terms + `, page as (
 		select i.key, i.last_event_id from filtered i
-		order by ` + changedAfterOrder + `
+		order by ` + order + `
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueSummaryJoins(issueProgressLateral, true) + `
-	order by page.last_event_id, page.key
+	order by ` + changedAfterOrderOf("page") + `
 `
 }
 
@@ -730,7 +728,7 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 
 // v2IssueRouteCandidate is one candidate row read by the first step of a `route_status` listing
 // beside a new /api/v2 filter: its key and route alone, already ordered in `issueListOrder`, and
-// under changed_after its last_event_id, in changedAfterOrder.
+// under changed_after its last_event_id, in changedAfterOrderOf's order.
 type v2IssueRouteCandidate struct {
 	key         string
 	route       *string
@@ -1083,7 +1081,7 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 // and the reader's access keep, and the examined count, in the transaction; the roster is read only
 // once it has ended (Dispatch calls the listener outside a transaction), so whether the page fills
 // is known only then, which is why the count always runs beside the candidates. The page's
-// summaries are then read for its keys alone and answered in changedAfterOrder.
+// summaries are then read for its keys alone and answered in changedAfterOrderOf's order.
 func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
 	horizon, err := s.sinceHorizon(ctx)

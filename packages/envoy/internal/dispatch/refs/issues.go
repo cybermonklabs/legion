@@ -376,7 +376,7 @@ func IssueChainTermOver(chain, from, source string) string {
 // never pulls up into the join, so it plans the subquery for each row of the step, one probe of
 // issues_pkey (`key = c.parent_key`), and cannot join the step to the whole table. api's filtered
 // /api/v2 listings climb so from a small seed, a page's subjects or the rows their filter chain
-// tests (issueFilteredChainTerm). Over IssueChainTerm's join, the custom plan of the `key=` listing
+// tests (issueFilteredStartTerms). Over IssueChainTerm's join, the custom plan of the `key=` listing
 // over a fixture of a few hundred issues, whose heap stays compact since issue_last_event keeps
 // each issue's newest event off its row, joined the recursive term to issues by a merge join over
 // a full scan of issues_pkey with no index condition, once for each step of the recursion (6 loops

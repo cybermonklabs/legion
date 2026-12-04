@@ -47,11 +47,12 @@
 #                 the PostgreSQL version, the container's CPUs and kernel (gVisor's or the node's),
 #                 the snapshots' times and span, the write requests (POST, PUT, PATCH and DELETE) and
 #                 the read requests of the access log's msg="dispatch: request" lines between them,
-#                 the WAL bytes (the LSN difference), records and full-page images, each per write
-#                 request too, and for each table its updates, its heap-only (HOT) updates and their
-#                 share, and its heap's, its indexes' and each index's size at both snapshots (null
-#                 for a table the build has not); and heap-only.md, the same as tables. It passes
-#                 once both are in the bucket; heap-only-judge, below, gives the check's verdict.
+#                 the WAL bytes (the LSN difference) and records, each per write request too, and
+#                 its full-page images, and for each table its updates, its heap-only (HOT) updates
+#                 and their share, and its heap's, its indexes' and each index's size at both
+#                 snapshots (null for a table the build has not); and heap-only.md, the same as
+#                 tables. It passes once both are in the bucket; heap-only-judge, below, gives the
+#                 check's verdict.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -173,6 +174,8 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
+bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
+run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
 
 # The named tests of check-stream, in their three runs, and the two of v1-same.
@@ -204,9 +207,10 @@ note() { printf 'issue-list-run: %s\n' "$*" >&2; }
 # ---- render: the submitter's side ---------------------------------------------------------------
 
 # render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with. A number no run of its kind has measured is [placeholder], with the figures it was
-# estimated from; a measured number is [measured], with the run it was read from
-# (references/sizing.md).
+# with, and timed, true for a mode whose runs are timed in c-limits' shape (load and heap-only),
+# whose Job render gives a guaranteed CPU and no gVisor. A number no run of its kind has measured
+# is [placeholder], with the figures it was estimated from; a measured number is [measured], with
+# the run it was read from (references/sizing.md).
 render_mode() {
   case $1 in
     load)
@@ -218,19 +222,21 @@ render_mode() {
       # 5-minute warm-up, 30-minute window, grace and tables, and the judge. 4 h is twice that with
       # room for one rerun, under the class's 43,200 s.
       # cpu: a timed run, whose CPU request equals its limit (references/timing.md): the base and
-      # the head are compared by their latency, which must not move with the pods beside it, as it
-      # did at 8 requested. render also gives this mode's pod template the label
-      # theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps the request, and deletes its
-      # runtimeClassName. 16 is the limit it had before, so Dispatch's GOMAXPROCS (ISSUE_LIST_CPUS)
-      # is unchanged; [placeholder] Postgres, NATS, the listener, Dispatch and loadgen share the pod
-      # (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job peaked at 3.3 to 3.4
-      # cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a second; this run sends
-      # 10.98 requests a second, among them unpaged listings of 5 MB and more at about 1,250 bytes
-      # an issue, and 20.6 writes a second.
+      # the head are compared by their latency, which must not move with the pods beside it.
+      # [measured] at 8 requested it did, in the runs load-head-1 and load-head-2: load-head-2 was
+      # slower than load-head-1 on every form, the /api/v2 filters among them, whose code had not
+      # changed. render also gives this mode's pod template the label theorem.dev/cpu-qos
+      # "guaranteed", so the CPU-burst policy keeps the request, and deletes its runtimeClassName.
+      # The limit is 16, so Dispatch's GOMAXPROCS (ISSUE_LIST_CPUS) is the same in every load run
+      # of a base and a head; [placeholder] Postgres, NATS, the listener, Dispatch and loadgen share
+      # the pod (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job peaked at 3.3 to
+      # 3.4 cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a second; this run
+      # sends 10.98 requests a second, among them unpaged listings of 5 MB and more at about 1,250
+      # bytes an issue, and 20.6 writes a second.
       # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections (stack.sh
       # initdb), Dispatch holding the largest listings (the base buffers each whole), the Go builds,
       # and the page cache of the corpus, which, with no gVisor, the kernel can evict.
-      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     heap-only)
       # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
@@ -247,7 +253,7 @@ render_mode() {
       # updates and the WAL it counts are those of the build c-limits times.
       # memory: [measured] in the same four runs, a cgroup memory peak of 19.4 to 20.0 GiB at the
       # step's end (cgroup-end.txt), the page cache of the corpus among it; 32 GiB as load.
-      class=default deadline=7200 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=default deadline=7200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
       # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
@@ -261,7 +267,7 @@ render_mode() {
       # memory: [placeholder] the D/api test binary's compile (about 2.5 GiB at -N -l in the issue
       # pod, more optimized and with parallel packages), the heap test's process with the 75,580
       # listing buffered by its control, and Postgres with gVisor's page cache of the corpora.
-      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
+      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     v1-same)
       # class: Spot, as check-stream.
@@ -278,7 +284,7 @@ render_mode() {
       # cpu: [placeholder] 4 requested and 8 at most: the builds, then two servers and Postgres.
       # memory: [placeholder] the builds, two servers each answering the 75,580-issue listing (the
       # base buffers it whole), and Postgres with gVisor's page cache.
-      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
+      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     lint-counts)
       # class: Spot, as check-stream.
@@ -289,7 +295,7 @@ render_mode() {
       # run in parallel.
       # memory: [placeholder] golangci-lint loads every package of the two prefixes with its
       # dependencies' types at once, the largest Go program of the run.
-      class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi
+      class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi timed=false
       ;;
     *) return 1 ;;
   esac
@@ -297,15 +303,15 @@ render_mode() {
 
 # render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
 # filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
-# render_mode, and its two deadlines made integers. For load and heap-only, timed runs in c-limits'
-# shape whose rows set the CPU request equal to the limit, the same expression gives the pod
-# template the label theorem.dev/cpu-qos "guaranteed", so the manager's CPU-burst policy keeps that
-# request, and deletes its runtimeClassName, so Postgres and Dispatch are timed without gVisor's
-# syscall cost (references/timing.md); the other modes keep gVisor. The container's own script
-# names its variables without braces, so the render leaves it alone; a ${NAME} left in the printed
-# Job is refused.
+# render_mode, and its two deadlines made integers. For a mode whose row sets timed=true (load and
+# heap-only, timed runs in c-limits' shape whose rows set the CPU request equal to the limit), the
+# same expression gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the
+# manager's CPU-burst policy keeps that request, and deletes its runtimeClassName, so Postgres and
+# Dispatch are timed without gVisor's syscall cost (references/timing.md); the other modes keep
+# gVisor. The container's own script names its variables without braces, so the render leaves it
+# alone; a ${NAME} left in the printed Job is refused.
 render() {
-  local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered
+  local mode=${1:-} class deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
     printf 'issue-list-run: render: the mode %q is none of load, heap-only, check-stream, v1-same and lint-counts\n' "$mode" >&2
     return 2
@@ -315,9 +321,9 @@ render() {
   local -a refused=()
   [[ $session =~ ^[0-9a-f-]{36}$ ]] || refused+=("the session '$session' (OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID) is not a 36-character id")
   [[ ${ISSUE_LIST_IMAGE:-} =~ ^[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]] || refused+=("ISSUE_LIST_IMAGE='${ISSUE_LIST_IMAGE:-}' is not an image by digest")
-  [[ ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] || refused+=("ISSUE_LIST_BUCKET='${ISSUE_LIST_BUCKET:-}' is not a gs://<bucket>/<prefix>")
+  [[ ${ISSUE_LIST_BUCKET:-} =~ $bucket_re ]] || refused+=("ISSUE_LIST_BUCKET='${ISSUE_LIST_BUCKET:-}' is not a gs://<bucket>/<prefix>")
   [[ ${ISSUE_LIST_COMMIT:-} =~ $hex40 ]] || refused+=("ISSUE_LIST_COMMIT='${ISSUE_LIST_COMMIT:-}' is not a 40-hex commit")
-  [[ ${ISSUE_LIST_RUN:-} =~ ^[A-Za-z0-9._-]+$ ]] || refused+=("ISSUE_LIST_RUN='${ISSUE_LIST_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
+  [[ ${ISSUE_LIST_RUN:-} =~ $run_re ]] || refused+=("ISSUE_LIST_RUN='${ISSUE_LIST_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
   case $mode in
     check-stream) [[ -z ${ISSUE_LIST_BASE_COMMIT:-} || ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
     *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
@@ -344,12 +350,12 @@ render() {
   # shellcheck disable=SC2016 # the ${NAME} words are yq's, which its envsubst fills
   rendered=$(
     OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title ISSUE_LIST_MODE=$mode ISSUE_LIST_CLASS=$class \
-      ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_CPU_LIMIT=$cpu_limit \
-      ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
+      ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_TIMED=$timed \
+      ISSUE_LIST_CPU_LIMIT=$cpu_limit ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
-        with(select(strenv(ISSUE_LIST_MODE) == "load" or strenv(ISSUE_LIST_MODE) == "heap-only");
+        with(select(strenv(ISSUE_LIST_TIMED) == "true");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
           del(.spec.template.spec.runtimeClassName))' \
       "$job_dir/issue-list-job.yaml"
@@ -1262,6 +1268,15 @@ load_step() {
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
 }
 
+# report_head CHECK WINDOW_NOTE: the first two lines of a run's report: its title, the check CHECK,
+# the run and its side, and the harness, the commits, the build, the PostgreSQL version and the
+# load, whose window WINDOW_NOTE follows (its bounds, or nothing).
+report_head() {
+  printf '# %s run %s, the %s\n\n' "$1" "$run" "$side"
+  printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
+    "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration" "$2"
+}
+
 run_load() {
   local from to verdict=0
   local -a judge
@@ -1278,9 +1293,7 @@ run_load() {
   [ "$side" != head ] || judge+=(-expect-head)
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
-    printf '# c-limits run %s, the %s\n\n' "$run" "$side"
-    printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window (%s to %s).\n\n' \
-      "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration" "$from" "$to"
+    report_head c-limits " ($from to $to)"
     printf 'The running database: %s\n\n' "$(tr '\n' ' ' <"$out/database.txt")"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     printf 'The forms'"'"' statements before the load: explain.md (%s plans did not EXPLAIN).\n\n' "$explain_errors"
@@ -1311,11 +1324,11 @@ run_load() {
 
 # heap_only_summary BEFORE AFTER LOG: heap-only.json's object (the header) from the step's two stats
 # snapshots (run-step.sh stats_snapshot) and its access log LOG, with the run's own values from the
-# globals run, side, head_commit, base_commit, dispatch_commit, pg, cpus and runtime. awk counts the
-# request lines of LOG whose time is between the two snapshots' (each time made seconds since the
-# epoch, its offset from UTC taken off), a POST, PUT, PATCH or DELETE as a write and any other
-# method as a read; jq takes each counter's difference between the two snapshots, the WAL bytes
-# from the two LSNs, and each table's and index's size at both.
+# globals run, side, head_commit, base_commit, dispatch_commit, pg and cpus, and the kernel from
+# uname -sr. awk counts the request lines of LOG whose time is between the two snapshots' (each
+# time made seconds since the epoch, its offset from UTC taken off), a POST, PUT, PATCH or DELETE
+# as a write and any other method as a read; jq takes each counter's difference between the two
+# snapshots, the WAL bytes from the two LSNs, and each table's and index's size at both.
 heap_only_summary() {
   local requests
   requests=$(awk -v from="$(jq -r .at "$1")" -v to="$(jq -r .at "$2")" '
@@ -1335,7 +1348,7 @@ heap_only_summary() {
     BEGIN {
       iso = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?(Z|[+-][0-9][0-9]:[0-9][0-9])$"
       if (from !~ iso || to !~ iso) {
-        printf "heap_only_summary: the snapshots name no time of the form YYYY-MM-DDTHH:MM:SS[.f]Z: \"%s\" and \"%s\"\n", from, to >"/dev/stderr"
+        printf "heap_only_summary: the snapshots name no time of the form YYYY-MM-DDTHH:MM:SS[.f] then Z or an offset +HH:MM or -HH:MM: \"%s\" and \"%s\"\n", from, to >"/dev/stderr"
         failed = 1
         exit 1
       }
@@ -1350,7 +1363,7 @@ heap_only_summary() {
     END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
   jq -n --slurpfile before "$1" --slurpfile after "$2" --argjson requests "$requests" --arg run "$run" --arg side "$side" \
     --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
-    --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$runtime" '
+    --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" '
     # lsn: a WAL location, two hexadecimal halves high/low, as bytes.
     def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
       | .[0] * 4294967296 + .[1];
@@ -1438,9 +1451,7 @@ heap_only_report() {
   jq -e '.issues.updates > 0 and .write_requests > 0' "$out/heap-only.json" >/dev/null ||
     fail "heap-only.json counts no update of issues or no write request between the snapshots, which c-heap-only judges"
   {
-    printf '# c-heap-only run %s, the %s\n\n' "$run" "$side"
-    printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window.\n\n' \
-      "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration"
+    report_head c-heap-only ""
     printf '%s\n\n' "How: run-step.sh issue-lists --probe with LOADTEST_STATS_SNAPSHOT=1 took the first snapshot after its reset, the probe and a vacuum (analyze) of the database, and the second after the load, once Dispatch had stopped (stats-before.json and stats-after.json in step.tgz): pg_stat_user_tables and pg_relation_size of issues and of issue_last_event, pg_stat_user_indexes of each of their indexes, pg_stat_wal and pg_current_wal_lsn(). The write requests are the msg=\"dispatch: request\" lines of the step's dispatch.log between the two snapshots whose method is POST, PUT, PATCH or DELETE, and the read requests the other such lines; the WAL bytes are the difference of the two LSNs. A table or an index the build has not shows -."
     jq -s . "$out/heap-only.json" | heap_only_tables
   } >"$out/heap-only.md"
@@ -1450,7 +1461,6 @@ run_heap_only() {
   load_setup
   export LOADTEST_STATS_SNAPSHOT=1
   load_step
-  runtime=$(uname -sr)
   heap_only_report
   upload "$out/heap-only.json" "$out/heap-only.md"
   printf '\n========== heap-only.md ==========\n' >&2
@@ -1470,12 +1480,12 @@ heap_only_judge() {
     printf 'issue-list-run: heap-only-judge takes four runs, two at the base and then two at the head, and was given %s\n' "$#" >&2
     return 2
   fi
-  if [[ ! ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]]; then
+  if [[ ! ${ISSUE_LIST_BUCKET:-} =~ $bucket_re ]]; then
     printf "issue-list-run: heap-only-judge: ISSUE_LIST_BUCKET='%s' is not the gs://<bucket>/<prefix> the runs are under\n" "${ISSUE_LIST_BUCKET:-}" >&2
     return 2
   fi
   for r in "$@"; do
-    if [[ ! $r =~ ^[A-Za-z0-9._-]+$ ]]; then
+    if [[ ! $r =~ $run_re ]]; then
       printf "issue-list-run: heap-only-judge: the run '%s' may hold only letters, digits, '.', '_' and '-'\n" "$r" >&2
       return 2
     fi
@@ -1591,8 +1601,8 @@ mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$GOLA
 out=$work/out
 umask 077
 
-[[ $run =~ ^[A-Za-z0-9._-]+$ ]] || fail "ISSUE_LIST_RUN='$run' may hold only letters, digits, '.', '_' and '-'"
-[[ ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] ||
+[[ $run =~ $run_re ]] || fail "ISSUE_LIST_RUN='$run' may hold only letters, digits, '.', '_' and '-'"
+[[ ${ISSUE_LIST_BUCKET:-} =~ $bucket_re ]] ||
   fail "ISSUE_LIST_BUCKET='${ISSUE_LIST_BUCKET:-}' is not a gs://<bucket>/<prefix> to write the results under"
 bucket=$ISSUE_LIST_BUCKET/$run
 [[ $head_commit =~ $hex40 ]] || fail "ISSUE_LIST_COMMIT='$head_commit' is not a 40-hex commit"

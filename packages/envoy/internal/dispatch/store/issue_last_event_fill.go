@@ -20,9 +20,26 @@ func IssueNewestEventID(key string) string {
 	return `(select max(e.id) from events e where e.issue_key = ` + key + ` group by e.issue_key)`
 }
 
+// IssueLastEventOnConflict is the conflict clause of an insert into issue_last_event aliased
+// alias: the row an issue already has takes the inserted last_event_id only where its own is
+// lower, so a newer id another writer stored stays. lineBreak is the line break and indent the
+// caller's statement puts before the clause's where. The broker's append (events.Broker) and the
+// boot fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
+// guard in their own SQL.
+func IssueLastEventOnConflict(alias, lineBreak string) string {
+	return `on conflict (key) do update set last_event_id = excluded.last_event_id` + lineBreak +
+		`where ` + alias + `.last_event_id < excluded.last_event_id`
+}
+
 // IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
 // that each committed batch of the boot fill locks and writes a row for.
 const IssueLastEventIDFillBatch = 1000
+
+// issueLastEventUnfilled is the where clause of the boot fill over the issues aliased i: each issue
+// that has an event and no row of issue_last_event, which a batch locks and writes a row for and
+// the count after an empty batch counts.
+const issueLastEventUnfilled = `where not exists (select 1 from issue_last_event l where l.key = i.key)
+			  and exists (select 1 from events e where e.issue_key = i.key)`
 
 const (
 	issueLastEventIDFillInitialWait = 100 * time.Millisecond
@@ -95,8 +112,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 		if err := s.Pool.QueryRow(ctx, `
 			select count(*)
 			from issues i
-			where not exists (select 1 from issue_last_event l where l.key = i.key)
-			  and exists (select 1 from events e where e.issue_key = i.key)
+			`+issueLastEventUnfilled+`
 		`).Scan(&remaining); err != nil {
 			return written, fmt.Errorf("count the issues with an event and no issue_last_event row: %w", err)
 		}
@@ -138,8 +154,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 		with batch as materialized (
 			select i.key, i.project_key
 			from issues i
-			where not exists (select 1 from issue_last_event l where l.key = i.key)
-			  and exists (select 1 from events e where e.issue_key = i.key)
+			`+issueLastEventUnfilled+`
 			limit $1
 			for no key update skip locked
 		), computed as (
@@ -151,8 +166,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 		select c.key, c.project_key, c.max_id
 		from computed c
 		where c.max_id is not null
-		on conflict (key) do update set last_event_id = excluded.last_event_id
-		  where l.last_event_id < excluded.last_event_id
+		`+IssueLastEventOnConflict("l", "\n\t\t  ")+`
 	`, batch)
 	if err != nil {
 		return 0, fmt.Errorf("fill a batch of issue_last_event: %w", err)

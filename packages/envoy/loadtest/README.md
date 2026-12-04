@@ -110,7 +110,7 @@ same step before and after its change, and compares the two rows.
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
-| `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, and its manifest (The issue list's checks in a Job, below) |
+| `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
@@ -3638,7 +3638,7 @@ mode, which the script's header describes in full:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
   of the access log's `msg="dispatch: request"` lines between the two snapshots,
-  the WAL bytes (the LSN difference), records and full-page images, each per write request too,
+  the WAL bytes (the LSN difference) and records, each per write request too, and its full-page images,
   and for each table its updates, its heap-only (HOT) updates and their share,
   and its heap's, its indexes' and each index's size at both snapshots.
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
@@ -3651,7 +3651,7 @@ mode, which the script's header describes in full:
   started with the settings of CI's Postgres services:
   `bash .github/scripts/postgres-service-settings.sh --command` given to `pg_ctl -o`,
   which `testpg.txt` records beside each setting the server read from its command line
-  and the database's `datcollate` and `datlocprovider`)
+  and the database's `datcollate`, `datctype` and `datlocprovider`)
   with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
   tests skip and which CI never sets: the eight stream tests in one run, the heap test in a run of
   its own, and the four priority-list harness tests in a third. Then the stream's block of 250,
@@ -3717,9 +3717,8 @@ compute class, the deadline, the CPU and the memory, each number a placeholder b
 it was estimated from, or beside the run that measured it);
 the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
-`load` runs on the on-demand class with a CPU request and limit of 16
-(the limit it had before, so Dispatch's `GOMAXPROCS` is unchanged),
-32 GiB and a 4-hour deadline,
+`load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
+so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline,
 and the other modes on Spot.
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:

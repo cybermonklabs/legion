@@ -272,8 +272,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			select issue.key, issue.project_key, greatest(coalesce(
 				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
 			from issue
-			on conflict (key) do update set last_event_id = excluded.last_event_id
-			where stored.last_event_id < excluded.last_event_id
+			`+store.IssueLastEventOnConflict("stored", "\n\t\t\t")+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (
