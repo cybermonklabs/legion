@@ -89,6 +89,8 @@ Add a new script or helper document there instead of expanding this index.
 
 - [register-gate-basis](docs/register-gate-basis.md)
 
+- [register-gate-basis-across-projects](docs/register-gate-basis-across-projects.md)
+
 - [parent-waits](docs/parent-waits.md)
 
 - [approved-version-news](docs/approved-version-news.md)
