@@ -14,11 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// pullRequestMigrations names the migrations this pull request adds over its base, in version
-// order: the .up.sql files that `git diff --name-only --diff-filter=A <merge base> <head> --
-// packages/envoy/internal/dispatch/store/migrations/` lists. A migration this pull request adds,
-// renames or drops is added, renamed or dropped here.
-var pullRequestMigrations = []string{
+// issueTreeReleaseMigrations names, in version order, the migrations of the release that ships the
+// issue tree: every <timestamp>_issue_tree_<what> migration (issueTreeMigrations) and the ones that
+// ship beside them, the block pointers' (20261116081010_block_pointer_targets_present,
+// 20261117042519_block_moved_to_lens), the lens catalogue's and the interaction source's type
+// nodes, two graph_nodes index builds and the lens change's two restatements of graph_edges
+// (20261126050002, 20261126050007). A migration of that release added, renamed or dropped is added,
+// renamed or dropped here.
+var issueTreeReleaseMigrations = []string{
 	"20261116081010_block_pointer_targets_present.up.sql",
 	"20261116092210_issue_tree_markers.up.sql",
 	"20261116092211_issue_tree_issue_nodes.up.sql",
@@ -69,12 +72,12 @@ var pullRequestMigrations = []string{
 	"20261203134807_issue_tree_marker_rules.up.sql",
 }
 
-// notHeldRelations are the relations that stood before pullRequestMigrations on which one of them,
-// or one of the boot's steps the lock test runs (PullRequestLocks.RunBootStep), may take ACCESS
-// EXCLUSIVE, each with its reason: no long read of the release before holds it, so the lock waits
-// only for that release's short statements on it, or a sample of the deployment's locks found it
-// free often enough that the runner's retries with a short lock wait take it. An index or a TOAST
-// table of a table named here goes with its table.
+// notHeldRelations are the relations that stood before issueTreeReleaseMigrations on which one of
+// them, or one of the boot's steps the lock test runs (PullRequestLocks.RunBootStep), may take
+// ACCESS EXCLUSIVE, each with its reason: no long read of the release before holds it, so the lock
+// waits only for that release's short statements on it, or a sample of the deployment's locks
+// found it free often enough that the runner's retries with a short lock wait take it. An index or
+// a TOAST table of a table named here goes with its table.
 var notHeldRelations = map[string]string{
 	"component_depends": "it takes a nullable node column pair with no default, a catalog change, " +
 		"and is not one of the tables the release before's long reads hold",
@@ -82,8 +85,8 @@ var notHeldRelations = map[string]string{
 		"and is not one of the tables the release before's long reads hold",
 	"document_block_versions": "it takes nullable stated_version and stated_rule columns with no default, a catalog " +
 		"change, and is not one of the tables the release before's long reads hold",
-	"graph_edges": "a sample of the deployment's locks from 14:58Z to 15:10Z on 2026-12-03 found the view free in " +
-		"66.5% of samples, with gaps of up to 9.2 s, so the runner's retries with a short lock wait take it",
+	"graph_edges": "a sample of the deployment's locks found the view free in 66.5% of samples, with gaps of " +
+		"up to 9.2 s, so the runner's retries with a short lock wait take it",
 }
 
 // firstNormalObjectID is Postgres's FirstNormalObjectId: every relation a migration creates has an
@@ -269,11 +272,11 @@ func (p *PullRequestLocks) watchLocks(ctx context.Context, t *testing.T, work fu
 }
 
 // transactionLocks applies migration, a transactional one, as applyMigrationOnce applies it: in a
-// transaction of its own under the runner's advisory key, pinned, with its version recorded in
-// schema_migrations, and tried again on a lock timeout. Just before the transaction commits it
-// reads the relation locks the transaction's session holds; a transaction holds every lock it
-// takes until it ends, so that read finds each one. Where the session waits for a lock another
-// holds, the read is the one watchLocks makes at that wait.
+// transaction of its own under the runner's advisory key, through applyMigrationTx, and tried again
+// on a lock timeout. Once applyMigrationTx returns, just before the transaction commits, it reads
+// the relation locks the transaction's session holds; a transaction holds every lock it takes until
+// it ends, so that read finds each one. Where the session waits for a lock another holds, the read
+// is the one watchLocks makes at that wait.
 func (p *PullRequestLocks) transactionLocks(ctx context.Context, t *testing.T, migration pgmigrate.Migration) lockRead {
 	t.Helper()
 	var fixes []pgmigrate.Fix
@@ -281,22 +284,13 @@ func (p *PullRequestLocks) transactionLocks(ctx context.Context, t *testing.T, m
 		var locks []relationLock
 		err := pgmigrate.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 			return p.work.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				if err := pgmigrate.Pin(ctx, tx); err != nil {
-					return fmt.Errorf("pin the runner's settings: %w", err)
-				}
-				applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, p.migrations, migration)
-				if err != nil {
-					return fmt.Errorf("check migration: %w", err)
-				}
+				applied, recorded, err := p.work.applyMigrationTx(ctx, tx, p.migrations, migration)
 				fixes = recorded
+				if err != nil {
+					return err
+				}
 				if applied {
 					return errors.New("schema_migrations records it before it applied")
-				}
-				if err := pgmigrate.Exec(ctx, tx, migration, p.work.Pool.Config().BeforeConnect); err != nil {
-					return fmt.Errorf("execute migration: %w", err)
-				}
-				if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
-					return err
 				}
 				locks, err = readLocks(ctx, tx, ownLocksStatement)
 				if err != nil {
@@ -387,21 +381,24 @@ func (p *PullRequestLocks) concurrentBuildLocks(ctx context.Context, t *testing.
 	}
 }
 
-// PullRequestLocks is a database every migration but pullRequestMigrations is applied to, in
-// version order, its base's schema, with the relations that stood then, and the store the work
-// under read runs on (workStore). The lock test (package store_test, which runs the boot's steps
-// of graphcensus, a package that imports this one) applies pullRequestMigrations to it (ApplyEach)
-// and runs each boot step that takes a lock (RunBootStep), and reads each one's locks.
+// PullRequestLocks is a database every migration before the first of issueTreeReleaseMigrations is
+// applied to, in version order, the schema of the release before, with the relations that stood
+// then, and the store the work under read runs on (workStore). The lock test (package store_test,
+// which runs the boot's steps of graphcensus, a package that imports this one) applies the
+// migrations from there to the set's last to it (ApplyEach) and runs each boot step that takes a
+// lock (RunBootStep), and reads the locks of each of the set's migrations and of each step.
 type PullRequestLocks struct {
 	store, work *Store
 	migrations  []pgmigrate.Migration
-	ours        []pgmigrate.Migration
-	prior       map[uint32]storedRelation
-	priorNames  map[string]bool
+	// pending is every migration from the first of issueTreeReleaseMigrations to its last, in
+	// version order.
+	pending    []pgmigrate.Migration
+	prior      map[uint32]storedRelation
+	priorNames map[string]bool
 }
 
-// NewPullRequestLocks opens an empty database and applies to it every migration but
-// pullRequestMigrations, in version order, as the runner applies them.
+// NewPullRequestLocks opens an empty database and applies to it every migration before the first
+// of issueTreeReleaseMigrations, in version order, as the runner applies them.
 func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 	t.Helper()
 	ctx := context.Background()
@@ -409,21 +406,21 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	if !slices.IsSorted(pullRequestMigrations) {
-		t.Fatalf("pullRequestMigrations is not in version order: %v", pullRequestMigrations)
-	}
-	var ours []pgmigrate.Migration
-	for _, name := range pullRequestMigrations {
-		at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == name })
-		if at < 0 {
-			t.Fatalf("pullRequestMigrations names %s, which no embedded migration is", name)
+	at := make([]int, len(issueTreeReleaseMigrations))
+	for index, name := range issueTreeReleaseMigrations {
+		at[index] = slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == name })
+		if at[index] < 0 {
+			t.Fatalf("issueTreeReleaseMigrations names %s, which no embedded migration is", name)
 		}
-		ours = append(ours, migrations[at])
 	}
+	if !slices.IsSorted(at) {
+		t.Fatalf("issueTreeReleaseMigrations is not in version order: %v", issueTreeReleaseMigrations)
+	}
+	first, last := at[0], at[len(at)-1]
 
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, withoutMigrations(t, migrationFiles, ours)); err != nil {
-		t.Fatalf("migrate every migration but this pull request's: %v", err)
+	if err := store.migrate(ctx, withoutMigrations(t, migrationFiles, migrations[first:])); err != nil {
+		t.Fatalf("migrate every migration before %s: %v", migrations[first].Name, err)
 	}
 	prior := storedRelations(ctx, t, store)
 	priorNames := map[string]bool{}
@@ -434,18 +431,37 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 		t.Fatalf("prepare schema migrations table for the whole set: %v", err)
 	}
 	return &PullRequestLocks{
-		store: store, work: workStore(t, store), migrations: migrations, ours: ours, prior: prior, priorNames: priorNames,
+		store: store, work: workStore(t, store), migrations: migrations, pending: migrations[first : last+1],
+		prior: prior, priorNames: priorNames,
 	}
 }
 
 // Store is the database.
 func (p *PullRequestLocks) Store() *Store { return p.store }
 
-// ApplyEach applies pullRequestMigrations in version order (Apply), and requires each report of t.
+// ApplyEach applies, in version order, every migration from the first of
+// issueTreeReleaseMigrations to its last: each of the set as Apply applies it, requiring each
+// report of t, and each other one, which another branch sorted among them, as the runner applies it
+// (applyMigration), reading no lock; a relation such a migration creates counts as one that stood
+// before the set, as every relation of a migration before the set's first does. No migration after
+// the set's last is applied.
 func (p *PullRequestLocks) ApplyEach(t *testing.T) {
 	t.Helper()
-	for _, migration := range p.ours {
-		p.Apply(t, migration).Require(t)
+	ctx := context.Background()
+	for _, migration := range p.pending {
+		if slices.Contains(issueTreeReleaseMigrations, migration.Name) {
+			p.Apply(t, migration).Require(t)
+			continue
+		}
+		standing := storedRelations(ctx, t, p.store)
+		if err := p.store.applyMigration(ctx, p.migrations, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		for id, relation := range storedRelations(ctx, t, p.store) {
+			if _, stood := standing[id]; !stood {
+				p.prior[id], p.priorNames[relation.name] = relation, true
+			}
+		}
 	}
 }
 
@@ -503,10 +519,10 @@ func (p *PullRequestLocks) RunBootStep(t *testing.T, name string, step func(ctx 
 
 // LockReport is what the read of one migration's or one boot step's locks comes to: a LOCK line,
 // the work, the mode and the relation, for each lock its session held or waited for on a relation
-// that stood before pullRequestMigrations - where it did, or where it carries the name of one that
-// did, since the release before reads its relations by name - sorted, or `LOCK <work> none`; and
-// a finding for each such ACCESS EXCLUSIVE lock it held on a relation notHeldRelations does not
-// name, and for each lock it waited for.
+// that stood before issueTreeReleaseMigrations - where it did, or where it carries the name of one
+// that did, since the release before reads its relations by name - sorted, or `LOCK <work> none`;
+// and a finding for each such ACCESS EXCLUSIVE lock it held on a relation notHeldRelations does
+// not name, and for each lock it waited for.
 type LockReport struct {
 	Lines    []string
 	Findings []string
@@ -544,8 +560,8 @@ func (p *PullRequestLocks) report(name string, standing map[uint32]storedRelatio
 		if _, notHeld := notHeldRelations[relation.table]; notHeld {
 			continue
 		}
-		report.Findings = append(report.Findings, fmt.Sprintf("%s takes %s on %s, which stood before this pull "+
-			"request's migrations and which notHeldRelations does not name: the release before's long reads hold "+
+		report.Findings = append(report.Findings, fmt.Sprintf("%s takes %s on %s, which stood before the issue "+
+			"tree release's migrations and which notHeldRelations does not name: the release before's long reads hold "+
 			"it, so the work waits for each of them to end and every read after it waits behind the work",
 			name, lock.mode, relation.described))
 	}

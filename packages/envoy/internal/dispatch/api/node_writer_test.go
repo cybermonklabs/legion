@@ -121,7 +121,7 @@ func newNodeWriterRig(t *testing.T) *nodeWriterRig {
 		handler: handler, database: database, served: served, issue: issue.Key,
 		spec:         readDecisionDocument(t, database, issue.Key, "spec"),
 		verification: readDecisionDocument(t, database, issue.Key, model.ArtifactSlugVerification),
-		tree:         readDecisionDocument(t, database, issue.Key, docs.IssueTreeName),
+		tree:         readDecisionDocument(t, database, issue.Key, model.IssueTreeName),
 		constraint:   constraint.Address,
 		architect:    nodeWriterAs{name: "the architect", session: "ses-architect-core"},
 		worker:       nodeWriterAs{name: "the worker", session: "ses-implementer-core"},

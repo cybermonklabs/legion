@@ -851,7 +851,7 @@ func (c *issueConversion) ids() []string {
 // node with its part_of the issue, then its row and its issue_trees row - on the conversion's
 // transaction (writeRoomArtifact); then the issue's row of issue_views.
 func (c *issueConversion) writeTree(ctx context.Context) error {
-	tree, err := c.planRoomArtifact(ctx, c.tree, IssueTreeName, PlanIssueTree)
+	tree, err := c.planRoomArtifact(ctx, c.tree, model.IssueTreeName, PlanIssueTree)
 	if err != nil {
 		return err
 	}
@@ -962,7 +962,7 @@ func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	if err := c.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
 		return fmt.Errorf("draw the id of the decisions query of %s: %w", c.key, err)
 	}
-	query, err := c.planRoomArtifact(ctx, id, DecisionsQueryName, PlanDecisionsQuery)
+	query, err := c.planRoomArtifact(ctx, id, model.DecisionsQueryName, PlanDecisionsQuery)
 	if err != nil {
 		return err
 	}

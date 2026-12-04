@@ -207,7 +207,7 @@ func TestTheReleaseBeforesUploadOfAFileNamedTreeOntoAConvertedIssueIsRefused(t *
 	content := []byte{0x89, 'P', 'N', 'G'}
 	digest := sha256.Sum256(content)
 	err := inRolledBack(t, database, func(ctx context.Context, tx pgx.Tx) error {
-		// queueFileVersion's insert, as storeArtifact queues it at 898cfccb6f.
+		// queueFileVersion's insert, as the release before's storeArtifact queues it.
 		_, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, named, summary, created_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

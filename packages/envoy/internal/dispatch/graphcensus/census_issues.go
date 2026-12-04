@@ -29,11 +29,11 @@ var issueProjections = []projection{{
 	rows: `
 		select 'issue ' || i.key, issue_node.node_kind, issue_node.node_address, '` + graphstore.TupleChildOf + `', '` + graphstore.KindIssue + `', i.parent_key
 		from issues i
-		join issue_nodes issue_node on issue_node.issue_key = i.key
+		join ` + store.IssueNodeJoin + `
 		where i.parent_key is not null`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleChildOf+`'`, graphstore.KindIssue),
 	unmarked: `
-		select count(*) from issues i where i.parent_key is not null and not exists (select 1 from issue_nodes issue_node where issue_node.issue_key = i.key)`,
+		select count(*) from issues i where i.parent_key is not null and ` + markerAbsent(store.IssueNodeJoin),
 	emptyAgrees: true,
 }, {
 	name:     "issue_link",
@@ -45,14 +45,13 @@ var issueProjections = []projection{{
 		select 'issue_link ' || l.issue_key || ' ' || l.target_key, link_node.node_kind, link_node.node_address,
 		       '` + graphstore.TupleNeeds + `', '` + graphstore.KindIssue + `', l.target_key
 		from issue_links l
-		join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+		join ` + store.IssueLinkNodeJoin + `
 		where l.kind = 'blocked_by'`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleNeeds+`' and t.to_kind = '`+graphstore.KindIssue+`'`, graphstore.KindIssue),
 	unmarked: `
 		select count(*) from issue_links l
 		where l.kind = 'blocked_by'
-		  and not exists (select 1 from issue_link_nodes link_node
-		                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)`,
+		  and ` + issueLinkUnmarked,
 	emptyAgrees: true,
 }}
 
@@ -100,7 +99,7 @@ var currentIssueNeeds = graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asser
 // row and for the same reason.
 var orphanedIssueNeeds = `
 		from issues i
-		join issue_nodes issue_node on issue_node.issue_key = i.key
+		join ` + store.IssueNodeJoin + `
 		cross join lateral (` + currentIssueNeeds + `) held
 		where held.asserted and coalesce((
 		  select false from issue_links l
@@ -148,8 +147,7 @@ func backfillIssueLinks(ctx context.Context, database *store.Store) (KindBackfil
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issue_links l
 		        where l.kind = 'blocked_by'
-		          and not exists (select 1 from issue_link_nodes link_node
-		                          where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key))
+		          and `+issueLinkUnmarked+`)
 		     + (select count(*)`+orphanedIssueNeeds+`)
 	`).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the issue links the store does not state: %w", err)
@@ -165,11 +163,10 @@ func backfillIssueLinks(ctx context.Context, database *store.Store) (KindBackfil
 // graph_tuples_current. Each walk has a cursor of its own, so a run reads each row and each issue
 // once however many batches it takes; TestEveryTopicPassWalksOneBatchThroughAnIndex holds the
 // first to its index.
-const issueLinkRowsStatement = `
+var issueLinkRowsStatement = `
 	select l.issue_key, l.target_key from issue_links l
 	where l.kind = 'blocked_by'
-	  and not exists (select 1 from issue_link_nodes link_node
-	                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)
+	  and ` + issueLinkUnmarked + `
 	  and (l.issue_key, l.target_key) > ($1, $2)
 	order by l.issue_key, l.target_key
 	limit $3`
@@ -215,8 +212,7 @@ func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []iss
 			  on batch.issue_key = l.issue_key and batch.target_key = l.target_key
 			join issue_nodes issue_node on issue_node.issue_key = l.issue_key
 			where l.kind = 'blocked_by'
-			  and not exists (select 1 from issue_link_nodes link_node
-			                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)
+			  and `+issueLinkUnmarked+`
 			order by l.issue_key, l.target_key
 		`, issues, targets)
 		if err != nil {

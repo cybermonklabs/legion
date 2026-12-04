@@ -21,20 +21,11 @@ import (
 // conversion runs each on its transaction and causes it at the sentinel, as no event records the
 // conversion's own documents. So both ways to an issue room write the same rows and the same nodes.
 
-// IssueTreeName and DecisionsQueryName are the names an issue's tree artifact and its decisions
-// query are created under, from which their slugs are taken (IssueRoomSlug). The decisions query is
-// no decisions document: decisions_documents(), which the decisions step selects by, takes a role
-// of `decisions` or the slug `decisions-md`, and the query's row carries no role and never that
-// slug.
-const (
-	IssueTreeName      = "tree"
-	DecisionsQueryName = "decisions"
-)
-
 // IssueRoomSlug is the first slug of base, base-2, base-3 and so on that no document of the issue
-// issueKey holds, read through q; base is one of the names above, which is a slug already. The
-// caller holds the lock every writer of the issue's documents takes first: the issue's owner lock
-// for the conversion, and the project's for a create, whose issue holds no document yet.
+// issueKey holds, read through q; base is model.IssueTreeName or model.DecisionsQueryName, each a
+// slug already. The caller holds the lock every writer of the issue's documents takes first: the
+// issue's owner lock for the conversion, and the project's for a create, whose issue holds no
+// document yet.
 func IssueRoomSlug(ctx context.Context, q Queryer, issueKey, base string) (string, error) {
 	for suffix := 1; ; suffix++ {
 		candidate := base
@@ -81,7 +72,7 @@ type issueRoomRow struct {
 func PlanIssueTree(id, slug, key, project string, actor model.Actor, at time.Time) (IssueRoomArtifact, error) {
 	refKey := graphstore.ArtifactRefKey(key, project, "", slug)
 	node := graphstore.Created(graphstore.ArtifactNode(refKey, project, "", actor, at))
-	plan, err := planIssueRoomArtifact(id, slug, key, project, refKey, "file", IssueTreeName, node,
+	plan, err := planIssueRoomArtifact(id, slug, key, project, refKey, "file", model.IssueTreeName, node,
 		[]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, key, actor, at)}, actor, at)
 	if err != nil {
 		return IssueRoomArtifact{}, err
@@ -100,7 +91,7 @@ func PlanIssueTree(id, slug, key, project string, actor model.Actor, at time.Tim
 func PlanDecisionsQuery(id, slug, key, project string, actor model.Actor, at time.Time) (IssueRoomArtifact, error) {
 	refKey := graphstore.ArtifactRefKey(key, project, "", slug)
 	node := graphstore.Created(graphstore.QueryNode(refKey, project, graphstore.QueryDecisions, actor, at))
-	return planIssueRoomArtifact(id, slug, key, project, refKey, "doc", DecisionsQueryName, node,
+	return planIssueRoomArtifact(id, slug, key, project, refKey, "doc", model.DecisionsQueryName, node,
 		graphstore.AttributeFacts([]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, key, actor, at)}, node), actor, at)
 }
 

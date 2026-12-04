@@ -1075,11 +1075,11 @@ func bornRoomOf(ctx context.Context, tx pgx.Tx, key, project string, actor model
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, gen_random_uuid()::text`).Scan(&treeID, &decisionsID); err != nil {
 		return nil, err
 	}
-	treeSlug, err := docs.IssueRoomSlug(ctx, tx, key, docs.IssueTreeName)
+	treeSlug, err := docs.IssueRoomSlug(ctx, tx, key, model.IssueTreeName)
 	if err != nil {
 		return nil, fmt.Errorf("take the issue tree's slug: %w", err)
 	}
-	decisionsSlug, err := docs.IssueRoomSlug(ctx, tx, key, docs.DecisionsQueryName)
+	decisionsSlug, err := docs.IssueRoomSlug(ctx, tx, key, model.DecisionsQueryName)
 	if err != nil {
 		return nil, fmt.Errorf("take the decisions query's slug: %w", err)
 	}

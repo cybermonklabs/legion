@@ -660,7 +660,7 @@ func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (heldIssueNeed
 	rows, err := tx.Query(ctx, `
 		select l.target_key, link_node.issue_key is not null, l.created_at
 		from issue_links l
-		left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+		left join `+store.IssueLinkNodeJoin+`
 		where l.issue_key = $1 and l.kind = 'blocked_by'
 	`, issue)
 	if err != nil {

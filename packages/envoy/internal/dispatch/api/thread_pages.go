@@ -246,7 +246,7 @@ var commentThreadPageQuery = `
     and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
   ) grouped
   where $7 = '' or grouped.person_in
-   or exists (select 1 from comment_node_anchors na where na.comment_id = grouped.id)
+   or ` + commentHoldsNodeAnchorSQL("grouped") + `
  )` + selectThreadPage
 
 // readCommentThreadPage builds only the threads selected by commentThreadPageQuery. Like the

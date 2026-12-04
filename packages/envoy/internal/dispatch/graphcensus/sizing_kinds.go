@@ -275,7 +275,7 @@ func storeKinds() []StoreKind {
 			" record, but the first of an issue created in the window, which issue_room counts: the" +
 			" definition_version a version written while its document is a query node holds, so a version of a" +
 			" document of an issue that has not converted, and one of a document a person named " +
-			decisionsQueryName + ", is over-stated",
+			model.DecisionsQueryName + ", is over-stated",
 		count: `(select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
 			where v.created_at > ` + sizingWindow + ` and (` + roleDocument("a") + `
 			   or ` + decisionsQueryDocument("a") + ` and not (v.number = 1 and ` + issueRoomOwn("a") + `)))`,
@@ -907,34 +907,27 @@ func roleDocument(artifact string) string {
 		model.ArtifactSlugVerification + `', '` + model.ArtifactSlugPlan + `')))`
 }
 
-// decisionsQueryName is the name an issue's decisions query document is created under (docs'
-// DecisionsQueryName, which this package cannot import), whatever slug the document takes.
-const decisionsQueryName = "decisions"
-
 // decisionsQueryDocument is true of the artifacts row aliased artifact while it is taken to be an
 // issue's decisions query document. The rule is refs.DecisionsQuerySQL's - a document whose node is
 // a query node of query decisions and which no document_rooms row joins to a room - but that rule
 // reads graph_nodes and document_rooms, and the sizing reads neither: R4 takes its readings before
 // the branch's first migration, on a database that holds no store and no table this branch
-// creates (TestTheSizingRunsOnADatabaseWithNoStore). So it reads the document's name, which its
-// create gives it and no write moves, and a document of an issue a person named so is counted too.
+// creates (TestTheSizingRunsOnADatabaseWithNoStore). So it reads the document's name
+// (model.DecisionsQueryName, whatever slug the document takes), which its create gives it and no
+// write moves, and a document of an issue a person named so is counted too.
 func decisionsQueryDocument(artifact string) string {
 	return `(` + artifact + `.issue_key is not null and ` + artifact + `.kind = 'doc' and ` + artifact + `.name = '` +
-		decisionsQueryName + `')`
+		model.DecisionsQueryName + `')`
 }
-
-// issueTreeName is the name an issue's tree artifact is created under (docs' IssueTreeName, which
-// this package cannot import).
-const issueTreeName = "tree"
 
 // issueTreeDocument is true of the artifacts row aliased artifact while it is taken to be an
 // issue's tree artifact. The rule is model.IssueTreeSQL's - a row of kind file that an issue_trees
 // row marks - but the sizing reads no table this branch creates, as decisionsQueryDocument says.
-// So it reads the row's kind and its name, which its create gives it and no write moves, and a
-// file of an issue a person named so is counted too.
+// So it reads the row's kind and its name (model.IssueTreeName), which its create gives it and no
+// write moves, and a file of an issue a person named so is counted too.
 func issueTreeDocument(artifact string) string {
 	return `(` + artifact + `.issue_key is not null and ` + artifact + `.kind = 'file' and ` + artifact + `.name = '` +
-		issueTreeName + `')`
+		model.IssueTreeName + `')`
 }
 
 // issueRoomOwn is true of the artifacts row aliased artifact while it is one of the two documents

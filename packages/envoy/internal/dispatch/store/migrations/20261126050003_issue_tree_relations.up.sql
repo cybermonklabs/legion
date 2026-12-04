@@ -27,8 +27,8 @@
 -- `offset 0`, so a graph_edges read of one issue probes issues, issue_nodes, issue_links,
 -- issue_link_nodes and graph_tuples through their own indexes and scans none of them. It drops no
 -- arm: the arms over issues, issue_links and artifacts are the root's to delete. Re-stating the
--- graph_edges ACCESS EXCLUSIVE for the migration's short transaction, so a reference read waits
--- behind it. Nothing here refuses or rewrites a row.
+-- view holds graph_edges ACCESS EXCLUSIVE for the migration's short transaction, so a reference
+-- read waits behind it. Nothing here refuses or rewrites a row.
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all

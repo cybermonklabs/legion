@@ -36,7 +36,7 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
 			t.Fatalf("draw the tree's id: %v", err)
 		}
-		slug, err := docs.IssueRoomSlug(ctx, tx, key, docs.IssueTreeName)
+		slug, err := docs.IssueRoomSlug(ctx, tx, key, model.IssueTreeName)
 		if err != nil {
 			t.Fatalf("take the tree's slug: %v", err)
 		}
@@ -83,9 +83,9 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 		where a.id = $1`, id).Scan(&stored, &kind, &slug, &refKey, &nodeKind, &nodeAddress, &held); err != nil {
 		t.Fatalf("read the tree artifact: %v", err)
 	}
-	if stored != "file" || kind != "tree" || slug != docs.IssueTreeName || held != id {
+	if stored != "file" || kind != "tree" || slug != model.IssueTreeName || held != id {
 		t.Errorf("the tree artifact is stored of kind %q, answers kind %q with slug %q and the issue's tree is %s, want stored file, answered tree, slug %q and %s",
-			stored, kind, slug, held, docs.IssueTreeName, id)
+			stored, kind, slug, held, model.IssueTreeName, id)
 	}
 	if nodeKind != graphstore.KindArtifact || nodeAddress != refKey {
 		t.Errorf("the tree artifact names the node %s %s, want %s %s", nodeKind, nodeAddress, graphstore.KindArtifact, refKey)

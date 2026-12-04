@@ -196,6 +196,11 @@ func tupleArmFilter(classes string) string {
 `
 }
 
+// IssueNodeJoin is the join of the issues row aliased i to its marker, its issue_nodes row aliased
+// issue_node, by the marker's primary key: the alias IssueParentMoved reads. A caller writes `join`
+// or `left join` before it, as before each join of a marker below.
+const IssueNodeJoin = `issue_nodes issue_node on issue_node.issue_key = i.key`
+
 // IssueParentMoved is the test that the issues row aliased i, whose issue_nodes row aliased
 // issue_node names its node, names a parent its node does not hang under: the newest child_of
 // tuple out of that node that names the row's parent_key does not assert it, or there is none.
@@ -219,6 +224,18 @@ const IssueParentMoved = `not exists (
       ) newest
       where newest.asserted
       offset 0)`
+
+// ComponentNodeJoin is the join of the components row aliased c to its marker, its component_nodes
+// row aliased component_node, by the marker's primary key: the alias ComponentParentMoved reads.
+const ComponentNodeJoin = `component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id`
+
+// IssueLinkNodeJoin is the join of the issue_links row aliased l to its marker, its issue_link_nodes
+// row aliased link_node, by the marker's primary key.
+const IssueLinkNodeJoin = `issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key`
+
+// MemberNodeJoin is the join of the issue_component_members row aliased m to its marker, its
+// issue_component_member_nodes row aliased member_node, by the marker's primary key.
+const MemberNodeJoin = `issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id`
 
 // ComponentParentMoved is IssueParentMoved for a component's parent: the test that the components
 // row aliased c, whose component_nodes row aliased component_node names its node, names a parent
@@ -270,7 +287,7 @@ const issueRelationsComponentArms = `  select 'component', c.project_key || '/' 
 // are the root's to delete.
 const unmarkedComponentArms = `  select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
-  left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+  left join ` + ComponentNodeJoin + `
   where c.parent is not null
     and (component_node.id is null or ` + ComponentParentMoved + `)
   union all
@@ -282,7 +299,7 @@ const unmarkedComponentArms = `  select 'component', c.project_key || '/' || c.i
   union all
   select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, null
   from issue_component_members m join issue_components c using (issue_key)
-  left join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id
+  left join ` + MemberNodeJoin + `
   where member_node.issue_key is null
 `
 
@@ -375,13 +392,13 @@ const graphEdgesHeadWithoutComments = graphEdgesHeadToCommentAnchoredTo + graphE
 const graphEdgesHeadToCommentAnchoredTo = `  union all
   select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, null
   from issues i
-  left join issue_nodes issue_node on issue_node.issue_key = i.key
+  left join ` + IssueNodeJoin + `
   where i.parent_key is not null
     and (issue_node.issue_key is null or ` + IssueParentMoved + `)
   union all
   select 'issue', l.issue_key, 'blocked_by', 'issue', l.target_key, l.created_at, null
   from issue_links l
-  left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+  left join ` + IssueLinkNodeJoin + `
   where l.kind = 'blocked_by' and link_node.issue_key is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null

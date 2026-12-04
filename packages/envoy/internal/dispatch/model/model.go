@@ -1737,6 +1737,16 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
+// IssueTreeName and DecisionsQueryName are the names an issue's tree artifact and its decisions
+// query are created under, from which their slugs are taken (docs.IssueRoomSlug). The decisions
+// query is no decisions document: decisions_documents(), which the decisions step selects by, takes
+// a role of `decisions` or the slug `decisions-md`, and the query's row carries no role and never
+// that slug.
+const (
+	IssueTreeName      = "tree"
+	DecisionsQueryName = "decisions"
+)
+
 // IssueTreeSQL is true of the artifacts row aliased alias where it is an issue's tree artifact: a
 // row of kind file that an issue_trees row marks, probed by that table's unique key on artifact_id
 // (migration 20261117045607_issue_tree_rooms, whose rules 20261203134807_issue_tree_marker_rules

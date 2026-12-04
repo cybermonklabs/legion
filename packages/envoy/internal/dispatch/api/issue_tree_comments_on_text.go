@@ -268,7 +268,7 @@ func textThreadHeadSQL(comment string) string {
 			from up join comments h on h.id = up.id
 			where up.reply_to is null and h.answers is null and h.ask_id is null and h.issue_key = $1
 			  and ((h.anchor->>'artifact_id')::uuid in (select documents.id from documents)
-			       or exists (select 1 from comment_node_anchors na where na.comment_id = h.id))`
+			       or ` + commentHoldsNodeAnchorSQL("h") + `)`
 }
 
 // olderCommentStatement is whether the issue $1 holds a comment written by $2 older than the

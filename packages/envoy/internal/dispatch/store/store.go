@@ -395,7 +395,7 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes).
 //
-// The callback pins its transaction first (pgmigrate.Pin), as applyMigrationOnce's does, so every
+// The callback pins its transaction first (pgmigrate.Pin), as applyMigrationTx does, so every
 // statement the runner sends on its version table runs under one set of values:
 // session_authorization, role and search_path at the values that RESET gives them, under which
 // schema_migrations and information_schema.columns resolve as the version check and the census
@@ -466,37 +466,47 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 	// between attempts.
 	var fixes []pgmigrate.Fix
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		// The check below and the insert of the version name schema_migrations without its
-		// schema. Pin gives the transaction the values that RESET gives session_authorization,
-		// role and search_path, under which the census reads, whatever session the pooled
-		// connection brings, so the check reads the version table that the census read, and bounds
-		// it by LockTimeout. Exec pins the transaction again after the migration's statements, so
-		// the insert runs under the same values whatever the migration's own stored code set.
-		if err := pgmigrate.Pin(ctx, tx); err != nil {
-			return fmt.Errorf("pin the runner's settings: %w", err)
-		}
-		// The key was released after prepareVersionTable judged the table, so another process may
-		// have recorded any version since. RecheckRecorded judges this version's row where there is
-		// one, and, before this migration applies, every row against the whole set again, so no
-		// migration is applied while the table records a version the set refuses.
-		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
-		if err != nil {
-			return fmt.Errorf("check migration: %w", err)
-		}
-		fixes = recorded
-		if applied {
-			return nil
-		}
-		if err := pgmigrate.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
-			return fmt.Errorf("execute migration: %w", err)
-		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		var err error
+		_, fixes, err = s.applyMigrationTx(ctx, tx, migrations, migration)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	return nil
+}
+
+// applyMigrationTx applies migration, a transactional one of migrations, the boot's whole set, in
+// tx, a transaction under the runner's advisory key (inMigrationLockTx), and records its version
+// there. It answers whether schema_migrations recorded the version already, in which case it
+// applies nothing, and the fills of the version table's rows its check made, which the caller logs
+// once tx commits (pgmigrate.LogFixes).
+func (s *Store) applyMigrationTx(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (applied bool, fixes []pgmigrate.Fix, err error) {
+	// The check below and the insert of the version name schema_migrations without its
+	// schema. Pin gives the transaction the values that RESET gives session_authorization,
+	// role and search_path, under which the census reads, whatever session the pooled
+	// connection brings, so the check reads the version table that the census read, and bounds
+	// it by LockTimeout. Exec pins the transaction again after the migration's statements, so
+	// the insert runs under the same values whatever the migration's own stored code set.
+	if err := pgmigrate.Pin(ctx, tx); err != nil {
+		return false, nil, fmt.Errorf("pin the runner's settings: %w", err)
+	}
+	// The key was released after prepareVersionTable judged the table, so another process may
+	// have recorded any version since. RecheckRecorded judges this version's row where there is
+	// one, and, before this migration applies, every row against the whole set again, so no
+	// migration is applied while the table records a version the set refuses.
+	applied, fixes, err = pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+	if err != nil {
+		return false, nil, fmt.Errorf("check migration: %w", err)
+	}
+	if applied {
+		return true, fixes, nil
+	}
+	if err := pgmigrate.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		return false, fixes, fmt.Errorf("execute migration: %w", err)
+	}
+	return false, fixes, pgmigrate.Record(ctx, tx, versionTable, migration)
 }
 
 // applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
@@ -533,7 +543,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	if err := pgmigrate.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("pin the runner's settings: %w", err)
 	}
-	// As in applyMigrationOnce. Each fill commits as its own statement here, so it is logged at
+	// As in applyMigrationTx. Each fill commits as its own statement here, so it is logged at
 	// once, whether or not the build then succeeds.
 	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
 	if err != nil {

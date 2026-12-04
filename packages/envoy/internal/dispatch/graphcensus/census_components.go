@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,14 +33,13 @@ var componentProjections = []projection{{
 		select 'component ' || c.project_key || '/' || c.id, component_node.node_kind, component_node.node_address,
 		       '` + graphstore.TuplePartOf + `', '` + graphstore.KindComponent + `', c.project_key || '/' || c.parent
 		from components c
-		join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+		join ` + store.ComponentNodeJoin + `
 		where c.parent is not null`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind = '`+graphstore.KindComponent+`'`, graphstore.KindComponent),
 	unmarked: `
 		select count(*) from components c
 		where c.parent is not null
-		  and not exists (select 1 from component_nodes component_node
-		                  where component_node.project_key = c.project_key and component_node.id = c.id)`,
+		  and ` + markerAbsent(store.ComponentNodeJoin),
 	emptyAgrees: true,
 }, {
 	name:     "component_depends",
@@ -66,12 +66,11 @@ var componentProjections = []projection{{
 		select 'issue_component_member ' || m.issue_key || ' ' || m.project_key || '/' || m.component_id, member_node.node_kind, member_node.node_address,
 		       '` + graphstore.TupleAffects + `', '` + graphstore.KindComponent + `', m.project_key || '/' || m.component_id
 		from issue_component_members m
-		join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id`,
+		join ` + store.MemberNodeJoin,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleAffects+`' and t.to_kind = '`+graphstore.KindComponent+`'`, graphstore.KindIssue),
 	unmarked: `
 		select count(*) from issue_component_members m
-		where not exists (select 1 from issue_component_member_nodes member_node
-		                  where member_node.issue_key = m.issue_key and member_node.component_id = m.component_id)`,
+		where ` + memberUnmarked,
 	emptyAgrees: true,
 }}
 
@@ -84,13 +83,29 @@ var componentBackfills = []backfillPass{
 	oneKind(backfillComponents), oneKind(backfillComponentDepends), oneKind(backfillIssueComponentMembers),
 }
 
-// componentRowUnmarked is the test that the components row aliased c, left-joined with its
-// component_nodes row aliased component_node, is one its marker does not mark: it has no
-// component_nodes row, or it names a parent its node's part_of does not name
-// (store.ComponentParentMoved, R9 of the issue-tree spec), which graph_edges' old part_of arm
-// answers. A row past the store's bound, its own address or its parent's, is no node of the store
-// and is left out (componentFits).
+// componentRowUnmarked is the test that the components row aliased c, left-joined with its marker
+// (store.ComponentNodeJoin), is one its marker does not mark: it has no component_nodes row, or it
+// names a parent its node's part_of does not name (store.ComponentParentMoved, R9 of the issue-tree
+// spec), which graph_edges' old part_of arm answers. A row past the store's bound, its own address
+// or its parent's, is no node of the store and is left out (componentFits).
 const componentRowUnmarked = `(component_node.id is null or (c.parent is not null and ` + store.ComponentParentMoved + `))`
+
+// issueLinkUnmarked and memberUnmarked are the tests that the issue_links row aliased l and the
+// issue_component_members row aliased m are rows their marker does not mark: each has no marker row
+// (store.IssueLinkNodeJoin, store.MemberNodeJoin), which graph_edges' old arm answers.
+var (
+	issueLinkUnmarked = markerAbsent(store.IssueLinkNodeJoin)
+	memberUnmarked    = markerAbsent(store.MemberNodeJoin)
+)
+
+// markerAbsent is the test that the row a marker join of the store names (store.IssueNodeJoin and
+// its siblings) has no marker row: a probe of the marker by the join's own condition, its primary
+// key.
+func markerAbsent(join string) string {
+	marker, key, _ := strings.Cut(join, " on ")
+	return `not exists (select 1 from ` + marker + `
+	                  where ` + key + `)`
+}
 
 // componentFits is the test that the components row aliased c addresses a node of the store: its
 // own address and its parent's are inside the store's bound.
@@ -140,7 +155,7 @@ func backfillComponents(ctx context.Context, database *store.Store) (KindBackfil
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from components c
-		left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+		left join `+store.ComponentNodeJoin+`
 		where `+componentRowUnmarked+` and `+componentFits,
 	).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the components their marker still does not mark: %w", err)
@@ -156,7 +171,7 @@ func backfillComponents(ctx context.Context, database *store.Store) (KindBackfil
 var componentRowsStatement = `
 	select c.project_key, c.id, c.parent, s.imported_at
 	from components c join architecture_snapshots s on s.id = c.snapshot_id
-	left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+	left join ` + store.ComponentNodeJoin + `
 	where ` + componentRowUnmarked + ` and ` + componentFits + ` and (c.project_key, c.id) > ($1, $2)
 	order by c.project_key, c.id
 	limit $3`
@@ -194,7 +209,7 @@ func writeComponentBatch(ctx context.Context, database *store.Store, batch []com
 			select c.project_key, c.id, c.parent, s.imported_at
 			from components c
 			join unnest($1::text[], $2::text[]) as batch (project_key, id) on batch.project_key = c.project_key and batch.id = c.id
-			left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+			left join `+store.ComponentNodeJoin+`
 			join architecture_snapshots s on s.id = c.snapshot_id
 			where `+componentRowUnmarked+` and `+componentFits+`
 			order by c.project_key, c.id
@@ -369,7 +384,7 @@ func writeComponentDependsBatch(ctx context.Context, database *store.Store, batc
 			join unnest($1::text[], $2::text[], $3::text[]) as batch (project_key, from_id, to_id)
 			  on batch.project_key = d.project_key and batch.from_id = d.from_id and batch.to_id = d.to_id
 			join components c on c.project_key = d.project_key and c.id = d.from_id
-			join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
+			join `+store.ComponentNodeJoin+`
 			join architecture_snapshots s on s.id = c.snapshot_id
 			where d.node_kind is null
 			order by d.project_key, d.from_id, d.to_id
@@ -457,8 +472,7 @@ func backfillIssueComponentMembers(ctx context.Context, database *store.Store) (
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from issue_component_members m
-		where not exists (select 1 from issue_component_member_nodes member_node
-		                  where member_node.issue_key = m.issue_key and member_node.component_id = m.component_id)
+		where `+memberUnmarked+`
 		  and `+memberFits,
 	).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the issue components still naming no node: %w", err)
@@ -475,8 +489,7 @@ func backfillIssueComponentMembers(ctx context.Context, database *store.Store) (
 var issueComponentMemberRowsStatement = `
 	select m.issue_key, m.project_key, m.component_id, c.updated_at
 	from issue_component_members m join issue_components c using (issue_key)
-	where not exists (select 1 from issue_component_member_nodes member_node
-	                  where member_node.issue_key = m.issue_key and member_node.component_id = m.component_id)
+	where ` + memberUnmarked + `
 	  and ` + memberFits + ` and (m.issue_key, m.component_id) > ($1, $2)
 	order by m.issue_key, m.component_id
 	limit $3`
@@ -516,8 +529,7 @@ func writeIssueComponentMemberBatch(ctx context.Context, database *store.Store, 
 			  on batch.issue_key = m.issue_key and batch.component_id = m.component_id
 			join issue_components c on c.issue_key = m.issue_key
 			join issue_nodes issue_node on issue_node.issue_key = m.issue_key
-			where not exists (select 1 from issue_component_member_nodes member_node
-			                  where member_node.issue_key = m.issue_key and member_node.component_id = m.component_id)
+			where `+memberUnmarked+`
 			order by m.issue_key, m.component_id
 		`, issues, components)
 		if err != nil {

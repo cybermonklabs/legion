@@ -1645,10 +1645,9 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 // and the node writes stated under it. The nodes come before the fence for the reason an upload's
 // does. The spec's block nodes are the room's, held by the node of the block the spec names, whose
 // address is the tree's: the issue's key is its project's next number, read before the run, and
-// its tree's slug is `tree`
-// (docs.IssueTreeName). Each run's create is forced past the near-copy gate, which would otherwise take
-// each run's issue for a copy of the one before it. Its control is the two nodes written after the
-// issue's row, which fails as the upload's controls do.
+// its tree's slug is `tree` (model.IssueTreeName). Each run's create is forced past the near-copy
+// gate, which would otherwise take each run's issue for a copy of the one before it. Its control is
+// the two nodes written after the issue's row, which fails as the upload's controls do.
 func (r *storeWriterRig) issueCreate() storeWriter {
 	const nodes = "the issue's and its spec's nodes"
 	return storeWriter{

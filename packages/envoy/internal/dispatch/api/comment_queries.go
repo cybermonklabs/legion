@@ -92,6 +92,12 @@ func commentAnchorNodeSQL(nodeAnchor string) string {
 	left join graph_nodes n on n.kind = named.kind and n.id = named.id`
 }
 
+// commentHoldsNodeAnchorSQL is true of the comments row aliased comment where it holds a node
+// anchor: its comment_node_anchors row, probed by the comment's id.
+func commentHoldsNodeAnchorSQL(comment string) string {
+	return `exists (select 1 from comment_node_anchors na where na.comment_id = ` + comment + `.id)`
+}
+
 // anchoredNodeStateSQL is the state the node commentAnchorNodeSQL names answers
 // (anchoredNodeStateExpr).
 var anchoredNodeStateSQL = anchoredNodeStateExpr(`n`, `named.kind`, `named.id`)

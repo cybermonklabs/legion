@@ -126,7 +126,7 @@ var objectKinds = []objectKind{
 		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key, null::text,
 		       not (` + unmarked(graphstore.KindIssue, "i.key") + `) and issue_node.issue_key is null
 		from issues i
-		left join issue_nodes issue_node on issue_node.issue_key = i.key
+		left join ` + store.IssueNodeJoin + `
 		where i.key > $1 and (` + unmarked(graphstore.KindIssue, "i.key") + `
 		  or (` + issueRowUnmarked + ` and not ` + nodeInAnotherProject(graphstore.KindIssue, "i.key", "i.project_key") + `))
 		order by i.key limit $2`,
@@ -914,7 +914,7 @@ func heldRowMarks(ctx context.Context, tx pgx.Tx, kind string, ids []string) (ma
 	switch kind {
 	case graphstore.KindIssue:
 		read = `select i.key, ` + issueRowUnmarked + `, issue_node.issue_key is null, i.parent_key
-			from issues i left join issue_nodes issue_node on issue_node.issue_key = i.key
+			from issues i left join ` + store.IssueNodeJoin + `
 			where i.key = any($1::text[])`
 	case graphstore.KindArtifact:
 		read = `select a.ref_key, artifact_node.artifact_id is null, artifact_node.artifact_id is null, null::text
