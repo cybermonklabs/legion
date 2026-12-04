@@ -5711,7 +5711,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is replayed;
-one that committed and lost its answer is `KEY_COMMITTED`;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes do;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.

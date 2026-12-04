@@ -209,7 +209,9 @@ type keyedRoute struct {
 // can read; and the status change, whose steps a repeat finishes.
 // Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayRecovered(s, s.replayUpload(func(*http.Request) uploadAnswer { return answerUploadV1 }))
+	upload := replayRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
+		return uploadBodyV1(a, v), nil
+	}))
 	return map[string]keyedRoute{
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},

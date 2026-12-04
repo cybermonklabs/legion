@@ -230,13 +230,17 @@ type artifactUploadResponse struct {
 
 // uploadAnswer builds the body from the artifact and version: /api/v1's answerUploadV1 or
 // /api/v2's answerUploadV2. On the first attempt q is the upload's transaction, after its
-// writes and before it commits, so an error rolls the upload back. A replay reads on the pool.
+// writes and before it commits, so an error rolls the upload back.
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
 // answerUploadV1 is the body the /api/v1 uploads answer: the artifact with the versions the
 // upload read it with, and the version it wrote. It reads nothing.
 func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
-	return artifactUploadResponse{Artifact: artifact, Version: version}, nil
+	return uploadBodyV1(artifact, version), nil
+}
+
+func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUploadResponse {
+	return artifactUploadResponse{Artifact: artifact, Version: version}
 }
 
 // uploadRecovery identifies the version the keyed upload committed.
@@ -247,7 +251,7 @@ type uploadRecovery struct {
 
 // replayUpload gives back the kept answer or reads the upload's artifact and version without
 // writing another version. Only a kept answer carries write advice.
-func (s *server) replayUpload(answerFor func(*http.Request) uploadAnswer) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
+func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 		if stored != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -273,7 +277,7 @@ func (s *server) replayUpload(answerFor func(*http.Request) uploadAnswer) func(w
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		body, err := answerFor(r)(ctx, pool, artifact, artifact.Versions[index])
+		body, err := buildBody(ctx, r, artifact, artifact.Versions[index])
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
