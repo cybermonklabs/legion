@@ -97,7 +97,10 @@
 # Local stack files under $LOADTEST_ROOT:
 #   stack.json (mode 600): name (stack name), root, dispatch_token, listener_token, ports
 #     (postgres, proxy, proxy_stats, nats, nats_monitor, listener, dispatch, pprof, metrics,
-#     envoy_proxy), pids, pg_direct, envoy_rtt and dispatch_log.
+#     envoy_proxy), pids, server_cpus (the LOADTEST_SERVER_CPUS list the running stack processes
+#     started on, "" when unpinned), and, from the last Dispatch start, pg_direct, envoy_rtt,
+#     dispatch_log, dispatch_binary, dispatch_db and dispatch_healthz_seconds, which
+#     restart-dispatch reads back.
 #   seed.meta.json: migration (highest version applied), migrations (all applied versions in
 #     order), build_commit and build_dirty (Dispatch checkout), dispatch_commit,
 #     dispatch_binary_sha256 and dispatch_build ($LOADTEST_ROOT/bin/envoy-dispatch.json),
