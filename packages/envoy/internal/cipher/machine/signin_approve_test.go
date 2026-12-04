@@ -210,6 +210,15 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	}
 }
 
+// TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits: a trade's transaction holds the sign-in's
+// row (store.RecordPersonSignIn) and has written the approve token it mints; the revoke waits on a
+// lock that transaction holds, which the test reads from pg_locks (lockwaittest.Waiting); then the
+// trade commits. No live access token of the person and the box key is left, whether the revoke
+// is the store's own (store.RevokePersonSignInTx, as revokeBox calls it) or the Settings route's
+// (enroll.Service.RevokePersonSignIn, which counts the trade's token among those it ended), and
+// the next trade of that key is refused (store.ErrSignInRevoked). While the revoke locked the row
+// and ended the tokens in one statement, that statement read the tokens from a snapshot taken
+// before its wait, and the test found the trade's token live.
 func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 	type revokeResult struct {
 		ended int

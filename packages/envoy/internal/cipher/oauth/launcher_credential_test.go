@@ -130,14 +130,14 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheTokenItsTradeMinted is the invariant the refusal above keeps whole:
-// no token of a person's outlives the sign-in it was minted under. The revoke ends every live
-// access token whose stored session names that person and that box key
-// (store.RevokePersonSignInTx) — the sign-in row here is the real table's, since this suite's
-// own recorder stands in for it only while the trade runs — and the credential the sign-in
-// holds ends with it (enroll.Service.RevokePersonSignIn, whose half this test does not run). That
-// second half is what ends a token from a trade that commits while the revoke's statement waits,
-// which the first half's statement does not see; it reaches only a token that names a credential.
+// TestRevokingASignInEndsTheTokenItsTradeMinted: no token of a person's outlives the sign-in it
+// was minted under. The revoke ends every live access token whose stored session names that
+// person and that box key (store.RevokePersonSignInTx) — the sign-in row here is the real
+// table's, since this suite's own recorder stands in for it only while the trade runs — and the
+// credential the sign-in holds ends with it (enroll.Service.RevokePersonSignIn, whose half this
+// test does not run). The store's half ends the token of a trade that commits while the revoke
+// waits on the sign-in row too, since it ends the tokens in a statement after the one that takes
+// the row's lock (machine's TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits holds that).
 func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
