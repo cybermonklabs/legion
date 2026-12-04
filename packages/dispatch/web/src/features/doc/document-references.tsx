@@ -5,6 +5,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -30,6 +31,7 @@ import {
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { useTextReferences } from "../refs/useTextReferences";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
 
 /**
@@ -335,6 +337,7 @@ function dispatchHrefOf(anchor: Element): string | null {
 export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
       // A modifier click (open in new tab/window) or a drag-selection that happens to end
@@ -348,9 +351,16 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
+      if (
+        anchor === null ||
+        (anchor.target !== "" && anchor.target !== "_self") ||
+        anchor.hasAttribute("download")
+      ) {
+        return;
+      }
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
-      const target = anchor === null ? null : dispatchHrefOf(anchor);
+      const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
       if (route === undefined) {
         return;
@@ -369,10 +379,10 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
         return;
       }
       const href = referenceHref(route);
-      if (href !== undefined) {
-        navigate(href);
-      }
+      if (href === undefined) return;
+      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, href)) return;
+      navigate(href);
     },
-    [navigate, queryClient]
+    [navigate, queryClient, workspace]
   );
 }

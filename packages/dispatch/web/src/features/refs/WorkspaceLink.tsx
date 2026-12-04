@@ -18,6 +18,18 @@ export interface AgentWorkspaceLinkState {
 
 export const AgentWorkspaceNavigation = createContext<AgentWorkspaceLinkState | null>(null);
 
+/** Only a standalone live view can replace a pane. Leave an explicit query or fragment intact. */
+export function openStandaloneAgentPath(
+  workspace: AgentWorkspaceLinkState | null,
+  pathname: string,
+  search = "",
+  hash = ""
+): boolean {
+  if (workspace === null || search !== "" || hash !== "") return false;
+  const sessionId = parseAgentLivePath(pathname)?.left;
+  return sessionId != null && workspace.open(sessionId);
+}
+
 /** Preserve the standalone URL for sharing and new tabs. A plain click can open in the active
  *  pane instead. The workspace decides whether this click needs a new history entry. */
 function followWorkspaceLink(
@@ -31,13 +43,12 @@ function followWorkspaceLink(
     !isPlainClick("nativeEvent" in event ? event.nativeEvent : event) ||
     (anchor.target !== "" && anchor.target !== "_self") ||
     anchor.hasAttribute("download") ||
-    anchor.origin !== window.location.origin ||
-    anchor.search !== "" ||
-    anchor.hash !== ""
+    anchor.origin !== window.location.origin
   )
     return;
-  const sessionId = parseAgentLivePath(anchor.pathname)?.left;
-  if (sessionId != null && workspace.open(sessionId)) event.preventDefault();
+  if (openStandaloneAgentPath(workspace, anchor.pathname, anchor.search, anchor.hash)) {
+    event.preventDefault();
+  }
 }
 
 /** Markdown can render native anchors outside React Router's Link component. */
@@ -45,7 +56,14 @@ export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): v
   useEffect(() => {
     const follow = (event: MouseEvent) => {
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (anchor instanceof HTMLAnchorElement) followWorkspaceLink(workspace, event, anchor);
+      // The editor owns clicks in editable text. A drag that ends on a link also stays native.
+      if (
+        !(anchor instanceof HTMLAnchorElement) ||
+        anchor.isContentEditable ||
+        window.getSelection()?.isCollapsed === false
+      )
+        return;
+      followWorkspaceLink(workspace, event, anchor);
     };
     document.addEventListener("click", follow);
     return () => document.removeEventListener("click", follow);

@@ -21,9 +21,19 @@ import {
   visitAgents,
 } from "./agent-workspace";
 import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from "./agents";
-import { putAgentState } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  dashboardOrigin,
+  putAgentState,
+  putIssueState,
+} from "./api";
+import { connectedDot, documentEditor } from "./editor";
+import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
+import { expandedComment } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -394,6 +404,96 @@ test("ordinary agent links preserve the other pane and Back returns to the sourc
   await expectPane(left, second);
   await expectPane(right, third);
   await expect(page).toHaveURL(liveAddress(second, third));
+});
+
+// SLOW(>=2s): open the saved split from a live document and again from the issue outline.
+test("document and issue row agent links replace the last focused pane", async ({ page }) => {
+  const [first, second, third, fourth] = await seedWorkspaceAgents(4);
+  const reference = `dispatch://agent/${third.id}`;
+  const editableHref = `${dashboardOrigin}${liveAddress(third)}`;
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `[Keep editing](${editableHref})\n\n[Open from the document](${reference})`,
+    title: "Agent links in an issue",
+  });
+  const comment = await createComment(issue.key, {
+    body: `[Open from the comment](${liveAddress(fourth)})`,
+  });
+  await putIssueState(issue.key, { pinned: true });
+
+  await page.goto(liveAddress(first, second));
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  await expectPane(right, second);
+  await right.focus();
+  await expect(right).toBeFocused();
+  const issueLink = navigation(page).getByRole("link", { name: issue.key });
+  await issueLink.click();
+  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+  await tabs.getByRole("tab", { exact: true, name: "Conversation" }).click();
+  const nativeLink = (await expandedComment(page, comment.id)).getByRole("link", {
+    exact: true,
+    name: "Open from the comment",
+  });
+  await expect(nativeLink).toHaveAttribute("href", liveAddress(fourth));
+  // Deliver the click with a range still selected. Stop the browser's default after the
+  // document listener, so only app interception can make defaultPrevented true at that point.
+  expect(
+    await nativeLink.evaluate((anchor) => {
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("The page has no selection");
+      selection.selectAllChildren(anchor);
+      const selected = selection.toString();
+      let intercepted: boolean | undefined;
+      window.addEventListener(
+        "click",
+        (event) => {
+          intercepted = event.defaultPrevented;
+          event.preventDefault();
+        },
+        { once: true }
+      );
+      anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      selection.removeAllRanges();
+      return { intercepted, selected };
+    })
+  ).toEqual({ intercepted: false, selected: "Open from the comment" });
+  await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
+
+  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  const editor = documentEditor(page);
+  await expect(connectedDot(page)).toHaveText("connected");
+  const editableLink = editor.getByRole("link", { exact: true, name: "Keep editing" });
+  await expect(editableLink).toHaveAttribute("href", editableHref);
+  await editableLink.click();
+  await expect(editor).toBeFocused();
+  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+  const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
+  await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
+  await documentLink.click();
+  await expect(page).toHaveURL(liveAddress(first, third));
+  await expectPane(left, first);
+  await expectPane(right, third);
+  await expect(right).toBeFocused();
+
+  await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+  await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
+  await issueLink.click();
+  await page
+    .getByTestId("issue-presets")
+    .getByRole("button", { exact: true, name: "Conversation" })
+    .click();
+  const rowLink = rowWords(await focusRow(page, comment.id)).getByRole("link", {
+    exact: true,
+    name: "Open from the comment",
+  });
+  await expect(rowLink).toHaveAttribute("href", liveAddress(fourth));
+  await rowLink.click();
+  await expect(page).toHaveURL(liveAddress(first, fourth));
+  await expectPane(left, first);
+  await expectPane(right, fourth);
+  await expect(right).toBeFocused();
 });
 
 // SLOW(>=2s): load the explicit split, invalid live address, and invalid beside address.

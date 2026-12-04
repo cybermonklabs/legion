@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,6 +24,7 @@ import { useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -357,6 +359,7 @@ function dropDirectiveLines(root: HTMLElement): void {
 function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const here = useLocation();
+  const workspace = useContext(AgentWorkspaceNavigation);
   const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
     (event: MouseEvent<HTMLElement>) => {
@@ -367,10 +370,11 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();
+      if (openStandaloneAgentPath(workspace, url.pathname, url.search, url.hash)) return;
       const path = `${url.pathname}${url.search}${url.hash}`;
       navigate(path, { replace: path === current });
     },
-    [current, navigate]
+    [current, navigate, workspace]
   );
 }
 
