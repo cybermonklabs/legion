@@ -833,15 +833,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	arguments := common
-	if filters.Pinned {
-		arguments = append(arguments, login)
-	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	listQuery := v2IssueListBuiltByKey[v2IssueListTextKey{pinned: filters.Pinned, routes: !inSQL}]
+	listQuery, arguments := read.text(!inSQL), read.arguments(!inSQL, 0, 0)
 	if inSQL {
-		arguments = append(arguments, filters.Limit, filters.Offset)
 		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, listQuery, arguments)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -314,7 +315,7 @@ func readContinuedList(t *testing.T, database *store.Store, resp *httptest.Respo
 	if page.Total == nil {
 		t.Fatalf("a first page with continuation=true answered total null: %s", resp.Body.String())
 	}
-	if !slices.ContainsFunc(resp.Header().Values("Link"), func(value string) bool { return strings.Contains(value, `rel="next"`) }) {
+	if !hasNextLink(resp) {
 		return page.Items, *page.Total
 	}
 	_, token := nextLinkOf(t, resp)
@@ -396,13 +397,7 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 	}
 	corpus := continuationCorpus{Corpus: seeded, ghRef: "example-org/example-repo#7641"}
 	stored := loadStoredIssues(t, database)
-	all := slices.Sorted(func(yield func(string) bool) {
-		for key := range stored {
-			if !yield(key) {
-				return
-			}
-		}
-	})
+	all := slices.Sorted(maps.Keys(stored))
 	var reopened, live, dead, pins []string
 	for index, key := range all {
 		if stored[key].ClosedAt != nil && index%9 != 0 {
@@ -434,13 +429,7 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 		}
 	}
 	corpus.subtree = oracleSubtree(stored, seeded.Root)
-	descendants := slices.Sorted(func(yield func(string) bool) {
-		for key := range corpus.subtree {
-			if !yield(key) {
-				return
-			}
-		}
-	})
+	descendants := slices.Sorted(maps.Keys(corpus.subtree))
 	corpus.keySet, corpus.linked = map[string]bool{}, map[string]bool{}
 	for index, key := range descendants {
 		if index%4 == 0 && len(corpus.keys) < 200 {
@@ -673,13 +662,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				t.Errorf("route %q path %q, want %q and %q", stored.route, stored.path, r.route, path)
 			case stored.filters != continuation.FilterDigest(r.query):
 				t.Errorf("filters %q, want the digest of %s, %q", stored.filters, r.query.Encode(), continuation.FilterDigest(r.query))
-			case !slices.Equal(stored.projects, slices.Sorted(func(yield func(string) bool) {
-				for project := range wantProjects {
-					if !yield(project) {
-						return
-					}
-				}
-			})):
+			case !slices.Equal(stored.projects, slices.Sorted(maps.Keys(wantProjects))):
 				t.Errorf("projects %v, want each project of the kept keys once %v", stored.projects, wantProjects)
 			case stored.total != len(want):
 				t.Errorf("total %d, want %d", stored.total, len(want))
@@ -1379,25 +1362,16 @@ func walkContinuedList(t *testing.T, send pageSender, first string, between func
 	}
 }
 
-// answeredCode is the code resp's body names, "" for a body that names none.
-func answeredCode(resp *httptest.ResponseRecorder) string {
-	var body struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(resp.Body.Bytes(), &body)
-	return body.Code
-}
-
 // requireListRefusal fails unless resp answers status and code, with a body that holds no member of
 // the list (items, total, limit or offset), and carries no rel="next".
-func requireListRefusal(t testing.TB, label string, resp *httptest.ResponseRecorder, status int, code apicode.Code) {
+func requireListRefusal(t *testing.T, label string, resp *httptest.ResponseRecorder, status int, code apicode.Code) {
 	t.Helper()
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Errorf("%s: decode the answer %q: %v", label, resp.Body.String(), err)
 		return
 	}
-	if got := answeredCode(resp); resp.Code != status || got != code.Name() {
+	if got := responseCode(t, resp); resp.Code != status || got != code.Name() {
 		t.Errorf("%s: status=%d code=%s body=%s, want %d %s", label, resp.Code, got, resp.Body.String(), status, code.Name())
 	}
 	for _, member := range []string{"items", "total", "limit", "offset"} {
@@ -1421,6 +1395,19 @@ func continuationTablesDigest(t testing.TB, database *store.Store) string {
 		t.Fatalf("digest the continuation tables: %v", err)
 	}
 	return digest
+}
+
+// expireContinuation moves the stored expires_at of the continuation id into the past by SQL, and
+// its created_at with it, which the table holds before its expires_at, so a later page that names
+// it answers that its list expired and the maintenance sweep deletes it.
+func expireContinuation(t *testing.T, database *store.Store, id uuid.UUID) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `
+		update issue_continuations set created_at = created_at - interval '1 hour', expires_at = created_at - interval '45 minutes'
+		where id = $1::uuid`, id.String())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the stored expires_at of continuation %s into the past: %v (%d rows)", id, err, tag.RowsAffected())
+	}
 }
 
 // TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt walks continued lists to
@@ -1463,12 +1450,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	roster.set("ses_continuation_live", continuationLiveRole)
 	project := corpus.LargestProject
 	reader, writer := issuelistseed.Login(1), issuelistseed.Login(0)
-	exec := func(t *testing.T, what, sql string, arguments ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
 
 	stored := loadStoredIssues(t, database)
 	all := slices.Sorted(maps.Keys(stored))
@@ -1500,15 +1481,15 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	// first page.
 	routed, pins := open[:20], slices.Concat(open[20:30], closed[:10])
 	anchor := leaves[0]
-	exec(t, "route twenty open issues to the live role", `update issues set route = $2 where key = any($1::text[])`, routed, "role:"+continuationLiveRole)
-	exec(t, "give the routed issues two statuses", `
+	seedExec(t, database, "route twenty open issues to the live role", `update issues set route = $2 where key = any($1::text[])`, routed, "role:"+continuationLiveRole)
+	seedExec(t, database, "give the routed issues two statuses", `
 		update issues set status = case when key = any($1::text[]) then 'backlog' else 'todo' end
 		where key = any($2::text[])`, routed[:10], routed)
-	exec(t, "pin twenty issues for the reader", `
+	seedExec(t, database, "pin twenty issues for the reader", `
 		insert into user_issue_state (login, issue_key, pinned)
 		select $2, k, true from unnest($1::text[]) as k
 		on conflict (login, issue_key) do update set pinned = true`, pins, reader)
-	exec(t, "hang forty leaves under the anchor", `update issues set parent_key = $2 where key = any($1::text[])`, leaves[1:41], anchor)
+	seedExec(t, database, "hang forty leaves under the anchor", `update issues set parent_key = $2 where key = any($1::text[])`, leaves[1:41], anchor)
 
 	caller := newBrokerCaller(t)
 	const readOnly = "a-read-only-token-walking-a-continued-list"
@@ -1598,7 +1579,7 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 				m.Status = first
 				return changed
 			}); key != "" {
-				exec(t, "change an unread issue's status", `
+				seedExec(t, database, "change an unread issue's status", `
 					update issues set status = $2, closed_at = case when $2 = 'done' then coalesce(closed_at, now()) end
 					where key = $1`, key, first)
 				w.statusMoved = key
@@ -1611,7 +1592,7 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 				m.Rank = "!"
 				return changed
 			}); key != "" {
-				exec(t, "move an unread issue's rank first", `update issues set rank = '!' where key = $1`, key)
+				seedExec(t, database, "move an unread issue's rank first", `update issues set rank = '!' where key = $1`, key)
 				w.rankMoved = key
 				standsRead(key)
 			}
@@ -1635,9 +1616,9 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 			}
 			switch {
 			case w.filters.Has("route_status"):
-				exec(t, "route the created issue to the live role", `update issues set route = $2 where key = $1`, w.created, "role:"+continuationLiveRole)
+				seedExec(t, database, "route the created issue to the live role", `update issues set route = $2 where key = $1`, w.created, "role:"+continuationLiveRole)
 			case w.filters.Has("pinned"):
-				exec(t, "pin the created issue", `
+				seedExec(t, database, "pin the created issue", `
 					insert into user_issue_state (login, issue_key, pinned) values ($2, $1, true)
 					on conflict (login, issue_key) do update set pinned = true`, w.created, reader)
 			}
@@ -1646,7 +1627,7 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 			issues := loadStoredIssues(t, database)
 			for i := len(unread) - 1; i >= 0 && w.closed == ""; i-- {
 				if key := unread[i]; !taken(key) && issues[key].ClosedAt == nil {
-					exec(t, "close an unread issue", `update issues set status = 'done', closed_at = now() where key = $1`, key)
+					seedExec(t, database, "close an unread issue", `update issues set status = 'done', closed_at = now() where key = $1`, key)
 					w.closed = key
 				}
 			}
@@ -1657,9 +1638,9 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 				continue
 			}
 			if w.filters.Has("route_status") {
-				exec(t, "let an unread issue's route lapse", `update issues set route = $2 where key = $1`, key, "role:"+continuationDeadRole)
+				seedExec(t, database, "let an unread issue's route lapse", `update issues set route = $2 where key = $1`, key, "role:"+continuationDeadRole)
 			} else {
-				exec(t, "unpin an unread issue", `update user_issue_state set pinned = false where login = $2 and issue_key = $1`, key, reader)
+				seedExec(t, database, "unpin an unread issue", `update user_issue_state set pinned = false where login = $2 and issue_key = $1`, key, reader)
 			}
 			w.aside = key
 		}
@@ -1832,39 +1813,26 @@ func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) 
 	if err := tx.QueryRow(ctx, `explain (analyze, buffers, serialize binary, format json) `+statement.sql, statement.arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v", abbreviated(statement.sql), err)
 	}
-	type node struct {
-		Relation         string  `json:"Relation Name"`
-		Rows             float64 `json:"Actual Rows"`
-		Loops            float64 `json:"Actual Loops"`
-		RemovedByFilter  float64 `json:"Rows Removed by Filter"`
-		RemovedByRecheck float64 `json:"Rows Removed by Index Recheck"`
-		SharedHit        float64 `json:"Shared Hit Blocks"`
-		SharedRead       float64 `json:"Shared Read Blocks"`
-		Plans            []node  `json:"Plans"`
-	}
-	var explained []struct {
-		Plan          node `json:"Plan"`
+	// explaintest reads the plan's nodes; the blocks of serializing the answer stand beside the
+	// plan, in its Serialization, which explaintest does not read.
+	var serialized []struct {
 		Serialization struct {
 			SharedHit  float64 `json:"Shared Hit Blocks"`
 			SharedRead float64 `json:"Shared Read Blocks"`
 		} `json:"Serialization"`
 	}
-	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
+	if err := json.Unmarshal(raw, &serialized); err != nil || len(serialized) != 1 {
 		t.Fatalf("decode the plan of %s (%v): %s", abbreviated(statement.sql), err, raw)
 	}
+	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 	var read keyRowsRead
-	var walk func(n node)
-	walk = func(n node) {
-		if n.Relation == "issue_continuation_keys" {
-			read.rows += n.Rows*n.Loops + n.RemovedByFilter + n.RemovedByRecheck
-		}
-		for _, child := range n.Plans {
-			walk(child)
+	for _, node := range nodes {
+		if node.Relation == "issue_continuation_keys" {
+			read.rows += node.Rows*node.Loops + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck
 		}
 	}
-	plan := explained[0]
-	walk(plan.Plan)
-	read.blocks = plan.Plan.SharedHit + plan.Plan.SharedRead + plan.Serialization.SharedHit + plan.Serialization.SharedRead
+	serialization := serialized[0].Serialization
+	read.blocks = nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks + serialization.SharedHit + serialization.SharedRead
 	return read
 }
 
@@ -2163,18 +2131,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		resp := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 		requireListRefusal(t, label, resp, status, code)
 		assertUnchanged(t, label, before, databaseFingerprint(t, database))
-		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, answeredCode(resp))
-	}
-	// expireStored moves the stored expires_at of the continuation id names into the past by SQL,
-	// and its created_at with it, which the table holds before its expires_at.
-	expireStored := func(t *testing.T, id uuid.UUID) {
-		t.Helper()
-		tag, err := database.Pool.Exec(ctx, `
-			update issue_continuations set created_at = created_at - interval '1 hour', expires_at = created_at - interval '45 minutes'
-			where id = $1::uuid`, id.String())
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("move the stored expires_at of %s into the past: %v (%d rows)", id, err, tag.RowsAffected())
-		}
+		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, responseCode(t, resp))
 	}
 	lists := map[string]continued{}
 	for _, route := range routes {
@@ -2276,7 +2233,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			forged.Expires = list.token.Expires.Add(-2 * continuation.Life)
 			target := withToken(t, list.target, list.token, forged)
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
-			expireStored(t, list.token.ID)
+			expireContinuation(t, database, list.token.ID)
 			maintenancePass(ctx, database.Pool, nil)
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
@@ -2304,7 +2261,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	t.Run("row 9: a row whose stored expires_at has passed", func(t *testing.T) {
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "limit=40")
-			expireStored(t, list.token.ID)
+			expireContinuation(t, database, list.token.ID)
 			refused(t, 9, "the token its first page answered, its stored row expired, on "+route.name, member, list.target, http.StatusGone, apicode.PageTokenExpired)
 		}
 	})
@@ -2441,7 +2398,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			gone, goneTarget := lost, lostTarget
 			if route.path != issuesPath {
 				list := firstPage(t, member, route.path, "limit=3")
-				expireStored(t, list.token.ID)
+				expireContinuation(t, database, list.token.ID)
 				requireListRefusal(t, "row 16's expired continuation on "+route.name,
 					dispatchRequest(t, handler, http.MethodGet, list.target, nil, member), http.StatusGone, apicode.PageTokenExpired)
 				gone, goneTarget = list.token, list.target

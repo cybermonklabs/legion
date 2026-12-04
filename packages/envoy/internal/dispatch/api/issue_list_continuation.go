@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -144,9 +143,9 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 // the list's own filtered and ordered text, reading no summary. With route_status the roster,
 // read before the transaction, chooses the kept keys in Go, as it chooses the page's: from every
 // match's summary of the unpaged text where the list has none of its own filters
-// (applyRouteRoster), and from the candidates' keys and routes otherwise (keptRouteCandidates),
-// whose page's summaries are then read by their keys (readPageSummaries); the kept keys go as one
-// array to the key statement of route_status (issueRouteStatusContinuedV2Query).
+// (applyRouteRoster), and from the candidates' keys and routes otherwise (routeStatusPageOf, which
+// reads the page's summaries by their keys); the kept keys go as one array to the key statement of
+// route_status (issueRouteStatusContinuedV2Query).
 func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
 	if read.routeStatus == "" {
 		items, total, err := scanIssuePageV2(ctx, tx, read.text(false), read.arguments(false, 0, 0))
@@ -175,18 +174,8 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 		if err != nil {
 			return continuedFirstPage{}, err
 		}
-		chosen := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
-		kept = make([]string, len(chosen))
-		for index, candidate := range chosen {
-			kept[index] = candidate.key
-		}
-		if pageKeys := pageOf(kept, read.page).Items; len(pageKeys) > 0 {
-			if page.items, err = readPageSummaries(ctx, tx, read, pageKeys); err != nil {
-				return continuedFirstPage{}, err
-			}
-			for index := range page.items {
-				page.items[index].IssueRouteReach = roster.reach(page.items[index].Route)
-			}
+		if kept, page.items, err = routeStatusPageOf(ctx, tx, read, candidates, roster); err != nil {
+			return continuedFirstPage{}, err
 		}
 	}
 	page.total = len(kept)
@@ -235,26 +224,21 @@ const issueContinuedColumns = `i.key, i.project_key, i.status, i.rank, i.created
 // them; then the row's id, owner, route, path and filters (issueContinuationRow.arguments).
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool) string {
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	anchorParam, keyParam, pinnedJoin := "", "", ""
+	if f.Ancestor {
+		anchorParam = param()
+	}
+	if f.Key {
+		keyParam = param()
+	}
+	if pinned {
+		pinnedJoin = issuePinnedJoin(param())
+	}
 	var terms string
 	if f.hasFilter() {
-		anchorParam, keyParam := "", ""
-		if f.Ancestor {
-			anchorParam = param()
-		}
-		if f.Key {
-			keyParam = param()
-		}
-		pinnedJoin := ""
-		if pinned {
-			pinnedJoin = issuePinnedJoin(param())
-		}
 		startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
 		terms = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, true, issueContinuedColumns, "")
 	} else {
-		pinnedJoin := ""
-		if pinned {
-			pinnedJoin = issuePinnedJoin(param())
-		}
 		terms = issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `, ` +
 			issueListFiltered(issueListFiltersV2WithAccess+issueMovedTypeGuard, issueContinuedColumns, pinnedJoin)
 	}
@@ -421,7 +405,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	summaries, err := readPageSummaries(ctx, pool, v2IssueListRead{viewer: access.VisibilityArgument(viewer), moved: filters.Moved}, keys)
+	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, keys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -458,7 +442,7 @@ func readKeptKeys(ctx context.Context, q queryer, id uuid.UUID, place, limit, en
 		return nil, err
 	}
 	defer rows.Close()
-	keys := make([]string, 0, (last-first+1)*continuation.ChunkSize)
+	var keys []string
 	for next := first; rows.Next(); next++ {
 		var chunk int
 		var chunkKeys []string
@@ -468,7 +452,11 @@ func readKeptKeys(ctx context.Context, q queryer, id uuid.UUID, place, limit, en
 		if chunk != next {
 			return nil, errKeptKeysGone
 		}
-		keys = append(keys, chunkKeys...)
+		if next == first {
+			keys = chunkKeys
+		} else {
+			keys = append(keys, chunkKeys...)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -503,21 +491,10 @@ func inKeptOrder(summaries []issueListItemV2, keys []string) ([]issueListItemV2,
 }
 
 // changedAfterNextLink is the Link value of a changed_after page that is not complete
-// (dispatch://INFRA-7641/spec, "The link"): `<target>; rel="next"`, its target built as a
-// continued page's is (continuation.NextTarget), with no page_token: r's path as it was sent, then
-// r's query as the decoder accepted it, without offset, continuation and page_token and with
-// changed_after set to through, encoded by url.Values.Encode. So a reader that follows it reads on
-// from its changed_through with the same filters and limit.
+// (dispatch://INFRA-7641/spec, "The link"): continuation.CursorLink of r's path as it was sent and
+// r's query as the decoder accepted it, with changed_after set to through, its target built as a
+// continued page's is (continuation.NextTarget) with no page_token. So a reader that follows it
+// reads on from its changed_through with the same filters and limit.
 func changedAfterNextLink(r *http.Request, through int64) string {
-	decoded := v2QueryValues(r)
-	query := make(url.Values, len(decoded))
-	for key, values := range decoded {
-		switch key {
-		case "offset", "continuation", "page_token":
-		default:
-			query[key] = values
-		}
-	}
-	query["changed_after"] = []string{strconv.FormatInt(through, 10)}
-	return "<" + r.URL.EscapedPath() + "?" + query.Encode() + `>; rel="next"`
+	return continuation.CursorLink(r.URL.EscapedPath(), v2QueryValues(r), "changed_after", strconv.FormatInt(through, 10))
 }

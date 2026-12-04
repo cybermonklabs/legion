@@ -46,6 +46,19 @@ func NextLink(escapedPath string, query url.Values, token string) string {
 	return "<" + NextTarget(escapedPath, query, token) + `>; rel="next"`
 }
 
+// CursorLink is the whole Link value of a page whose next page a cursor of the list's own names
+// rather than a continuation's token (dispatch://INFRA-7641/spec, "The link"), as a changed_after
+// page names its changed_through: `<target>; rel="next"`, its target escapedPath, then ?, then
+// query without offset, continuation and page_token and with key set to value alone, encoded by
+// url.Values.Encode (its keys in sorted order, each key's values in the order sent). So a reader
+// that follows it reads on from value with the same filters and limit. query itself is left as it
+// is, since it is the decoder's own record of the request.
+func CursorLink(escapedPath string, query url.Values, key, value string) string {
+	kept := without(query, offsetKey, continuationKey, pageTokenKey)
+	kept[key] = []string{value}
+	return "<" + escapedPath + "?" + kept.Encode() + `>; rel="next"`
+}
+
 // FilterDigest is the digest of a list's filters (dispatch://INFRA-7641/spec, "The filter
 // digest"), the filters column of its continuation: the SHA-256, in lower-case hex, of the
 // request's query as the decoder accepted it, without limit, offset, continuation and page_token,

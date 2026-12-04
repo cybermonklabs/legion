@@ -885,9 +885,9 @@ func applyRouteRoster(items []issueListItemV2, roster routeRoster, routeStatus s
 }
 
 // v2IssueListRead is one /api/v2 issue-list request as its texts bind it: the set of filters its
-// texts are built for (none of the list's own filters for the plain list, whose texts a first page
-// with continuation=true reads through it too), the parameters $1 to $19 every such text binds
-// first (common, issueFilteredListingV2Query's), and what the texts bind after them.
+// texts are built for (none of the list's own filters for the plain list, whose texts its page and
+// a first page with continuation=true read through it too), the parameters $1 to $19 every such
+// text binds first (common, issueFilteredListingV2Query's), and what the texts bind after them.
 type v2IssueListRead struct {
 	filters     v2IssueFilterSet
 	common      []any
@@ -953,19 +953,20 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 // issueListOrder: the second step of a route_status read beside one of the list's own filters,
 // every filter and the reader's access having run in its first step, and the read of a later
 // page's kept keys (answerLaterIssueListV2), which runs no filter of the list again. The key-set
-// text holds the access clause, so every statement enforces it; it reads read's viewer and moved
-// alone. q is the pool on every read but a first page with continuation=true, whose statements all
-// run on its transaction (readContinuedFirstPage).
-func readPageSummaries(ctx context.Context, q queryer, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
+// text holds the access clause, so every statement enforces it; it binds viewer, the reader's
+// visibility (access.VisibilityArgument), and moved alone of the list's parameters. q is the pool
+// on every read but a first page with continuation=true, whose statements all run on its
+// transaction (readContinuedFirstPage).
+func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool, pageKeys []string) ([]issueListItemV2, error) {
 	arguments := []any{
 		[]string{}, []string{}, "",
 		(*time.Time)(nil), []string{}, false,
 		[]int16{}, false,
 		(*time.Time)(nil), (*time.Time)(nil),
 		[]string{}, false, false,
-		read.moved, false, "", "",
+		moved, false, "", "",
 		(*time.Time)(nil),
-		read.viewer,
+		viewer,
 		pageKeys,
 		len(pageKeys), 0,
 	}
@@ -989,10 +990,35 @@ func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster,
 	return kept
 }
 
+// routeStatusPageOf is the route_status page of read's list beside one of the list's own filters,
+// from candidates, the keys and routes its first step read under every other filter and the
+// reader's access: kept, the keys of every candidate whose route stands in read's route_status by
+// roster's reach (keptRouteCandidates), in their order, which the list's total counts; and items,
+// the summaries of the page's keys of kept alone, read through q by the key-set text
+// (readPageSummaries), each with roster's reach, and nil, with no statement sent, where the page
+// holds no key. answerFilteredIssueListV2 and a first page with continuation=true
+// (readContinuedFirstPage) both answer it.
+func routeStatusPageOf(ctx context.Context, q queryer, read v2IssueListRead, candidates []v2IssueRouteCandidate, roster routeRoster) (kept []string, items []issueListItemV2, err error) {
+	chosen := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+	kept = make([]string, len(chosen))
+	for index, candidate := range chosen {
+		kept[index] = candidate.key
+	}
+	pageKeys := pageOf(kept, read.page).Items
+	if len(pageKeys) == 0 {
+		return kept, nil, nil
+	}
+	if items, err = readPageSummaries(ctx, q, read.viewer, read.moved, pageKeys); err != nil {
+		return nil, nil, err
+	}
+	return kept, applyRouteRoster(items, roster, ""), nil
+}
+
 // answerFilteredIssueListV2 runs a /api/v2 issue-list read with at least one new starting filter
 // (ancestor=, key=, or ref= resolved to a key set) and no changed_after. When read.routeStatus is
 // set, it reads candidates' keys and routes first, applies the Envoy roster in Go to choose the
-// page's keys, and reads full summaries for the page's keys alone through the key-set text.
+// page's keys, and reads full summaries for the page's keys alone through the key-set text
+// (routeStatusPageOf).
 func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	if read.routeStatus == "" {
 		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, read.text(false), read.arguments(false, 0, 0))
@@ -1021,28 +1047,12 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
-	total := len(kept)
-	listed := pageOf(kept, read.page).Items
-	pageKeys := make([]string, 0, len(listed))
-	for _, candidate := range listed {
-		pageKeys = append(pageKeys, candidate.key)
-	}
-	if len(pageKeys) == 0 {
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, total, read.page))
-		return
-	}
-
-	// Step 2: read full summaries of the page's keys alone through the key-set text.
-	items, err := readPageSummaries(r.Context(), s.deps.Store.Pool, read, pageKeys)
+	kept, items, err := routeStatusPageOf(r.Context(), s.deps.Store.Pool, read, candidates, roster)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for i := range items {
-		items[i].IssueRouteReach = roster.reach(items[i].Route)
-	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, len(kept), read.page))
 }
 
 // changedAfterCursor is a changed_after page's cursor members where its page did not fill, from
@@ -1174,7 +1184,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		pageKeys[index] = candidate.key
 		position[candidate.key] = index
 	}
-	items, err := readPageSummaries(ctx, s.deps.Store.Pool, read, pageKeys)
+	items, err := readPageSummaries(ctx, s.deps.Store.Pool, read.viewer, read.moved, pageKeys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

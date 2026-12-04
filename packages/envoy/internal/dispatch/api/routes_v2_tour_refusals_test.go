@@ -526,17 +526,12 @@ func refusalContinuationCaller(pattern string) func(*testing.T, *routeTour, tour
 }
 
 // refusalContinuationExpired is a tourRefusal's change that makes a continuation on pattern, moves
-// its stored expires_at into the past by SQL, and sends its page_token.
+// its stored expires_at into the past by SQL (expireContinuation), and sends its page_token.
 func refusalContinuationExpired(pattern string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 		t.Helper()
 		later, id := refusalContinuationToken(t, tour, pattern, request)
-		tag, err := tour.database.Pool.Exec(t.Context(), `
-			update issue_continuations set created_at = created_at - interval '1 hour', expires_at = created_at - interval '45 minutes'
-			where id = $1::uuid`, id.String())
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("expire continuation %s: %v (%d rows)", id, err, tag.RowsAffected())
-		}
+		expireContinuation(t, tour.database, id)
 		return later
 	}
 }

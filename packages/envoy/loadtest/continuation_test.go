@@ -494,10 +494,7 @@ func cloneWindow(window counterWindow) counterWindow {
 	for _, phase := range []*[]counterReading{&clone.Before, &clone.After} {
 		readings := make([]counterReading, len(*phase))
 		for i, reading := range *phase {
-			reading.Tables = map[string]tableCounters{}
-			for name, counters := range (*phase)[i].Tables {
-				reading.Tables[name] = counters
-			}
+			reading.Tables = maps.Clone(reading.Tables)
 			readings[i] = reading
 		}
 		*phase = readings

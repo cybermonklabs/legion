@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -37,54 +38,6 @@ import (
 // base-refused-continuation.json and healthz-base.json). Unset, the test writes nothing.
 const issueContinuationCaptureDirEnv = "ISSUE_CONTINUATION_CAPTURE_DIR"
 
-// continuationAnnounceLock is startup.announceLock (internal/dispatch/startup/started.go): the
-// transaction advisory lock the fleet build announcer tries with pg_try_advisory_xact_lock before
-// inserting a server_build_announcements row. Holding it on a fresh database before the server
-// starts keeps fleet_commit null so the test can capture healthz-head-unannounced.json.
-const continuationAnnounceLock int64 = 0x44414E4E4F554E43
-
-// builtContinuationItem is one item of a /api/v2 issue-list answer read on the built server.
-type builtContinuationItem struct {
-	Key         string  `json:"key"`
-	Status      string  `json:"status"`
-	Route       *string `json:"route"`
-	RouteStatus *string `json:"route_status"`
-	Parent      *string `json:"parent"`
-	LastEventID *int64  `json:"last_event_id"`
-}
-
-// builtContinuationPage is one page of a /api/v2 issue-list answer read on the built server.
-type builtContinuationPage struct {
-	Items           []builtContinuationItem `json:"items"`
-	Total           *int                    `json:"total"`
-	Limit           int                     `json:"limit"`
-	Offset          int                     `json:"offset"`
-	ChangedThrough  *int64                  `json:"changed_through"`
-	ChangedComplete *bool                   `json:"changed_complete"`
-}
-
-// keys are the page's item keys in its order.
-func (p builtContinuationPage) keys() []string {
-	keys := make([]string, len(p.Items))
-	for i, item := range p.Items {
-		keys[i] = item.Key
-	}
-	return keys
-}
-
-// decodeBuiltContinuationPage decodes answer as a 200 /api/v2 issue-list page.
-func decodeBuiltContinuationPage(t *testing.T, what string, answer httpAnswer) builtContinuationPage {
-	t.Helper()
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s: %s, want 200", what, answer)
-	}
-	var page builtContinuationPage
-	if err := json.Unmarshal(answer.body, &page); err != nil {
-		t.Fatalf("%s: decode %s: %v", what, answer.body, err)
-	}
-	return page
-}
-
 // continuationNextLinks returns every Link header value whose rel is "next".
 func continuationNextLinks(header http.Header) []string {
 	var found []string
@@ -96,18 +49,11 @@ func continuationNextLinks(header http.Header) []string {
 	return found
 }
 
-// continuationNextTarget parses the single Link: rel="next" target and decodes its page_token.
+// continuationNextTarget is the target of the single Link: rel="next" value of a continued page
+// (continuationNextCursorTarget) and its page_token, decoded.
 func continuationNextTarget(t *testing.T, what string, answer httpAnswer) (string, continuation.Token) {
 	t.Helper()
-	links := continuationNextLinks(answer.header)
-	if len(links) != 1 {
-		t.Fatalf("%s: Link rel=\"next\" values = %q, want exactly one", what, links)
-	}
-	link := links[0]
-	if !strings.HasPrefix(link, "<") || !strings.HasSuffix(link, `>; rel="next"`) {
-		t.Fatalf("%s: unexpected Link value %q", what, link)
-	}
-	target := strings.TrimSuffix(strings.TrimPrefix(link, "<"), `>; rel="next"`)
+	target := continuationNextCursorTarget(t, what, answer)
 	parsed, err := url.Parse(target)
 	if err != nil {
 		t.Fatalf("%s: parse Link target %q: %v", what, target, err)
@@ -120,7 +66,8 @@ func continuationNextTarget(t *testing.T, what string, answer httpAnswer) (strin
 	return target, token
 }
 
-// continuationNextCursorTarget parses the single Link: rel="next" target of a changed_after page.
+// continuationNextCursorTarget parses the target of the single Link: rel="next" value of answer, a
+// changed_after page's, or a continued page's (continuationNextTarget).
 func continuationNextCursorTarget(t *testing.T, what string, answer httpAnswer) string {
 	t.Helper()
 	links := continuationNextLinks(answer.header)
@@ -273,27 +220,6 @@ func continuationTablesDigest(t *testing.T, database *store.Store) string {
 	return digest
 }
 
-// readHealthz reads GET /healthz from process and decodes its commit and fleet_commit.
-type builtHealthz struct {
-	OK          bool    `json:"ok"`
-	DB          bool    `json:"db"`
-	Commit      *string `json:"commit"`
-	FleetCommit *string `json:"fleet_commit"`
-}
-
-func readBuiltHealthz(t *testing.T, process *dispatchProcess) (builtHealthz, []byte) {
-	t.Helper()
-	answer := process.send(t, http.MethodGet, "/healthz", "", nil)
-	if answer.status != http.StatusOK {
-		t.Fatalf("GET /healthz: %s, want 200", answer)
-	}
-	var body builtHealthz
-	if err := json.Unmarshal(answer.body, &body); err != nil {
-		t.Fatalf("decode /healthz %s: %v", answer.body, err)
-	}
-	return body, answer.body
-}
-
 // waitForBuiltAccessLine waits for the single msg="dispatch: request" line in process's output
 // carrying user_agent=userAgent and returns the raw line.
 func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent string) string {
@@ -391,7 +317,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Fatalf("begin announcer lock transaction: %v", err)
 	}
 	defer func() { _ = announceHoldTx.Rollback(context.Background()) }()
-	if _, err := announceHoldTx.Exec(ctx, `select pg_advisory_xact_lock($1)`, continuationAnnounceLock); err != nil {
+	if _, err := announceHoldTx.Exec(ctx, `select pg_advisory_xact_lock($1)`, startup.AnnounceLock); err != nil {
 		t.Fatalf("hold announcer lock: %v", err)
 	}
 
@@ -413,25 +339,30 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	process.waitHealthy(t)
 
 	// Read /healthz while the announcer's lock is held: commit is stamped, fleet_commit is null.
-	unannounced, unannouncedRaw := readBuiltHealthz(t, process)
+	// The fixtures are the bodies as the server wrote them.
+	reading := testwait.Context(t)
+	unannounced := process.readHealthz(t, reading)
+	if unannounced.status != http.StatusOK {
+		t.Fatalf("GET /healthz: %d %s, want 200", unannounced.status, unannounced.body)
+	}
 	if unannounced.Commit == nil || *unannounced.Commit != headCommit {
-		t.Fatalf("unannounced /healthz commit = %v, want %s (%s)", unannounced.Commit, headCommit, unannouncedRaw)
+		t.Fatalf("unannounced /healthz commit = %v, want %s (%s)", unannounced.Commit, headCommit, unannounced.body)
 	}
 	if unannounced.FleetCommit != nil {
-		t.Fatalf("unannounced /healthz fleet_commit = %v, want null while announceLock is held (%s)", *unannounced.FleetCommit, unannouncedRaw)
+		t.Fatalf("unannounced /healthz fleet_commit = %v, want null while startup.AnnounceLock is held (%s)", *unannounced.FleetCommit, unannounced.body)
 	}
-	captureFile(t, "healthz-head-unannounced.json", unannouncedRaw)
+	captureFile(t, "healthz-head-unannounced.json", []byte(unannounced.body))
 
 	// Release the announcer's lock and wait until /healthz reports fleet_commit == headCommit.
 	if err := announceHoldTx.Rollback(ctx); err != nil {
 		t.Fatalf("release announcer lock: %v", err)
 	}
 	announcedRaw := testwait.Until(t, "/healthz fleet_commit to name the stamped commit", func() (string, bool) {
-		health, raw := readBuiltHealthz(t, process)
-		if health.Commit != nil && *health.Commit == headCommit && health.FleetCommit != nil && *health.FleetCommit == headCommit {
-			return string(raw), true
+		health := process.readHealthz(t, reading)
+		if health.status != http.StatusOK {
+			t.Fatalf("GET /healthz: %d %s, want 200", health.status, health.body)
 		}
-		return string(raw), false
+		return health.body, health.Commit != nil && *health.Commit == headCommit && health.FleetCommit != nil && *health.FleetCommit == headCommit
 	})
 	captureFile(t, "healthz-head.json", []byte(announcedRaw))
 
@@ -473,7 +404,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				q.Set("limit", "10")
 				target := route.path + "?" + q.Encode() + extra
 				answer := sendAs(t, member, http.MethodGet, target, "")
-				page := decodeBuiltContinuationPage(t, target, answer)
+				page := builtPage(t, target, answer)
 				if len(page.Items) != 10 || page.Total == nil || *page.Total != len(walkSeed.all) {
 					t.Fatalf("%s: %d items, total=%v, want 10 of %d", target, len(page.Items), page.Total, len(walkSeed.all))
 				}
@@ -499,7 +430,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			q["key"] = []string{walkSeed.all[0], walkSeed.all[1], walkSeed.all[2]}
 			target := route.path + "?" + q.Encode()
 			answer := sendAs(t, member, http.MethodGet, target, "")
-			page := decodeBuiltContinuationPage(t, target, answer)
+			page := builtPage(t, target, answer)
 			if len(page.Items) != 3 || page.Total == nil || *page.Total != 3 {
 				t.Fatalf("%s: %d items, total=%v, want 3 of 3", target, len(page.Items), page.Total)
 			}
@@ -540,7 +471,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 
 			// Create a live continuation as member, then present its Link target with the cut token.
 			liveFirst := sendAs(t, member, http.MethodGet, firstPath, "")
-			decodeBuiltContinuationPage(t, "live first page for cut check", liveFirst)
+			builtPage(t, "live first page for cut check", liveFirst)
 			laterTarget, _ := continuationNextTarget(t, "live first page for cut check", liveFirst)
 
 			beforeLater := continuationTablesDigest(t, database)
@@ -566,7 +497,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	}
 	t.Run("capture first, later, last pages and one 400", func(t *testing.T) {
 		first := sendWithUA(t, member, capturedUAs[0], "/api/v2/issues?project="+walkSeed.project+"&limit=50&continuation=true")
-		p1 := decodeBuiltContinuationPage(t, "capture first page", first)
+		p1 := builtPage(t, "capture first page", first)
 		if len(p1.Items) != 50 || p1.Total == nil || *p1.Total != len(walkSeed.all) {
 			t.Fatalf("capture first page: %d items of %v", len(p1.Items), p1.Total)
 		}
@@ -574,7 +505,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		captureResponse(t, "first-page", first)
 
 		second := sendWithUA(t, member, capturedUAs[1], secondTarget)
-		p2 := decodeBuiltContinuationPage(t, "capture later page", second)
+		p2 := builtPage(t, "capture later page", second)
 		if len(p2.Items) != 50 || p2.Offset != 50 {
 			t.Fatalf("capture later page: %d items at offset %d", len(p2.Items), p2.Offset)
 		}
@@ -582,7 +513,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		captureResponse(t, "later-page", second)
 
 		third := sendWithUA(t, member, capturedUAs[2], thirdTarget)
-		p3 := decodeBuiltContinuationPage(t, "capture last page", third)
+		p3 := builtPage(t, "capture last page", third)
 		if len(p3.Items) != len(walkSeed.all)-100 || p3.Offset != 100 {
 			t.Fatalf("capture last page: %d items at offset %d", len(p3.Items), p3.Offset)
 		}
@@ -601,7 +532,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	// Check the changed_after rel="next" cursor link before the WALK writer walks append new
 	// events past arrangeChangedAfterPages's horizon.
 	t.Run("changed_after link on both routes", func(t *testing.T) {
-		readUntil := func(t *testing.T, target string, want func(builtContinuationPage) bool) (httpAnswer, builtContinuationPage) {
+		readUntil := func(t *testing.T, target string, want func(builtIssuePage) bool) (httpAnswer, builtIssuePage) {
 			t.Helper()
 			var last httpAnswer
 			testwait.Until(t, "changed_after page "+target, func() (string, bool) {
@@ -609,15 +540,15 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				if last.status != http.StatusOK {
 					return last.String(), false
 				}
-				page := decodeBuiltContinuationPage(t, target, last)
+				page := builtPage(t, target, last)
 				return string(last.body), want(page)
 			})
-			return last, decodeBuiltContinuationPage(t, target, last)
+			return last, builtPage(t, target, last)
 		}
 
 		// Incomplete page -> examined-none -> final-with-item following Link rel="next" on /api/v2/issues.
 		start := "/api/v2/issues?status=todo&limit=50&changed_after=" + strconv.FormatInt(changedRows.cursor, 10)
-		ans1, p1 := readUntil(t, start, func(p builtContinuationPage) bool {
+		ans1, p1 := readUntil(t, start, func(p builtIssuePage) bool {
 			return p.Total == nil && p.ChangedThrough != nil && p.ChangedComplete != nil && !*p.ChangedComplete &&
 				slices.Equal(p.keys(), []string{changedRows.first}) && *p.ChangedThrough == changedRows.ids[changedRows.padding[998]]
 		})
@@ -630,7 +561,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			t.Fatalf("changed_after Link target %q does not advance changed_after to %d without page_token", next1, *p1.ChangedThrough)
 		}
 
-		ans2, p2 := readUntil(t, next1, func(p builtContinuationPage) bool {
+		ans2, p2 := readUntil(t, next1, func(p builtIssuePage) bool {
 			return p.Total == nil && p.ChangedThrough != nil && p.ChangedComplete != nil && !*p.ChangedComplete &&
 				len(p.Items) == 0 && *p.ChangedThrough == changedRows.ids[changedRows.padding[1998]]
 		})
@@ -639,7 +570,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			t.Fatalf("changed_after Link target %q does not name changed_through %d", next2, *p2.ChangedThrough)
 		}
 
-		ans3, _ := readUntil(t, next2, func(p builtContinuationPage) bool {
+		ans3, _ := readUntil(t, next2, func(p builtIssuePage) bool {
 			return p.Total == nil && p.ChangedThrough != nil && p.ChangedComplete != nil && *p.ChangedComplete &&
 				slices.Equal(p.keys(), []string{changedRows.second}) && *p.ChangedThrough == horizon
 		})
@@ -649,7 +580,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 
 		// Project route: incomplete page carries rel="next" naming its changed_through, complete empty carries none.
 		projIncomplete := "/api/v2/projects/" + corpus.PublicProject + "/issues?limit=50&changed_after=0"
-		projAns, projPage := readUntil(t, projIncomplete, func(p builtContinuationPage) bool {
+		projAns, projPage := readUntil(t, projIncomplete, func(p builtIssuePage) bool {
 			return len(p.Items) == 50 && p.ChangedThrough != nil && p.ChangedComplete != nil && !*p.ChangedComplete
 		})
 		projNext := continuationNextCursorTarget(t, "project route changed_after incomplete", projAns)
@@ -658,7 +589,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 
 		projEmpty := "/api/v2/projects/" + corpus.PublicProject + "/issues?status=todo&limit=50&changed_after=" + strconv.FormatInt(changedRows.ids[changedRows.second], 10)
-		projDoneAns, _ := readUntil(t, projEmpty, func(p builtContinuationPage) bool {
+		projDoneAns, _ := readUntil(t, projEmpty, func(p builtIssuePage) bool {
 			return len(p.Items) == 0 && p.ChangedThrough != nil && p.ChangedComplete != nil && *p.ChangedComplete && *p.ChangedThrough == horizon
 		})
 		if links := continuationNextLinks(projDoneAns.header); len(links) != 0 {
@@ -688,7 +619,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		filters     url.Values
 		listTarget  string
 		wantCreated string
-		kept        []builtContinuationItem
+		kept        []builtIssueItem
 		sendRead    func(t *testing.T, target string) httpAnswer
 		statusMoved string
 		rankMoved   string
@@ -709,13 +640,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		taken := func(key string) bool {
 			return key == w.statusMoved || key == w.rankMoved || key == w.closed || key == w.aside || key == walkSeed.root
 		}
-		standingKeys := func() []string {
-			whole := decodeBuiltContinuationPage(t, "standing list", w.sendRead(t, continuationTargetWith(t, w.listTarget, "limit", "250")))
-			return whole.keys()
+		standingPage := func() builtIssuePage {
+			return builtPage(t, "standing list", w.sendRead(t, continuationTargetWith(t, w.listTarget, "limit", "250")))
 		}
-		standingPage := func() builtContinuationPage {
-			return decodeBuiltContinuationPage(t, "standing list", w.sendRead(t, continuationTargetWith(t, w.listTarget, "limit", "250")))
-		}
+		standingKeys := func() []string { return standingPage().keys() }
 		assertNowInReadPages := func(what, key string) {
 			if place := slices.Index(standingKeys(), key); place < 0 || place >= readCount {
 				t.Fatalf("%s: %s now stands at place %d, want one of the %d places already read", what, key, place, readCount)
@@ -910,7 +838,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				}
 
 				listTarget := route.path + "?" + q.Encode()
-				whole := decodeBuiltContinuationPage(t, "whole "+wc.name, wc.send(t, continuationTargetWith(t, listTarget, "limit", "250")))
+				whole := builtPage(t, "whole "+wc.name, wc.send(t, continuationTargetWith(t, listTarget, "limit", "250")))
 				kept := whole.keys()
 				if whole.Total == nil || *whole.Total != len(kept) {
 					t.Fatalf("whole %s: %d items, total=%v (must fit one limit=250 read)", wc.name, len(kept), whole.Total)
@@ -927,12 +855,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					kept:        whole.Items,
 					sendRead:    wc.send,
 				}
-				var gotItems []builtContinuationItem
+				var gotItems []builtIssueItem
 				pages := 0
 				target := firstTarget
 				for {
 					ans := wc.send(t, target)
-					page := decodeBuiltContinuationPage(t, fmt.Sprintf("page %d of %s", pages+1, wc.name), ans)
+					page := builtPage(t, fmt.Sprintf("page %d of %s", pages+1, wc.name), ans)
 					if page.Total == nil || *page.Total != len(kept) {
 						t.Fatalf("page %d: total=%v, want %d", pages+1, page.Total, len(kept))
 					}
@@ -989,7 +917,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	t.Run("negative control: offset paging with the same writer repeats or skips a key", func(t *testing.T) {
 		const limit = 25
 		listTarget := "/api/v2/issues?project=" + walkSeed.project
-		whole := decodeBuiltContinuationPage(t, "whole before offset walk", readAsMember(t, continuationTargetWith(t, listTarget, "limit", "250")))
+		whole := builtPage(t, "whole before offset walk", readAsMember(t, continuationTargetWith(t, listTarget, "limit", "250")))
 		kept := whole.keys()
 		writer := &walkWriterState{
 			filters:    url.Values{"project": {walkSeed.project}},
@@ -1000,7 +928,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		var got []string
 		for offset := 0; ; offset += limit {
 			ans := readAsMember(t, fmt.Sprintf("%s&limit=%d&offset=%d", listTarget, limit, offset))
-			page := decodeBuiltContinuationPage(t, fmt.Sprintf("offset %d", offset), ans)
+			page := builtPage(t, fmt.Sprintf("offset %d", offset), ans)
 			got = append(got, page.keys()...)
 			if len(page.Items) < limit {
 				break
@@ -1051,7 +979,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		firstPage := func(t *testing.T, login, path, query string) continued {
 			t.Helper()
 			ans := sendAs(t, login, http.MethodGet, path+"?"+query+"&continuation=true", "")
-			page := decodeBuiltContinuationPage(t, "first page "+path+"?"+query, ans)
+			page := builtPage(t, "first page "+path+"?"+query, ans)
 			target, token := continuationNextTarget(t, "first page "+path+"?"+query, ans)
 			return continued{target: target, token: token, total: *page.Total}
 		}
@@ -1132,7 +1060,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				if ans.status != http.StatusOK {
 					return ans.String(), false
 				}
-				page := decodeBuiltContinuationPage(t, "row 4 on "+route.name, ans)
+				page := builtPage(t, "row 4 on "+route.name, ans)
 				return string(ans.body), page.Total == nil && page.ChangedThrough != nil && page.ChangedComplete != nil && len(page.Items) > 0
 			})
 			if after := continuationTablesDigest(t, database); after != before {
@@ -1271,8 +1199,8 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			before := continuationTablesDigest(t, database)
 			with := sendAs(t, member, http.MethodGet, list.target+"&continuation=true", "")
 			without := sendAs(t, member, http.MethodGet, list.target, "")
-			withPage := decodeBuiltContinuationPage(t, "row 17 with", with)
-			withoutPage := decodeBuiltContinuationPage(t, "row 17 without", without)
+			withPage := builtPage(t, "row 17 with", with)
+			withoutPage := builtPage(t, "row 17 without", without)
 			if !slices.Equal(withPage.keys(), withoutPage.keys()) || *withPage.Total != *withoutPage.Total || withPage.Offset != withoutPage.Offset ||
 				!slices.Equal(with.header.Values("Link"), without.header.Values("Link")) {
 				t.Fatalf("row 17 on %s: with continuation=true differed from without", route.name)
@@ -1282,13 +1210,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Rows 15, 16 and 18: access loss between pages. No HTTP route writes project visibility or
-		// project_access yet, so this removes member from PB's access list through the server's own
-		// access.RemovePrincipal writer in a transaction on database.Pool.
+		// Rows 15, 16 and 18: access loss between pages. No HTTP route writes project access, so
+		// this deletes member's person row of PB from project_access by SQL on database.Pool.
 		pbList := firstPage(t, member, pbPath, "limit=5")
 		allList := firstPage(t, member, issuesPath, "limit=3")
 		secondAns := sendAs(t, member, http.MethodGet, allList.target, "")
-		decodeBuiltContinuationPage(t, "row 15 second page before access loss", secondAns)
+		builtPage(t, "row 15 second page before access loss", secondAns)
 		thirdTarget, _ := continuationNextTarget(t, "row 15 second page before access loss", secondAns)
 
 		// Find an unread page of allList that holds none of PB's issues.
@@ -1378,18 +1305,23 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		base := startDispatchProcessWith(t, storetest.Empty(t), dispatchOptions{Binary: baseServer})
 		base.waitHealthy(t)
 
-		baseHealth, baseHealthRaw := readBuiltHealthz(t, base)
+		reading := testwait.Context(t)
+		baseHealth := base.readHealthz(t, reading)
+		if baseHealth.status != http.StatusOK {
+			t.Fatalf("GET /healthz of the base build: %d %s, want 200", baseHealth.status, baseHealth.body)
+		}
+		baseHealthRaw := baseHealth.body
 		if baseHealth.Commit != nil && *baseHealth.Commit != "" {
 			baseCommit := *baseHealth.Commit
-			baseHealthRaw = []byte(testwait.Until(t, "base /healthz fleet_commit to name its stamped commit", func() (string, bool) {
-				h, raw := readBuiltHealthz(t, base)
-				if h.FleetCommit != nil && *h.FleetCommit == baseCommit {
-					return string(raw), true
+			baseHealthRaw = testwait.Until(t, "base /healthz fleet_commit to name its stamped commit", func() (string, bool) {
+				h := base.readHealthz(t, reading)
+				if h.status != http.StatusOK {
+					t.Fatalf("GET /healthz of the base build: %d %s, want 200", h.status, h.body)
 				}
-				return string(raw), false
-			}))
+				return h.body, h.FleetCommit != nil && *h.FleetCommit == baseCommit
+			})
 		}
-		captureFile(t, "healthz-base.json", baseHealthRaw)
+		captureFile(t, "healthz-base.json", []byte(baseHealthRaw))
 
 		refused := base.send(t, http.MethodGet, "/api/v2/issues?project="+corpus.PublicProject+"&limit=1&continuation=true", "", asUser(owner))
 		var body struct {

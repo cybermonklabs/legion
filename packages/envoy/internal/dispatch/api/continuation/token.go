@@ -7,9 +7,11 @@
 // The package holds the parts that more than the server reads: the page token's codec (Token,
 // DecodeToken), the statements a later page reads the tables with (HeaderStatement,
 // KeyRowsStatement), the link (NextTarget, NextLink) and the filter digest (FilterDigest), and the
-// chunk size and the life of a continuation. The api package's handlers write and read them, the
-// built-server test of cmd/dispatch reads the tokens and links a server answers, and the load
-// client of loadtest follows those links and measures those statements, so it imports nothing of
+// chunk size and the life of a continuation. Beside them it holds CursorLink, the server's link of
+// a list that keeps a cursor of its own (changed_after), which leaves out the paging keys
+// NextTarget leaves out. The api package's handlers write and read them, the built-server test of
+// cmd/dispatch reads the tokens and links a server answers, and the load client of loadtest
+// follows those links and measures those statements, so it imports nothing of
 // internal/dispatch/api.
 package continuation
 

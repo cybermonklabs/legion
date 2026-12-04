@@ -12,11 +12,11 @@ import (
 // continuations a day.
 const issueContinuationSweepLimit = 1000
 
-// sweepIssueContinuations deletes, in one statement, the issueContinuationSweepLimit
-// continuations whose expires_at is at or before the database's now(), the oldest expires_at
-// first, on their index (issue_continuations_expires_at), and their key rows with them (on delete
-// cascade). A pass that finds more leaves them to the next, a minute later. The database's clock
-// is the one both a continuation's expires_at and a later page's check of it are read on
+// sweepIssueContinuations deletes, in one statement, at most 1,000 (issueContinuationSweepLimit)
+// of the continuations whose expires_at is at or before the database's now(), the oldest first, on
+// their index (issue_continuations_expires_at), and their key rows with them (on delete cascade).
+// A pass that finds more leaves them to the next, a minute later. The database's clock is the one
+// both a continuation's expires_at and a later page's check of it are read on
 // (dispatch://INFRA-7641/spec, "Expiry"), and a later page judges the expiry itself, so no read
 // waits for this delete: a token whose row is gone still answers that its list has expired.
 func sweepIssueContinuations(ctx context.Context, pool *store.Pool) error {

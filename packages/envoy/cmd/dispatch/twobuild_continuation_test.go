@@ -70,9 +70,9 @@ func TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt(t *testing
 
 	wholeByRoute := map[string][]string{}
 	for _, route := range routes {
-		curPlain := decodeBuiltContinuationPage(t, builds.currentName()+" plain "+route.name,
+		curPlain := builtPage(t, builds.currentName()+" plain "+route.name,
 			current.send(t, http.MethodGet, route.plain, "", asUser(dispatchTestLogin)))
-		prevPlain := decodeBuiltContinuationPage(t, builds.previousName()+" plain "+route.name,
+		prevPlain := builtPage(t, builds.previousName()+" plain "+route.name,
 			previous.send(t, http.MethodGet, route.plain, "", asUser(dispatchTestLogin)))
 		if curPlain.Total == nil || prevPlain.Total == nil || *curPlain.Total != issueCount || *prevPlain.Total != issueCount {
 			t.Fatalf("plain %s totals: %s=%v %s=%v, want %d on both",
@@ -86,7 +86,7 @@ func TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt(t *testing
 	}
 
 	curFirst := current.send(t, http.MethodGet, routes[0].cont, "", asUser(dispatchTestLogin))
-	curFirstPage := decodeBuiltContinuationPage(t, builds.currentName()+" first page", curFirst)
+	curFirstPage := builtPage(t, builds.currentName()+" first page", curFirst)
 	if len(curFirstPage.Items) != 3 || curFirstPage.Total == nil || *curFirstPage.Total != issueCount {
 		t.Fatalf("the %s first page: %d items of %v, want 3 of %d", builds.currentName(), len(curFirstPage.Items), curFirstPage.Total, issueCount)
 	}
@@ -131,13 +131,13 @@ func TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt(t *testing
 		walkAcross := func(t *testing.T, firstName string, firstProc *dispatchProcess, laterName string, laterProc *dispatchProcess, routeName, firstTarget string, want []string) {
 			t.Helper()
 			firstAns := firstProc.send(t, http.MethodGet, firstTarget, "", asUser(dispatchTestLogin))
-			firstPage := decodeBuiltContinuationPage(t, firstName+" first page on "+routeName, firstAns)
+			firstPage := builtPage(t, firstName+" first page on "+routeName, firstAns)
 			got := firstPage.keys()
 			nextTarget, _ := continuationNextTarget(t, firstName+" first page on "+routeName, firstAns)
 			pages := 1
 			for {
 				laterAns := laterProc.send(t, http.MethodGet, nextTarget, "", asUser(dispatchTestLogin))
-				laterPage := decodeBuiltContinuationPage(t, fmt.Sprintf("%s page %d on %s", laterName, pages+1, routeName), laterAns)
+				laterPage := builtPage(t, fmt.Sprintf("%s page %d on %s", laterName, pages+1, routeName), laterAns)
 				if laterPage.Total == nil || *laterPage.Total != len(want) {
 					t.Fatalf("%s page %d on %s: total=%v, want %d", laterName, pages+1, routeName, laterPage.Total, len(want))
 				}

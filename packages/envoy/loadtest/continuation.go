@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 const (
@@ -70,10 +71,12 @@ const (
 	// headerTable and keysTable are the continuation tables (migration 20261204012251).
 	headerTable = "issue_continuations"
 	keysTable   = "issue_continuation_keys"
+	// continuationProjectName is the name of the list of one project (newContinuationProjectList).
+	continuationProjectName = "project"
 )
 
 // continuationList is one list the cost run times: GET /api/v2/issues, whose name is "issues", or
-// GET /api/v2/projects/{key}/issues of one project, whose name is "project".
+// GET /api/v2/projects/{key}/issues of one project, whose name is continuationProjectName.
 type continuationList struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
@@ -85,7 +88,7 @@ var continuationIssues = continuationList{Name: "issues", Path: "/api/v2/issues"
 
 // newContinuationProjectList is the list of project key.
 func newContinuationProjectList(key string) continuationList {
-	return continuationList{Name: "project", Path: "/api/v2/projects/" + url.PathEscape(key) + "/issues", Project: key}
+	return continuationList{Name: continuationProjectName, Path: "/api/v2/projects/" + url.PathEscape(key) + "/issues", Project: key}
 }
 
 // firstTarget is the target of the list's first page that keeps the list.
@@ -313,10 +316,12 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 }
 
 // continuationTimed is what the timed phases of one list read of it: its total and the pages of
-// its walk.
+// its walk, and the readings of pg_stat_wal before and after its first pages (zero where the
+// phases read none).
 type continuationTimed struct {
-	Total int `json:"total"`
-	Pages int `json:"pages"`
+	Total int           `json:"total"`
+	Pages int           `json:"pages"`
+	WAL   [2]walReading `json:"wal"`
 }
 
 // timeContinuationList runs the timed phases of list, one request at a time (README.md, "The
@@ -324,14 +329,15 @@ type continuationTimed struct {
 // first-<list>), the second pages their links name (second-<list>), a walk of a new continuation
 // to its last page (walk-<list>, outside the six groups), and that last page's link sent
 // continuationRequests times (last-<list>), each later page inside the life of the continuation
-// it reads, which the run refuses to cross. wal, where set, reads pg_stat_wal before and after the
-// first pages. A first page that answers other than 200 with a link leaves no second page, and the
-// judge counts its group short.
-func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(context.Context, string) error) (continuationTimed, error) {
+// it reads, which the run refuses to cross. wal, where set, reads pg_stat_wal before the first
+// pages and after them (after set), and timed.WAL holds the two readings. A first page that answers
+// other than 200 with a link leaves no second page, and the judge counts its group short.
+func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error)) (continuationTimed, error) {
 	var timed continuationTimed
 	first := list.firstTarget()
 	if wal != nil {
-		if err := wal(ctx, "before-first-"+list.Name); err != nil {
+		var err error
+		if timed.WAL[0], err = wal(ctx, "before-first-"+list.Name, false); err != nil {
 			return timed, err
 		}
 	}
@@ -351,7 +357,8 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		}
 	}
 	if wal != nil {
-		if err := wal(ctx, "after-first-"+list.Name); err != nil {
+		var err error
+		if timed.WAL[1], err = wal(ctx, "after-first-"+list.Name, true); err != nil {
 			return timed, err
 		}
 	}
@@ -377,7 +384,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 	if len(walk.Keys) != walk.Total {
 		return timed, fmt.Errorf("the walk of %s read %d keys of a total of %d", list.Path, len(walk.Keys), walk.Total)
 	}
-	timed = continuationTimed{Total: walk.Total, Pages: walk.Pages}
+	timed.Total, timed.Pages = walk.Total, walk.Pages
 	for range continuationRequests {
 		if time.Since(walkedAt) >= continuation.Life {
 			return timed, fmt.Errorf("the last pages of %s ran past the %s of the continuation they read", list.Path, continuation.Life)
@@ -419,6 +426,32 @@ func (t *tableCounters) fields() []*int64 {
 var counterColumns = []string{"window", "try", "phase", "read", "opened_us", "boundary_us", "lease_held", "relname",
 	"seq_tup_read", "idx_tup_fetch", "n_tup_del", "heap_blks_hit", "heap_blks_read", "idx_blks_hit", "idx_blks_read",
 	"toast_blks_hit", "toast_blks_read", "tidx_blks_hit", "tidx_blks_read", "vacuums", "analyzes"}
+
+// counterColumnAt is the place of the column name in counterColumns. readCounterReadings reads
+// each cell through the places below, each found by its column's name, so a column moved in
+// counterColumns is read where it stands, and one renamed or dropped stops the program as it
+// starts rather than a cell being read as another column.
+func counterColumnAt(name string) int {
+	at := slices.Index(counterColumns, name)
+	if at < 0 {
+		panic("table-counters.tsv has no column " + name)
+	}
+	return at
+}
+
+// The places in counterColumns of a reading's cells, and of the first of a table's counters, which
+// the others follow in the order of tableCounters.fields(), as writeCounterReadings writes them.
+var (
+	counterWindowAt   = counterColumnAt("window")
+	counterTryAt      = counterColumnAt("try")
+	counterPhaseAt    = counterColumnAt("phase")
+	counterReadAt     = counterColumnAt("read")
+	counterOpenedAt   = counterColumnAt("opened_us")
+	counterBoundaryAt = counterColumnAt("boundary_us")
+	counterLeaseAt    = counterColumnAt("lease_held")
+	counterTableAt    = counterColumnAt("relname")
+	counterFieldsAt   = counterColumnAt("seq_tup_read")
+)
 
 // counterReading is one read of the two tables' counters, with the maintenance pass's state at it.
 type counterReading struct {
@@ -484,31 +517,31 @@ func readCounterReadings(r io.Reader) ([]counterReading, error) {
 		if len(cells) != len(counterColumns) {
 			return nil, fmt.Errorf("table-counters.tsv line %d holds %d cells, not %d", line, len(cells), len(counterColumns))
 		}
-		numbers := make([]int64, 0, len(cells))
+		numbers := make([]int64, len(cells))
 		for i, cell := range cells {
-			if i < 1 || i == 2 || i == 6 || i == 7 {
+			if i == counterWindowAt || i == counterPhaseAt || i == counterLeaseAt || i == counterTableAt {
 				continue
 			}
 			n, err := strconv.ParseInt(cell, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("table-counters.tsv line %d: %s %q is no number", line, counterColumns[i], cell)
 			}
-			numbers = append(numbers, n)
+			numbers[i] = n
 		}
-		reading := counterReading{Window: cells[0], Try: int(numbers[0]), Phase: cells[2], Read: int(numbers[1]),
-			OpenedUs: numbers[2], BoundaryUs: numbers[3], LeaseHeld: cells[6] == "t"}
+		reading := counterReading{Window: cells[counterWindowAt], Try: int(numbers[counterTryAt]), Phase: cells[counterPhaseAt], Read: int(numbers[counterReadAt]),
+			OpenedUs: numbers[counterOpenedAt], BoundaryUs: numbers[counterBoundaryAt], LeaseHeld: cells[counterLeaseAt] == "t"}
 		var counters tableCounters
 		for i, field := range counters.fields() {
-			*field = numbers[4+i]
+			*field = numbers[counterFieldsAt+i]
 		}
 		if n := len(readings); n > 0 {
 			last := &readings[n-1]
 			if last.Window == reading.Window && last.Try == reading.Try && last.Phase == reading.Phase && last.Read == reading.Read {
-				last.Tables[cells[7]] = counters
+				last.Tables[cells[counterTableAt]] = counters
 				continue
 			}
 		}
-		reading.Tables = map[string]tableCounters{cells[7]: counters}
+		reading.Tables = map[string]tableCounters{cells[counterTableAt]: counters}
 		readings = append(readings, reading)
 	}
 	return readings, scanner.Err()
@@ -647,10 +680,9 @@ func readWALReadings(r io.Reader) ([]walReading, error) {
 // privilege beyond it, so the same reads run on the stack's Postgres and on INFRA-7159's Cloud SQL
 // copy.
 const (
-	// continuationCountersStatement reads the two tables' counters, the boundary of the duty_passes
-	// row of the maintenance lease's passes ($1), and whether a session holds that lease: a granted
-	// two-key advisory lock of this database whose keys are leaseNamespace ("LOOP") and the hashtext
-	// of the lease's name ($2), as duty.LeaseHeld reads it. Its columns are table-counters.tsv's.
+	// continuationCountersStatement reads the two tables' counters and the boundary of the
+	// duty_passes row of the maintenance lease's passes ($1): table-counters.tsv's relname, its
+	// counters and boundary_us. Its lease_held is duty.LeaseHeld's, which counters reads beside it.
 	continuationCountersStatement = `
 		select s.relname::text,
 		       s.seq_tup_read, coalesce(s.idx_tup_fetch, 0), s.n_tup_del,
@@ -659,11 +691,7 @@ const (
 		       coalesce(io.toast_blks_hit, 0), coalesce(io.toast_blks_read, 0),
 		       coalesce(io.tidx_blks_hit, 0), coalesce(io.tidx_blks_read, 0),
 		       s.vacuum_count + s.autovacuum_count, s.analyze_count + s.autoanalyze_count,
-		       coalesce((select (extract(epoch from p.boundary) * 1000000)::bigint from duty_passes p where p.lease = $1), 0),
-		       exists (select 1 from pg_locks l
-		                where l.locktype = 'advisory' and l.granted and l.objsubid = 2
-		                  and l.database = (select oid from pg_database where datname = current_database())
-		                  and l.classid = x'4C4F4F50'::int::oid and l.objid = hashtext($2)::oid)
+		       coalesce((select (extract(epoch from p.boundary) * 1000000)::bigint from duty_passes p where p.lease = $1), 0)
 		  from pg_stat_user_tables s
 		  join pg_statio_user_tables io on io.relid = s.relid
 		 where s.relid in ('issue_continuations'::regclass, 'issue_continuation_keys'::regclass)`
@@ -675,14 +703,18 @@ const (
 	continuationLargestStatement = `select id from issue_continuations order by total desc, created_at desc limit 1`
 	// continuationSizeStatement is the size of continuation $1 in bytes, its header and every column
 	// of its key rows; beside it the bytes of its keys alone, its key rows, and its largest key
-	// row's bytes, a chunk row's bytes that the growth verdict allows.
+	// row's bytes, a chunk row's bytes that the growth verdict allows. One lateral aggregate reads
+	// the key rows once for all four.
 	continuationSizeStatement = `
-		select pg_column_size(c.*) + (select coalesce(sum(pg_column_size(k.*)), 0) from issue_continuation_keys k where k.continuation_id = c.id),
-		       (select coalesce(sum(pg_column_size(k.keys)), 0) from issue_continuation_keys k where k.continuation_id = c.id),
-		       (select count(*) from issue_continuation_keys k where k.continuation_id = c.id),
-		       (select coalesce(max(pg_column_size(k.*)), 0) from issue_continuation_keys k where k.continuation_id = c.id),
-		       c.total
-		  from issue_continuations c where c.id = $1`
+		select pg_column_size(c.*) + r.bytes, r.key_bytes, r.key_rows, r.largest, c.total
+		  from issue_continuations c
+		  cross join lateral (
+		        select coalesce(sum(pg_column_size(k.*)), 0) as bytes,
+		               coalesce(sum(pg_column_size(k.keys)), 0) as key_bytes,
+		               count(*) as key_rows,
+		               coalesce(max(pg_column_size(k.*)), 0) as largest
+		          from issue_continuation_keys k where k.continuation_id = c.id) r
+		 where c.id = $1`
 	// continuationProjectCountsStatement counts the issues of each project of $1.
 	continuationProjectCountsStatement = `select project_key, count(*) from issues where project_key = any($1::text[]) group by project_key`
 )
@@ -691,13 +723,15 @@ const (
 type continuationDB struct{ conn *pgx.Conn }
 
 // counters reads the two tables' counters after pg_stat_clear_snapshot(), so no snapshot of an
-// earlier read is answered again, labelled as the reading of window, try, phase and read.
+// earlier read is answered again, and then whether a session holds the maintenance lease
+// (duty.LeaseHeld, the read of the very lock the maintenance pass takes), labelled as the reading
+// of window, try, phase and read.
 func (d continuationDB) counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error) {
 	reading := counterReading{Window: window, Try: try, Phase: phase, Read: read, OpenedUs: opened, Tables: map[string]tableCounters{}}
 	if _, err := d.conn.Exec(ctx, "select pg_stat_clear_snapshot()"); err != nil {
 		return reading, fmt.Errorf("clear the statistics snapshot: %w", err)
 	}
-	rows, err := d.conn.Query(ctx, continuationCountersStatement, continuationPassKey, continuationLease)
+	rows, err := d.conn.Query(ctx, continuationCountersStatement, continuationPassKey)
 	if err != nil {
 		return reading, fmt.Errorf("read the continuation tables' counters: %w", err)
 	}
@@ -709,12 +743,16 @@ func (d continuationDB) counters(ctx context.Context, window string, try int, ph
 		for _, field := range counters.fields() {
 			dest = append(dest, field)
 		}
-		if err := rows.Scan(append(dest, &reading.BoundaryUs, &reading.LeaseHeld)...); err != nil {
+		if err := rows.Scan(append(dest, &reading.BoundaryUs)...); err != nil {
 			return reading, fmt.Errorf("read the continuation tables' counters: %w", err)
 		}
 		reading.Tables[name] = counters
 	}
-	return reading, rows.Err()
+	if err := rows.Err(); err != nil {
+		return reading, err
+	}
+	reading.LeaseHeld, err = duty.LeaseHeld(ctx, d.conn, continuationLease)
+	return reading, err
 }
 
 // boundary reads the boundary of the maintenance lease's duty_passes row, 0 where no pass has
@@ -932,7 +970,7 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 		last[w.Name] = w
 	}
 	var growth []continuationGrowth
-	for _, list := range []string{continuationIssues.Name, "project"} {
+	for _, list := range []string{continuationIssues.Name, continuationProjectName} {
 		second, okSecond := last["measure-second-"+list]
 		final, okLast := last["measure-last-"+list]
 		if !okSecond && !okLast {
@@ -1217,13 +1255,12 @@ type pageReadPair struct {
 }
 
 // continuationCost is one cost run: its client, its session on the database, where it writes, and
-// what it has read so far.
+// what it has read so far; summary holds its inputs, the measured caller among them.
 type continuationCost struct {
 	client  *continuationClient
 	db      continuationDB
 	out     string
 	log     string
-	caller  string
 	project string
 	summary continuationCostSummary
 	sizes   []continuationSizes
@@ -1244,13 +1281,13 @@ func continuationLastPlace(total int) (place, chunk int) {
 // largest list's equals it. The project's list is project, or the largest project the caller sees.
 // So a list of another size, whose last page lies in another chunk, is never timed.
 func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error {
-	counts, err := r.db.visibleCounts(ctx, r.caller)
+	counts, err := r.db.visibleCounts(ctx, r.summary.Caller)
 	if err != nil {
 		return err
 	}
 	r.summary.Projects = counts
 	if len(counts) == 0 {
-		return fmt.Errorf("preflight: %s sees no project that holds an issue", r.caller)
+		return fmt.Errorf("preflight: %s sees no project that holds an issue", r.summary.Caller)
 	}
 	all := 0
 	for _, p := range counts {
@@ -1262,7 +1299,7 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 	}
 	i := slices.IndexFunc(counts, func(p continuationProjectCount) bool { return p.Key == project })
 	if i < 0 {
-		return fmt.Errorf("preflight: %s sees no issue of the project %s", r.caller, project)
+		return fmt.Errorf("preflight: %s sees no issue of the project %s", r.summary.Caller, project)
 	}
 	r.summary.Lists = []continuationListSummary{
 		{continuationList: continuationIssues, SQLTotal: all},
@@ -1280,7 +1317,7 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 		list.FirstTotal = page.Total
 		list.LastPlace, list.LastChunk = continuationLastPlace(page.Total)
 		if page.Total != list.SQLTotal {
-			return fmt.Errorf("preflight: the first page of %s answers a total of %d, and SQL counts %d issues %s sees", list.Path, page.Total, list.SQLTotal, r.caller)
+			return fmt.Errorf("preflight: the first page of %s answers a total of %d, and SQL counts %d issues %s sees", list.Path, page.Total, list.SQLTotal, r.summary.Caller)
 		}
 	}
 	if expectTotal > 0 && r.summary.Lists[0].FirstTotal != expectTotal {
@@ -1293,18 +1330,18 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 	return nil
 }
 
-// readWAL reads pg_stat_wal at the label at, once the server's backends have flushed what they
-// wrote (continuationSettle), and keeps the reading in pg-stat-wal.tsv.
-func (r *continuationCost) readWAL(ctx context.Context, at string) error {
-	if strings.HasPrefix(at, "after-") {
+// readWAL reads pg_stat_wal at the label at, where after is set once the server's backends have
+// flushed what they wrote (continuationSettle), keeps the reading in pg-stat-wal.tsv and answers it.
+func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (walReading, error) {
+	if after {
 		time.Sleep(continuationSettle)
 	}
 	reading, err := r.db.wal(ctx, at)
 	if err != nil {
-		return err
+		return reading, err
 	}
 	r.wal = append(r.wal, reading)
-	return r.writeOut("pg-stat-wal.tsv", func(w io.Writer) error {
+	return reading, r.writeOut("pg-stat-wal.tsv", func(w io.Writer) error {
 		b := bufio.NewWriter(w)
 		_, _ = b.WriteString(strings.Join(walColumns, "\t") + "\n")
 		for _, reading := range r.wal {
@@ -1515,14 +1552,8 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			return err
 		}
 		list.Pages = timed.Pages
-		for _, reading := range r.wal {
-			if strings.HasSuffix(reading.At, "-first-"+list.Name) {
-				list.WAL = append(list.WAL, reading)
-			}
-		}
-		if len(list.WAL) == 2 {
-			list.WALFirstPages = walBytesBetween(list.WAL[0], list.WAL[1])
-		}
+		list.WAL = timed.WAL[:]
+		list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
 		if timed.Total != list.FirstTotal {
 			return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
 		}
@@ -1593,21 +1624,20 @@ func loopbackBase(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
-// readSecretFile reads the one line of a file that holds a credential or a URL that may hold one,
-// naming the file and never its content.
-func readSecretFile(flagName, path string) (string, error) {
-	if path == "" {
-		return "", fmt.Errorf("%s names no file", flagName)
+// readRequiredCredentials reads creds in their order through readCredentials, the one reader of a
+// credential file, refusing first a credential whose file flag names no file: these commands take
+// each credential from its file alone, where readCredentials leaves such a credential to its value
+// form.
+func readRequiredCredentials(creds ...credentialFile) error {
+	for _, c := range creds {
+		if c.path == "" {
+			return fmt.Errorf("%s names no file", c.fileFlag)
+		}
+		if err := readCredentials(c); err != nil {
+			return err
+		}
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", flagName, err)
-	}
-	value := strings.TrimSpace(string(b))
-	if value == "" {
-		return "", fmt.Errorf("%s %s is empty", flagName, path)
-	}
-	return value, nil
+	return nil
 }
 
 // runContinuationCost is `loadgen continuation-cost` (README.md, "The continuation cost run in a
@@ -1637,12 +1667,11 @@ func runContinuationCost(args []string) error {
 	if err != nil {
 		return err
 	}
-	pg, err := readSecretFile("-pg-file", *pgFile)
-	if err != nil {
-		return err
-	}
-	token, err := readSecretFile("-token-file", *tokenFile)
-	if err != nil {
+	var pg, token string
+	if err := readRequiredCredentials(
+		credentialFile{"-pg", "-pg-file", *pgFile, &pg},
+		credentialFile{"-token", "-token-file", *tokenFile, &token},
+	); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -1656,7 +1685,7 @@ func runContinuationCost(args []string) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 	cost := &continuationCost{
 		client: newContinuationClient(baseURL, token), db: continuationDB{conn: conn}, out: *out, log: *logPath,
-		caller: *caller, project: *project,
+		project: *project,
 		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, ExpectTotal: *expectTotal},
 	}
 	if err := cost.run(ctx, *expectTotal); err != nil {
@@ -1720,7 +1749,9 @@ func (c continuationCheck) run(ctx context.Context) (bool, error) {
 	if !ok {
 		return c.verdict([]string{fmt.Sprintf("fleet_commit %s does not carry the merge %s, so the walk does not start", *h.FleetCommit, c.merge)}), nil
 	}
-	failure, err := c.fleetReads(ctx, "before the walk")
+	// Whether each commit the reads answer carries the merge, so git judges each one once.
+	carried := map[string]bool{}
+	failure, err := c.fleetReads(ctx, "before the walk", carried)
 	if err != nil {
 		return false, err
 	}
@@ -1764,7 +1795,7 @@ func (c continuationCheck) run(ctx context.Context) (bool, error) {
 	default:
 		c.say(`GET %s: 200 with no rel="next"`, plain)
 	}
-	failure, err = c.fleetReads(ctx, "after the walk")
+	failure, err = c.fleetReads(ctx, "after the walk", carried)
 	if err != nil {
 		return false, err
 	}
@@ -1776,7 +1807,9 @@ func (c continuationCheck) run(ctx context.Context) (bool, error) {
 
 // fleetReads reads /healthz continuationHealthzReads times, each over a new connection, and
 // answers the failure of a read whose commit does not carry the merge, "" where each carries it.
-func (c continuationCheck) fleetReads(ctx context.Context, when string) (string, error) {
+// carried holds whether each commit judged so far carries the merge, which fleetReads adds to, so
+// each distinct commit is judged once (c.carries, a git merge-base) over all of the check's reads.
+func (c continuationCheck) fleetReads(ctx context.Context, when string, carried map[string]bool) (string, error) {
 	commits := map[string]int{}
 	var lacking []string
 	for range continuationHealthzReads {
@@ -1785,9 +1818,12 @@ func (c continuationCheck) fleetReads(ctx context.Context, when string) (string,
 			return "", err
 		}
 		commits[h.Commit]++
-		ok, err := c.carries(c.merge, h.Commit)
-		if err != nil {
-			return "", err
+		ok, judged := carried[h.Commit]
+		if !judged {
+			if ok, err = c.carries(c.merge, h.Commit); err != nil {
+				return "", err
+			}
+			carried[h.Commit] = ok
 		}
 		if !ok && !slices.Contains(lacking, h.Commit) {
 			lacking = append(lacking, h.Commit)
@@ -1865,8 +1901,8 @@ func runContinuationCheck(args []string) error {
 	if *base == "" || *project == "" || (!*expectUnknown && *merge == "") {
 		return errors.New("continuation-check takes --base-url, --token-file, --project and, without --expect-unknown, --merge")
 	}
-	token, err := readSecretFile("--token-file", *tokenFile)
-	if err != nil {
+	var token string
+	if err := readRequiredCredentials(credentialFile{"--token", "--token-file", *tokenFile, &token}); err != nil {
 		return err
 	}
 	check := continuationCheck{
