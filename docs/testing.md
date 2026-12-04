@@ -855,10 +855,10 @@ database of its own (a clone of the package's template, `testDSN` and `isolatedO
 own ports and state directory, and a NATS server of the package's pool (`internal/testnats`); each
 test of `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders
 text from values of its own, and each of `internal/admit` drives admission over a clone of its own
-(`migratedPool`), its one NATS test on a server of `internal/testnats`' pool that it holds alone;
-each of `internal/store` opens a database of its own, and each of `internal/runtime/sandbox`
-drives a rig of its own (`newRig`). go test starts no parallel test until every serial one has
-run, so a serial test runs alone while the runner's other cores wait.
+(`migratedPool`) or judges values of its own, its one NATS test holding a server of
+`internal/testnats`' pool alone; each of `internal/store` opens a database of its own, and each of
+`internal/runtime/sandbox` drives a rig of its own (`newRig`). go test starts no parallel test
+until every serial one has run, so a serial test runs alone while the runner's other cores wait.
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first
 line: it calls `t.Setenv` or `t.Chdir`; it writes a package variable (`readinessRetry`, through
@@ -873,9 +873,9 @@ So each of the eight packages fails such a test by name: `TestEveryTestCallsPara
 in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
 beside each other" above. #5660 brought five of them under the rule with a check of the daemon
 module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
-#5848 and #5913 added `internal/workspace` and `internal/ghroute` to them, and `internal/admit`
-joined them through cybermonklabs/legion#6583's cut, carried onto `main`. That check is folded into
-`packages/envoy/testparallel`, whose own tests plant a package with a test of each shape.
+#5848, #5913 and #7111 added `internal/workspace`, `internal/ghroute` and `internal/admit` to them;
+it is folded into `packages/envoy/testparallel`, whose own tests plant a package with a test of
+each shape.
 
 ## A test in the broker's `requests`, `api` or `cmd/cipherd` package runs beside the others
 
