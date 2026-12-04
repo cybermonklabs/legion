@@ -5490,13 +5490,17 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await jump(1_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
 
-    // Another session's live view holds nothing of Planner's: only its own empty box refuses Send.
+    // Planner can linger while Reviewer is visible, but its pending send is not Reviewer's.
+    const planner = screen.getByRole("region", { name: "Left pane" });
     await backToAgents(user);
     await openLiveView(user, "Reviewer");
-    expect(screen.getByPlaceholderText(/^Message Reviewer/)).toBeTruthy();
-    expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+    expect(planner).toHaveAttribute("aria-hidden", "true");
+    expect(within(planner).getByTestId("agent-send-held")).toHaveTextContent("Status please");
+    const reviewer = within(screen.getByRole("region", { name: "Left pane" }));
+    expect(reviewer.getByPlaceholderText(/^Message Reviewer/)).toBeInTheDocument();
+    expect(reviewer.queryByTestId("agent-send-held")).not.toBeInTheDocument();
     expect(
-      within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
+      within(reviewer.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     ).toHaveAttribute("title", "Type a message first.");
     await jump(2_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(3);

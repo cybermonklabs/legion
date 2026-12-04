@@ -494,6 +494,14 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   const reviewer = await within(sheet).findByRole("link", { name: "Reviewer" });
   expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
   await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+      "data-session-id",
+      "reviewer-session"
+    )
+  );
+  expect(within(sheet).queryByRole("link", { name: "Planner" })).not.toBeInTheDocument();
+  await user.click(within(sheet).getByRole("button", { name: "Close Reviewer" }));
   expect(screen.queryByTestId("agent-conversation")).not.toBeInTheDocument();
   expect(screen.getByText("Open an agent from", { exact: false })).toBeInTheDocument();
   await user.keyboard("{Escape}");
