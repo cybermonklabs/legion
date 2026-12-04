@@ -2638,6 +2638,7 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  setSystemTime(new Date(Date.parse(first.created_at) + 90 * 60_000));
   const { unmount } = renderInbox();
 
   try {
@@ -2656,12 +2657,14 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
     expect(within(row).getByRole("img", { name: "Question" })).toBeTruthy();
     expect(within(row).getByText("CORE-1")).toBeTruthy();
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(first.created_at);
+    expect(row.querySelector("time")?.textContent).toBe("1h");
     // The first row is selected when the Inbox opens, and the address says so.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
     expect(shortRow("ask-b").getAttribute("data-inbox-selected")).toBeNull();
   } finally {
     unmount();
+    setSystemTime();
     narrow();
     getAsk.mockRestore();
     getInbox.mockRestore();

@@ -196,6 +196,12 @@ export default defineConfig({
       "@legion/contracts/dispatch-writing-boxes": fileURLToPath(
         new URL("../../contracts/src/dispatch-writing-boxes.ts", import.meta.url)
       ),
+      "@legion/contracts/elapsed-text": fileURLToPath(
+        new URL("../../contracts/src/elapsed-text.ts", import.meta.url)
+      ),
+      "@legion/contracts/ids": fileURLToPath(
+        new URL("../../contracts/src/ids.ts", import.meta.url)
+      ),
       "@legion/contracts/legion-roles": fileURLToPath(
         new URL("../../contracts/src/legion-roles.ts", import.meta.url)
       ),
@@ -219,6 +225,9 @@ export default defineConfig({
       ),
       "@legion/contracts/http-status": fileURLToPath(
         new URL("../../contracts/src/http-status.ts", import.meta.url)
+      ),
+      "@legion/contracts/text-cut": fileURLToPath(
+        new URL("../../contracts/src/text-cut.ts", import.meta.url)
       ),
       "@legion/contracts": fileURLToPath(new URL("../../contracts/src/index.ts", import.meta.url)),
       "@legion/proof-editor/document-json": fileURLToPath(

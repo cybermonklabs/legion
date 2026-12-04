@@ -35,6 +35,23 @@ test("the six sources of the prototype, in its order and words", () => {
   expect(rows.some((row) => row.red)).toBe(false);
 });
 
+test.each([
+  [0, "PRs 0 s ago"],
+  [59, "PRs 59 s ago"],
+  [90 * 60, "PRs 1 h ago"],
+  [47 * 3600, "PRs 47 h ago"],
+  [49 * 3600, "PRs 2 d ago"],
+  [400 * 24 * 3600, "PRs 400 d ago"],
+])("a reconcile %d seconds old reads %s", (seconds, text) => {
+  const last_reconcile_at = new Date(NOW - seconds * 1000).toISOString();
+  expect(byName({ ...healthy, last_reconcile_at }).prs?.text).toBe(text);
+});
+
+test("a last event in the future reads zero seconds ago", () => {
+  const last_event_at = new Date(NOW + 3 * 24 * 3600 * 1000).toISOString();
+  expect(byName({ ...healthy, last_event_at }).events?.text).toBe("Events 0 s ago");
+});
+
 test("stale: the three reconciled sources go red past three missed passes (15 min)", () => {
   const rows = byName({ ...healthy, last_reconcile_at: "2024-06-01T11:40:00Z" });
   for (const name of ["prs", "runs", "ci"]) {
@@ -139,7 +156,7 @@ test("live: a source the verdict names stale, or a reconcile error, shows its re
   expect(named.prs?.text).toBe("PRs Live · last change 4 min ago");
 });
 
-test("live: while reconnecting each Live row reads Reconnecting and its seconds, in red", () => {
+test("live: while reconnecting each Live row reads Reconnecting and how long ago the socket was lost, in red", () => {
   const rows = byName(healthy, NOW - 600_000, {
     state: "reconnecting",
     since: NOW - 12_000,
@@ -149,9 +166,9 @@ test("live: while reconnecting each Live row reads Reconnecting and its seconds,
   });
   for (const name of ["prs", "runs", "ci", "events"]) {
     expect(rows[name]?.red).toBe(true);
-    expect(rows[name]?.text).toEndWith(" Reconnecting, 12 s");
+    expect(rows[name]?.text).toEndWith(" Reconnecting · lost 12 s ago");
   }
-  expect(rows.prs?.text).toBe("PRs Reconnecting, 12 s");
+  expect(rows.prs?.text).toBe("PRs Reconnecting · lost 12 s ago");
   // The read rows were current until the socket was lost.
   expect(rows.dispatch).toMatchObject({ red: false, text: "Dispatch 12 s ago" });
 });

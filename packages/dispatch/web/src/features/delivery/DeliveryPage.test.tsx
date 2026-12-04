@@ -1081,7 +1081,7 @@ test("the freshness row says Live with the last change while the socket is open,
   );
 
   act(() => socket.drop(1006));
-  expect(prs?.textContent).toMatch(/^PRs Reconnecting, \d+ s$/);
+  expect(prs?.textContent).toMatch(/^PRs Reconnecting · lost \d+ s ago$/);
 });
 
 /** happy-dom has no canvas, and ECharts throws without a 2D context: a context that accepts every

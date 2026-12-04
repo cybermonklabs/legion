@@ -54,13 +54,6 @@ export function leadTimeMinutes(pr: DeliveryPR): number | undefined {
   return (Date.parse(pr.deployed_at) - Date.parse(pr.merged_at)) / 60_000;
 }
 
-/** Minutes as the page shows durations: "45m", "3.5h", "2.1d". */
-export function formatMinutes(minutes: number): string {
-  if (minutes < 60) return `${Math.round(minutes)}m`;
-  if (minutes < 1440) return `${(minutes / 60).toFixed(1)}h`;
-  return `${(minutes / 1440).toFixed(1)}d`;
-}
-
 /** A PR's issue with the priority it works at, as the list's Issue cell and the drill-down's
  *  Priority row say it: "ACME-100 · P1", "ACME-100 · P0 · from ACME-1" where the issue inherits
  *  it (`priority_from`), "ACME-100 · No priority", or "No issue". `priority` is already the
