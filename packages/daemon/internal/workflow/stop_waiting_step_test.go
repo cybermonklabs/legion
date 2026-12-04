@@ -91,8 +91,8 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := stoppedWaiters(t)
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("c", "reviewer", ""), roleBlock("m", "implementer", ""), roleBlock("y", "implementer", ""),
-			roleBlock("e", "tester", "", "c"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
+			keyed(t, "e", "", []string{"tester"}, "c"))))
 		spent(t, "the end of the join of d, which version 2 replaced", apply("task-joined:replaced", lateEnd(root)))
 
 		if _, held := tasksOf(t, pool, engine, root.Key)["d"]; held {
@@ -107,8 +107,8 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := stoppedWaiters(t)
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("c", "reviewer", ""), roleBlock("m", "implementer", ""), roleBlock("y", "implementer", " Again."),
-			roleBlock("d", "tester", " Again.", "c"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k"}),
+			keyed(t, "d", " Again.", []string{"tester"}, "c"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)

@@ -34,9 +34,11 @@ import (
 // Dispatch status, since held has none (PhaseStatus). The process of the step's role is stopped
 // with its session kept (the op
 // step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
-// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
-// works. The task's state is the caller's to have read: a task done or left is no task to stop
-// (StopTask refuses it).
+// architect is the owner itself and runs no process of Legion's for the step, a phase no role
+// works, and a step that waits for its join or its agent (Walk.Wait, read before the stop, which
+// ends the wait): such a step was never delivered, so its agent runs no step of this task, or runs
+// another task's, and stopping it would end that other step. The task's state is the caller's to
+// have read: a task done or left is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -51,7 +53,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	from := record.StandsAt(s.issue)
+	from, waited := record.StandsAt(s.issue), s.walk.Wait
 	if step, ok := standingStep(s.walk, s.issue); ok {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
@@ -71,7 +73,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		return nil, fmt.Errorf("stop task %s of %s: the record holds no such issue", s.walk.Task, s.issue.Key)
 	}
 	left := stood.Phase
-	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
+	s.walk.State, s.walk.StoppedReason, s.walk.Wait, s.walk.WaitSince = record.TaskStopped, why, record.StepWaitNone, nil
 	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldTaskStopped}
 	written, err := e.putScope(ctx, tx, &s)
 	if err != nil {
@@ -93,7 +95,11 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
+	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
+		"wait", waited)
+	if waited != record.StepWaitNone {
+		return nil, nil
+	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue)
 	if err != nil || role == "" {
 		return nil, err
