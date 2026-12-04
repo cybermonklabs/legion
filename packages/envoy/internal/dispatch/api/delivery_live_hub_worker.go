@@ -437,7 +437,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	started := time.Now()
 	h.mu.Lock()
 	trace := newRecomputeTrace(g.ctx, view, cause, picked)
-	spec, epoch := view.spec, g.epoch
+	spec, epoch, heard := view.spec, g.epoch, g.heard
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
@@ -520,11 +520,27 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			break
 		}
 		if !g.known {
-			// The first verdict is set silently, from the first rules read.
+			// The first verdict is set silently from the read's rules, whose body was just sent.
+			// The verdict's errors are cut as a notification cuts them (heardRules), while the body
+			// keeps the whole text, so a frame and a notification name one text. The sources'
+			// rows heard since the recompute began (heard) are kept in place of the read's, which
+			// may be older: the notifications, in commit order, and the read after each LISTEN
+			// reach the newest rows without it (readFreshness). The kept rows are judged against
+			// the read's, so the subs the body answered are sent their verdict.
+			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{unfetchable: read.unfetchable}
 			g.fresh.heardRules(read.rules)
-			g.sent = g.verdictLocked(now)
-			g.known = true
+			g.sent, g.known = g.verdictLocked(now), true
+			if g.heard != heard {
+				for key, source := range kept.sources {
+					if held, ok := g.fresh.sources[key]; ok && held.Project == source.Project {
+						held.LastEventAt, held.LastReconcileAt, held.LastError = source.LastEventAt, source.LastReconcileAt, source.LastError
+						g.fresh.sources[key] = held
+					}
+				}
+				g.fresh.combine()
+				h.judgeLocked(g, now)
+			}
 		} else {
 			g.fresh.unfetchable = read.unfetchable
 			g.fresh.heardRules(read.rules)

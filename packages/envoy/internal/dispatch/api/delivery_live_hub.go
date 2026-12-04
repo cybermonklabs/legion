@@ -52,7 +52,8 @@ type deliverySubscription struct {
 // changes, and a page keeps the last one it was sent, so a socket that was down at a change, or a
 // page that held no delivery view then, would otherwise show the old one for good. Nothing follows
 // before the hub knows a verdict: the first is set silently, from the read that answers the first
-// snapshot (recompute).
+// snapshot, and the verdict of a freshness row the hub heard while that read ran follows it when
+// the two differ (recompute).
 // While delivery is not configured the sub is told DELIVERY_NOT_CONFIGURED once and stays open,
 // and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
 // first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
@@ -277,8 +278,10 @@ type hubGeneration struct {
 	// for. The relay subscription is taken apart (seedEvents), so neither waits on the horizon.
 	ready chan struct{}
 	// Each wake holds at most one pending signal: what it asks for covers every signal before it.
-	wakeWork, wakeChanges, connected chan struct{}
-	barrier                          chan chan struct{}
+	// wakeFreshness asks the intake to read the freshness row again once a read of it after a
+	// LISTEN failed (readFreshness).
+	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
+	barrier                                         chan chan struct{}
 	// feeds hands the intake the relay subscription seedEvents took. It has no slot: a hand-over
 	// completes only as the intake takes it, so a subscription is always either the intake's, which
 	// it cancels as it returns, or still seedEvents', which cancels it once g has ended. A slot
@@ -314,11 +317,15 @@ type hubGeneration struct {
 	// over what the read found. Only a view that shows the unowned P0 list reads them, and those
 	// recompute on the serial lane one at a time (runDue), so one record serves the generation.
 	p0Heard map[string]bool
-	// fresh is the freshness row as last heard, and sent the verdict last sent; known is false
-	// until the first recompute sets them, silently.
+	// fresh is the deploy sources' freshness as last heard, and sent the verdict last sent; known
+	// is false until the first recompute sets them, silently. heard counts the freshness rows
+	// applied from a notification or from the read after a LISTEN (hearFreshnessLocked,
+	// readFreshness), so a read that began before one of them leaves the rows it applied in place
+	// (readFreshness, recompute).
 	fresh deliveryFreshnessHeard
 	sent  deliveryFreshnessVerdict
 	known bool
+	heard int64
 	// heldBytes is how many bytes the generation's views hold in their project-timeline holds
 	// (deliveryView.holdBytes), which projectTimelineHeldCap bounds.
 	heldBytes int64
@@ -501,15 +508,17 @@ type deliveryFreshnessHeard struct {
 }
 
 // heardRules takes rules, a delivery read's: a source repository the hub has heard nothing of yet
-// is taken as the read found it, and one the rules no longer hold is forgotten. A repository it has
-// heard of keeps what it heard, which a notification committed after the read may have moved past
-// the read's.
+// is taken as the read found it, its error cut as a notification cuts it (freshnessError), and one
+// the rules no longer hold is forgotten. A repository it has heard of keeps what it heard, which a
+// notification committed after the read may have moved past the read's.
 func (f *deliveryFreshnessHeard) heardRules(rules *delivery.SourceRules) {
 	held := make(map[string]delivery.DeliverySettings, len(rules.All()))
 	for _, rule := range rules.All() {
 		key := delivery.RuleKey(rule.DeployRepo)
 		if heard, ok := f.sources[key]; ok {
 			rule.LastEventAt, rule.LastReconcileAt, rule.LastError = heard.LastEventAt, heard.LastReconcileAt, heard.LastError
+		} else {
+			rule.LastError = freshnessError(rule.LastError)
 		}
 		held[key] = rule
 	}
@@ -652,7 +661,7 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
-		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), connected: make(chan struct{}, 1),
+		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 		barrier: make(chan chan struct{}),
 		feeds:   make(chan hubEventFeed),
 		views:   map[string]*deliveryView{},

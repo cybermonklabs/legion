@@ -5,11 +5,13 @@ import { MemoryRouter } from "react-router-dom";
 import type { AuthenticatedUser } from "../../api/types";
 import { IconRail } from "./IconRail";
 
-function renderRail(user: AuthenticatedUser): void {
-  render(
+const USER: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
+
+function renderRail(user: AuthenticatedUser, inboxCount: number | undefined = 0) {
+  return render(
     <MemoryRouter>
       <IconRail
-        inboxCount={0}
+        inboxCount={inboxCount}
         navigationOpen={false}
         onOpenNavigation={() => {}}
         project="CORE"
@@ -19,12 +21,29 @@ function renderRail(user: AuthenticatedUser): void {
   );
 }
 
+// The rail's Inbox carries the count in its name as the sidebar's does: none while a read it adds
+// up is still to answer (`useInboxCount` answers undefined until then), none at zero, and the
+// number after the word above zero.
+test("the rail's Inbox is named Inbox until its count has answered and at 0, and Inbox 3 at 3", () => {
+  const cases: readonly (readonly [number | undefined, string])[] = [
+    [undefined, "Inbox"],
+    [0, "Inbox"],
+    [3, "Inbox 3"],
+  ];
+  for (const [inboxCount, name] of cases) {
+    const view = renderRail(USER, inboxCount);
+    const inbox = screen.getByRole("link", { name: /^Inbox/ });
+    expect(inbox, `count ${inboxCount}`).toHaveAccessibleName(name);
+    view.unmount();
+  }
+});
+
 // The Settings page's sections are a person's own (their tokens, their sign-ins, their grants), so
 // the rail offers it to a person and not to an agent viewer, as the sidebar does; every other entry
 // is the same for both.
 test("the rail offers Settings to a person and not to an agent viewer", () => {
   try {
-    renderRail({ event_head: "0", kind: "user", login: "alice" });
+    renderRail(USER);
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings");
     expect(screen.getByRole("link", { name: "Evals" })).toBeInTheDocument();
     cleanup();

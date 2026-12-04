@@ -153,6 +153,9 @@ jobs:
       # holding user_document_reads while the disk was slow. This reads the settings back.
       - name: Read the service's settings back
         timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Take the screenshots
         run: bun run docs:media

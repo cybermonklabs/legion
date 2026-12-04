@@ -219,7 +219,6 @@ export function ProjectPage(): ReactNode {
           <BlockedOnYou
             asks={inbox.data ?? []}
             className="shrink-0 md:order-last"
-            variant="pill"
             viewer={viewer}
           />
           <div aria-hidden className="basis-full md:hidden" />

@@ -49,22 +49,14 @@
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
-#      `pgvector`) whose `command:` is not the line `.github/scripts/postgres-service-settings.sh
-#      --command` prints, the words compared as written, or whose job has no step whose `run:`
-#      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
-#      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
-#      first argument on the same line: the id in a comment or another command reads nothing. The
-#      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
-#      Postgres by its key or its image is not its business. A `command:` that is
-#      `${{ needs.<job>.outputs.<output> }}` whole takes that line at run time instead, and passes
-#      when its job needs <job>, a job of the same file whose output <output> is one step's output
-#      (`${{ steps.<step>.outputs.<name> }}`), and that step has a line, outside a comment, that
-#      runs the script with --command and a line that writes <name>= to $GITHUB_OUTPUT: each
-#      missing link is refused by name. .github/workflows/ci-results.yaml is the one such file,
-#      since a branch's push runs main's copy of it on the branch's checkout, whose script can ask
-#      for other settings than main's.
+#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`
+#      (or, in .github/workflows/ci-results.yaml, that line taken at run time through a job output),
+#      whose job has no step running that script with the service's container id
+#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
+#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
+#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
+#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
+#      the revision is in the step's `env:`.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -150,12 +142,13 @@
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this script's own file: a
-# test fixture links only this script in, and the link leads back to the module CI runs. Rule 7's
-# command line is read the same way, from the postgres-service-settings.sh beside this file, and
-# rule 10 is bun_test_steps.py, imported from there the same way. Resolved before the cd, which
-# would leave a relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a
-# __pycache__ in the tree.
+# check reads the changes job's filters and the workflows with runs, imported from beside this
+# script's own file: a test fixture links only this script in, and the link leads back to the
+# module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
+# imported from there the same way, and rule 7 reads its command line from the
+# postgres-service-settings.sh beside this file. Resolved before the cd, which would leave a
+# relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__
+# in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
@@ -164,12 +157,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts" WORKFLOW_CHECK_SCRIPTS="$scripts
 import copy
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
+from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
 
@@ -699,149 +692,6 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-SETTINGS = "postgres-service-settings.sh"
-POSTGRES_WORDS = ("postgres", "pgvector")
-
-
-def service_command() -> str | None:
-    """The command line every Postgres service starts with, as SETTINGS --command prints it from
-    beside this file, its words joined by one space. None, with a problem saying why, when it
-    cannot be read: rule 7 then holds each job to its read-back step alone."""
-    script = Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]) / SETTINGS
-    try:
-        done = subprocess.run(["bash", str(script), "--command"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        why = one_line(error)
-    else:
-        line = " ".join(done.stdout.split())
-        if done.returncode == 0 and line:
-            return line
-        why = f"it exited {done.returncode} and printed '{one_line(done.stdout + done.stderr)}'"
-    problem(
-        Path(".github/scripts") / SETTINGS,
-        f"`.github/scripts/{SETTINGS} --command` gives no command line ({why}), so no Postgres "
-        f"service's command: line can be held to it.",
-    )
-    return None
-
-
-def reads_back(run: str, container: str) -> bool:
-    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument. The container's id elsewhere in the step (a
-    comment, an echo, another command) is no read-back, and neither is the `--command` form."""
-    argument = re.compile(
-        re.escape(SETTINGS) + r"[\"']?\s+[\"']?\$\{\{\s*" + re.escape(container) + r"\s*\}\}[\"']?(?=\s|$)"
-    )
-    return any(runs_any(line, {SETTINGS}) and argument.search(line) for line in run.splitlines())
-
-
-# A command: line taken at run time from SETTINGS --command through a job the service's job needs
-# (rule 7): `${{ needs.<job>.outputs.<output> }}`, whose output is `${{ steps.<step>.outputs.<name> }}`.
-NEEDS_OUTPUT = re.compile(r"\$\{\{\s*needs\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)\s*\}\}")
-STEP_OUTPUT = re.compile(r"\$\{\{\s*steps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)\s*\}\}")
-
-
-def needed_command(words: str, job: object, jobs: yaml.MappingNode) -> str | None:
-    """For a command: line that is `${{ needs.<job>.outputs.<output> }}` whole, None when the line
-    it gives is the one SETTINGS --command prints at run time: the service's job needs <job>, a job
-    of the same file whose output <output> is `${{ steps.<step>.outputs.<name> }}`, and step <step>
-    of it has a line outside a comment that runs SETTINGS with --command and a line that writes
-    <name>= to $GITHUB_OUTPUT. Otherwise why not, naming the first link that is missing; and "" for
-    a command: line that is no such expression."""
-    match = NEEDS_OUTPUT.fullmatch(words)
-    if match is None:
-        return ""
-    source, output = match.groups()
-    needs = mapping_get(job, "needs")
-    needed = (
-        [scalar(needs)] if isinstance(needs, yaml.ScalarNode)
-        else [scalar(item) for item in needs.value] if isinstance(needs, yaml.SequenceNode)
-        else []
-    )
-    if source not in needed:
-        return f"its job does not need job {source}"
-    producer = mapping_get(jobs, source)
-    if not isinstance(producer, yaml.MappingNode):
-        return f"the file has no job {source}"
-    given = STEP_OUTPUT.fullmatch(scalar(mapping_get(mapping_get(producer, "outputs"), output)) or "")
-    if given is None:
-        return f"job {source} has no output {output} that is one step's output"
-    step_id, name = given.groups()
-    steps = mapping_get(producer, "steps")
-    step = next(
-        (step for step in steps.value if scalar(mapping_get(step, "id")) == step_id), None
-    ) if isinstance(steps, yaml.SequenceNode) else None
-    if step is None:
-        return f"job {source} has no step with the id {step_id}"
-    lines = [line for line in (scalar(mapping_get(step, "run")) or "").splitlines() if not line.lstrip().startswith("#")]
-    prints = re.compile(re.escape(SETTINGS) + r"[\"']?\s+--command(?=[\s\"')]|$)")
-    if not any(runs_any(line, {SETTINGS}) and prints.search(line) for line in lines):
-        return f"step {step_id} of job {source} does not run .github/scripts/{SETTINGS} --command"
-    writes = re.compile(r"(?:^|[\s\"'])" + re.escape(name) + r"=.*>>\s*[\"']?\$\{?GITHUB_OUTPUT\b")
-    if not any(writes.search(line) for line in lines):
-        return f"step {step_id} of job {source} writes no {name}= to $GITHUB_OUTPUT"
-    return None
-
-
-
-def check_postgres_services(path: Path, root: object, command: str | None) -> None:
-    """Rule 7 of the header: each Postgres service starts on `command`, and its job reads the
-    settings back with SETTINGS and the service's container id."""
-    jobs = mapping_get(root, "jobs")
-    if not isinstance(jobs, yaml.MappingNode):
-        return
-    for job_name, job in jobs.value:
-        services = mapping_get(job, "services")
-        if not isinstance(services, yaml.MappingNode):
-            continue
-        postgres = [
-            (name, service) for name, service in services.value
-            if any(word in (scalar(name) or "").lower() or word in (scalar(mapping_get(service, "image")) or "").lower()
-                   for word in POSTGRES_WORDS)
-        ]
-        if not postgres:
-            continue
-        steps = mapping_get(job, "steps")
-        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value] if isinstance(steps, yaml.SequenceNode) else []
-        for name, service in postgres:
-            service_id = scalar(name)
-            line = name.start_mark.line + 1
-            where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
-            given = mapping_get(service, "command")
-            words = None if given is None else " ".join((scalar(given) or "").split())
-            needed = "" if words is None else needed_command(words, job, jobs)
-            if needed:
-                problem(
-                    path,
-                    f"{where} on the command: line '{words}', a job's output that nothing shows is the line "
-                    f"`.github/scripts/{SETTINGS} --command` prints: {needed}. Take the line from a job "
-                    f"the service's job needs, whose step runs `{SETTINGS} --command` and writes it to "
-                    f"$GITHUB_OUTPUT, or write `command: {command or '<that line>'}`.",
-                    line=line,
-                )
-            elif needed == "" and command is not None and words != command:
-                problem(
-                    path,
-                    f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")
-                    + f", not the one `.github/scripts/{SETTINGS} --command` prints, so its server starts "
-                    f"without the settings the tests here are written for (crash safety off, the "
-                    f"connections and the prepared transactions they open; that script's header says "
-                    f"what each buys). Write `command: {command}`.",
-                    line=line,
-                )
-            container = f"job.services.{service_id}.id"
-            if not any(reads_back(run, container) for run in runs):
-                problem(
-                    path,
-                    f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
-                    f"container id, so nothing reads its settings back from the running server, and a "
-                    f"command: line the runner did not pass would leave the tests on the image's "
-                    f"defaults with nothing that names the cause. Add the step every such job has, "
-                    f"before its tests: `run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`.",
-                    line=line,
-                )
-
-
 # Rule 11 of the header. The directory every action of this repository is under, the names the
 # runner reads an action's metadata from, and the start of an expression.
 ACTIONS = Path(".github/actions")
@@ -919,7 +769,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
-COMMAND = service_command()
+COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
 ROUTER = WORKFLOWS / "ci.yaml"
@@ -967,7 +817,7 @@ for path in targets:
 
     check_folded_keys(path, node)
     check_timeout_variables(path, node, REACHERS)
-    check_postgres_services(path, node, COMMAND)
+    check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
 

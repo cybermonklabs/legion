@@ -126,9 +126,10 @@ test("the funnel keeps the 44 px target at every width at the comfortable size, 
   }
 });
 
-// The Delivery page's column filters, while the read for a new narrowing is out: the counts on
-// screen are the previous answer's, so nothing has counted the values yet. Each value is drawn
-// with no count beside it, never a 0, and the values those counts name are still offered.
+// The column filters of the Evals tab's merge timeline list, while the read for a new narrowing is
+// out: the counts on screen are the previous answer's, so nothing has counted the values yet. Each
+// value is drawn with no count beside it, never a 0, and the values those counts name are still
+// offered.
 test("a value filter whose counts nothing has counted yet draws no count beside a value, and the counts once they are counted", () => {
   const regions = () => optionNames(screen.getByRole("listbox", { name: "Region options" }));
   const view = render(<Funnels counted={false} open="region" />);

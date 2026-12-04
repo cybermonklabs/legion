@@ -30,8 +30,9 @@ export interface RowKeymap {
    *  the focus is in no other table (`page`, the default), for keys nothing else on the page
    *  answers, such as `j` and `k`; or only while the focus is in one of this table's own rows
    *  (`row`), for keys the page answers itself everywhere else, such as the arrows, which scroll
-   *  it - the Delivery page's pull requests are walked that way (`features/delivery/PRList.tsx`)
-   *  - so that table answers from its own rows and the page keeps those keys everywhere else. */
+   *  it - the Evals tab's merge timeline list walks its pull requests that way
+   *  (`features/delivery/PRList.tsx`) - so that table answers from its own rows and the page keeps
+   *  those keys everywhere else. */
   readonly moveFrom?: "page" | "row";
   /** Opens the row in hand; the one binding the palette lists. */
   readonly open: RowKeyBinding;

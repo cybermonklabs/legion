@@ -8,7 +8,6 @@ import {
   DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
-  PAGE_KEYS_ATTRIBUTE,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
   useKeymap,
@@ -70,7 +69,7 @@ function binding(id: string, keys: KeyBinding["keys"], extra: Partial<KeyBinding
   return { definition, fired: () => fired };
 }
 
-test("? matches the shifted character and $mod matches Meta or Control, never a bare key", () => {
+test("? matches the shifted character and $mod matches the platform's command key, never a bare key", () => {
   const { keymap, press } = harness();
   const help = binding("help", "?");
   const search = binding("search", "$mod+k");
@@ -87,10 +86,10 @@ test("? matches the shifted character and $mod matches Meta or Control, never a 
   expect(press("/")).toBe(false);
   expect(help.fired()).toBe(1);
 
-  press("k", { metaKey: true });
+  // Away from a Mac `$mod` is Control alone; a row below reads both platforms.
   press("k", { ctrlKey: true });
   expect(press("k")).toBe(false);
-  expect(search.fired()).toBe(2);
+  expect(search.fired()).toBe(1);
 
   press("P", { shiftKey: true });
   press("p");
@@ -116,6 +115,31 @@ test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's phy
   // Option turns M into µ on a Mac, so the character alone never names the chord there.
   expect(mac.press("µ", { altKey: true, code: "KeyM", metaKey: true })).toBe(true);
   expect(macComment.fired()).toBe(1);
+});
+
+// `$mod` is Cmd on a Mac and Control elsewhere, as tinykeys reads it. A Mac's text field keeps
+// Control+K, which deletes to the end of the line, so there `$mod+k` leaves Control+K to the
+// field, even for a binding that fires while the reader types.
+test("$mod+k fires on Cmd+K and not on Control+K on a Mac, and on Control+K and not on Cmd+K elsewhere", () => {
+  const field = document.createElement("input");
+  document.body.appendChild(field);
+  try {
+    const mac = harness(true);
+    const macSearch = binding("search", "$mod+k", { inEditable: true });
+    mac.keymap.register("global", [macSearch.definition]);
+    expect(mac.press("k", { ctrlKey: true, target: field }), "Control+K on a Mac").toBe(false);
+    expect(mac.press("k", { metaKey: true, target: field }), "Cmd+K on a Mac").toBe(true);
+    expect(macSearch.fired()).toBe(1);
+
+    const other = harness();
+    const otherSearch = binding("search", "$mod+k", { inEditable: true });
+    other.keymap.register("global", [otherSearch.definition]);
+    expect(other.press("k", { metaKey: true, target: field }), "Meta+K elsewhere").toBe(false);
+    expect(other.press("k", { ctrlKey: true, target: field }), "Control+K elsewhere").toBe(true);
+    expect(otherSearch.fired()).toBe(1);
+  } finally {
+    field.remove();
+  }
 });
 
 test("$mod+Alt+m wants both modifiers: Control, Command, Option or Shift alone never runs it", () => {
@@ -305,6 +329,26 @@ test("registering a strict prefix of an existing sequence throws in strict mode"
   expect(() => keymap.register("global", [binding("mod-k-x", "Control+k x").definition])).toThrow(
     /prefix/
   );
+});
+
+// Two keys are one press only as the platform reads `$mod`: on a Mac `$mod+k` is Cmd+K, so
+// `Meta+k x` begins with it and `Control+k x` does not; elsewhere the other way round.
+test("a prefix is read by the platform's $mod: Meta+k x begins $mod+k on a Mac, and Control+k x elsewhere", () => {
+  for (const [isMac, begins, other] of [
+    [true, "Meta+k x", "Control+k x"],
+    [false, "Control+k x", "Meta+k x"],
+  ] as const) {
+    const { keymap } = harness(isMac);
+    keymap.register("global", [binding("search", "$mod+k").definition]);
+    expect(
+      () => keymap.register("global", [binding("other", other).definition]),
+      `${other}, isMac ${isMac}`
+    ).not.toThrow();
+    expect(
+      () => keymap.register("global", [binding("begins", begins).definition]),
+      `${begins}, isMac ${isMac}`
+    ).toThrow(/prefix/);
+  }
 });
 
 test("an open dialog masks every scope beneath it and its own bindings still fire", () => {
@@ -527,82 +571,6 @@ test("a key pressed on an option list's trigger fires only inEditable bindings, 
   } finally {
     trigger.remove();
     panelTrigger.remove();
-  }
-});
-
-// A host that keeps the keys its trigger had before the shared list marks the trigger, which the
-// registry then reads as the plain button it is: the Inbox's `f` and Escape fire from its
-// Assignee, on the page or inside an open panel. The same trigger unmarked takes a select's keys.
-test("a key pressed on an option list's trigger that keeps the page's keys fires the page's bindings, inside an open panel too", () => {
-  const { keymap, press } = harness();
-  const search = binding("search", "f");
-  const clear = binding("clear", "Escape");
-  keymap.register("global", [search.definition, clear.definition]);
-  const listTrigger = () => {
-    const trigger = document.createElement("button");
-    trigger.type = "button";
-    trigger.setAttribute("aria-haspopup", "listbox");
-    trigger.setAttribute(PAGE_KEYS_ATTRIBUTE, "");
-    return trigger;
-  };
-  const onPage = listTrigger();
-  const { panel } = openPanel();
-  const inPanel = listTrigger();
-  panel.appendChild(inPanel);
-  document.body.appendChild(onPage);
-  const triggers = [
-    ["on the page", onPage],
-    ["in a panel", inPanel],
-  ] as const;
-  try {
-    for (const [where, target] of triggers) {
-      expect(press("f", { target }), `f ${where}`).toBe(true);
-      expect(press("Escape", { target }), `Escape ${where}`).toBe(true);
-    }
-    expect(search.fired()).toBe(2);
-    expect(clear.fired()).toBe(2);
-    for (const [where, target] of triggers) {
-      target.removeAttribute(PAGE_KEYS_ATTRIBUTE);
-      expect(press("f", { target }), `f ${where}, unmarked`).toBe(false);
-      expect(press("Escape", { target }), `Escape ${where}, unmarked`).toBe(false);
-    }
-    expect(search.fired()).toBe(2);
-    expect(clear.fired()).toBe(2);
-  } finally {
-    onPage.remove();
-    panel.remove();
-  }
-});
-
-// A host that keeps the page's keys marks its open panel too, and the panel's controls then
-// leave the page's keys to the page as they did before the shared list: `j` fires from a button
-// or a checkbox there, while a select there keeps its own keys, as a select on the page does. The
-// same button inside a panel with no such mark fires only the bindings that fire while the reader
-// types.
-test("a key pressed on a button or a checkbox inside an open panel that keeps the page's keys fires the page's bindings, and one on a select there does not", () => {
-  const { keymap, press } = harness();
-  const next = binding("next", "j");
-  keymap.register("global", [next.definition]);
-  const panel = document.createElement("div");
-  panel.setAttribute(PANEL_ATTRIBUTE, "");
-  panel.setAttribute(PAGE_KEYS_ATTRIBUTE, "");
-  const button = document.createElement("button");
-  button.type = "button";
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  const select = document.createElement("select");
-  panel.append(button, checkbox, select);
-  document.body.appendChild(panel);
-  try {
-    expect(press("j", { target: button }), "j on the panel's button").toBe(true);
-    expect(press("j", { target: checkbox }), "j on the panel's checkbox").toBe(true);
-    expect(press("j", { target: select }), "j on the panel's select").toBe(false);
-    expect(next.fired()).toBe(2);
-    panel.removeAttribute(PAGE_KEYS_ATTRIBUTE);
-    expect(press("j", { target: button }), "j on the button, unmarked").toBe(false);
-    expect(next.fired()).toBe(2);
-  } finally {
-    panel.remove();
   }
 });
 
