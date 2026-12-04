@@ -28,14 +28,13 @@ type auditResult struct {
 	mismatches       []string
 }
 
-// declarationAudit is the scripted-carry trial's audit.go as a test helper, its names read from
-// the map. It parses every Go file of the map's source
-// directory in before without comments, and compares each declaration's type and body with the
-// declaration of the same name at its intended home in after: the paired destination for a test
-// file the map moves; the map's first destination for a declaration the map names, or a method
-// on a type it names, in a production file; its own file for any other. Comments, positions,
-// package clauses and imports are ignored; fields, tags and bodies are not. It decides what moves
-// from the map alone, independently of the transform it audits.
+// declarationAudit derives the moved declarations from the map and parses each Go file in the
+// map's source directory in before without comments. It compares each declaration's type and
+// body with the declaration of the same name at its intended home in after: the paired
+// destination for a test file the map moves; the map's first destination for a declaration the
+// map names, or a method on a type it names, in a production file; its own file for any other.
+// Comments, positions, package clauses and imports are ignored; fields, tags and bodies are not.
+// It decides what moves from the map alone, independently of the transform it audits.
 func declarationAudit(t *testing.T, dir, before, after string, m manifest.Manifest) auditResult {
 	t.Helper()
 	movedTests := map[string]string{}
@@ -81,8 +80,8 @@ func declarationAudit(t *testing.T, dir, before, after string, m manifest.Manife
 	return result
 }
 
-// declarations keys every top-level declaration of a Go file as audit.go keys it (method:<recv>.<name>,
-// func:<name>, or <tok>:<names>) and renders it without comments.
+// declarations keys each top-level declaration of a Go file as method:<recv>.<name>,
+// func:<name>, or <tok>:<names>, and renders it without comments.
 func declarations(t *testing.T, name, text string) map[string]string {
 	t.Helper()
 	fset := token.NewFileSet()

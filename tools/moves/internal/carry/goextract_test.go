@@ -25,9 +25,8 @@ const (
 	anchorsImport = "example.com/m/wire/anchors"
 )
 
-// anchorsMap is the scripted-carry trial's move, with its names in the map: the anchor types and
-// their decoder out of package model into package anchors, with their test file, leaving
-// //go:fix inline forwarders at model.
+// anchorsMap moves Anchor, AnchorInput and DecodeAnchor, with their tests, from package model
+// to package anchors. It leaves //go:fix inline forwarders in package model.
 func anchorsMap() manifest.Manifest {
 	return manifest.Manifest{
 		ID: anchorsID, Kind: manifest.GoDeclExtract,
@@ -88,9 +87,9 @@ func newExtract(t *testing.T, onMain func(anchors string) string, branch map[str
 	return h
 }
 
-// nodeBranch is the trial's control branch: a new field on Anchor, a new file holding a method on
-// Anchor that reads it, a new caller in another package of the method through the old import
-// path, and an edit of a declaration the move leaves.
+// nodeBranch adds a field and a method to Anchor, calls the method through the old import path,
+// and edits Unmoved. The carry must move Anchor's additions, retain the old-package forwarders
+// and retain the Unmoved edit.
 func nodeBranch() map[string]string {
 	anchor := strings.Replace(anchorStruct, "\tQuote      string `json:\"quote\"`\n", "\tQuote      string `json:\"quote\"`\n\tNode       string `json:\"node\"`\n", 1)
 	return map[string]string{
@@ -203,8 +202,8 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	})
 }
 
-// The trial's #2653 AnchorBox case: a branch adds fields of new model types to both moved types.
-// The move cannot take the new types along, so the carry refuses before writing, naming each use.
+// A branch adds fields of new model types to both moved types. The carry refuses before writing
+// because the map does not move those types, and names each use.
 func TestCarryRefusesUnmovedDependency(t *testing.T) {
 	testrepo.Isolate(t)
 	anchor := strings.Replace(anchorStruct, "\tQuote      string `json:\"quote\"`\n", "\tQuote      string `json:\"quote\"`\n\tBox        *AnchorBox `json:\"box,omitempty\"`\n", 1)
@@ -390,9 +389,8 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 	})
 }
 
-// A branch that declares a moved name inside a grouped type (...) block beside a name the move
-// leaves is refused before writing, as the trial's move.go refused a grouped anchor declaration,
-// with every such line listed in one pass.
+// A grouped declaration with a moved name and a name that stays is refused before writing because
+// extraction cannot split the group. The refusal lists every affected line in one pass.
 func TestCarryRefusesGroupedDeclaration(t *testing.T) {
 	testrepo.Isolate(t)
 	branch := "package model\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n)\n\n" +
