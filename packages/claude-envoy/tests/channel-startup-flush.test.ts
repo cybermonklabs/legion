@@ -1,8 +1,9 @@
 // The startup flush outlasts a redial: nats.js rejects every pending flush with DISCONNECT each
 // time the connection redials, and a channel server whose hub was restarting as it started must
 // come up once the connection is back, not end the Claude Code session's channel for good.
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -10,35 +11,46 @@ import {
   recordingClient,
   sessionOptions,
   useScratchState,
-  waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("a startup flush the redial rejects is asked again, and the session registers", async () => {
-  const calls: string[] = []
-  const nats = new FakeNats(calls)
-  nats.failFlushes = 2
-  const identity = new SessionIdentity("ses_redial", "/tmp")
-  const session = await startChannelSession(
-    sessionOptions(identity, scratchState(), {
-      connection: nats,
-      client: recordingClient(calls),
-      heartbeatMs: 60_000,
-    }),
-  )
+  jest.useFakeTimers()
   try {
-    await waitFor(
-      async () => calls.some((call) => call.startsWith("subscribe ses_redial")),
-      "the first registration",
+    const calls: string[] = []
+    const nats = new FakeNats(calls)
+    nats.failFlushes = 2
+    const identity = new SessionIdentity("ses_redial", "/tmp")
+    const started = startChannelSession(
+      sessionOptions(identity, scratchState(), {
+        connection: nats,
+        client: recordingClient(calls),
+        heartbeatMs: 60_000,
+      }),
     )
-    // Two flushes the redial rejected, then the one that reached the server.
-    expect(nats.flushes).toBe(3)
+    await turnsUntil(() => nats.flushes === 3, "the third startup flush", {
+      each: () => jest.advanceTimersByTime(250),
+    })
+    const session = await started
+    try {
+      await turnsUntil(
+        () => calls.some((call) => call.startsWith("subscribe ses_redial")),
+        "the first registration",
+      )
+      // Two flushes the redial rejected, then the one that reached the server.
+      expect(nats.flushes).toBe(3)
+    } finally {
+      await session.shutdown()
+    }
   } finally {
-    await session.shutdown()
+    jest.useRealTimers()
   }
 })
 
@@ -62,29 +74,48 @@ test("a startup flush on a connection closed for good still fails the start", as
   )
 })
 
-/** Starts a session on `nats` with `signal` as its start signal; what the start came to. */
-async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]) {
-  const identity = new SessionIdentity(`ses_stop_${crypto.randomUUID().slice(0, 8)}`, "/tmp")
-  const started = startChannelSession(
-    sessionOptions(identity, scratchState(), {
-      connection: nats,
-      client: recordingClient(calls),
-      heartbeatMs: 60_000,
-      startSignal: signal,
-    }),
-  )
-  const late = Bun.sleep(3_000).then(() => "still starting" as const)
-  const outcome = await Promise.race([
-    started.then(
+/** Starts a session on `nats` with `signal` as its start signal on the fake clock; triggers
+ *  `trigger` once the first startup flush has been asked and settled onto its wait, advances the
+ *  fake clock by `advanceMs` if given, and reports what the start came to. */
+async function startOutcome(
+  nats: FakeNats,
+  signal: AbortSignal,
+  calls: string[],
+  options: { readonly trigger?: () => void; readonly advanceMs?: number } = {},
+) {
+  jest.useFakeTimers()
+  try {
+    const identity = new SessionIdentity(`ses_stop_${crypto.randomUUID().slice(0, 8)}`, "/tmp")
+    let outcome: string = "still starting"
+    const started = startChannelSession(
+      sessionOptions(identity, scratchState(), {
+        connection: nats,
+        client: recordingClient(calls),
+        heartbeatMs: 60_000,
+        startSignal: signal,
+      }),
+    )
+    void started.then(
       async (session) => {
         await session.shutdown()
-        return "started" as const
+        outcome = "started"
       },
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    ),
-    late,
-  ])
-  return { outcome, registered: calls.some((call) => call.startsWith("subscribe ses_stop_")) }
+      (error: unknown) => {
+        outcome = error instanceof Error ? error.message : String(error)
+      },
+    )
+    await turnsUntil(
+      () => nats.flushes > 0 || outcome !== "still starting",
+      "the startup flush asked",
+    )
+    await turn()
+    options.trigger?.()
+    if (options.advanceMs !== undefined) jest.advanceTimersByTime(options.advanceMs)
+    await turn()
+    return { outcome, registered: calls.some((call) => call.startsWith("subscribe ses_stop_")) }
+  } finally {
+    jest.useRealTimers()
+  }
 }
 
 const STOPPING = "the channel server stopped before its NATS subscriptions reached the server"
@@ -104,8 +135,9 @@ test("a stop while the startup flush is pending ends the start", async () => {
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.stallFlush = true
-  setTimeout(() => stopping.abort(), 100)
-  expect(await startOutcome(nats, stopping.signal, calls)).toEqual({
+  expect(
+    await startOutcome(nats, stopping.signal, calls, { trigger: () => stopping.abort() }),
+  ).toEqual({
     outcome: STOPPING,
     registered: false,
   })
@@ -116,9 +148,11 @@ test("a stop while the startup flush waits to ask again ends the start", async (
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.failFlushes = 1
-  // The first flush is rejected at once; the stop lands during the wait before the second.
-  setTimeout(() => stopping.abort(), 50)
-  expect(await startOutcome(nats, stopping.signal, calls)).toEqual({
+  // The first flush is rejected at once; the stop lands during the 250 ms redial wait held on the
+  // fake clock.
+  expect(
+    await startOutcome(nats, stopping.signal, calls, { trigger: () => stopping.abort() }),
+  ).toEqual({
     outcome: STOPPING,
     registered: false,
   })
@@ -129,10 +163,12 @@ test("a connection closed for good while the startup flush is pending ends the s
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.stallFlush = true
-  setTimeout(() => {
-    void nats.closeForGood()
-  }, 100)
-  expect(await startOutcome(nats, new AbortController().signal, calls)).toEqual({
+  expect(
+    await startOutcome(nats, new AbortController().signal, calls, {
+      trigger: () => void nats.closeForGood(),
+      advanceMs: 250,
+    }),
+  ).toEqual({
     outcome: "the NATS connection closed before its subscriptions reached the server",
     registered: false,
   })
@@ -142,68 +178,80 @@ test("a connection closed for good while the startup flush is pending ends the s
 // Code nor Codex starts a channel server again: a start whose connection closed for good before
 // its flush goes on, and the session registers with its relay once the new connection is there.
 test("with a way to replace it, a connection closed for good while the startup flush is pending is replaced, and the session registers with its relay on the new one", async () => {
-  const calls: string[] = []
-  const nats = new FakeNats(calls)
-  nats.stallFlush = true
-  const replacement = new FakeNats(calls)
-  const reopened = Promise.withResolvers<void>()
-  const identity = new SessionIdentity("ses_start_replaced", "/tmp")
-  setTimeout(() => {
+  jest.useFakeTimers()
+  try {
+    const calls: string[] = []
+    const nats = new FakeNats(calls)
+    nats.stallFlush = true
+    const replacement = new FakeNats(calls)
+    const reopened = Promise.withResolvers<void>()
+    const identity = new SessionIdentity("ses_start_replaced", "/tmp")
+    const started = startChannelSession(
+      sessionOptions(identity, scratchState(), {
+        connection: nats,
+        client: recordingClient(calls),
+        heartbeatMs: 60_000,
+        reopen: async () => {
+          await reopened.promise
+          return { connection: replacement }
+        },
+      }),
+    )
+    await turnsUntil(() => nats.flushes > 0, "the startup flush asked")
+    await turn()
     void nats.closeForGood(
       Object.assign(new Error("'Authorization Violation'"), {
         name: "NatsError",
         code: "AUTHORIZATION_VIOLATION",
       }),
     )
-  }, 100)
-  const session = await startChannelSession(
-    sessionOptions(identity, scratchState(), {
-      connection: nats,
-      client: recordingClient(calls),
-      heartbeatMs: 60_000,
-      reopen: async () => {
-        await reopened.promise
-        return { connection: replacement }
-      },
-    }),
-  )
-  const registered = (): boolean => calls.some((call) => call.startsWith("subscribe ses_start_"))
-  try {
-    // Started with no live connection: nothing registered with a relay it does not hold.
-    expect(registered()).toBe(false)
-    reopened.resolve()
-    await waitFor(async () => registered(), "the registration on the new connection")
-    expect(replacement.subscriptions.has(deliverSubject("ses_start_replaced"))).toBe(true)
+    jest.advanceTimersByTime(250)
+    const session = await started
+    const registered = (): boolean => calls.some((call) => call.startsWith("subscribe ses_start_"))
+    try {
+      // Started with no live connection: nothing registered with a relay it does not hold.
+      expect(registered()).toBe(false)
+      reopened.resolve()
+      await turnsUntil(registered, "the registration on the new connection")
+      expect(replacement.subscriptions.has(deliverSubject("ses_start_replaced"))).toBe(true)
+    } finally {
+      await session.shutdown()
+    }
   } finally {
-    await session.shutdown()
+    jest.useRealTimers()
   }
 })
 
 // A close the server makes itself is no loss to replace: a stop aborts the start signal and then
 // closes the connection, and the start ends as a stop, dialing nothing.
 test("with a way to replace it, a stop that closes the connection while the startup flush is pending ends the start and dials nothing", async () => {
-  const stopping = new AbortController()
-  const calls: string[] = []
-  const nats = new FakeNats(calls)
-  nats.stallFlush = true
-  let dials = 0
-  setTimeout(() => {
+  jest.useFakeTimers()
+  try {
+    const stopping = new AbortController()
+    const calls: string[] = []
+    const nats = new FakeNats(calls)
+    nats.stallFlush = true
+    let dials = 0
+    const started = startChannelSession(
+      sessionOptions(new SessionIdentity("ses_start_stopped", "/tmp"), scratchState(), {
+        connection: nats,
+        client: recordingClient(calls),
+        heartbeatMs: 60_000,
+        startSignal: stopping.signal,
+        reopen: async () => {
+          dials += 1
+          return { connection: new FakeNats() }
+        },
+      }),
+    )
+    await turnsUntil(() => nats.flushes > 0, "the startup flush asked")
+    await turn()
     stopping.abort()
     void nats.closeForGood()
-  }, 100)
-  const started = startChannelSession(
-    sessionOptions(new SessionIdentity("ses_start_stopped", "/tmp"), scratchState(), {
-      connection: nats,
-      client: recordingClient(calls),
-      heartbeatMs: 60_000,
-      startSignal: stopping.signal,
-      reopen: async () => {
-        dials += 1
-        return { connection: new FakeNats() }
-      },
-    }),
-  )
-  await expect(started).rejects.toThrow(STOPPING)
-  expect(dials).toBe(0)
-  expect(calls.some((call) => call.startsWith("subscribe ses_start_"))).toBe(false)
+    await expect(started).rejects.toThrow(STOPPING)
+    expect(dials).toBe(0)
+    expect(calls.some((call) => call.startsWith("subscribe ses_start_"))).toBe(false)
+  } finally {
+    jest.useRealTimers()
+  }
 })

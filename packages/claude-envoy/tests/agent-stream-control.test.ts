@@ -6,7 +6,7 @@
  * The mod is a fake here: the events it sends and the answers its `$` calls give are the two
  * things this exercises, and the real one is driven over a socket by `./mod-link.test.ts`.
  */
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
@@ -18,7 +18,7 @@ import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "..
 import { type AgentStreamRunner, startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ModLink } from "../src/mod-link"
-import { FakeNats, waitFor } from "./channel-session-harness"
+import { FakeNats } from "./channel-session-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
@@ -32,6 +32,10 @@ const MODEL_ROW = {
   provider: { plugin: "engine", tier: "core" },
   value: "Default (recommended)",
 } as const
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 /** Let the pump's iterator, the link's reader and the mod's answers run. Nothing under test
  *  waits on a timer here — every hand-off is a promise — so draining the microtask queue is the
@@ -509,42 +513,54 @@ test("a row that arrives twice is read once", async () => {
 
 // A control subscription can end while the connection stays up (the server refused it): the
 // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
-// for an id it moved off, or once it stopped, while that retake waits.
+// for an id it moved off, or once it stopped, while that retake waits. The retake's wait is a
+// timer, so the row holds it on the fake clock and moves the clock across it itself.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
-  const live = running()
-  const subject = agentStreamControlSubject(SESSION)
-  const cleared = agentStreamControlSubject(CLEARED)
-  const takes = (taken: string): number =>
-    live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-  const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-    name: "NatsError",
-    code: "PERMISSIONS_VIOLATION",
-  })
-  await settle()
-  expect(takes(subject)).toBe(1)
+  jest.useFakeTimers()
+  try {
+    const live = running()
+    const subject = agentStreamControlSubject(SESSION)
+    const cleared = agentStreamControlSubject(CLEARED)
+    const takes = (taken: string): number =>
+      live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
+    const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
+      name: "NatsError",
+      code: "PERMISSIONS_VIOLATION",
+    })
+    await settle()
+    expect(takes(subject)).toBe(1)
 
-  // Ended on a live connection: taken again about a second later.
-  const endedAt = performance.now()
-  live.nats.failSubscription(subject, refusal)
-  await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-  expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
-  expect(live.nats.liveSubscriptions(subject)).toBe(1)
+    // Ended on a live connection: taken again a second later, and not a millisecond sooner.
+    live.nats.failSubscription(subject, refusal)
+    await settle()
+    jest.advanceTimersByTime(999)
+    await settle()
+    expect(takes(subject)).toBe(1)
+    jest.advanceTimersByTime(1)
+    await settle()
+    expect(takes(subject)).toBe(2)
+    expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
-  // Ended again, and a `/clear` lands while the retake waits: the old id is not taken again.
-  live.nats.failSubscription(subject, refusal)
-  await Bun.sleep(100)
-  live.mod.moveSession(CLEARED)
-  await settle()
-  expect(takes(cleared)).toBe(1)
-  await Bun.sleep(1_500)
-  expect(takes(subject)).toBe(2)
-  expect(takes(cleared)).toBe(1)
+    // Ended again, and a `/clear` lands while the retake waits: the old id is not taken again.
+    live.nats.failSubscription(subject, refusal)
+    await settle()
+    live.mod.moveSession(CLEARED)
+    await settle()
+    expect(takes(cleared)).toBe(1)
+    jest.advanceTimersByTime(1_500)
+    await settle()
+    expect(takes(subject)).toBe(2)
+    expect(takes(cleared)).toBe(1)
 
-  // Ended again, and the view stops while the retake waits: nothing is taken again.
-  live.nats.failSubscription(cleared, refusal)
-  await Bun.sleep(100)
-  live.runner.stop()
-  await Bun.sleep(1_500)
-  expect(takes(cleared)).toBe(1)
-  expect(live.nats.liveSubscriptions(cleared)).toBe(0)
-}, 15_000)
+    // Ended again, and the view stops while the retake waits: nothing is taken again.
+    live.nats.failSubscription(cleared, refusal)
+    await settle()
+    live.runner.stop()
+    jest.advanceTimersByTime(1_500)
+    await settle()
+    expect(takes(cleared)).toBe(1)
+    expect(live.nats.liveSubscriptions(cleared)).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})

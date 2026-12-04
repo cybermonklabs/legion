@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test"
 import { mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
@@ -40,16 +41,11 @@ function waitingLines(directory: string): number {
 
 /**
  * Waits until a line waits in `directory`'s inbox, the point a write made during a turn reaches
- * once its file is in place. A fixed sleep stood here, and under load the file was not in place by
- * its end. Polled on the real clock: the file is the write's own filesystem work, which no fake
- * clock advances. Fails after 10 s, well inside the test's own timeout, naming what it waited for.
+ * once its file is in place. Runs on turns of the event loop (`turnsUntil`), so real filesystem
+ * writes still finish while the delivery's poll timer stays held on the fake clock.
  */
 async function untilWaiting(directory: string): Promise<void> {
-  const deadline = performance.now() + 10_000
-  while (waitingLines(directory) === 0) {
-    if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
-    await Bun.sleep(5)
-  }
+  await turnsUntil(() => waitingLines(directory) > 0, `a line waiting in ${directory}`)
 }
 
 describe("the Codex inbox", () => {
@@ -131,9 +127,13 @@ describe("createCodexDelivery", () => {
     return { delivery, queued, taken }
   }
 
-  // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
-  // does not run after a timeout, and a spy left in place would wrap the next test's writes.
-  afterEach(() => mock.restore())
+  // Every spy on the inbox module and any fake clock ends with its test, one that timed out
+  // included: a `finally` does not run after a timeout, and a spy or fake clock left in place
+  // would affect the next test.
+  afterEach(() => {
+    jest.useRealTimers()
+    mock.restore()
+  })
 
   /**
    * Runs `between` once inside the next inbox write a delivery makes, before that write returns:
@@ -177,112 +177,143 @@ describe("createCodexDelivery", () => {
   })
 
   test("during a turn the line waits until the hook takes it, and is never queued as well", async () => {
-    const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
-    delivery.turnStarted()
-    let done = false
-    const written = delivery.deliver({ content: "mid-turn", dispatchMessageId: "m1" }).then(() => {
-      done = true
-    })
-    await untilWaiting(directory)
-    expect(done).toBe(false)
-    expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
-      "mid-turn",
-    ])
-    await written
-    expect(taken).toEqual([{ content: "mid-turn", dispatchMessageId: "m1" }])
-    await delivery.turnEnded()
-    expect(queued).toEqual([])
-    delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const { delivery, queued, taken } = harness(directory)
+      delivery.turnStarted()
+      let done = false
+      const written = delivery
+        .deliver({ content: "mid-turn", dispatchMessageId: "m1" })
+        .then(() => {
+          done = true
+        })
+      await untilWaiting(directory)
+      expect(done).toBe(false)
+      expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
+        "mid-turn",
+      ])
+      jest.advanceTimersByTime(10)
+      await turnsUntil(() => done, "the poll's check settled the write")
+      await written
+      expect(taken).toEqual([{ content: "mid-turn", dispatchMessageId: "m1" }])
+      await delivery.turnEnded()
+      expect(queued).toEqual([])
+      await delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
-    const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
-    delivery.turnStarted()
-    const written = delivery.deliver({ content: "late" })
-    await untilWaiting(directory)
-    expect(queued).toEqual([])
-    await delivery.turnEnded()
-    await written
-    expect(queued).toEqual(["late"])
-    expect(taken).toEqual([])
-    delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const { delivery, queued, taken } = harness(directory)
+      delivery.turnStarted()
+      const written = delivery.deliver({ content: "late" })
+      await untilWaiting(directory)
+      expect(queued).toEqual([])
+      await delivery.turnEnded()
+      expect(queued).toEqual(["late"])
+      await written
+      expect(taken).toEqual([])
+      await delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("a codex queue failure rejects the write, so the frame is sent again", async () => {
-    const idle = harness(inbox(), true)
-    await expect(idle.delivery.deliver({ content: "x" })).rejects.toThrow("codex queue exited 1")
-    await idle.delivery.stop()
-    const directory = inbox()
-    const busy = harness(directory, true)
-    busy.delivery.turnStarted()
-    const written = busy.delivery.deliver({ content: "y" })
-    // A handler is on the write from the start: its rejection lands while turnEnded's sweep runs,
-    // and one with no handler by then is an unhandled error under Bun. (`expect(written).rejects`
-    // here would not do: Bun runs it at once and spins until the promise settles.)
-    const outcome = written.then(
-      () => new Error("the write resolved"),
-      (error: unknown) => error,
-    )
-    await untilWaiting(directory)
-    await busy.delivery.turnEnded()
-    expect(String(await outcome)).toContain("codex queue exited 1")
-    await busy.delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const idle = harness(inbox(), true)
+      await expect(idle.delivery.deliver({ content: "x" })).rejects.toThrow("codex queue exited 1")
+      await idle.delivery.stop()
+      const directory = inbox()
+      const busy = harness(directory, true)
+      busy.delivery.turnStarted()
+      const written = busy.delivery.deliver({ content: "y" })
+      // A handler is on the write from the start: its rejection lands while turnEnded's sweep
+      // runs, and one with no handler by then is an unhandled error under Bun. (`expect(written)
+      // .rejects` here would not do: Bun runs it at once and spins until the promise settles.)
+      const outcome = written.then(
+        () => new Error("the write resolved"),
+        (error: unknown) => error,
+      )
+      await untilWaiting(directory)
+      await busy.delivery.turnEnded()
+      expect(String(await outcome)).toContain("codex queue exited 1")
+      await busy.delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("after /new a line waiting for the old session is queued for the new one", async () => {
-    const base = join(root, String(count++))
-    let session = "old"
-    const queued: string[] = []
-    const delivery = createCodexDelivery({
-      inboxDirectory: (id) => codexInboxDirectory(base, id),
-      pollMs: 10,
-      queue: async (text) => {
-        queued.push(`${session}:${text}`)
-      },
-      sessionId: () => session,
-      warn: () => undefined,
-    })
-    delivery.turnStarted()
-    const written = delivery.deliver({ content: "waiting" })
-    await untilWaiting(codexInboxDirectory(base, "old"))
-    session = "new"
-    await delivery.rebind()
-    await written
-    expect(queued).toEqual(["new:waiting"])
-    delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const base = join(root, String(count++))
+      let session = "old"
+      const queued: string[] = []
+      const delivery = createCodexDelivery({
+        inboxDirectory: (id) => codexInboxDirectory(base, id),
+        pollMs: 10,
+        queue: async (text) => {
+          queued.push(`${session}:${text}`)
+        },
+        sessionId: () => session,
+        warn: () => undefined,
+      })
+      delivery.turnStarted()
+      const written = delivery.deliver({ content: "waiting" })
+      await untilWaiting(codexInboxDirectory(base, "old"))
+      session = "new"
+      await delivery.rebind()
+      expect(queued).toEqual(["new:waiting"])
+      await written
+      await delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("a sweep that fails is tried again, and the write still settles", async () => {
-    const directory = inbox()
-    const queued: string[] = []
-    const warnings: string[] = []
-    let failures = 1
-    const delivery = createCodexDelivery({
-      inboxDirectory: () => directory,
-      pollMs: 10,
-      queue: async (text) => {
-        queued.push(text)
-      },
-      sessionId: () => "session/1",
-      warn: (text) => warnings.push(text),
-    })
-    delivery.turnStarted()
-    const written = delivery.deliver({ content: "late" })
-    await untilWaiting(directory)
-    // The first sweep finds a file where the server's directory should be and fails.
-    const blocker = join(directory, "queued")
-    await Bun.write(blocker, "not a directory")
-    await delivery.turnEnded()
-    expect(warnings.some((text) => text.includes("could not be swept"))).toBe(true)
-    expect(queued).toEqual([])
-    failures -= 1
-    await Bun.file(blocker).delete()
-    await written
-    expect(queued).toEqual(["late"])
-    expect(failures).toBe(0)
-    delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const queued: string[] = []
+      const warnings: string[] = []
+      let failures = 1
+      const delivery = createCodexDelivery({
+        inboxDirectory: () => directory,
+        pollMs: 10,
+        queue: async (text) => {
+          queued.push(text)
+        },
+        sessionId: () => "session/1",
+        warn: (text) => warnings.push(text),
+      })
+      delivery.turnStarted()
+      const written = delivery.deliver({ content: "late" })
+      await untilWaiting(directory)
+      // The first sweep finds a file where the server's directory should be and fails.
+      const blocker = join(directory, "queued")
+      await Bun.write(blocker, "not a directory")
+      await delivery.turnEnded()
+      expect(warnings.some((text) => text.includes("could not be swept"))).toBe(true)
+      expect(queued).toEqual([])
+      failures -= 1
+      await Bun.file(blocker).delete()
+      jest.advanceTimersByTime(10)
+      await turnsUntil(() => queued.length > 0, "the poll's sweep queued the line")
+      await written
+      expect(queued).toEqual(["late"])
+      expect(failures).toBe(0)
+      await delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("after SessionEnd every write is refused until the next session binds", async () => {
@@ -303,19 +334,22 @@ describe("createCodexDelivery", () => {
   })
 
   test("stopping rejects a line still waiting and removes it, so Envoy's resend is its one copy", async () => {
-    const directory = inbox()
-    const { delivery } = harness(directory)
-    delivery.turnStarted()
-    const written = delivery.deliver({ content: "never" })
-    await untilWaiting(directory)
-    expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
-    delivery.stop()
-    await expect(written).rejects.toThrow("stopped before the message was taken")
-    for (let i = 0; i < 50 && readdirSync(join(directory, "waiting")).length > 0; i++) {
-      await Bun.sleep(10)
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const { delivery } = harness(directory)
+      delivery.turnStarted()
+      const written = delivery.deliver({ content: "never" })
+      await untilWaiting(directory)
+      expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
+      const stopping = delivery.stop()
+      await expect(written).rejects.toThrow("stopped before the message was taken")
+      await stopping
+      expect(readdirSync(join(directory, "waiting"))).toEqual([])
+      expect(await takeInbox(directory, "hook")).toEqual([])
+    } finally {
+      jest.useRealTimers()
     }
-    expect(readdirSync(join(directory, "waiting"))).toEqual([])
-    expect(await takeInbox(directory, "hook")).toEqual([])
   })
 
   test("a turn that ends while a line lands settles its write, so the next frame goes out", async () => {
@@ -388,28 +422,33 @@ describe("createCodexDelivery", () => {
   }
 
   test("a stop while a sweep queues a line leaves its write to the sweep, which refuses it when codex queue fails", async () => {
-    const directory = inbox()
-    const { delivery } = harness(directory, true)
-    delivery.turnStarted()
-    let stopping: Promise<void> | undefined
-    // stop() comes once the turn's sweep has taken the line, before the sweep calls codex queue.
-    spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
-      const taken = await realTakeInbox(...args)
-      if (args[1] === "server" && taken.length > 0) stopping ??= delivery.stop()
-      return taken
-    })
-    const outcomes: string[] = []
-    const frames = twoFrames(delivery, outcomes)
-    await untilWaiting(directory)
-    await delivery.turnEnded()
-    await stopping
-    await settled()
-    // The line never reached the session, so its write is refused, not answered as delivered.
-    expect(outcomes).toEqual([
-      "first refused: Error: codex queue exited 1",
-      "next refused: Error: the Codex session's delivery has stopped",
-    ])
-    await frames
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const { delivery } = harness(directory, true)
+      delivery.turnStarted()
+      let stopping: Promise<void> | undefined
+      // stop() comes once the turn's sweep has taken the line, before the sweep calls codex queue.
+      spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
+        const taken = await realTakeInbox(...args)
+        if (args[1] === "server" && taken.length > 0) stopping ??= delivery.stop()
+        return taken
+      })
+      const outcomes: string[] = []
+      const frames = twoFrames(delivery, outcomes)
+      await untilWaiting(directory)
+      await delivery.turnEnded()
+      await stopping
+      await settled()
+      // The line never reached the session, so its write is refused, not answered as delivered.
+      expect(outcomes).toEqual([
+        "first refused: Error: codex queue exited 1",
+        "next refused: Error: the Codex session's delivery has stopped",
+      ])
+      await frames
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test("a line that lands once the turn ended and stop() ran is withdrawn, and no sweep takes it", async () => {
@@ -490,32 +529,39 @@ describe("createCodexDelivery", () => {
   })
 
   test("a write whose line cannot be written rejects with that failure, and leaves no waiter", async () => {
-    const directory = inbox()
-    const { delivery, taken } = harness(directory)
-    delivery.turnStarted()
-    // A file where the inbox's waiting directory goes: the line cannot be written.
-    const blocker = join(directory, "waiting")
-    await Bun.write(blocker, "not a directory")
-    const failure = await delivery.deliver({ content: "lost" }).then(
-      () => undefined,
-      (error: unknown) => error,
-    )
-    expect((failure as NodeJS.ErrnoException).code).toBe("EEXIST")
-    await Bun.file(blocker).delete()
-    // A waiter left behind would be looked up by every check, the one that settles the next
-    // write included.
-    const looked: string[] = []
-    spyOn(codexInbox, "takenBy").mockImplementation(async (...args) => {
-      if (args[0] === directory) looked.push(args[1])
-      return realTakenBy(...args)
-    })
-    const written = delivery.deliver({ content: "kept" })
-    await untilWaiting(directory)
-    const [line] = await realTakeInbox(directory, "hook")
-    if (line === undefined) throw new Error("the hook found no line to take")
-    await written
-    expect(taken).toEqual([{ content: "kept" }])
-    expect(new Set(looked)).toEqual(new Set([line.name]))
-    await delivery.stop()
+    jest.useFakeTimers()
+    try {
+      const directory = inbox()
+      const { delivery, taken } = harness(directory)
+      delivery.turnStarted()
+      // A file where the inbox's waiting directory goes: the line cannot be written.
+      const blocker = join(directory, "waiting")
+      await Bun.write(blocker, "not a directory")
+      const failure = await delivery.deliver({ content: "lost" }).then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      expect((failure as NodeJS.ErrnoException).code).toBe("EEXIST")
+      await Bun.file(blocker).delete()
+      // A waiter left behind would be looked up by every check, the one that settles the next
+      // write included.
+      const looked: string[] = []
+      spyOn(codexInbox, "takenBy").mockImplementation(async (...args) => {
+        if (args[0] === directory) looked.push(args[1])
+        return realTakenBy(...args)
+      })
+      const written = delivery.deliver({ content: "kept" })
+      await untilWaiting(directory)
+      const [line] = await realTakeInbox(directory, "hook")
+      if (line === undefined) throw new Error("the hook found no line to take")
+      jest.advanceTimersByTime(10)
+      await turnsUntil(() => taken.length > 0, "the poll's check settled the write")
+      await written
+      expect(taken).toEqual([{ content: "kept" }])
+      expect(new Set(looked)).toEqual(new Set([line.name]))
+      await delivery.stop()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

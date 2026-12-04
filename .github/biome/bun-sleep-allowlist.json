@@ -1,9 +1,5 @@
 {
   "entries": {
-    "packages/claude-envoy/tests/agent-stream-control.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
     "packages/claude-envoy/tests/answers-hook.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls marker files and process entries written by a detached hook refresher subprocess and a live loopback server."
@@ -15,14 +11,6 @@
     "packages/claude-envoy/tests/channel-nats.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Waits for a real loopback broker server HTTP token renewal that no in-process fake clock can advance."
-    },
-    "packages/claude-envoy/tests/channel-startup-flush.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/claude-envoy/tests/codex-delivery.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
     },
     "packages/claude-envoy/tests/codex-owner.test.ts": {
       "category": "outside-process-or-server",
