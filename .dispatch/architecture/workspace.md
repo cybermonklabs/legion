@@ -1,7 +1,7 @@
 ---
 title: Workspace provisioning
 parent: daemon
-depends_on: [daemon-supervision]
+depends_on: {daemon-supervision: build}
 paths: [packages/daemon/internal/workspace]
 ---
 Issue workspace provisioning for phase workers: the shared clone of each repository and a jj workspace of it per issue, with the repository credential.

@@ -1,7 +1,7 @@
 ---
 title: Event broker and outbound Envoy client
 parent: dispatch-server
-depends_on: [contracts, dispatch-model, dispatch-store]
+depends_on: {contracts: build, dispatch-model: build, dispatch-store: build}
 paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
 ---
 The append-only event log nearly every Dispatch write lands in (a settings write such as `putDeliverySettings` is a bare pool write with no event).

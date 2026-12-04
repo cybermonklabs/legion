@@ -1,7 +1,7 @@
 ---
 title: Proof document schema (pmdoc)
 parent: dispatch-server
-depends_on: [contracts, dispatch-model, dispatch-text]
+depends_on: {contracts: build, dispatch-model: build, dispatch-text: build}
 paths: [packages/envoy/internal/dispatch/pmdoc]
 ---
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). The package `pmdoc` imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`. It also imports `internal/contracts`, the Go package of the `contracts` component, for the size limit of a markdown document (`MaxDocumentBytes`).

@@ -1,7 +1,7 @@
 ---
 title: Broker token client
 parent: legion
-depends_on: []
+depends_on: {}
 paths: [packages/cipher-client]
 ---
 The TypeScript half of this repository's one client of the secrets broker's RFC 8693 token exchange (`@legion/cipher-client`): a machine trades the platform identity it already holds, or the sign-in of a person who ran `agent-secrets login` on it, for a DPoP-bound access token, which Dispatch and the Envoy listener read back at the broker's introspection route. The Go half is `packages/envoy/internal/cipherclient`, and the two are held to one wire by the corpus in that package's `testdata/wire.json`, which both suites replay. Each suite asserts set equality, not containment, over the form posted, the proof's header and claim set and the fields read out of the answer, so a field either client sends or reads without an entry in that file fails its own test and a field added to that file fails the client that does not send it yet.
