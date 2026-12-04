@@ -629,6 +629,118 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 }
 
+// A false death during a compaction leaves the end of that compaction owing the claim what it owes
+// a claim no death touched: the claim back as the compaction found it, over the same process at
+// the same generation, and the task it owes sent once (dispatch://INFRA-7660 R2). The gone verdict
+// drops the compaction with the process it ran over and keeps it for the record of that end alone
+// (judge, compactionLostProcess, Machine.lostCompaction), and the pacing parks the death's
+// relaunch, so the claim stands working over its process with no turn running. A running verdict
+// then ends the death, recorded in one place (reportedProcess) whichever way it comes: the
+// runtime's report while the relaunch still waits, which drops that relaunch (judge,
+// dropOutlivedRelaunch), or a door's read after the relaunch's turn was refused (ReadProcess). The
+// process ran on, so the compaction ran over a live session. Where its end comes after the
+// verdict, Machine.Compact answers nil, as it answers a compaction no death touched. Where it came
+// before, the end was fenced as no longer the claim's own and answered ErrCompactProcessGone
+// (ownsCompaction), so compactEnded never ran, and the claim is given back at the verdict instead.
+//
+// The negative control is main, where the running verdict leaves the dropped compaction where the
+// gone verdict put it: every row fails, the end answering ErrCompactProcessGone in the rows where
+// it comes after the verdict, and in each the claim stays working with the owed task unprompted,
+// since nothing hands a working claim its task (sendPending). R1's clears of the dropped
+// compaction at a turn's start and end change nothing here (turnStarted, turnStartedWhileBusy,
+// turnEnded): no turn runs.
+func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
+	verdicts := []struct {
+		name string
+		// find is the running verdict over the claim the gone report left working over kept,
+		// the process it records, with its relaunch waiting as waiting.
+		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator)
+	}{
+		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, _ runtime.Locator) {
+			h.observe(runtime.Alive)
+			if got := h.m.View().WakeWaiting; got != nil {
+				t.Fatalf("premise: the claim names wake %+v after the report found its process running, want none: the report drops the death's relaunch", got)
+			}
+		}},
+		{"a door's read after a refused relaunch", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
+			// The store cannot answer the lifecycle recheck at the launch's turn, so the relaunch
+			// is refused and the claim keeps its process with no wake left (runWake,
+			// relaunchRefused); a door's read is then what finds the process running.
+			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+			h.m.deps.Store = store
+			h.advance(waiting.At.Sub(h.clock.Now()))
+			store.failing = false
+			if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
+				t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
+					view.State, view.Locator, view.WakeWaiting, kept)
+			}
+			readRunning(t, h)
+		}},
+	}
+	for _, end := range []struct {
+		name  string
+		after bool
+	}{
+		{"the end after the running verdict", true},
+		{"the end before the running verdict", false},
+	} {
+		for _, verdict := range verdicts {
+			t.Run(end.name+", "+verdict.name, func(t *testing.T) {
+				notices := 0
+				h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+				owed := h.pending().ID
+				release, compacted := h.compactHeld()
+				kept, generation, started := h.locator(), h.generation(), h.starts(h.token)
+
+				// A claim of the wave takes the turn the limiter had saved, so the relaunch this
+				// death charges waits for the next one rather than running where it is raised.
+				queueAhead(h, 1)
+				h.observe(runtime.Gone)
+				waiting := h.wantWaitingWake(WakeLaunch)
+				if got := h.claim(); got.State != StateWorking || got.Locator == nil || *got.Locator != kept {
+					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the park kept, %+v",
+						got.State, got.Locator, kept)
+				}
+				h.wantPrompts(ladderSends)
+
+				if !end.after {
+					release()
+					if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+						t.Fatalf("premise: the compaction that ended before the running verdict answered %v, want ErrCompactProcessGone", err)
+					}
+					h.m.Wait()
+				}
+				verdict.find(t, h, waiting, kept)
+				if end.after {
+					release()
+					if err := <-compacted; err != nil {
+						t.Errorf("the compaction that ended after the running verdict answered %v, want nil: it ran over a live session", err)
+					}
+				}
+				h.m.Wait()
+
+				if got := h.state(); got != StateIdle {
+					t.Errorf("the claim is %s, want it given back idle, as the compaction found it", got)
+				}
+				if got := h.claim().Locator; got == nil || *got != kept {
+					t.Errorf("the claim records %+v, want the process the running verdict found, %+v", got, kept)
+				}
+				if got := h.generation(); got != generation {
+					t.Errorf("the claim is at generation %d, want %d: nothing relaunched it", got, generation)
+				}
+				if got := h.starts(h.token); got != started {
+					t.Errorf("the runtime was asked to start the claim %d times, want the %d before the gone report", got, started)
+				}
+				if prompts := h.prompts(); len(prompts) != ladderSends+1 {
+					t.Errorf("prompts sent = %d, want %d: the task the claim owes sent once more", len(prompts), ladderSends+1)
+				} else if got := prompts[ladderSends].DeliveryID; got != owed {
+					t.Errorf("the claim given back was sent %q, want the task it owed, %q", got, owed)
+				}
+			})
+		}
+	}
+}
+
 // A displacement the pacing parks the relaunch of is the same loss: the process the compaction
 // ran over is gone, however the daemon recovers the claim, so its end gives the claim back
 // nothing and the owed task waits for the wake's turn. The drop is made where the runtime's
