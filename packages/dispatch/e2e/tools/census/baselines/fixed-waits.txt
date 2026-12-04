@@ -3,7 +3,6 @@ packages/dispatch/e2e/__tests__/bounded-subprocess.ts	Bun.sleep(execPause)
 packages/dispatch/e2e/__tests__/bounded-subprocess.ts	Bun.sleepSync(execPause)
 packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	Bun.sleep(250)
 packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	Bun.sleep(holdMs)
-packages/dispatch/e2e/__tests__/fake-envoy.test.ts	sleep(100)
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(20)	#3924
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(50)	#3924
 packages/dispatch/e2e/__tests__/fake-models.test.ts	Bun.sleep(50)	#3924
@@ -45,8 +44,6 @@ packages/dispatch/e2e/failed-room.e2e.ts	new Promise((resolve) => setTimeout(res
 packages/dispatch/e2e/fake-chat-model.ts	Bun.sleep(delayMs)	#3924
 packages/dispatch/e2e/fake-chat-model.ts	Bun.sleep(endlessGapMs)	#3924
 packages/dispatch/e2e/fake-decision-model.ts	Bun.sleep(reply.delayMs)	#3924
-packages/dispatch/e2e/fake-envoy.ts	Bun.sleep(delay)
-packages/dispatch/e2e/fake-github.ts	Bun.sleep(fault.hold_ms)
 packages/dispatch/e2e/foot-probe.ts	new Promise((resolve) => setTimeout(resolve, 100))
 packages/dispatch/e2e/frames.ts	setTimeout(drawn.resolve, 100)
 packages/dispatch/e2e/going-agent-fast-tier.e2e.ts	page.waitForTimeout(1500)	#3924
@@ -59,8 +56,6 @@ packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-pool.ts	sleep(terminateGraceMs)
-packages/dispatch/e2e/harness-postgres.ts	sleep(200)
-packages/dispatch/e2e/harness-start.ts	sleep(100)
 packages/dispatch/e2e/heavy-streamed-turn.e2e.ts	setTimeout(resolve, Math.max(0, at - Date.now()))
 packages/dispatch/e2e/inbox-pane-scroll.ts	page.waitForTimeout(COLUMN_LIMIT_MS + 500)
 packages/dispatch/e2e/inbox-quoted-range.e2e.ts	page.waitForTimeout(600)

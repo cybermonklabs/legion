@@ -1,3 +1,11 @@
+/** Job: the launcher is a Go binary that bun test does not build, so these rows put a shell
+ *  stand-in for it in DISPATCH_E2E_BIN_DIR and hold what `e2e/harness-launcher.ts` and
+ *  `e2e/harness-pool.ts` do with the lines it prints: one launch for every stack, each worker's
+ *  stack record read out of DISPATCH_E2E_STACKS, a launcher that ends before its ready line
+ *  refused with its last lines, a SIGTERM that stops the launcher and every stack, and an exited
+ *  line that `firstExit` rejects with, naming the process.
+ */
+
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";

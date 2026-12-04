@@ -1,9 +1,10 @@
 /** Job: bun test cannot verify the census CLI's baseline comparisons, revision reads, or base
  *  resolution on its own, so these rows run the census command in scratch git repositories.
  *
- *  The rows G-1 through G-23, I-1 and B-1 through B-8 hold the command of `e2e/tools/census/`,
+ *  The rows G-1 through G-24, I-1 and B-1 through B-8 hold the command of `e2e/tools/census/`,
  *  and A-1 through A-10 and F-1 through F-4 its `fixed-waits` rule. G-22 holds that a rewrite
- *  with no `--rule` takes `fixed-waits` too, and that the check with no `--rule` does not. All
+ *  with no `--rule` takes `fixed-waits` too, and that the check with no `--rule` does not; G-24
+ *  that the check prints the `fakes` listing and fails on a registry that drops a product. All
  *  planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
  *  `fixtures/census/waits.txt`), so this test file holds no item of any census rule.
  *
@@ -19,7 +20,11 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { readRevisionPopulations, readWorkingTreePopulations } from "../tools/census/files";
+import {
+  fakesRegistryPath,
+  readRevisionPopulations,
+  readWorkingTreePopulations,
+} from "../tools/census/files";
 import { type CensusFile, compareCodeUnit, type Item } from "../tools/census/rule";
 import { rule as fixedWaits, waitsOfReport } from "../tools/census/rules/fixed-waits";
 import { writeFiles } from "./census-cases";
@@ -110,12 +115,33 @@ function git(cwd: string, env: Record<string, string>, args: readonly string[]):
   return result.stdout.toString("utf8").trim();
 }
 
+/** The registry of the fakes the `fakes` rule lists, as `clean-fakes` plants it. */
+const cleanFakes = JSON.parse(fixture("clean-fakes")) as {
+  readonly fakes: readonly {
+    readonly product: string;
+    readonly fake: string;
+    readonly contractTestFile: string;
+  }[];
+};
+
+/** The registry, and a Go file for each fake's package and each contract test file it names. */
+const fakesTree: Record<string, string> = {
+  [fakesRegistryPath]: fixture("clean-fakes"),
+  ...Object.fromEntries(
+    cleanFakes.fakes.flatMap(({ fake, contractTestFile }) => [
+      [`${fake}/fake.go`, fixture("clean-go")],
+      [contractTestFile, fixture("clean-go")],
+    ])
+  ),
+};
+
 const minimalPopulations: Record<string, string> = {
   "packages/dispatch/web/src/clean.test.ts": fixture("clean-web-test"),
   "packages/dispatch/web/src/__tests__/support.ts": fixture("clean-web-support"),
   "packages/dispatch/e2e/clean.ts": fixture("clean-e2e"),
   "packages/dispatch/e2e/clean.sh": fixture("clean-shell"),
   "packages/proof-editor/tests/clean.test.ts": fixture("clean-proof-test"),
+  ...fakesTree,
 };
 
 function createRepo(initialFiles?: Record<string, string>): RepoHandle {
@@ -858,6 +884,38 @@ test("G-23: landing rule warns on stale lines above base and tree, and fails on 
     `stopped-write-note: added entry: ${itemLine("beta")} (not at base)`
   );
   expect(added.stderr).toContain(`spyon-api: raised count: ${inboxFile}\t3 (base count 1)`);
+});
+
+test("G-24: the check with no --rule prints the fake of each product, and fails naming a product the registry drops", () => {
+  const repo = createRepo();
+  const base = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
+
+  const listed = runCensus(repo, ["--base", base]);
+  expect(listed.exitCode).toBe(0);
+  expect(listed.stdout).toContain("  fakes: 9\n");
+  expect(listed.stdout).toContain(
+    "fakes: the Go fake the browser harness starts for each product, its contract test file and the command that runs that test (4 items)"
+  );
+  for (const { product } of cleanFakes.fakes) {
+    expect(listed.stdout).toContain(`  ${fakesRegistryPath}: ${product}: packages/envoy/`);
+  }
+  expect(listed.stdout).toContain(
+    `  ${fakesRegistryPath}: broker: packages/envoy/cipherfake, contract test packages/envoy/cipherfake/conformance_test.go, run in packages/envoy with BROKER_TEST_DATABASE_URL set: go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/`
+  );
+
+  // The census reads the registry and the Go files it names at a revision as well.
+  const atBase = readRevisionPopulations(repo.root, base, new Set(["fakes"]));
+  expect(atBase.get("fakes")?.map((file) => file.path)).toEqual(
+    Object.keys(fakesTree).sort(compareCodeUnit)
+  );
+
+  const dropped = {
+    fakes: cleanFakes.fakes.filter(({ product }) => product !== "embedder"),
+  };
+  writeFiles(repo.root, { [fakesRegistryPath]: JSON.stringify(dropped) });
+  const refused = runCensus(repo, ["--base", base]);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain(`error: ${fakesRegistryPath}: names no fake of embedder`);
 });
 
 test("I-1: web-tests population matches the files bun test collects under --reporter=junit", () => {

@@ -1,5 +1,6 @@
 /** Job: bun test and Playwright cannot audit the dispatch and proof-editor trees against the
- *  ratcheting test-census baselines, so this command runs every census rule and checks its base.
+ *  ratcheting test-census baselines, so this command runs every census rule and checks its base,
+ *  and prints the listing of each rule that lists (`fakes`) beside them.
  */
 
 import { parseArgs } from "node:util";
@@ -41,6 +42,7 @@ import {
 } from "./items";
 import { compareCodeUnit, type Item, type Population, parsingOnce, type Rule } from "./rule";
 import { rule as classString } from "./rules/class-string";
+import { rule as fakes } from "./rules/fakes";
 import { rule as fixedWaits } from "./rules/fixed-waits";
 import { rule as handSql } from "./rules/hand-sql";
 import { rule as headCommentJob } from "./rules/head-comment-job";
@@ -68,6 +70,7 @@ export const censusRules: readonly Rule[] = [
   rowGuard,
   junitReader,
   headCommentJob,
+  fakes,
 ];
 
 /** The rules the check runs only when `--rule <id>` names them: `fixed-waits`, which `bun run
@@ -359,7 +362,7 @@ async function runCheck(
   // every rule that reads it.
   const rulesAt = new Map<string, Set<Rule>>();
   for (const { rule, headBaselineText, baseBaselineText } of checks) {
-    if (baseBaselineText !== undefined) continue;
+    if (baseBaselineText !== undefined || rule.lists) continue;
     for (const sha of fallbackCommits(rule, headBaselineText, { base: base.sha, pinned })) {
       const reading = rulesAt.get(sha) ?? new Set<Rule>();
       reading.add(rule);
@@ -383,6 +386,9 @@ async function runCheck(
         console.log(`  ${item.file}${at}: ${item.content}`);
       }
     }
+    // A listing has no baseline to compare its items with: its rule's `find` threw where they
+    // could not be listed.
+    if (rule.lists) continue;
 
     const comparison = compareRule({
       rule,
@@ -411,9 +417,11 @@ async function runCheck(
 export async function main(argv: readonly string[]): Promise<number> {
   const args = readArguments(argv);
   // With no --rule, a rewrite of the baselines takes every rule and the check (`bun run
-  // census:tests`) takes `censusRules` alone.
+  // census:tests`) takes `censusRules` alone. A rule that lists has no baseline, so no rewrite
+  // takes it.
   const rewrites = args.update || args.drop.length > 0 || args.seed.length > 0;
-  const rules = selectRules(args.ruleIds, rewrites ? allRules : censusRules);
+  const selected = selectRules(args.ruleIds, rewrites ? allRules : censusRules);
+  const rules = rewrites ? selected.filter((rule) => !rule.lists) : selected;
   const repoRoot = findRepoRoot(process.cwd());
   const needed = populationsNeededBy(rules);
 

@@ -4,7 +4,8 @@
  *
  *  A rule (`rules/<id>.ts`, each `export const rule: Rule`) names the populations it reads and
  *  returns its items: the file each stands in and its content on one line. `census.ts` hands each
- *  rule its files and compares the items with the rule's baseline, keyed by file and content.
+ *  rule its files and compares the items with the rule's baseline, keyed by file and content; a
+ *  rule that lists (`lists`) has no baseline, and the census prints its items alone.
  *
  *  A code file is read as TypeScript's syntax tree (`parseCode`), with no program and no type
  *  check, so a string literal or a comment is never read as code. A test is a call of `test` or
@@ -41,7 +42,8 @@ export type CensusFile = { readonly path: string; readonly text: string };
 export type Item = { readonly file: string; readonly content: string; readonly line?: number };
 
 /** The populations of files the census reads, `web-code` (every code file of web/src, which
- *  `row-guard` reads) among them. `files.ts` decides membership; a rule only names which
+ *  `row-guard` reads) and `fakes` (the registry of the browser harness's fakes and the Go files it
+ *  names, which `fakes` reads) among them. `files.ts` decides membership; a rule only names which
  *  populations it reads and may skip further paths itself: `stopped-write-note`'s exact path,
  *  `hand-sql`/`psql-child`'s `e2e/__recordings__`, `row-guard`'s `e2e/__tests__` only,
  *  `head-comment-job`'s set, `junit-reader`'s own module. */
@@ -53,7 +55,8 @@ export type Population =
   | "shell"
   | "proof-editor-tests"
   | "dispatch-code"
-  | "e2e-sql";
+  | "e2e-sql"
+  | "fakes";
 
 export type Rule = {
   /** The rule's id; its baseline is `baselines/<id>.txt`. */
@@ -65,6 +68,9 @@ export type Rule = {
   /** `true` for `spyon-api` alone: the baseline holds one count per file, and `find` returns one
    *  item per call (`items.ts` counts them per file). */
   readonly counts: boolean;
+  /** `true` for `fakes` alone: its items are a listing that the census prints and holds to no
+   *  baseline, and its `find` throws, naming what is wrong, where the files cannot be listed. */
+  readonly lists?: boolean;
   /** Every item the files hold, in file order; the same content twice in one file is two items. */
   find(files: readonly CensusFile[]): readonly Item[] | Promise<readonly Item[]>;
 };

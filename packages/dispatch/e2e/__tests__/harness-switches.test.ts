@@ -1,3 +1,10 @@
+/** Job: the harness's switches are read twice, by `dispatch-stack` in Go and by the TypeScript
+ *  modules each worker reads them with, and neither reading sees the other, so these rows hand
+ *  each row of `packages/envoy/internal/dispatchstack/testdata/switches.json`, the corpus the Go
+ *  settings are held to as well, to the TypeScript modules and hold them to the values or the
+ *  refusal it names; `skippedRefusalRows` names each refusal that only `dispatch-stack` makes.
+ */
+
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

@@ -1,7 +1,6 @@
 packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts	packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
 packages/dispatch/e2e/__tests__/bounded-subprocess.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.ts
-packages/dispatch/e2e/__tests__/broker-credential-request.test.ts	packages/dispatch/e2e/__tests__/broker-credential-request.test.ts	#7119
 packages/dispatch/e2e/__tests__/bus-selection.test.ts	packages/dispatch/e2e/__tests__/bus-selection.test.ts
 packages/dispatch/e2e/__tests__/check-slow-rows.test.ts	packages/dispatch/e2e/__tests__/check-slow-rows.test.ts
 packages/dispatch/e2e/__tests__/clock-selection.test.ts	packages/dispatch/e2e/__tests__/clock-selection.test.ts
@@ -10,7 +9,6 @@ packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts	packages/dispatc
 packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts
 packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#6606
 packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#7045
-packages/dispatch/e2e/__tests__/fake-envoy.test.ts	packages/dispatch/e2e/__tests__/fake-envoy.test.ts
 packages/dispatch/e2e/__tests__/fake-host-server.ts	packages/dispatch/e2e/__tests__/fake-host-server.ts
 packages/dispatch/e2e/__tests__/fake-models.test.ts	packages/dispatch/e2e/__tests__/fake-models.test.ts	#3924
 packages/dispatch/e2e/__tests__/first-rollout.test.ts	packages/dispatch/e2e/__tests__/first-rollout.test.ts
@@ -46,12 +44,9 @@ packages/dispatch/e2e/__tests__/fixtures/zero-wait-loops.fixture.ts	packages/dis
 packages/dispatch/e2e/__tests__/fixtures/zero-wait-probes.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/zero-wait-probes.fixture.ts
 packages/dispatch/e2e/__tests__/fsync-stall.test.ts	packages/dispatch/e2e/__tests__/fsync-stall.test.ts
 packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	packages/dispatch/e2e/__tests__/graph-database-guard.test.ts
-packages/dispatch/e2e/__tests__/harness-launcher.test.ts	packages/dispatch/e2e/__tests__/harness-launcher.test.ts	#7119
 packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts
-packages/dispatch/e2e/__tests__/harness-postgres-darwin.test.ts	packages/dispatch/e2e/__tests__/harness-postgres-darwin.test.ts
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	packages/dispatch/e2e/__tests__/harness-signin.test.ts
 packages/dispatch/e2e/__tests__/harness-stacks.test.ts	packages/dispatch/e2e/__tests__/harness-stacks.test.ts
-packages/dispatch/e2e/__tests__/harness-switches.test.ts	packages/dispatch/e2e/__tests__/harness-switches.test.ts	#7119
 packages/dispatch/e2e/__tests__/harness-up-interrupt.test.ts	packages/dispatch/e2e/__tests__/harness-up-interrupt.test.ts
 packages/dispatch/e2e/__tests__/harness-up.test.ts	packages/dispatch/e2e/__tests__/harness-up.test.ts
 packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts	packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts
@@ -102,7 +97,6 @@ packages/dispatch/e2e/__tests__/row-limits-polling.test.ts	packages/dispatch/e2e
 packages/dispatch/e2e/__tests__/row-limits.test.ts	packages/dispatch/e2e/__tests__/row-limits.test.ts
 packages/dispatch/e2e/__tests__/row-map.test.ts	packages/dispatch/e2e/__tests__/row-map.test.ts
 packages/dispatch/e2e/__tests__/run-outcome.test.ts	packages/dispatch/e2e/__tests__/run-outcome.test.ts
-packages/dispatch/e2e/__tests__/run-server-spec-roots.test.ts	packages/dispatch/e2e/__tests__/run-server-spec-roots.test.ts
 packages/dispatch/e2e/__tests__/second-global-setup.test.ts	packages/dispatch/e2e/__tests__/second-global-setup.test.ts
 packages/dispatch/e2e/__tests__/sends.test.ts	packages/dispatch/e2e/__tests__/sends.test.ts
 packages/dispatch/e2e/__tests__/shard-split-fixtures.test.ts	packages/dispatch/e2e/__tests__/shard-split-fixtures.test.ts	#7125

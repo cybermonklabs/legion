@@ -75,9 +75,11 @@ jobs:
       # (`packages/dispatch/e2e/tools/census/base.ts#resolveBase`). The census fetches main, the
       # head and the merge base from origin itself: the checkout is one commit deep and keeps no
       # credentials, so each fetch is anonymous. Of the tree, it reads files of packages/dispatch
-      # and packages/proof-editor alone, which this job's filter selects. A census
-      # that fails does not stop the lanes: the step runs them, then exits with the census's status,
-      # so one run shows both.
+      # and packages/proof-editor, and packages/envoy/internal/dispatchstack/fakes.json, the
+      # registry its `fakes` rule lists the harness's fakes from, with which of the Go files that
+      # registry names stand in the tree; this job's filter selects the two packages and the
+      # registry. A census that fails does not stop the lanes: the step runs them, then exits
+      # with the census's status, so one run shows both.
       #
       # This step runs its lanes in random order, which packages/dispatch/bunfig.toml sets. Each
       # lane prints its own ` --seed=<n>` in its summary. A red row that failed from the order is

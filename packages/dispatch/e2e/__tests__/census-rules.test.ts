@@ -4,19 +4,23 @@
  *  The rows R-S, R-M, R-W, R-T, R-C and R-K hold the rules of what a test checks, `spyon-api`,
  *  `mock-only`, `stopped-write-note`, `source-text-read`, `class-string` and `source-skip`; and
  *  R-Q, R-P, R-L, R-G, R-J and R-H the rules of the harness, `hand-sql`, `psql-child`,
- *  `shell-sleep`, `row-guard`, `junit-reader` and `head-comment-job`. Each is the `rule` of
- *  `e2e/tools/census/rules/<id>.ts`, and each row is one test.
+ *  `shell-sleep`, `row-guard`, `junit-reader` and `head-comment-job`; and R-F the listing of the
+ *  harness's fakes, `fakes`. Each is the `rule` of `e2e/tools/census/rules/<id>.ts`, and each row
+ *  is one test.
  *
  *  THE FIXTURES. Each planted input is a case of `fixtures/census/<rule id>.txt`, one file for each
  *  rule, read by `census-cases.ts`, because no census rule reads a `.txt` file: an input planted in
  *  this file's code would be an item of the rule it plants, and the census's own files hold no item
  *  of any rule. A case's path decides how its text is read and what a rule skips. A row that names
- *  two inputs has a case for each, and each case gives the row's items.
+ *  two inputs has a case for each, and each case gives the row's items; a row of `fakes` hands its
+ *  cases to the rule as one tree instead, the registry first, since the rule reads whether each
+ *  file the registry names stands beside it.
  *
  *  A row states how many items each of its cases gives, or, for a rule whose items are a test's
  *  titles or a file, the content of each item in order. A row of a rule whose content is the
  *  call's, the line's or the statement's own text is held to its count, since that content would
- *  be an item of a census rule written here.
+ *  be an item of a census rule written here. A row of `fakes` whose registry is at fault states a
+ *  part of the error the rule throws.
  */
 
 import { expect, test } from "bun:test";
@@ -24,6 +28,7 @@ import { expect, test } from "bun:test";
 import { censusRules } from "../tools/census/census";
 import type { Rule } from "../tools/census/rule";
 import { rule as classString } from "../tools/census/rules/class-string";
+import { rule as fakes } from "../tools/census/rules/fakes";
 import { rule as handSql } from "../tools/census/rules/hand-sql";
 import { rule as headCommentJob } from "../tools/census/rules/head-comment-job";
 import { rule as junitReader } from "../tools/census/rules/junit-reader";
@@ -41,8 +46,12 @@ type Row = {
   readonly id: string;
   readonly rule: Rule;
   readonly what: string;
-  /** How many items each case of the row gives, or the content of each item, in order. */
-  readonly expected: number | readonly string[];
+  /** How many items each case of the row gives, or the content of each item, in order; or a part
+   *  of the error the rule throws over the row's tree. */
+  readonly expected: number | readonly string[] | { readonly throws: string };
+  /** Whether the row hands its cases to its rule as one tree, its items standing in the first
+   *  case's file, rather than each case alone. */
+  readonly tree?: boolean;
 };
 
 const rows: readonly Row[] = [
@@ -798,6 +807,55 @@ const rows: readonly Row[] = [
     what: "a module of e2e outside the rule's set is none",
     expected: 0,
   },
+
+  {
+    id: "R-F1",
+    rule: fakes,
+    what: "a registry of the four products whose fakes and contract test files stand in the tree is an item each, in its order",
+    expected: [
+      "envoy: packages/envoy/listenerfake, contract test packages/envoy/cmd/listener/fake_listener_contract_test.go, run in packages/envoy: go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/",
+      "github: packages/envoy/internal/githubtest, contract test packages/envoy/internal/githubtest/contract_test.go, run in packages/envoy: go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/",
+      "broker: packages/envoy/cipherfake, contract test packages/envoy/cipherfake/conformance_test.go, run in packages/envoy with BROKER_TEST_DATABASE_URL set: go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/",
+      "embedder: packages/envoy/internal/dispatch/embed/embedtest, contract test packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go, run in packages/envoy: go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/",
+    ],
+    tree: true,
+  },
+  {
+    id: "R-F2",
+    rule: fakes,
+    what: "a registry of three products throws, naming the product it names no fake of",
+    expected: {
+      throws: "packages/envoy/internal/dispatchstack/fakes.json: names no fake of embedder",
+    },
+    tree: true,
+  },
+  {
+    id: "R-F3",
+    rule: fakes,
+    what: "a registry naming a contract test file the tree does not hold throws, naming that file",
+    expected: {
+      throws:
+        "packages/envoy/internal/dispatchstack/fakes.json: the contract test file of envoy, packages/envoy/cmd/listener/fake_listener_contract_test.go, is not in the tree",
+    },
+    tree: true,
+  },
+  {
+    id: "R-F4",
+    rule: fakes,
+    what: "a fake whose directory holds only a test and a Go file below it throws, naming that fake",
+    expected: {
+      throws:
+        "packages/envoy/internal/dispatchstack/fakes.json: the fake of github, packages/envoy/internal/githubtest, is no Go package of the tree",
+    },
+    tree: true,
+  },
+  {
+    id: "R-F5",
+    rule: fakes,
+    what: "a registry that does not parse throws, naming the registry",
+    expected: { throws: "packages/envoy/internal/dispatchstack/fakes.json: does not parse" },
+    tree: true,
+  },
 ];
 
 const fixtures = new Map(censusRules.map((rule) => [rule.id, casesOf(`${rule.id}.txt`)]));
@@ -806,12 +864,22 @@ for (const row of rows) {
   test(`${row.id}: ${row.what}`, async () => {
     const planted = (fixtures.get(row.rule.id) ?? []).filter((input) => input.row === row.id);
     expect(planted.length).toBeGreaterThan(0);
-    for (const input of planted) {
-      const items = await row.rule.find([{ path: input.path, text: input.text }]);
-      if (typeof row.expected === "number") {
-        expect(items.map((item) => item.file)).toEqual(Array(row.expected).fill(input.path));
+    const trees = row.tree === true ? [planted] : planted.map((input) => [input]);
+    for (const tree of trees) {
+      const files = tree.map(({ path, text }) => ({ path, text }));
+      const file = files[0]?.path;
+      const { expected } = row;
+      if (typeof expected === "object" && "throws" in expected) {
+        await expect(Promise.resolve().then(() => row.rule.find(files))).rejects.toThrow(
+          expected.throws
+        );
+        continue;
+      }
+      const items = await row.rule.find(files);
+      if (typeof expected === "number") {
+        expect(items.map((item) => item.file)).toEqual(Array(expected).fill(file));
       } else {
-        expect(items).toEqual(row.expected.map((content) => ({ file: input.path, content })));
+        expect(items).toEqual(expected.map((content) => ({ file, content })));
       }
     }
   });

@@ -1,5 +1,6 @@
-/** Job: bun test and Playwright cannot classify the dispatch and proof-editor trees into the
- *  populations each census rule reads, so this module builds those populations from git.
+/** Job: bun test and Playwright cannot classify the dispatch and proof-editor trees, and the
+ *  registry of the browser harness's fakes with the Go files it names, into the populations each
+ *  census rule reads, so this module builds those populations from git.
  */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -19,6 +20,7 @@ export const allPopulations: readonly Population[] = [
   "proof-editor-tests",
   "dispatch-code",
   "e2e-sql",
+  "fakes",
 ];
 
 /** Populations that legitimately hold zero files on main (only `e2e-sql`: no `.sql` files live
@@ -37,7 +39,13 @@ const e2eRecordingsPrefix = "packages/dispatch/e2e/__recordings__/";
 const dispatchPrefix = "packages/dispatch/";
 const proofTestsPrefix = "packages/proof-editor/tests/";
 const proofSrcTestsPrefix = "packages/proof-editor/src/tests/";
-const packageRoots = ["packages/dispatch", "packages/proof-editor"] as const;
+/** The packages the census lists: its own two, and packages/envoy, where the `fakes` population's
+ *  files stand. */
+const packageRoots = ["packages/dispatch", "packages/proof-editor", "packages/envoy"] as const;
+
+/** The registry of the fakes the browser harness's launcher starts, from the repository root:
+ *  the one file the `fakes` population holds by its path. */
+export const fakesRegistryPath = "packages/envoy/internal/dispatchstack/fakes.json";
 
 /** Bun's test filename rule (`e2e/row-limits.ts:366`): `.test`, `_test`, `.spec`, or `_spec`
  *  followed by one of the eight JS/TS extensions in any case. `.d.ts` does not match because
@@ -72,9 +80,38 @@ function isWebSupportPath(path: string): boolean {
   return name.toLowerCase().includes("fixture");
 }
 
+/** Each string of a JSON text, its keys aside, or none where there is no text or it does not
+ *  parse, which the `fakes` rule reports. */
+function stringsOfJson(text: string | undefined): Set<string> {
+  const strings = new Set<string>();
+  if (text === undefined) return strings;
+  try {
+    JSON.parse(text, (_key, value: unknown) => {
+      if (typeof value === "string") strings.add(value);
+      return value;
+    });
+  } catch {
+    return new Set();
+  }
+  return strings;
+}
+
+/** Whether a path is a Go file that the registry names: one a string of it is (a contract test
+ *  file), or one that is no test and stands directly in a directory a string of it is (a fake's
+ *  package). */
+function isNamedGoFile(path: string, named: ReadonlySet<string>): boolean {
+  if (!path.endsWith(".go")) return false;
+  if (named.has(path)) return true;
+  return !path.endsWith("_test.go") && named.has(path.slice(0, path.lastIndexOf("/")));
+}
+
+/** Each population's paths among `paths`. Every population is decided by a path alone but
+ *  `fakes`, which holds the registry and the Go files its text names, so the registry's text is
+ *  read, by `readRegistry`, where `fakes` is needed and `paths` holds the registry. */
 function classifyPaths(
   paths: readonly string[],
-  needed?: ReadonlySet<Population>
+  needed: ReadonlySet<Population> | undefined,
+  readRegistry: () => string | undefined
 ): Map<Population, string[]> {
   const populations = new Map<Population, string[]>();
   const target = needed ?? new Set(allPopulations);
@@ -83,6 +120,10 @@ function classifyPaths(
   }
 
   const sorted = [...new Set(paths)].sort(compareCodeUnit);
+  const named =
+    target.has("fakes") && sorted.includes(fakesRegistryPath)
+      ? stringsOfJson(readRegistry())
+      : new Set<string>();
   for (const path of sorted) {
     const code = isCodeFile(path);
     const inWebSrc = path.startsWith(webSrcPrefix);
@@ -116,6 +157,9 @@ function classifyPaths(
     }
     if (target.has("e2e-sql") && isE2eOutsideRecordings(path) && /\.sql$/i.test(path)) {
       populations.get("e2e-sql")?.push(path);
+    }
+    if (target.has("fakes") && (path === fakesRegistryPath || isNamedGoFile(path, named))) {
+      populations.get("fakes")?.push(path);
     }
   }
   return populations;
@@ -195,7 +239,10 @@ export function readWorkingTreePopulations(
             "list working-tree files"
           )
         );
-  const classified = classifyPaths(listed, needed);
+  const registry = join(repoRoot, fakesRegistryPath);
+  const classified = classifyPaths(listed, needed, () =>
+    isFileOnDisk(registry) ? readFileSync(registry, "utf8") : undefined
+  );
   const onDisk = new Set(pathsOf(classified).filter((path) => isFileOnDisk(join(repoRoot, path))));
   const present = new Map(
     [...classified].map(([pop, paths]) => [pop, paths.filter((path) => onDisk.has(path))] as const)
@@ -218,7 +265,13 @@ export function readRevisionPopulations(
       `list files at ${rev}`
     )
   );
-  const classified = classifyPaths(listed, needed);
+  const classified = classifyPaths(listed, needed, () =>
+    mustGit(
+      repoRoot,
+      ["show", `${rev}:${fakesRegistryPath}`],
+      `read ${fakesRegistryPath} at ${rev}`
+    )
+  );
   const paths = pathsOf(classified);
   if (paths.length === 0) {
     return hydratePopulations(classified, repoRoot);

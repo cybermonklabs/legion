@@ -80,8 +80,6 @@ packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > dev
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > every harness importer refuses a value other than oidc or unset, naming those
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc is refused without two processes
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc starts the issuer before both servers and hands all three one client secret
-packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > run-server.sh refuses an unknown value, and oidc without its inputs
-packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > run-signin-issuer.sh refuses a port it cannot bind, and a missing input
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > the issuer's port joins the collision check under oidc only
 packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql names both variables when neither its stack nor the plain name has a database
 packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql reads its own stack's database
@@ -303,8 +301,6 @@ packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: a report-only overr
 packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: this tree's real report decides conditional, computed-member and serial retry timeouts	#7142
 packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > A's and B's ports join the collision check in two-process mode only
 packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > every harness importer refuses a value other than 1, 2 or unset, naming those
-packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > run-server.sh refuses it too, and two processes without one cookie key
-packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds
 packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	round-robin proxy > relays a websocket to its pinned process both ways, and logs it
 packages/dispatch/e2e/__tests__/row-configurations.test.ts	`the job tag changes no project's listing (${name})`	#7142
 packages/dispatch/e2e/__tests__/row-configurations.test.ts	a project that repeats another's rows in its configuration is caught

@@ -7,4 +7,3 @@ packages/dispatch/e2e/acceptance/replace-blocks.sh	env -u PGHOSTADDR PGCONNECT_T
 packages/dispatch/e2e/psql.ts	execFileAsync("psql", command.args, { env: command.env, signal })
 packages/dispatch/e2e/psql.ts	spawn("psql", command.args, { env: command.env })
 packages/dispatch/e2e/psql.ts	spawn("psql", command.args, { env: command.env })
-packages/dispatch/e2e/run-broker.sh	psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
