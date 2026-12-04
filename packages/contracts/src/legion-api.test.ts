@@ -1376,8 +1376,9 @@ test("the state golden carries an issue at step and the role of the deployment t
 
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, and contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`.
+// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
+// `accepted_ancestor`, and entry 20261204221307 (pull-requests) added `pull_requests`, an issue
+// whose close waits for a pull request of its set, after `task_stopped`.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
@@ -1392,6 +1393,7 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
+    "pull_requests",
     "at_work",
     "unclassified",
   ]);
@@ -1578,9 +1580,10 @@ test("the state golden carries the experiments each issue was drawn for", () => 
 // issue neither has reached carries none of the four, so each is optional, and a daemon before
 // this contract sends none of them, whose state must still parse.
 //
-// LEGION-210's pull request is open on the repository it left, which the issue's `repo` and the
-// pull request's own name together: that is how a reader of one record reads that the issue has
-// open work on a repository it no longer works.
+// LEGION-210's pull request is open on the repository it left, and the state serves it in no view
+// (dispatch://INFRA-5910/comment/234a0d3e-de71-4456-bafe-c042a6191e4d): it is in neither the
+// issue's set nor its merge, so the issue carries neither `pullRequest` nor `pullRequests`, and the
+// issue's next task names it.
 test("the state golden carries an issue's repository correction and the change still to be applied", () => {
   const state = fixture("state.json") as {
     issues: Record<string, Record<string, unknown>>;
@@ -1599,11 +1602,9 @@ test("the state golden carries an issue's repository correction and the change s
     repoBefore: "acme/widgets",
     repoCorrectedAt: "2126-09-22T07:40:00Z",
   });
-  expect({
-    repo: (corrected.pullRequest as Record<string, unknown>).repo,
-    number: (corrected.pullRequest as Record<string, unknown>).number,
-    state: (corrected.pullRequest as Record<string, unknown>).state,
-  }).toEqual({ repo: "acme/widgets", number: 1243, state: "open" });
+  expect(
+    Object.keys(corrected).filter((key) => key === "pullRequest" || key === "pullRequests")
+  ).toEqual([]);
   expect({
     repo: waiting.repo,
     repoChangePending: waiting.repoChangePending,
@@ -2279,9 +2280,13 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
-  // body: the operator routes are the only surface that serves it.
+  // body: the operator routes are the only surface that serves it. Each issue's `pullRequests` are
+  // read past: a pull request of the set names the id of the task whose branch it is on (entry
+  // 20261204221307 (pull-requests)), and carries no pending task.
   expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
-  expect(JSON.stringify(parsed)).not.toContain('"task"');
+  expect(
+    JSON.stringify(parsed, (key, value: unknown) => (key === "pullRequests" ? undefined : value))
+  ).not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
   // are each refused rather than read.
@@ -2759,6 +2764,60 @@ test("an issue whose branch row was refused for good carries the refusal, every 
   }
   delete refused.branchRefused;
   expect(parses()).toBeTrue();
+});
+
+/** Two pull requests of an issue's set as the daemon serves them under `pullRequests` (entry
+ * 20261204221307 (pull-requests)): the task's own on its branch, and one the issue links in
+ * another repository. */
+const PULL_REQUESTS = [
+  {
+    repo: "acme/gadgets",
+    number: 7,
+    head: "0".repeat(40),
+    state: "open",
+    mergeState: "clean",
+    reviewDecision: "approved",
+    linked: true,
+  },
+  {
+    repo: "acme/widgets",
+    number: 1247,
+    head: "1".repeat(40),
+    state: "merged",
+    task: "a",
+    linked: false,
+  },
+];
+
+// Entry 20261204221307 (pull-requests): each issue carries each pull request of its set under
+// `pullRequests`, each the pull request view with its task and whether the issue links it, and
+// `pullRequest` is the newest open one of them; an issue whose close waits for a pull request of
+// its set with no merge in hand is held from merging for `pull-requests`. Both parse, a pull
+// request of the set outside the three words of `state` is refused, and so is a `linked` that is
+// no boolean.
+test("an issue's pullRequests carry each pull request of its set", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-208"];
+  if (issue === undefined) {
+    throw new Error("state fixture lacks LEGION-208");
+  }
+  issue.pullRequests = structuredClone(PULL_REQUESTS);
+  issue.pullRequest = structuredClone(PULL_REQUESTS[0]);
+  delete (issue.pullRequest as Record<string, unknown>).linked;
+  issue.phase = "held";
+  issue.heldFrom = "merging";
+  issue.holdReason = "pull-requests";
+  const parsed = LegionStateResponse.safeParse(state);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data?.issues["LEGION-208"]?.pullRequests).toEqual(PULL_REQUESTS);
+  expect(parsed.data?.issues["LEGION-208"]?.holdReason).toBe("pull-requests");
+
+  for (const wrong of [{ state: "draft" }, { linked: "yes" }, { task: "" }]) {
+    issue.pullRequests = [{ ...PULL_REQUESTS[0], ...wrong }];
+    expect(LegionStateResponse.safeParse(state).success, JSON.stringify(wrong)).toBeFalse();
+  }
+  delete issue.pullRequests;
+  expect(LegionStateResponse.safeParse(state).success).toBeTrue();
 });
 
 // The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
@@ -3740,7 +3799,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -3753,8 +3812,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
   // golden's issues at step and its claims of a role of the deployment as a caller below that entry
-  // reads them (`belowDeploymentRoles`); and the slots-reading entry's, which takes off
-  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
+  // reads them (`belowDeploymentRoles`); the slots-reading entry's, which takes off
+  // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`; and the
+  // pull-requests entry's (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue
+  // without its `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the newest open
+  // one, as it is.
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3808,8 +3870,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
       // entry without the four it added, a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the start-waits-for-pod
-      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
+      // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below the start-waits-for-pod
+      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), and a
+      // caller below the pull-requests entry without its `pullRequests` (the daemon's
+      // `withoutPullRequests`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3821,6 +3885,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
         startWaitsForPod: _startWaitsForPod,
+        pullRequests: _pullRequests,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

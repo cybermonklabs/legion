@@ -20,7 +20,7 @@ body: |-
     The reviewer reviews each open pull request of the issue at its own head, and the merger merges
     each one its review and its checks allow. `read_record` and `GET /legion/v1/state` serve
     `pullRequests` beside `pullRequest`, which is now the newest open pull request of the issue, or
-    the issue's merge where none of them is open (contract entry CONTRACT_ENTRY_ID pull-requests).
+    the issue's merge where none of them is open (contract entry 20261204221307 pull-requests).
     The role prompts say that a fix in another repository can be a second pull request of the same
     issue, linked on it, and that the work of an issue ends when no pull request of the issue is
     open. Before a rollback, run the way back of migration 20261204192929

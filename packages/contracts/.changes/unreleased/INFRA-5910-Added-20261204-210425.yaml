@@ -5,8 +5,8 @@ body: |-
     with `task` and `linked`, the hold reason `pull-requests` and the held-list word
     `pull_requests`. `pullRequest` is the newest open pull request of the set, or the issue's merge
     where none of them is open, and its `repo` can name any repository for a linked pull request.
-    The daemon API fixtures hold the entry CONTRACT_ENTRY_ID pull-requests
-    (`contracts/CONTRACT_ENTRY_ID_pull-requests.json`).
+    The daemon API fixtures hold the entry 20261204221307 pull-requests
+    (`contracts/20261204221307_pull-requests.json`).
 time: 2026-12-04T21:04:25Z
 custom:
     Issue: INFRA-5910

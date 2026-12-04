@@ -396,6 +396,13 @@ func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 	if set := pullRequestSetOf(t, pool, root.Key); !slices.Equal(set, []string{"sjawhar/legion#42"}) {
 		t.Errorf("the set of %s is %v, want sjawhar/legion#42 alone: %s is in no set", root.Key, set, left)
 	}
+	var served []string
+	for _, pr := range issue.PullRequests {
+		served = append(served, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+	}
+	if !slices.Equal(served, []string{"sjawhar/legion#42"}) {
+		t.Errorf("the state serves the pull requests %v of %s, want sjawhar/legion#42 alone: %s is in no view", served, root.Key, left)
+	}
 	if pr := issue.PullRequest; pr == nil || pr.Repo != "sjawhar/legion" || pr.Number != 42 {
 		t.Errorf("the state serves %+v as the pull request of %s, want sjawhar/legion#42: %s is in no view", pr, root.Key, left)
 	}
