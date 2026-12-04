@@ -264,8 +264,14 @@ func storeKinds() []StoreKind {
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
-		count: `(select count(*) from comment_mentions m join comments c on c.id = m.comment_id
-			where coalesce(m.added_at, c.created_at) > ` + sizingWindow + `)`,
+		// The mentions a comment of the window was written with, joined to that window's comments
+		// alone (sized_comments), plus the ones an edit added inside it, which name their own
+		// moment and need no comment. The two are disjoint - added_at is null for the first and
+		// set for the second - so no mention is counted twice, and no mention of a comment older
+		// than the window is read.
+		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
+			where m.added_at is null)
+			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +

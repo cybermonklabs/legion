@@ -31,7 +31,7 @@ import (
 // ago: every attempt a write opens commits claimed, and the relay renews that claim on the
 // attempt and on its intent while it holds the intent (renewPendingIntentClaims in
 // internal/dispatch/outbox), so no attempt a live relay holds is owed. owedCommentAttempt and
-// owedMessageAttempt spell that, for the passes here and for the adoption's own reads.
+// model.OwedMessageAttemptSQL spell that, for the passes here and for the adoption's own reads.
 //
 // An owed attempt nothing can send is settled instead: a comment mention attempt whose
 // comment no longer holds its mention, and one whose document is no longer a project's, which the
@@ -49,12 +49,13 @@ import (
 // gave its claim back and binds to it no more, and the adoption takes only the attempts that
 // stand, so without this pass it would stay pending for good (settleSupersededMentions).
 //
-// The old build's own senders (resumeOwedDelivery, deliverMessageResuming,
-// deliverResolvedCommentMention and the mention sender) stay for the reply and delete paths and
-// for the two-build window, where the build before this one runs its own sweep against the same
-// database; dispatch://INFRA-7180's own pull request deletes them once a release carries this
-// one. Every one of them takes a claim-free attempt alone (model.DeliveryClaimFreeSQL), so none
-// of them touches an attempt this build's relay holds.
+// The old build's own senders (resumeOwedDelivery and owedDeliveries, deliverMessageResuming,
+// deliverResolvedCommentMention and the mention sender) are reached by nothing in this build:
+// resumeOwedDeliveries runs the two settle passes alone. They stay for dispatch://INFRA-7180's
+// own pull request to delete with the sender, and serve no process: the build before this one
+// runs its own binary against the same database, never this code. Every one of them takes a
+// claim-free attempt alone (model.DeliveryClaimFreeSQL), so none of them would touch an attempt
+// this build's relay holds.
 
 // deliverySweepBatch bounds how many attempts one pass settles, so a pass after a crash that
 // stranded many is bounded too; the rest are the next pass's. Each settle pass reads in batches
@@ -82,10 +83,7 @@ const (
 // predicates, while owedCommentAttempt carries its own window (model.MentionSweepWindow). A var
 // block, not a const one, because each is built from the claim lease's interval at init.
 var (
-	owedMessageAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL + `
-		and d.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
-		and d.created_at > now() - make_interval(secs => $1)
-		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
+	owedMessageAttempt = model.OwedMessageAttemptSQL("d", "$1")
 	// owedCommentAttempt is model.OwedMentionAttemptSQL, built from the same lease the outbox's
 	// split of a pending attempt reads (model.MentionResumedSQL, which counts beside the attempts
 	// a relay adopts every attempt past that lease that is not abandoned - one queued behind a
@@ -212,9 +210,9 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 
 // owedDeliveries reads what the old build's sweep resumed: the owed message attempts, the first
 // attempt of every keyed send that has none, and the owed comment mention attempts, oldest
-// first, less every one settleUndeliverable settles. This build's pass reads none of them - the
-// relay's adoption takes the attempts that can be sent - and it stays for the build before this
-// one, which dispatch://INFRA-7180's own pull request deletes with its sender.
+// first, less every one settleUndeliverable settles. Nothing of this build calls it - the
+// relay's adoption takes the attempts that can be sent - and it stays only for
+// dispatch://INFRA-7180's own pull request to delete with the sender.
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery

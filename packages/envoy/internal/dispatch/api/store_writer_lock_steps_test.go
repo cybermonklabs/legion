@@ -465,9 +465,6 @@ func (r *storeWriterRig) relayIntentSettle() storeWriter {
 			}
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			envelope := "lock-steps-envelope"
-			attempt := model.CommentDelivery{
-				CommentID: comment.ID, Target: "session:s1", Attempt: 1, Delivery: mode, SessionID: &session,
-			}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -476,14 +473,13 @@ func (r *storeWriterRig) relayIntentSettle() storeWriter {
 							ID: intentID, PostKind: model.IntentPostComment, PostID: comment.ID,
 							Target: "session:s1", Attempt: 1,
 						},
-						claim:           attemptClaim{attempt: 1, claimedAt: claimed},
-						intentState:     model.IntentSent,
-						attemptState:    model.DeliveryStateSent,
-						envelopeID:      &envelope,
-						updateAttempt:   true,
-						receipt:         commentDeliveryReceipt(comment, actor, attempt),
-						answeredComment: &comment,
-						answeredActor:   actor,
+						claim:         attemptClaim{attempt: 1, claimedAt: claimed},
+						intentState:   model.IntentSent,
+						attemptState:  model.DeliveryStateSent,
+						envelopeID:    &envelope,
+						updateAttempt: true,
+						comment:       &comment,
+						actor:         actor,
 					}, nil)
 					if err != nil {
 						return err

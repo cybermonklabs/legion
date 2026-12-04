@@ -169,7 +169,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			if settled := awaitIntentSettled(t, rig.database, first.ID); settled.State != model.IntentRefused {
 				t.Fatalf("attempt 1's intent settled as %+v, want refused: a later attempt delivered the mention", settled)
 			}
-			taken := answeredSends(listener.sendsUnder(first.DedupeID), sendOutage)
+			taken := sendsAnsweredOtherThan(listener.sendsUnder(first.DedupeID), sendOutage)
 			if len(taken) != 1 || taken[0].attempt != 2 || taken[0].answered != sendStored {
 				t.Fatalf("once the stand-in took sends it took %v, want attempt 2's alone, stored", taken)
 			}
@@ -213,7 +213,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			t.Fatalf("attempt 1 reads %s (duplicate %t, error %v), want sent and duplicate: the Retry landed under the same key",
 				attempt.state, attempt.duplicate, attempt.failure)
 		}
-		taken := answeredSends(listener.sendsUnder(first.DedupeID), sendOutage)
+		taken := sendsAnsweredOtherThan(listener.sendsUnder(first.DedupeID), sendOutage)
 		if len(taken) != 2 || taken[0].attempt != 2 || taken[0].answered != sendStored || taken[1].attempt != 1 || taken[1].answered != sendDuplicate {
 			t.Fatalf("once the stand-in took sends it took %v, want attempt 2's stored and then attempt 1's answered duplicate", taken)
 		}

@@ -93,6 +93,14 @@ const (
 	IntentRefused = "refused"
 )
 
+// DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
+// inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
+// attempt a build before the delivery intents left. The remaining columns take their defaults -
+// the row's id, its pending state, no try counted, no next attempt, no first try, no error and
+// the transaction's now() as its creation (dispatch://INFRA-7343, plan v9 W2).
+const DeliveryIntentInsertColumns = `post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, connected_only, dedupe_id, claimed_at`
+
 // DeliverySettledChannel is the Postgres LISTEN/NOTIFY channel the relay notifies at the end of
 // its settle transaction with the settled intent's id, so requests waiting for a message create or
 // a Retry to settle wake at once (dispatch://INFRA-7343, Decision 4).

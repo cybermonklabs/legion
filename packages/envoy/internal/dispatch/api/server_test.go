@@ -804,7 +804,11 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // owes, on its own goroutine and its own back-off. None of that is the write of the request
 // between two fingerprints either, and a test that must read what a delivery wrote reads the
 // rows themselves (intentsOf, settledCommentDeliveries, the receipts helpers). Every other row of
-// events - every event a request appends - is still hashed here.
+// events - every event a request appends - is still hashed here, by the columns a request
+// writes: the outbox beside every test server publishes those events on its own goroutine, and
+// the columns its record writes (published_at, published_destinations, refused_destinations,
+// attempt_count, next_attempt_at, publish_error, owed_seq) move under a fingerprint for as long
+// as it runs, which is no write of the request between two of them either.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -825,14 +829,16 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for _, table := range tables {
-		where := ""
+		row, where := "t::text", ""
 		if table == "events" {
+			row = `(t.id, t.issue_key, t.artifact_id, t.project_key, t.seq, t.type, t.actor, t.payload,
+				t.notify, t.created_at)::text`
 			where = ` where t.type not in ('comment.delivery', 'message.delivery')`
 		}
 		var digest string
 		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t%s`,
-			pgx.Identifier{table}.Sanitize(), where,
+			`select count(*) || ':' || coalesce(md5(string_agg(%s, ',' order by %s)), '') from %s t%s`,
+			row, row, pgx.Identifier{table}.Sanitize(), where,
 		)).Scan(&digest); err != nil {
 			t.Fatalf("fingerprint %s: %v", table, err)
 		}

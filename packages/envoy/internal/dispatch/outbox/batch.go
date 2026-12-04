@@ -607,41 +607,23 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
 		// NATS refused carries the key the copy carried and asks the attempts no second time.
 		if send.dest.postIntentComment != "" && !send.intentDecided {
-			sessionID := ""
-			if send.dest.forward != nil {
-				sessionID = send.dest.forward.holder
-			} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
-				sessionID = id
+			decided, err := decideIntentCopy(ctx, deps, send)
+			switch {
+			case err != nil:
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			case decided != unsent:
+				// Sent to nobody: the mention delivered this comment to that session (skipped),
+				// or one is still being sent to it and this copy waits for its outcome, which
+				// settles the event blocked rather than backed off (waiting, settleEvent). The
+				// state is settled here, and the answer only carries the send to settle, which
+				// leaves it as it is (sendChains' settle).
+				send.state = decided
+				send.answer = failedAnswer(nil)
+				inflight = append(inflight, c)
+				return
 			}
-			if sessionID != "" {
-				skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
-				if errors.Is(err, errIntentCopyWaits) {
-					// Sent to nobody yet: a mention of this comment is still being sent to that
-					// session, so this copy waits for its outcome and the event settles blocked
-					// rather than backed off (settleEvent). The state is settled here, and the
-					// answer only brings the send back to settle, which leaves it as it is.
-					send.state = waiting
-					send.answer = failedAnswer(nil)
-					inflight = append(inflight, c)
-					return
-				}
-				if err != nil {
-					send.answer = failedAnswer(err)
-					inflight = append(inflight, c)
-					return
-				}
-				if skip {
-					// Sent to nobody: the mention delivered this comment to that session. The
-					// state is settled here, and the answer only carries the send to settle,
-					// which leaves it as it is (sendChains' settle).
-					send.state = skipped
-					send.answer = failedAnswer(nil)
-					inflight = append(inflight, c)
-					return
-				}
-				send.intentKey = key
-			}
-			send.intentDecided = true
 		}
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey

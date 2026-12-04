@@ -3384,6 +3384,18 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 	return commentID + ":" + target + ":" + mentionMode
 }
 
+// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
+// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
+// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
+// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
+// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
+// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
+// outbox's adoption of an attempt an older build left all spell it through this one function, as
+// D2 asks of them (dispatch://INFRA-7343, plan v9).
+func MessageIdempotencyKey(messageID, mode string) string {
+	return messageID + ":" + mode
+}
+
 // DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
@@ -3559,10 +3571,24 @@ func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
 }
 
-// deliveryClaimFreeSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that reads
-// the attempts of the same target beside it and so must qualify its columns.
-func deliveryClaimFreeSQL(row string) string {
+// DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
+// reads the attempts of the same target beside it and so must qualify its columns.
+func DeliveryClaimFreeRowSQL(row string) string {
 	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+}
+
+// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
+// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
+// seconds: its message's latest attempt, pending, held by no sender, opened more than
+// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
+// outbox's adoption of an attempt a build before the delivery intents left, and the test that
+// reads what an older build's sweep would take all spell it here, so none of them can come to a
+// different answer about which attempt is owed (dispatch://INFRA-7343).
+func OwedMessageAttemptSQL(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // mentionAttemptPastClaimLapseSQL is true of a pending attempt that is the mention's
@@ -3583,7 +3609,7 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 // it resumed beside every other pending attempt past that same lease that is not abandoned, which
 // it cannot tell from it (MentionResumedSQL).
 func OwedMentionAttemptSQL(row string) string {
-	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
@@ -3622,7 +3648,7 @@ func MentionResumedSQL(row string) string {
 // first decides it: an outbox pass that settles it failed takes it from the sweep, and a sweep
 // that sends it leaves the outbox nothing to settle.
 func MentionAbandonedSQL(row string) string {
-	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionLiveSQL is true of a pending mention attempt whose send is live and the outbox still

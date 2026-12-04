@@ -1688,9 +1688,7 @@ func main() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
-	if background.RelayIntent != nil {
-		relayIntent.Store(&background.RelayIntent)
-	}
+	relayIntent.Store(&background.RelayIntent)
 	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
 	// the document rooms' room sync and, in the line above, the API's handler for the relay's
 	// settle notices - so the hub dials and LISTENs on all of them here. A registration after

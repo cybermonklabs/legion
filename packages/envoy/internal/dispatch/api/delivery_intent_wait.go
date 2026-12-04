@@ -90,8 +90,8 @@ func (n *settleNotices) waitFor(intents []string) (<-chan struct{}, func()) {
 func (n *settleNotices) settled(intentID string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, signal := range n.waiting[intentID] {
-		signalWaiter(signal)
+	for _, waiter := range n.waiting[intentID] {
+		signal(waiter)
 	}
 }
 
@@ -102,18 +102,9 @@ func (n *settleNotices) connected() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, waiters := range n.waiting {
-		for _, signal := range waiters {
-			signalWaiter(signal)
+		for _, waiter := range waiters {
+			signal(waiter)
 		}
-	}
-}
-
-// signalWaiter signals a waiter's channel, whose buffer holds one, unless a signal is waiting in
-// it already: a signal says "read again", never how many times.
-func signalWaiter(signal chan struct{}) {
-	select {
-	case signal <- struct{}{}:
-	default:
 	}
 }
 

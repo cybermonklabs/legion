@@ -533,12 +533,12 @@ func (s *server) writeBroadcast(
 				postID:        message.ID,
 				target:        target,
 				attempt:       1,
-				eventOwner:    "agent:" + recipient.sessionID,
+				eventOwner:    messageEventOwnerKey(message, target),
 				addressee:     recipient.sessionID,
 				reason:        model.IntentReasonBroadcast,
 				delivery:      delivery,
 				connectedOnly: false,
-				dedupeID:      message.ID + ":" + delivery,
+				dedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
 			}, &intentIDs)
 			return nil
 		}); err != nil {

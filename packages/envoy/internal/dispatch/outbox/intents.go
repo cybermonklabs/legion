@@ -117,27 +117,35 @@ func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
 	return scanIntent(row)
 }
 
+// newerPendingIntentSQL is D2's newest rule over the delivery_intents row named d: a newer
+// pending intent of the same (post_kind, post_id, target, dedupe_id) exists, so this one is held
+// behind it. The batch reads it to leave an older attempt out of its event's destinations
+// (loadEventIntents) and the pass to skip it (loadDuePassIntents), and both read it here so the
+// two cannot come to different answers.
+const newerPendingIntentSQL = `exists (
+		      select 1 from delivery_intents newer
+		      where newer.post_kind = d.post_kind
+		        and newer.post_id = d.post_id
+		        and newer.target = d.target
+		        and newer.dedupe_id = d.dedupe_id
+		        and newer.state = 'pending'
+		        and newer.attempt > d.attempt
+		  )`
+
 // loadEventIntents reads every delivery_intents row associated with the batch's events in one
 // query, plus whether a newer pending intent shares the same (post_kind, post_id, target,
-// dedupe_id) so D2's newest rule can leave an older attempt out of its event's destinations.
+// dedupe_id) so D2's newest rule can leave an older attempt out of its event's destinations
+// (newerPendingIntentSQL).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so eventHasIntents distinguishes new-build events from old-build
-// events with no intents.
+// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
+// old-build events with no intents.
 func loadEventIntents(ctx context.Context, db queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       exists (
-		           select 1 from delivery_intents newer
-		           where newer.post_kind = d.post_kind
-		             and newer.post_id = d.post_id
-		             and newer.target = d.target
-		             and newer.dedupe_id = d.dedupe_id
-		             and newer.state = 'pending'
-		             and newer.attempt > d.attempt
-		       ) as waiting_on_newer
+		       `+newerPendingIntentSQL+` as waiting_on_newer
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
@@ -183,15 +191,13 @@ func relayIntentDestination(
 	holder uuid.UUID,
 	intent model.DeliveryIntent,
 ) <-chan error {
-	answer := make(chan error, 1)
 	if deps.Intents == nil {
-		answer <- intentRetryError{text: "delivery intent relay is not configured"}
-		return answer
+		return failedAnswer(intentRetryError{text: "delivery intent relay is not configured"})
 	}
 	if hold != nil && !time.Now().Before(hold.Deadline()) {
-		answer <- bus.ErrWindowDeadline
-		return answer
+		return failedAnswer(bus.ErrWindowDeadline)
 	}
+	answer := make(chan error, 1)
 	go func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
 			answer <- bus.ErrWindowDeadline
@@ -252,9 +258,11 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) func(
 }
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
-// one of those mentions is still pending (decidePostIntentCopy): its send fails, so its event
-// backs off and its key's later events wait, and the copy is decided again on the next try, when
-// the mention has settled. It is an error of the relay's own, never a bus.* sentinel.
+// one of those mentions is still pending for the session that copy is bound for
+// (decidePostIntentCopy). Its send makes no call at all: sendChains reads this error as the
+// sendState waiting, which settleEvent settles blocked, counting no attempt, and the copy is
+// decided again on the next try, when the mention has settled. It is an error of the relay's
+// own, never a bus.* sentinel.
 var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is still pending"}
 
 // decidePostIntentCopy evaluates D4's mention rule for a copy of an event whose comment has
@@ -266,78 +274,171 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
-//     attempt of a role target, which may yet be pinned to it - returns errIntentCopyWaits, so
-//     the copy waits for the mention's outcome rather than going under the event's own key;
+//     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
+//     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
+//     the event's own key;
 //   - if the newest attempt of one of them naming sessionID (or a session:<sessionID> target)
 //     ended failed, returns dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey) so a
 //     host that already holds the mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
+//
+// A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
+// takes the pool's one-statement-at-a-time lock, which holds up this batch's other sends and the
+// statements of the batches running beside it, and on an issue with N followers all but one or
+// two of those reads could match no row.
 func decidePostIntentCopy(
 	ctx context.Context, deps Deps, commentID, sessionID string, targets []string,
 ) (skip bool, dedupeKey string, err error) {
-	if len(targets) == 0 {
+	named := intentCopyTargets(sessionID, targets)
+	if len(named) == 0 {
 		return false, "", nil
 	}
-	var rows pgx.Rows
-	err = deps.lanes.statement(func() error {
-		var qErr error
-		rows, qErr = deps.Store.Pool.Query(ctx, `
+	var attempts []intentCopyAttempt
+	if err := deps.lanes.statement(func() error {
+		rows, qErr := deps.Store.Pool.Query(ctx, `
 			select d.target,
 			       coalesce(m.delivery, d.delivery),
 			       d.state,
-			       d.attempt
+			       d.session_id is null and d.target like 'role:%',
+			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			where d.comment_id = $1
 			  and d.target = any($3)
-			  and (d.session_id = $2
-			       or (d.session_id is null
-			           and (d.target = 'session:' || $2 or d.target like 'role:%')))
+			  and (`+model.MentionSessionSQL("d")+` = $2
+			       or (d.session_id is null and d.target like 'role:%'))
 			order by d.target, d.attempt desc
-		`, commentID, sessionID, targets)
+		`, commentID, sessionID, named)
 		if qErr != nil {
 			return qErr
 		}
-		defer rows.Close()
-		seenNewest := map[string]bool{}
-		taken, waiting := false, false
-		var failedTarget, failedMode string
-		for rows.Next() {
-			var target, mode, state string
-			var attempt int
-			if scanErr := rows.Scan(&target, &mode, &state, &attempt); scanErr != nil {
-				return scanErr
+		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
+			var read intentCopyAttempt
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned)
+		})
+		return qErr
+	}); err != nil {
+		return false, "", err
+	}
+	// The role reads below are made with no statement lane and no cursor held, and only for a
+	// role whose newest attempt is pending: a settled one decides the copy on its own.
+	seenNewest := map[string]bool{}
+	taken, pending := false, false
+	var failedTarget, failedMode string
+	for _, read := range attempts {
+		if model.DeliveryTaken(read.state) {
+			taken = true
+		}
+		if seenNewest[read.target] {
+			continue
+		}
+		seenNewest[read.target] = true
+		switch read.state {
+		case model.DeliveryStatePending:
+			if copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+				pending = true
 			}
-			if model.DeliveryTaken(state) {
-				taken = true
-			}
-			if !seenNewest[target] {
-				seenNewest[target] = true
-				switch state {
-				case model.DeliveryStatePending:
-					waiting = true
-				case model.DeliveryStateFailed:
-					if failedTarget == "" || target < failedTarget {
-						failedTarget, failedMode = target, mode
-					}
-				}
+		case model.DeliveryStateFailed:
+			if failedTarget == "" || read.target < failedTarget {
+				failedTarget, failedMode = read.target, read.mode
 			}
 		}
-		if rows.Err() != nil {
-			return rows.Err()
+	}
+	switch {
+	case taken:
+		return true, "", nil
+	case pending:
+		return false, "", errIntentCopyWaits
+	case failedTarget != "":
+		mentionKey := model.CommentMentionIdempotencyKey(commentID, failedTarget, failedMode)
+		return false, contracts.AgentSendDedupeKey(sessionID, mentionKey), nil
+	}
+	return false, "", nil
+}
+
+// intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's target
+// and mode, the attempt's state, whether it is an attempt of a role target that names no session
+// yet, and whether it reads abandoned (model.MentionAbandonedSQL), which bounds the wait on one
+// whose role the batch cannot resolve.
+type intentCopyAttempt struct {
+	target       string
+	mode         string
+	state        string
+	unpinnedRole bool
+	abandoned    bool
+}
+
+// intentCopyTargets are the targets among targets whose attempts can name sessionID: the
+// session's own target, and every role target, whose attempt the relay pins to the holder it
+// resolves when it sends. An attempt of session:<Y> only ever names Y - the listener answers the
+// session that route names (resolveDeliveryTarget in internal/dispatch/api) - so no other
+// session target can decide this copy, and a copy none of them names reads nothing.
+func intentCopyTargets(sessionID string, targets []string) []string {
+	var named []string
+	for _, target := range targets {
+		if target == "session:"+sessionID || strings.HasPrefix(target, "role:") {
+			named = append(named, target)
 		}
-		switch {
-		case taken:
-			skip = true
-		case waiting:
-			return errIntentCopyWaits
-		case failedTarget != "":
-			mentionKey := model.CommentMentionIdempotencyKey(commentID, failedTarget, failedMode)
-			dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey)
-		}
-		return nil
-	})
-	return skip, dedupeKey, err
+	}
+	return named
+}
+
+// copyWaitsForIntentAttempt is whether a copy bound for sessionID waits for the pending attempt
+// read (D4). An attempt that names sessionID, or whose target is session:<sessionID>, is the
+// mention on its way to it, and the copy waits for its outcome.
+//
+// An attempt of a role target that names no session yet is on its way to that role's holder
+// alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
+// listener the relay resolves through): only the holder's copy waits for it. Were every session's
+// copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
+// role lookup keeps failing would hold every session's copy - and the owner's later events to
+// those sessions - for as long as the intent retries (intentMaxRetryAge, a day).
+//
+// A role whose holder cannot be read may be held by sessionID, so the copy waits; that wait is
+// bounded as the base bounded it, by the attempt reading abandoned
+// (model.MentionAbandonedSQL): past it no send is coming for the attempt while it reads so, and
+// the copy goes out rather than waiting on a holder nothing can name.
+func copyWaitsForIntentAttempt(
+	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
+) bool {
+	if !read.unpinnedRole {
+		return true
+	}
+	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
+	if err != nil {
+		return !read.abandoned
+	}
+	return resolved.Holder == sessionID
+}
+
+// decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
+// delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
+// the decision settles the copy itself and no call is made, and unsent where the copy goes out,
+// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A copy bound for
+// no session at all - a role route with no holder, a topic - is sent under the event's own key.
+func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
+	sessionID := ""
+	if send.dest.forward != nil {
+		sessionID = send.dest.forward.holder
+	} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
+		sessionID = id
+	}
+	if sessionID == "" {
+		send.intentDecided = true
+		return unsent, nil
+	}
+	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
+	switch {
+	case errors.Is(err, errIntentCopyWaits):
+		return waiting, nil
+	case err != nil:
+		return unsent, err
+	case skip:
+		return skipped, nil
+	}
+	send.intentKey = key
+	send.intentDecided = true
+	return unsent, nil
 }
 
 // renewPendingIntentClaims renews claimed_at on every pending delivery_intent whose claim is due
@@ -345,10 +446,9 @@ func decidePostIntentCopy(
 // message_deliveries row, to the exact same now() value, in one statement fenced by the
 // publisher hold (Decision 1, plan v9 W4). It runs on the relay's own pool (Deps.IntentStore,
 // the API's), where the relay writes, so it takes no connection of the outbox's two
-// (store.outboxPoolSize: the hold's renewal and the scan's one statement at a time).
-func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) (fenced bool, err error) {
+func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
-	err = o.deps.intentStore().Pool.QueryRow(ctx, `
+	err := o.deps.intentStore().Pool.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -395,9 +495,9 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 		select mine from hold
 	`, publisherHold, holder, intentClaimRenewEvery.Seconds()).Scan(&mine)
 	if err != nil {
-		return false, fmt.Errorf("renew pending delivery intent claims: %w", err)
+		return fmt.Errorf("renew pending delivery intent claims: %w", err)
 	}
-	return !mine, nil
+	return nil
 }
 
 // keepIntentClaimsRenewed renews pending intent claims every intentClaimRenewEvery
@@ -422,7 +522,7 @@ func (o *Outbox) keepIntentClaimsRenewed(ctx context.Context, hold *duty.Hold) {
 			if o.pastDeadline(hold) {
 				return
 			}
-			if _, err := o.renewPendingIntentClaims(workerCtx, o.instance); err != nil && ctx.Err() == nil {
+			if err := o.renewPendingIntentClaims(workerCtx, o.instance); err != nil && ctx.Err() == nil {
 				slog.Error("dispatch outbox: background renew delivery intent claims", "instance", o.instance, "error", err)
 			}
 		}
@@ -471,7 +571,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 		PostKind: a.postKind, PostID: a.postID, Target: a.target, Attempt: a.attempt,
 		EventID: a.eventID, EventOwner: owner, Addressee: route.ID,
 		Delivery: a.delivery, ConnectedOnly: a.connectedOnly,
-		DedupeID: a.postID + ":" + a.delivery,
+		DedupeID: model.MessageIdempotencyKey(a.postID, a.delivery),
 	}
 	if a.eventSeq != nil {
 		intent.EventSeq = *a.eventSeq
@@ -643,15 +743,11 @@ const intentEventOwnerSQL = `case
 		end as owner`
 
 // owedMessageAttemptSQL is what an owed attempt of a targeted message is, read as d, with $1
-// contracts.DeliveryDuplicateWindow in seconds: the deployment's own spelling of
-// owedMessageAttempt in internal/dispatch/api, which the sweep of the build before this one
-// reads - its message's latest attempt, pending, no sender holding it, opened more than
-// model.DeliveryClaimLapse ago and less than the duplicate window ago.
-var owedMessageAttemptSQL = `d.state = 'pending'
-			  and (d.claimed_at is null or d.claimed_at < now() - ` + model.DeliveryClaimLapseInterval + `)
-			  and d.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
-			  and d.created_at > now() - make_interval(secs => $1)
-			  and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
+// contracts.DeliveryDuplicateWindow in seconds: model.OwedMessageAttemptSQL, the one spelling
+// the delivery sweep of the build before this one reads it by too - its message's latest
+// attempt, pending, no sender holding it, opened more than model.DeliveryClaimLapse ago and
+// less than the duplicate window ago.
+var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 
 // adoptAttempt writes one adopted intent and the claim it is held under, in one statement fenced
 // by the publisher hold: the attempt row's claim is moved to this process's now() and the intent
@@ -676,7 +772,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			set claimed_at = now()
 			where `+where+`
 			  and d.state = 'pending'
-			  and (d.claimed_at is null or d.claimed_at < now() - `+model.DeliveryClaimLapseInterval+`)
+			  and `+model.DeliveryClaimFreeRowSQL("d")+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
@@ -685,10 +781,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			returning d.claimed_at
 		),
 		adopted as (
-			insert into delivery_intents (
-				post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-				addressee, reason, delivery, connected_only, dedupe_id, claimed_at
-			)
+			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at
 			from claim
 			on conflict (post_kind, post_id, target, attempt) do nothing
@@ -904,8 +997,8 @@ func (o *Outbox) relayIntentLane(
 			}
 			return true, fenced, settledAny
 		case outcome.Settled:
-			if o.afterIntentSettle != nil {
-				o.afterIntentSettle(intent)
+			if deps.afterIntentSettle != nil {
+				deps.afterIntentSettle(intent)
 			}
 			settledAny = true
 		default:
@@ -945,15 +1038,7 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]mode
 		from delivery_intents d
 		where d.state = 'pending'
 		  and (d.next_attempt_at is null or d.next_attempt_at <= now())
-		  and not exists (
-		      select 1 from delivery_intents newer
-		      where newer.post_kind = d.post_kind
-		        and newer.post_id = d.post_id
-		        and newer.target = d.target
-		        and newer.dedupe_id = d.dedupe_id
-		        and newer.state = 'pending'
-		        and newer.attempt > d.attempt
-		  )`+eligibility+`
+		  and not `+newerPendingIntentSQL+eligibility+`
 		order by coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id
 		limit $1
 	`, batchSize)
@@ -975,9 +1060,9 @@ func (o *Outbox) resolveIntentPassRoles(ctx context.Context, intents []model.Del
 	}
 	resolved := resolveRoles(ctx, o.deps, names)
 	holders := make(map[string]string, len(resolved))
-	for role, res := range resolved {
-		if res.err == nil && res.resolution.Holder != "" {
-			holders[role] = res.resolution.Holder
+	for role := range resolved {
+		if holder := holderOf(resolved, role); holder != "" {
+			holders[role] = holder
 		}
 	}
 	return holders

@@ -1242,6 +1242,31 @@ type destinations struct {
 	failed        []error
 }
 
+// markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
+// behind that event's mention intents on its session's chain (decidePostIntentCopy), and leaves
+// every other copy as it is.
+func (d *destinations) markPostIntentCopy(dest *destination) {
+	if d.hasIntents && d.comment.id != "" {
+		dest.postIntentComment = d.comment.id
+		dest.postIntentTargets = d.intentTargets
+	}
+}
+
+// addPostIntentCopy adds sessionID's own subject as a copy D4 decides behind the comment's
+// mention intents, and reports that it did; for an event that carries no intent of a comment it
+// adds nothing and reports false, leaving the caller its own rule. No mention attempt is read
+// for such an event, so no copy of it is held back here or kept as a fallback row: each decides
+// its skip and its dedupe key in sendChains, behind the intent.
+func (d *destinations) addPostIntentCopy(sessionID, label, id string) bool {
+	if !d.hasIntents || d.comment.id == "" {
+		return false
+	}
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	d.markPostIntentCopy(&dest)
+	d.addDestination(dest)
+	return true
+}
+
 func (d *destinations) add(subject, label, id string) {
 	d.addDestination(destination{subject: subject, label: label, id: id})
 }
@@ -1276,14 +1301,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
-	if d.hasIntents && d.comment.id != "" {
-		d.addDestination(destination{
-			subject:           contracts.LegacyAgentSubject(sessionID),
-			label:             label,
-			id:                id,
-			postIntentComment: d.comment.id,
-			postIntentTargets: d.intentTargets,
-		})
+	if d.addPostIntentCopy(sessionID, label, id) {
 		return
 	}
 	if d.leftToMention(sessionID) {
@@ -1324,14 +1342,7 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
-	if d.hasIntents && d.comment.id != "" {
-		d.addDestination(destination{
-			subject:           contracts.LegacyAgentSubject(sessionID),
-			label:             label,
-			id:                id,
-			postIntentComment: d.comment.id,
-			postIntentTargets: d.intentTargets,
-		})
+	if d.addPostIntentCopy(sessionID, label, id) {
 		return
 	}
 	hold := d.workingSessionHold(sessionID)
@@ -1504,10 +1515,7 @@ func (d *destinations) addRole(role, label, id string) {
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
 	}
-	if d.hasIntents && d.comment.id != "" {
-		dest.postIntentComment = d.comment.id
-		dest.postIntentTargets = d.intentTargets
-	}
+	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 }
 

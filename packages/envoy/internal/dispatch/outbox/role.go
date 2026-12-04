@@ -256,10 +256,8 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 		for index := range event.destinationsOf {
 			dest := &event.destinationsOf[index]
 			if dest.intent != nil {
-				if role := intentRole(*dest.intent); role != "" {
-					if result, ok := resolved[role]; ok && result.err == nil && result.resolution.Holder != "" {
-						dest.intentHolder = result.resolution.Holder
-					}
+				if holder := holderOf(resolved, intentRole(*dest.intent)); holder != "" {
+					dest.intentHolder = holder
 				}
 				continue
 			}
@@ -289,6 +287,18 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			}
 		}
 	}
+}
+
+// holderOf is the session resolved names as role's holder, and "" where the role was not
+// resolved, its read failed or no claim holds it. A destination keyed on a holder - a delivery
+// intent's, the intent pass's lane - takes the holder this answers and falls back to the role's
+// own topic for "" (intentKey, resolveIntentPassRoles).
+func holderOf(resolved map[string]roleResolution, role string) string {
+	result, ok := resolved[role]
+	if !ok || result.err != nil {
+		return ""
+	}
+	return result.resolution.Holder
 }
 
 func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]roleResolution {

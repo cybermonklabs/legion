@@ -248,17 +248,22 @@ func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string)
 }
 
 // requireSweepSendsNothing runs one pass of this build's delivery sweep (resumeOwedDeliveries)
-// and fails t if a delivery of deliveries reaches the stand-in a second time while it runs, when.
+// and fails t if a delivery of deliveries reaches the stand-in a second time, when: the sends
+// are read while the pass runs and once more after it ended, so a send it made just before it
+// returned is read too.
 func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliveries []oldBuildDelivery) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- rig.served.resumeOwedDeliveries(context.Background()) }()
-	testwait.Until(t, "this build's delivery sweep to end "+when, func() (string, bool) {
+	requireSentOnce := func() {
 		for _, delivery := range deliveries {
 			if sends := rig.listened.sendsOf(delivery.body); len(sends) > 1 {
 				t.Fatalf("%s, this build's delivery sweep sent %s again: the stand-in took %q", when, delivery.name, sends)
 			}
 		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- rig.served.resumeOwedDeliveries(context.Background()) }()
+	testwait.Until(t, "this build's delivery sweep to end "+when, func() (string, bool) {
+		requireSentOnce()
 		select {
 		case err := <-done:
 			if err != nil {
@@ -269,6 +274,7 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 			return "running", false
 		}
 	})
+	requireSentOnce()
 }
 
 // requireRelay fails t when served has no relay of its delivery intents

@@ -529,6 +529,25 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	if err != nil {
 		return nil, err
 	}
+	for index := range comments {
+		comments[index].Mentions = mentions[comments[index].ID]
+	}
+	return s.hydrateCommentDeliveriesAndReplies(ctx, q, who, comments)
+}
+
+// hydrateCommentDeliveriesAndReplies is hydrateCommentSideTables less the mentions read, for a
+// writer that holds the comment's mentions already: the edit, whose own write decides them
+// (editCommentAs, allMentions), so a read of them here would answer what that write is about to
+// overwrite.
+func (s *server) hydrateCommentDeliveriesAndReplies(
+	ctx context.Context, q queryer, who model.Actor, comments []model.Comment,
+) ([]model.Comment, error) {
+	ids := make([]string, len(comments))
+	replies := make([]*model.Comment, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+		replies[index] = &comments[index]
+	}
 	deliveries, err := s.loadCommentDeliveries(ctx, q, ids)
 	if err != nil {
 		return nil, err
@@ -537,7 +556,6 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 		return nil, err
 	}
 	for index := range comments {
-		comments[index].Mentions = mentions[comments[index].ID]
 		comments[index].Deliveries = deliveries[comments[index].ID]
 	}
 	return comments, nil
@@ -631,24 +649,20 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	if len(commentIDs) == 0 {
 		return mentions, nil
 	}
-	query := `
+	// One statement, whose cut is null off a cut: added_at is null for every mention its comment
+	// was written with, so the predicate admits every row then.
+	var cutAt *time.Time
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		at := cut.Time()
+		cutAt = &at
+	}
+	rows, err := q.Query(ctx, `
 		select comment_id::text, target, delivery, resolved_session_id
 		from comment_mentions
 		where comment_id = any($1::uuid[])
+		  and ($2::timestamptz is null or added_at is null or added_at <= $2)
 		order by comment_id, target
-	`
-	args := []any{commentIDs}
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		query = `
-			select comment_id::text, target, delivery, resolved_session_id
-			from comment_mentions
-			where comment_id = any($1::uuid[])
-			  and (added_at is null or added_at <= $2)
-			order by comment_id, target
-		`
-		args = append(args, cut.Time())
-	}
-	rows, err := q.Query(ctx, query, args...)
+	`, commentIDs, cutAt)
 	if err != nil {
 		return nil, err
 	}

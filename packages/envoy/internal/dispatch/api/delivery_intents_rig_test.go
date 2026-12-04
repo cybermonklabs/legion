@@ -322,10 +322,14 @@ func relaySeededIntents(t *testing.T, served *server, database *store.Store, pos
 }
 
 // deliveryIntentColumns are the columns of delivery_intents in model.DeliveryIntent's order, as
-// scanDeliveryIntent reads them; an intent with no event reads an empty owner and a seq of 0.
+// readDeliveryIntents reads them, first_tried_at among them: these intents are handed to the
+// real relay, which counts the listener take-over window from that column, so a reader that
+// left it out read every intent as never tried. An intent with no event reads an empty owner
+// and a seq of 0.
 const deliveryIntentColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
-	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, last_error, created_at, settled_at`
+	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
+	created_at, settled_at`
 
 // readDeliveryIntents is every delivery intent db reads under where (SQL over delivery_intents,
 // with args), oldest first.
@@ -338,8 +342,8 @@ func readDeliveryIntents(ctx context.Context, db queryer, where string, args ...
 		var intent model.DeliveryIntent
 		err := row.Scan(&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
 			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery, &intent.ConnectedOnly,
-			&intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt, &intent.LastError,
-			&intent.CreatedAt, &intent.SettledAt)
+			&intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt,
+			&intent.FirstTriedAt, &intent.LastError, &intent.CreatedAt, &intent.SettledAt)
 		return intent, err
 	})
 }

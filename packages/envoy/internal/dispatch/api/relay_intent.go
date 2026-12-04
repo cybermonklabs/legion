@@ -80,29 +80,42 @@ type relaySettleInput struct {
 	// updateAttempt is false when the attempt row was already settled by another sender (only
 	// delivery_intents is updated, with no second receipt).
 	updateAttempt bool
-	// receipt is the comment.delivery or message.delivery event to append when updateAttempt
-	// writes the attempt row.
-	receipt model.Event
 	// The post the receipt is built from, its actor and, for a message, the resolution's title:
-	// what commentDeliveryReceipt and messageDeliveryReceipt take, and what the receipt owed for
-	// an attempt a session's reply answered under this sender's claim is built from too
-	// (settleDeliveryAttempt's answered branch).
-	answeredComment *model.Comment
-	answeredMessage *model.Message
-	answeredActor   model.Actor
-	answeredTitle   string
+	// what commentDeliveryReceipt and messageDeliveryReceipt take. Every updateAttempt input
+	// names one of the two posts; a settle that writes no attempt row names neither and appends
+	// no receipt.
+	comment *model.Comment
+	message *model.Message
+	actor   model.Actor
+	title   string
+}
+
+// ownerEvent is the event whose owner the settle locks before it writes (events.Broker.LockOwners
+// reads an event's owner and nothing else): the post's own, built with an empty attempt, since
+// the receipt the settle appends is built from the row it wrote and not from this one.
+func (in relaySettleInput) ownerEvent() model.Event {
+	if in.message != nil {
+		return messageDeliveryReceipt(*in.message, in.actor, model.MessageDelivery{}, "")
+	}
+	return commentDeliveryReceipt(*in.comment, in.actor, model.CommentDelivery{})
 }
 
 // settleRelayIntent is the one settle transaction for both post kinds (F-dispatch-server-318,
-// plan v9 W4): it locks the post's event owner (events.Broker.LockOwners), calls fence (the
-// outbox's lockPublisherHold), updates the attempt row (state-guarded on state = 'pending' and
-// claimed_at = claim.claimedAt), updates delivery_intents, appends the receipt and
-// graphstore.QueueReached in one WriteBatch, notifies dispatch_delivery_settled with the intent's
-// id, commits, and publishes the receipt on the in-process broker.
+// plan v9 W4): it locks the post's event owner (events.Broker.LockOwners), updates the attempt
+// row (state-guarded on state = 'pending' and claimed_at = claim.claimedAt), updates
+// delivery_intents, appends the receipt and graphstore.QueueReached in one WriteBatch, notifies
+// dispatch_delivery_settled with the intent's id, calls fence (the outbox's lockPublisherHold)
+// as its last statement before the commit, commits, and publishes the receipt on the in-process
+// broker. A fence that refuses rolls the whole transaction back, so a process past its hold
+// settles nothing; it is taken last because the lock it takes is then held only across the
+// commit, never while a write of this transaction waits on a row another sender holds, which
+// would hold up the hold's own renewal (lockPublisherHold and inHolderTransaction in
+// internal/dispatch/outbox).
 //
-// When updateAttempt is false (the attempt was already settled by another sender), it calls fence,
-// marks delivery_intents settled with intentState, notifies dispatch_delivery_settled, and appends
-// no second receipt.
+// When updateAttempt is false (the attempt was already settled by another sender), it locks no
+// owner, writes no attempt row and appends no second receipt: the batch marks delivery_intents
+// settled with intentState and notifies, and the fence and the commit follow as they do for
+// every other settle.
 //
 // A store-writer call site (store/storetest/lockstep/sites.go): LockOwners runs before the
 // attempt update, the receipt append and QueueReached run in one WriteBatch, matching the lock
@@ -118,33 +131,6 @@ func (s *server) settleRelayIntent(
 	}
 	defer tx.Rollback(ctx)
 
-	if !in.updateAttempt {
-		if fence != nil {
-			if err := fence(ctx, tx); err != nil {
-				return model.IntentOutcome{}, err
-			}
-		}
-		if err := markIntentSettledTx(ctx, tx, in.intent.ID, in.intentState, in.failure); err != nil {
-			return model.IntentOutcome{}, err
-		}
-		if err := notifyIntentSettledTx(ctx, tx, in.intent.ID); err != nil {
-			return model.IntentOutcome{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return model.IntentOutcome{}, err
-		}
-		return model.IntentOutcome{Settled: true, State: in.intentState}, nil
-	}
-
-	if err := s.deps.Events.LockOwners(ctx, tx, in.receipt); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if fence != nil {
-		if err := fence(ctx, tx); err != nil {
-			return model.IntentOutcome{}, err
-		}
-	}
-
 	var wrote bool
 	var receipt model.Event
 	var appendReceipt bool
@@ -153,24 +139,28 @@ func (s *server) settleRelayIntent(
 	intentState := in.intentState
 	lastError := in.failure
 
-	if in.intent.PostKind == model.IntentPostComment {
-		var settled model.CommentDelivery
-		if in.clearClaim {
-			settled, err = scanCommentDelivery(tx.QueryRow(ctx, `
+	if in.updateAttempt {
+		if err := s.deps.Events.LockOwners(ctx, tx, in.ownerEvent()); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if in.intent.PostKind == model.IntentPostComment {
+			var settled model.CommentDelivery
+			if in.clearClaim {
+				settled, err = scanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries d
 				set state = $5, error = $6, claimed_at = null,
-				    session_id = coalesce(d.session_id, case when d.target like 'session:%' then substring(d.target from 9) end)
+				    session_id = `+model.MentionSessionSQL("d")+`
 				from delivery_intents i
 				where i.id = $7 and i.state = 'pending'
 				  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 				  and d.state = 'pending'
 				  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
 				returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
-				in.intent.PostID, in.intent.Target, in.claim.attempt, in.claim.claimedAt,
-				in.attemptState, in.failure, in.intent.ID,
-			))
-		} else {
-			settled, err = scanCommentDelivery(tx.QueryRow(ctx, `
+					in.intent.PostID, in.intent.Target, in.claim.attempt, in.claim.claimedAt,
+					in.attemptState, in.failure, in.intent.ID,
+				))
+			} else {
+				settled, err = scanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries d
 				set envelope_id = $5, state = $6, error = $7, duplicate = $8
 				from delivery_intents i
@@ -179,46 +169,46 @@ func (s *server) settleRelayIntent(
 				  and d.state = 'pending'
 				  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
 				returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
-				in.intent.PostID, in.intent.Target, in.claim.attempt, in.claim.claimedAt,
-				in.envelopeID, in.attemptState, in.failure, in.duplicate, in.intent.ID,
-			))
-		}
-		switch {
-		case err == nil:
-			wrote = true
-			appendReceipt = true
-			receipt = commentDeliveryReceipt(*in.answeredComment, in.answeredActor, settled)
-			reachedState = settled.State
-			if settled.SessionID != nil {
-				reachedSession = *settled.SessionID
+					in.intent.PostID, in.intent.Target, in.claim.attempt, in.claim.claimedAt,
+					in.envelopeID, in.attemptState, in.failure, in.duplicate, in.intent.ID,
+				))
 			}
-			reachedAt = settled.CreatedAt
-		case errors.Is(err, pgx.ErrNoRows):
-			var mine bool
-			existing, readErr := scanCommentDelivery(tx.QueryRow(ctx, `
+			switch {
+			case err == nil:
+				wrote = true
+				appendReceipt = true
+				receipt = commentDeliveryReceipt(*in.comment, in.actor, settled)
+				reachedState = settled.State
+				if settled.SessionID != nil {
+					reachedSession = *settled.SessionID
+				}
+				reachedAt = settled.CreatedAt
+			case errors.Is(err, pgx.ErrNoRows):
+				var mine bool
+				existing, readErr := scanCommentDelivery(tx.QueryRow(ctx, `
 				select `+commentDeliveryColumns+`, claimed_at is not distinct from $4
 				from comment_deliveries
 				where comment_id = $1 and target = $2 and attempt = $3
 			`, in.intent.PostID, in.intent.Target, in.claim.attempt, in.claim.claimedAt), &mine)
-			if readErr != nil {
-				return model.IntentOutcome{}, readErr
+				if readErr != nil {
+					return model.IntentOutcome{}, readErr
+				}
+				if existing.State == model.DeliveryStatePending {
+					// Another sender took the attempt's claim after a lapse; leave the intent pending
+					// for that sender to finish.
+					return model.IntentOutcome{}, nil
+				}
+				intentState = attemptStateToIntentState(existing.State)
+				lastError = existing.Error
+				if mine && existing.ReplyID != nil {
+					appendReceipt = true
+					receipt = commentDeliveryReceipt(*in.comment, in.actor, existing)
+				}
+			default:
+				return model.IntentOutcome{}, err
 			}
-			if existing.State == model.DeliveryStatePending {
-				// Another sender took the attempt's claim after a lapse; leave the intent pending
-				// for that sender to finish.
-				return model.IntentOutcome{}, nil
-			}
-			intentState = attemptStateToIntentState(existing.State)
-			lastError = existing.Error
-			if mine && existing.ReplyID != nil {
-				appendReceipt = true
-				receipt = commentDeliveryReceipt(*in.answeredComment, in.answeredActor, existing)
-			}
-		default:
-			return model.IntentOutcome{}, err
-		}
-	} else {
-		settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		} else {
+			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 			update message_deliveries d
 			set envelope_id = $4, state = $5, error = $6, duplicate = $7
 			from delivery_intents i
@@ -227,38 +217,39 @@ func (s *server) settleRelayIntent(
 			  and d.state = 'pending'
 			  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
 			returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as`,
-			in.intent.PostID, in.claim.attempt, in.claim.claimedAt,
-			in.envelopeID, in.attemptState, in.failure, in.duplicate, in.intent.ID,
-		))
-		switch {
-		case err == nil:
-			wrote = true
-			appendReceipt = true
-			receipt = messageDeliveryReceipt(*in.answeredMessage, in.answeredActor, settled, in.answeredTitle)
-			reachedState = settled.State
-			reachedSession = settled.SessionID
-			reachedAt = settled.CreatedAt
-		case errors.Is(err, pgx.ErrNoRows):
-			var mine bool
-			existing, readErr := scanMessageDelivery(tx.QueryRow(ctx, `
+				in.intent.PostID, in.claim.attempt, in.claim.claimedAt,
+				in.envelopeID, in.attemptState, in.failure, in.duplicate, in.intent.ID,
+			))
+			switch {
+			case err == nil:
+				wrote = true
+				appendReceipt = true
+				receipt = messageDeliveryReceipt(*in.message, in.actor, settled, in.title)
+				reachedState = settled.State
+				reachedSession = settled.SessionID
+				reachedAt = settled.CreatedAt
+			case errors.Is(err, pgx.ErrNoRows):
+				var mine bool
+				existing, readErr := scanMessageDelivery(tx.QueryRow(ctx, `
 				select `+messageDeliveryColumns+`, claimed_at is not distinct from $3
 				from message_deliveries
 				where message_id = $1 and attempt = $2
 			`, in.intent.PostID, in.claim.attempt, in.claim.claimedAt), &mine)
-			if readErr != nil {
-				return model.IntentOutcome{}, readErr
+				if readErr != nil {
+					return model.IntentOutcome{}, readErr
+				}
+				if existing.State == model.DeliveryStatePending {
+					return model.IntentOutcome{}, nil
+				}
+				intentState = attemptStateToIntentState(existing.State)
+				lastError = existing.Error
+				if mine && existing.ReplyID != nil {
+					appendReceipt = true
+					receipt = messageDeliveryReceipt(*in.message, in.actor, existing, in.title)
+				}
+			default:
+				return model.IntentOutcome{}, err
 			}
-			if existing.State == model.DeliveryStatePending {
-				return model.IntentOutcome{}, nil
-			}
-			intentState = attemptStateToIntentState(existing.State)
-			lastError = existing.Error
-			if mine && existing.ReplyID != nil {
-				appendReceipt = true
-				receipt = messageDeliveryReceipt(*in.answeredMessage, in.answeredActor, existing, in.answeredTitle)
-			}
-		default:
-			return model.IntentOutcome{}, err
 		}
 	}
 
@@ -269,7 +260,7 @@ func (s *server) settleRelayIntent(
 				return err
 			}
 			if wrote && !in.clearClaim {
-				if err := graphstore.QueueReached(b, reachedState, reachedSession, in.answeredActor, reachedAt, graphstore.LatestEvent); err != nil {
+				if err := graphstore.QueueReached(b, reachedState, reachedSession, in.actor, reachedAt, graphstore.LatestEvent); err != nil {
 					return err
 				}
 			}
@@ -280,6 +271,11 @@ func (s *server) settleRelayIntent(
 		return nil
 	}); err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if fence != nil {
+		if err := fence(ctx, tx); err != nil {
+			return model.IntentOutcome{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
@@ -292,9 +288,8 @@ func (s *server) settleRelayIntent(
 
 // settleIntentSQL settles one delivery intent: its state, its last error and its settle time,
 // with no further try, guarded on the intent still being pending. $1 is the intent's id, $2 its
-// state and $3 its last error. It is one statement because the settle runs it two ways - queued
-// on the batch that writes the attempt row and its receipt, and alone in the transaction of a
-// settle that writes no attempt row (settleRelayIntent).
+// state and $3 its last error. Every settle queues it on the one batch it sends, whether or not
+// that batch also writes the attempt row and its receipt (settleRelayIntent).
 const settleIntentSQL = `
 		update delivery_intents
 		set state = $2,
@@ -302,17 +297,6 @@ const settleIntentSQL = `
 		    settled_at = now(),
 		    next_attempt_at = null
 		where id = $1 and state = 'pending'`
-
-// markIntentSettledTx runs settleIntentSQL on tx, for the settle that writes no attempt row.
-func markIntentSettledTx(ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string) error {
-	_, err := tx.Exec(ctx, settleIntentSQL, intentID, state, lastError)
-	return err
-}
-
-func notifyIntentSettledTx(ctx context.Context, tx pgx.Tx, intentID string) error {
-	_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, model.DeliverySettledChannel, intentID)
-	return err
-}
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -453,16 +437,15 @@ func (s *server) relayCommentIntent(
 	case state.refuseReason != "":
 		failure := state.refuseReason
 		return s.settleRelayIntent(ctx, relaySettleInput{
-			intent:          intent,
-			claim:           state.claim,
-			intentState:     model.IntentRefused,
-			attemptState:    model.DeliveryStateFailed,
-			failure:         &failure,
-			clearClaim:      state.superseded,
-			updateAttempt:   true,
-			receipt:         commentDeliveryReceipt(comment, comment.Author, attempt),
-			answeredComment: &comment,
-			answeredActor:   comment.Author,
+			intent:        intent,
+			claim:         state.claim,
+			intentState:   model.IntentRefused,
+			attemptState:  model.DeliveryStateFailed,
+			failure:       &failure,
+			clearClaim:    state.superseded,
+			updateAttempt: true,
+			comment:       &comment,
+			actor:         comment.Author,
 		}, fence)
 	}
 
@@ -489,14 +472,13 @@ func (s *server) relayCommentIntent(
 	if !held {
 		// Another sender or delete moved the claim while resolving: check the row in settle.
 		return s.settleRelayIntent(ctx, relaySettleInput{
-			intent:          intent,
-			claim:           state.claim,
-			intentState:     model.IntentFailed,
-			attemptState:    model.DeliveryStateFailed,
-			updateAttempt:   true,
-			receipt:         commentDeliveryReceipt(comment, comment.Author, recorded),
-			answeredComment: &comment,
-			answeredActor:   comment.Author,
+			intent:        intent,
+			claim:         state.claim,
+			intentState:   model.IntentFailed,
+			attemptState:  model.DeliveryStateFailed,
+			updateAttempt: true,
+			comment:       &comment,
+			actor:         comment.Author,
 		}, fence)
 	}
 
@@ -521,27 +503,30 @@ func (s *server) relayCommentIntent(
 	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
 	ctx = model.WithIntentSendAnswered(ctx)
 
-	now, err := s.relayNow(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if s.intentShouldRetry(intent, recorded.CreatedAt, outcome, now) {
-		return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
+	// The clock is read only where the outcome may be retried: intentShouldRetry answers no for
+	// a send that landed, and in production relayNow is a round trip to the database.
+	if outcome.failure != "" {
+		now, err := s.relayNow(ctx)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if s.intentShouldRetry(intent, recorded.CreatedAt, outcome, now) {
+			return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
+		}
 	}
 
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	return s.settleRelayIntent(ctx, relaySettleInput{
-		intent:          intent,
-		claim:           renewed,
-		intentState:     intentStateForOutcome(outcome),
-		attemptState:    attemptState,
-		envelopeID:      outcome.envelopeID,
-		duplicate:       outcome.duplicate,
-		failure:         failure,
-		updateAttempt:   true,
-		receipt:         commentDeliveryReceipt(comment, comment.Author, recorded),
-		answeredComment: &comment,
-		answeredActor:   comment.Author,
+		intent:        intent,
+		claim:         renewed,
+		intentState:   intentStateForOutcome(outcome),
+		attemptState:  attemptState,
+		envelopeID:    outcome.envelopeID,
+		duplicate:     outcome.duplicate,
+		failure:       failure,
+		updateAttempt: true,
+		comment:       &comment,
+		actor:         comment.Author,
 	}, fence)
 }
 
@@ -751,15 +736,14 @@ func (s *server) relayMessageIntent(
 	case state.refuseReason != "":
 		failure := state.refuseReason
 		return s.settleRelayIntent(ctx, relaySettleInput{
-			intent:          intent,
-			claim:           state.claim,
-			intentState:     model.IntentRefused,
-			attemptState:    model.DeliveryStateFailed,
-			failure:         &failure,
-			updateAttempt:   true,
-			receipt:         messageDeliveryReceipt(message, actor, attempt, ""),
-			answeredMessage: &message,
-			answeredActor:   actor,
+			intent:        intent,
+			claim:         state.claim,
+			intentState:   model.IntentRefused,
+			attemptState:  model.DeliveryStateFailed,
+			failure:       &failure,
+			updateAttempt: true,
+			message:       &message,
+			actor:         actor,
 		}, fence)
 	}
 
@@ -790,15 +774,14 @@ func (s *server) relayMessageIntent(
 	if stands {
 		failure := supersededByModeChangeText
 		return s.settleRelayIntent(ctx, relaySettleInput{
-			intent:          intent,
-			claim:           state.claim,
-			intentState:     model.IntentRefused,
-			attemptState:    model.DeliveryStateFailed,
-			failure:         &failure,
-			updateAttempt:   true,
-			receipt:         messageDeliveryReceipt(message, actor, attempt, ""),
-			answeredMessage: &message,
-			answeredActor:   actor,
+			intent:        intent,
+			claim:         state.claim,
+			intentState:   model.IntentRefused,
+			attemptState:  model.DeliveryStateFailed,
+			failure:       &failure,
+			updateAttempt: true,
+			message:       &message,
+			actor:         actor,
 		}, fence)
 	}
 
@@ -810,15 +793,14 @@ func (s *server) relayMessageIntent(
 	}
 	if !held {
 		return s.settleRelayIntent(ctx, relaySettleInput{
-			intent:          intent,
-			claim:           state.claim,
-			intentState:     model.IntentFailed,
-			attemptState:    model.DeliveryStateFailed,
-			updateAttempt:   true,
-			receipt:         messageDeliveryReceipt(message, actor, attempt, resolved.title),
-			answeredMessage: &message,
-			answeredActor:   actor,
-			answeredTitle:   resolved.title,
+			intent:        intent,
+			claim:         state.claim,
+			intentState:   model.IntentFailed,
+			attemptState:  model.DeliveryStateFailed,
+			updateAttempt: true,
+			message:       &message,
+			actor:         actor,
+			title:         resolved.title,
 		}, fence)
 	}
 	message = pending.message
@@ -832,18 +814,21 @@ func (s *server) relayMessageIntent(
 	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
 	ctx = model.WithIntentSendAnswered(ctx)
 
-	now, err := s.relayNow(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if s.intentShouldRetry(intent, attempt.CreatedAt, outcome, now) {
-		return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
+	// The clock is read only where the outcome may be retried (relayCommentIntent says why).
+	if outcome.failure != "" {
+		now, err := s.relayNow(ctx)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if s.intentShouldRetry(intent, attempt.CreatedAt, outcome, now) {
+			return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
+		}
 	}
 	// A message to a session the listener has no record of, past the listener's take-over
 	// window, is queued by Dispatch itself through Deps.AgentPublisher, after re-checking the
 	// claim (Decision 1, queueForUnknownSession).
 	if s.mayQueueForUnknownSession(message, pending, isConnectedOnly, outcome.failure) {
-		renewed, stillHeld, err := s.holdMessageDeliveryClaim(ctx, message, pending, pending, intent.ID)
+		renewed, stillHeld, err := s.renewMessageIntentClaim(ctx, message, pending, intent.ID)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -855,18 +840,17 @@ func (s *server) relayMessageIntent(
 
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	return s.settleRelayIntent(ctx, relaySettleInput{
-		intent:          intent,
-		claim:           pending.attemptClaim,
-		intentState:     intentStateForOutcome(outcome),
-		attemptState:    attemptState,
-		envelopeID:      outcome.envelopeID,
-		duplicate:       outcome.duplicate,
-		failure:         failure,
-		updateAttempt:   true,
-		receipt:         messageDeliveryReceipt(message, actor, attempt, pending.resolved.title),
-		answeredMessage: &message,
-		answeredActor:   actor,
-		answeredTitle:   pending.resolved.title,
+		intent:        intent,
+		claim:         pending.attemptClaim,
+		intentState:   intentStateForOutcome(outcome),
+		attemptState:  attemptState,
+		envelopeID:    outcome.envelopeID,
+		duplicate:     outcome.duplicate,
+		failure:       failure,
+		updateAttempt: true,
+		message:       &message,
+		actor:         actor,
+		title:         pending.resolved.title,
 	}, fence)
 }
 
@@ -967,23 +951,76 @@ func (s *server) prepareMessageIntentSend(
 		urgency:       urgency,
 		connectedOnly: connectedOnly,
 	}
-	err = tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries",
-		`,
-			    session_id = coalesce(nullif(session_id, ''), $4)`,
-		`message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3`,
-		"claimed_at, session_id", "$5"),
-		message.ID, claim.attempt, claim.claimedAt, resolved.attemptSessionID, intent.ID,
-	).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pendingMessageDelivery{}, false, nil
-	}
+	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
 	if err != nil {
 		return pendingMessageDelivery{}, false, err
+	}
+	if !held {
+		return pendingMessageDelivery{}, false, nil
 	}
 	if err := finishPendingMessageDelivery(ctx, tx, s, message, nil, &pending); err != nil {
 		return pendingMessageDelivery{}, false, err
 	}
 	return pending, true, nil
+}
+
+// messageIntentClaimSQL is the statement both relay writes of a message attempt's claim run
+// (intentClaimMirrorSQL, Decision 1): it renews claimed_at on message_deliveries, pins a row
+// still unpinned to $4, mirrors that same claim onto the delivery intent $5 names and stamps
+// its first try, and answers the row's claim and session. $1 is the message, $2 the attempt and
+// $3 the claim this relay holds.
+var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
+	`,
+			    session_id = coalesce(nullif(session_id, ''), $4)`,
+	`message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3`,
+	"claimed_at, session_id", "$5")
+
+// renewMessageIntentClaimTx runs messageIntentClaimSQL on tx for pending's attempt of messageID,
+// writing the renewed claim and the session the row names onto pending. held is false, with
+// pending untouched, when the claim is no longer this relay's: the attempt was answered, taken
+// by another sender or settled by its post's delete meanwhile, and the settle that follows
+// reads which. The relay keeps this write of its own rather than taking the sender's
+// (holdMessageDeliveryClaim), which dispatch://INFRA-7180's pull request deletes with the
+// sender.
+func renewMessageIntentClaimTx(
+	ctx context.Context, tx pgx.Tx, messageID, intentID string, pending *pendingMessageDelivery,
+) (held bool, err error) {
+	var claimedAt time.Time
+	var sessionID string
+	err = tx.QueryRow(ctx, messageIntentClaimSQL,
+		messageID, pending.attempt, pending.claimedAt, pending.resolved.attemptSessionID, intentID,
+	).Scan(&claimedAt, &sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	pending.claimedAt, pending.resolved.attemptSessionID = claimedAt, sessionID
+	return true, nil
+}
+
+// renewMessageIntentClaim is renewMessageIntentClaimTx in a transaction of its own, for the
+// relay's re-check of its claim before it queues a message for a session the listener has no
+// record of (queueForUnknownSession). It answers pending unchanged, and held = false, where the
+// claim is no longer this relay's.
+func (s *server) renewMessageIntentClaim(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery, intentID string,
+) (pendingMessageDelivery, bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return pending, false, err
+	}
+	defer tx.Rollback(ctx)
+	next := pending
+	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
+	if err != nil || !held {
+		return pending, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return pending, false, err
+	}
+	return next, true, nil
 }
 
 // newerMessageAttemptInAnotherModeStands reports whether an attempt of the message later than

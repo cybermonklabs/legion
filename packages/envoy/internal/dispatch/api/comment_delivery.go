@@ -27,9 +27,7 @@ import (
 
 // ResolvedMention binds a canonical mention to the session that owned it when the comment was
 // created. SessionID is nil when no live holder was found; attemptSessionID remains internal so
-// legacy message attempts retain their existing session-id representation. unanswered says the
-// lookup was cut short by its bound while the request was still live (resolveMentionTarget), so
-// the listener has not said who holds the target.
+// legacy message attempts retain their existing session-id representation.
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -38,7 +36,6 @@ type ResolvedMention struct {
 
 	title            string
 	attemptSessionID string
-	unanswered       bool
 }
 
 // mentionLookupTimeout bounds each listener read of a role's holder that a mention's sender makes
@@ -72,7 +69,6 @@ func (s *server) resolveMentionTarget(
 	sessionID, title, resolveError := s.resolveDeliveryTarget(lookup, route, delivery)
 	if sessionID == "" && resolveError != "" && ctx.Err() == nil &&
 		errors.Is(lookup.Err(), context.DeadlineExceeded) {
-		item.unanswered = true
 		return item
 	}
 	item.title = title
@@ -1407,10 +1403,7 @@ func (s *server) commitMentionRetryIntent(
 ) (model.CommentDelivery, retriedIntent, error) {
 	attempt := claimed.pending
 	if attempt == nil {
-		opened, err := scanCommentDelivery(tx.QueryRow(ctx, `
-			select `+commentDeliveryColumns+` from comment_deliveries
-			where comment_id = $1 and target = $2 and attempt = $3
-		`, claimed.comment.ID, target, claimed.attempt))
+		opened, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
 		if err != nil {
 			return model.CommentDelivery{}, retriedIntent{}, err
 		}

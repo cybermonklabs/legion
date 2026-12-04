@@ -64,10 +64,10 @@ type mentionSend struct {
 	created model.Event
 	mention ResolvedMention
 	actor   model.Actor
-	// attempt is the number of the comment_deliveries row the send was queued for: the owed row a
-	// send the delivery sweep handed over, held behind an earlier event of its comment's owner
-	// (mentionHeldForOrder), was sending. No write queues a send: a comment commits its mentions'
-	// delivery intents, which the outbox relays (dispatch://INFRA-7343).
+	// attempt is the number of the comment_deliveries row the send was queued for. Nothing of
+	// this build queues one: a comment commits its mentions' delivery intents, which the outbox
+	// relays (dispatch://INFRA-7343), so no path of this build reaches this sender, and it stays
+	// for dispatch://INFRA-7180's pull request to delete.
 	attempt int
 	// claimed is the claim this process holds on that row: renewed by the send that handed it to
 	// the sender held (mentionHeldForOrder), written again while the send waits on its lane
@@ -166,9 +166,11 @@ func (m mentionSend) lane() laneKey {
 	return laneKey{recipient: m.mention.Target}
 }
 
-// mentionSender delivers the comment mentions the delivery sweep hands it held behind an earlier
-// event of their comment's owner (mentionHeldForOrder): no write queues a send, since a comment
-// commits its mentions' delivery intents, which the outbox relays (dispatch://INFRA-7343). It
+// mentionSender delivered the comment mentions the delivery sweep handed it held behind an
+// earlier event of their comment's owner (mentionHeldForOrder). Nothing of this build hands it
+// one, since a comment commits its mentions' delivery intents, which the outbox relays
+// (dispatch://INFRA-7343), so it is unreachable here and stays for dispatch://INFRA-7180's pull
+// request to delete with the sweep's sender. It
 // keeps one FIFO lane per recipient (mentionSend.lane), so each recipient gets the sends of one
 // lane in the order they were queued. role:X shares its holder's lane only when its lookup found
 // the holder; an unanswered role:X is keyed by its string, so two comments to one recipient can

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -38,33 +39,83 @@ func intentAddressee(target string) string {
 
 // mentionForTarget builds the mention shape a comment create or edit stores in comment_mentions,
 // its event payload and its answer: resolved_session_id names the session for a session: target
-// and is nil for a role: target, whose holder the relay resolves at delivery.
+// and is nil for a role: target, whose holder the relay resolves at delivery
+// (model.MentionSession, the one rule for the session a target names).
 func mentionForTarget(target, delivery string) model.Mention {
 	var sessionID *string
-	if id, ok := strings.CutPrefix(target, "session:"); ok && id != "" {
+	if id, named := model.MentionSession("", target); named {
 		sessionID = &id
 	}
 	return model.Mention{Target: target, Delivery: delivery, SessionID: sessionID}
 }
 
-// commentEventOwnerKey is the ordering owner key of comment's events: issue:<key> or artifact:<id>.
+// commentEventOwnerKey is the ordering owner key of comment's events: issue:<key> or
+// artifact:<id>, the spelling the event broker orders owners by (store.Owner.LockKey).
 func commentEventOwnerKey(comment model.Comment) string {
-	switch {
-	case comment.IssueKey != nil:
-		return "issue:" + *comment.IssueKey
-	case comment.ArtifactID != nil:
-		return "artifact:" + *comment.ArtifactID
+	owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID)
+	if owner == nil {
+		return ""
 	}
-	return ""
+	return owner.LockKey()
 }
 
 // messageEventOwnerKey is the ordering owner key of message's events: issue:<key> for an issue
-// message, or agent:<session> for a direct message or broadcast copy.
+// message, or agent:<session> for a direct message or broadcast copy, which no owner of the
+// store names.
 func messageEventOwnerKey(message model.Message, target string) string {
 	if message.IssueKey != nil {
-		return "issue:" + *message.IssueKey
+		return store.IssueOwner(*message.IssueKey).LockKey()
 	}
 	return "agent:" + intentAddressee(target)
+}
+
+// queueMentionAttempt queues attempt 1 of one mention of commentID on the writer's ledger and
+// leaves the row it inserted in attempt: pending and claimed, with session_id and resolve_error
+// null, since the outbox's relay names the session when it sends and keeps the claim while the
+// intent is pending so an older build's sender does not send it again. The comment's create and
+// its edit write the same row; only the comment_mentions row beside it differs (added_at).
+func queueMentionAttempt(
+	ledger *docs.Ledger, commentID string, mention model.Mention, attempt *model.CommentDelivery,
+) error {
+	return ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
+			values ($1, $2, 1, $3, null, null, 'pending', now())
+			returning `+commentDeliveryColumns,
+			commentID, mention.Target, mention.Delivery,
+		).QueryRow(func(row pgx.Row) error {
+			read, err := scanCommentDelivery(row)
+			*attempt = read
+			return err
+		})
+		return nil
+	})
+}
+
+// queueMentionIntents queues the delivery intent of attempt 1 of each of the mentions on the
+// writer's ledger, each naming the event the write appends (queueLatestEventDeliveryIntent) and
+// keyed as every send of that mention is (model.CommentMentionIdempotencyKey). The comment's
+// create queues one per mention it was written with, its edit one per mention it added.
+func queueMentionIntents(
+	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+) error {
+	ownerKey := commentEventOwnerKey(comment)
+	return ledger.Queue(func(b *store.WriteBatch) error {
+		for _, mention := range mentions {
+			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+				postKind:   model.IntentPostComment,
+				postID:     comment.ID,
+				target:     mention.Target,
+				attempt:    1,
+				eventOwner: ownerKey,
+				addressee:  intentAddressee(mention.Target),
+				reason:     model.IntentReasonMention,
+				delivery:   mention.Delivery,
+				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+			}, ids)
+		}
+		return nil
+	})
 }
 
 // queueLatestEventDeliveryIntent queues one delivery_intents insert on b right after the post's
@@ -73,10 +124,7 @@ func messageEventOwnerKey(message model.Message, target string) string {
 // intent's id is appended to ids when the batch runs.
 func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentInsert, ids *[]string) {
 	b.Queue("insert delivery intent", `
-		insert into delivery_intents (
-			post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-			addressee, reason, delivery, connected_only, dedupe_id, claimed_at
-		)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		select
 			$1, $2, $3, $4, e.id, $5, e.seq,
 			$6, $7, $8, $9, $10, now()
@@ -106,10 +154,7 @@ func insertDeliveryIntentTx(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (id string, inserted bool, err error) {
 	err = tx.QueryRow(ctx, `
-		insert into delivery_intents (
-			post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-			addressee, reason, delivery, connected_only, dedupe_id, claimed_at
-		)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		on conflict (post_kind, post_id, target, attempt) do nothing
 		returning id::text

@@ -29,10 +29,8 @@ const replyForbiddenSession = "session may reply only to its own delivery, to on
 // (lookUpRoleHolderReply). A broadcast's copy, whose recipient is resolved before its write
 // (plan v9, D3), names its session from the start and is read by the first branch alone.
 func attemptIsFor(attemptSession, route, session string) bool {
-	if attemptSession != "" {
-		return attemptSession == session
-	}
-	return route == "session:"+session
+	named, ok := model.MentionSession(attemptSession, route)
+	return ok && named == session
 }
 
 // roleHolderReply is what a reply route learned, before its transaction opened, of whether a

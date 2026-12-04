@@ -523,7 +523,7 @@ func (s *server) createStoredMessage(
 				reason:        model.IntentReasonDirect,
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
-				dedupeID:      messageID + ":" + delivery,
+				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
 			}, &intentIDs)
 		}
 		return nil

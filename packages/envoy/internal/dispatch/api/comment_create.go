@@ -211,6 +211,15 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 	return firstUnroutable, unroutable
 }
 
+// maxCommentMentions is how many delivery targets one comment may name, and tooManyMentions what
+// a writer answers past it: the create's own validation (validateCommentMentions) and the edit's
+// count of the mentions it would leave the comment with (editCommentAs) read both, so neither
+// can admit what the other refuses.
+const (
+	maxCommentMentions = 10
+	tooManyMentions    = "mentions allow at most 10 targets"
+)
+
 // validateCommentMentions is the comment's delivery mode and its delivering targets, or the
 // refusal its party set earns. Every refusal is keyed on that set (commentPartiesOf): a
 // delivery mode with no party named anywhere, more delivering parties than the cap, a mode
@@ -227,8 +236,8 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, [
 		}
 		return "", nil, nil
 	}
-	if len(parties.targets) > 10 {
-		return "", nil, errorf(apicode.MentionInput, "mentions allow at most 10 targets")
+	if len(parties.targets) > maxCommentMentions {
+		return "", nil, errorf(apicode.MentionInput, tooManyMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
@@ -557,7 +566,7 @@ type commentRoute struct {
 // the comment's other routes are decided on its mentions' addressees; the comment.created event
 // records it (mentions_decide_routes).
 type commentResolution struct {
-	mentions      []ResolvedMention
+	mentions      []model.Mention
 	route         commentRoute
 	decidesRoutes bool
 }
@@ -574,10 +583,9 @@ func (resolved commentResolution) routeSuppression() (suppressed bool, suppresse
 	}
 	for _, mention := range resolved.mentions {
 		if mention.Target == route {
-			if sessionID, ok := strings.CutPrefix(route, "session:"); ok && sessionID != "" {
-				return true, route, &sessionID
-			}
-			return true, route, nil
+			// The session the mention already names: its target is the route's own string, so
+			// mentionForTarget named that session and no other (model.MentionSession).
+			return true, route, mention.SessionID
 		}
 	}
 	return false, "", nil
@@ -605,19 +613,14 @@ func (s *server) resolveCommentDeliveries(
 	if err != nil {
 		return commentResolution{}, err
 	}
-	wait := route.route != "" || sessionRoutes || input.ReplyTo != nil || input.Anchor != nil || owner.ArtifactID != nil
+	decidesRoutes := route.route != "" || sessionRoutes || input.ReplyTo != nil || input.Anchor != nil || owner.ArtifactID != nil
 	resolved := commentResolution{
-		mentions:      make([]ResolvedMention, len(targets)),
+		mentions:      make([]model.Mention, len(targets)),
 		route:         route,
-		decidesRoutes: wait,
+		decidesRoutes: decidesRoutes,
 	}
 	for index, target := range targets {
-		m := mentionForTarget(target, delivery)
-		resolved.mentions[index] = ResolvedMention{
-			Target:    m.Target,
-			Delivery:  m.Delivery,
-			SessionID: m.SessionID,
-		}
+		resolved.mentions[index] = mentionForTarget(target, delivery)
 	}
 	return resolved, nil
 }
@@ -820,13 +823,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
 	// A session: mention names its session on the mention and in comment_mentions, a role: mention
-	// none; every attempt names none, and the outbox's relay resolves it when it sends.
-	mentions := make([]model.Mention, 0, len(resolvedMentions))
-	for _, resolved := range resolvedMentions {
-		mentions = append(mentions, model.Mention{
-			Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
-		})
-	}
+	// none; every attempt names none, and the outbox's relay resolves it when it sends. The copy
+	// keeps the non-nil empty slice the answer serializes for a comment with no mention.
+	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -995,26 +994,13 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// Attempt 1 commits with its comment, pending and claimed, with session_id and
-		// resolve_error null: the outbox's relay names the session when it sends, and keeps the
-		// claim while the intent is pending so older builds' senders do not send it again.
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-				values ($1, $2, 1, $3, null, null, 'pending', now())
-				returning `+commentDeliveryColumns,
-				comment.ID, mention.Target, mention.Delivery,
-			).QueryRow(func(row pgx.Row) error {
-				attempt, err := scanCommentDelivery(row)
-				attempts[index] = attempt
-				return err
-			})
-			return nil
-		}); err != nil {
+		// Attempt 1 commits with its comment (queueMentionAttempt).
+		if err := queueMentionAttempt(ledger, comment.ID, mention, &attempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
+
 	referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1056,23 +1042,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	events = append(events, event)
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
-		ownerKey := commentEventOwnerKey(comment)
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			for _, mention := range resolvedMentions {
-				queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-					postKind:   model.IntentPostComment,
-					postID:     comment.ID,
-					target:     mention.Target,
-					attempt:    1,
-					eventOwner: ownerKey,
-					addressee:  intentAddressee(mention.Target),
-					reason:     model.IntentReasonMention,
-					delivery:   mention.Delivery,
-					dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
-				}, &intentIDs)
-			}
-			return nil
-		}); err != nil {
+		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

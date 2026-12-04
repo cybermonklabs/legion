@@ -238,27 +238,17 @@ func eventOfPost(t *testing.T, database *store.Store, eventType, post string) in
 	return id
 }
 
-// deliveryIntentColumns are the columns of delivery_intents in model.DeliveryIntent's order; an
-// intent with no event reads an empty owner and a seq of 0.
-const deliveryIntentColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
-	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
-	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, last_error, created_at, settled_at`
-
 // readDeliveryIntents is every delivery intent the pool holds committed under where (SQL over
-// delivery_intents, with args), oldest first.
+// delivery_intents, with args), oldest first. It reads them with the package's own select list
+// and scanner, so a column the product adds is read here too - first_tried_at, which a reader
+// of its own left out, reading every intent as never tried.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
-	rows, err := database.Pool.Query(ctx, `select `+deliveryIntentColumns+` from delivery_intents where `+where+` order by created_at, id`, args...)
+	rows, err := database.Pool.Query(ctx,
+		`select `+intentSelectColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
-		var intent model.DeliveryIntent
-		err := row.Scan(&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
-			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery, &intent.ConnectedOnly,
-			&intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt, &intent.LastError,
-			&intent.CreatedAt, &intent.SettledAt)
-		return intent, err
-	})
+	return pgx.CollectRows(rows, scanIntentRow)
 }
 
 // intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
@@ -323,7 +313,7 @@ func awaitIntentSettled(t *testing.T, database *store.Store, id string) model.De
 func awaitFailedTry(t *testing.T, database *store.Store, id string, tries int) model.DeliveryIntent {
 	t.Helper()
 	return awaitIntent(t, database, id, fmt.Sprintf("to be tried %d times and backed off", tries), func(intent model.DeliveryIntent) bool {
-		if intent.State != model.IntentPending && intent.AttemptCount > 0 {
+		if intent.State != model.IntentPending {
 			t.Fatalf("the delivery intent %s settled %s after a failure the relay tries again after: %+v", id, intent.State, intent)
 		}
 		return intent.AttemptCount >= tries && intent.LastError != nil && intent.NextAttemptAt != nil
@@ -589,11 +579,12 @@ type standInListener struct {
 	url   string
 	lanes *agentLanes
 
-	mu        sync.Mutex
-	answers   map[string]string
-	holders   map[string]string
-	sends     []standInSend
-	envelopes int
+	mu          sync.Mutex
+	answers     map[string]string
+	holders     map[string]string
+	roleOutages map[string]bool
+	sends       []standInSend
+	envelopes   int
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
@@ -621,7 +612,10 @@ func (s standInSend) String() string {
 // as answers says, and the roles holders names, each held by its session.
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
-	l := &standInListener{lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{}}
+	l := &standInListener{
+		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
+		roleOutages: map[string]bool{},
+	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -674,12 +668,19 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 	_ = json.NewEncoder(w).Encode(standInSessionRow(id))
 }
 
-// writeRole answers GET /v1/roles/<role> with the role's holder, or the listener's 404 for a role
-// no session claims.
+// writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
+// session claims, and 503 "service starting" for one failRoleLookup set down - a listener that is
+// not up, which is a transport failure the relay retries, leaving the attempt named by no session.
 func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	l.mu.Lock()
 	holder, held := l.holders[role]
+	down := l.roleOutages[role]
 	l.mu.Unlock()
+	if down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		return
+	}
 	if !held {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no holder for role ` + role + `","reason":"unclaimed"}`))
@@ -689,6 +690,14 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 		"role": role, "holder": holder, "title": holder, "capabilities": []string{"steer", "btw", "aside"},
 		"holder_state": dispatchenvoy.StateLive, "last_seen": standInLastSeen,
 	})
+}
+
+// failRoleLookup leaves the stand-in answering every read of role's holder with an outage, so the
+// relay cannot name the holder while the outbox's claim store still can.
+func (l *standInListener) failRoleLookup(role string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roleOutages[role] = true
 }
 
 // writeSend answers POST /v1/messages/send as its target session is set to answer.
@@ -801,8 +810,10 @@ func (l *standInListener) allSends() []standInSend {
 	return slices.Clone(l.sends)
 }
 
-// answeredSends is the sends of sends the stand-in did not answer answered, in arrival order.
-func answeredSends(sends []standInSend, answered string) []standInSend {
+// sendsAnsweredOtherThan is the sends of sends the stand-in answered as something other than
+// answered, in arrival order: the sends it took, where answered is the refusal under which it
+// took none.
+func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend {
 	return slices.DeleteFunc(slices.Clone(sends), func(send standInSend) bool { return send.answered == answered })
 }
 

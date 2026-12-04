@@ -815,8 +815,10 @@ type server struct {
 	// eventMarks is the event log marks the relay's generation starts and GET /auth/whoami bound
 	// the ids a writer can still hold open by (event_marks.go).
 	eventMarks eventMarks
-	// mentions sends the comment mentions the delivery sweep hands it held behind an earlier event
-	// of their comment's owner (comment_mention_sender.go), on every server register mounts.
+	// mentions sent the comment mentions the delivery sweep handed it held behind an earlier
+	// event of their comment's owner (comment_mention_sender.go). Nothing of this build hands it
+	// one - the outbox's relay is this build's one sender - and it stays, mounted on every
+	// server, for dispatch://INFRA-7180's pull request to delete with the sender.
 	mentions *mentionSender
 	// settleNotices holds this process's requests waiting for the relay to settle the delivery
 	// intent their write committed (delivery_intent_wait.go), and register registers its
@@ -824,8 +826,8 @@ type server struct {
 	// requests answer the attempt their write committed and wait for nothing.
 	settleNotices *settleNotices
 	// detached is everything that runs on past the client that started it: every keyed write's
-	// handler (keyedWrites, which runs it on a context the client's going away does not cancel) and
-	// every delivery nothing waits for (a sweep's resumed attempts). Each runs on a context the
+	// handler (keyedWrites, which runs it on a context the client's going away does not cancel).
+	// Each runs on a context the
 	// request's end does not cancel, and shutdown
 	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
@@ -1053,8 +1055,8 @@ type Background struct {
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction that calls fence, the
-	// outbox's lock of its publisher hold, before it writes. The outbox calls it for each intent
-	// it relays (outbox.Deps.Intents, through outbox.IntentRelayFunc). Nil relays nothing.
+	// outbox's lock of its publisher hold, as the last statement before its commit. The outbox
+	// calls it for each intent it relays (outbox.Deps.Intents, through outbox.IntentRelayFunc).
 	RelayIntent func(ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)
 }
 
