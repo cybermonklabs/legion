@@ -389,6 +389,7 @@ const featureCode = new Map<string, string>();
 function codeOf(relativePath: string, file: string): string {
   let code = featureCode.get(relativePath);
   if (code === undefined) {
+    // census: checks how source is written: feature modules reuse shared controls rather than redefining them locally
     code = stripComments(readFileSync(file, "utf8"), relativePath);
     featureCode.set(relativePath, code);
   }

@@ -246,19 +246,19 @@ const rows: readonly Row[] = [
     what: "a read under the census comment of three words is an item",
     expected: 1,
   },
-  // R-T12 and R-T13 hold that a name is read through the `const` its own scope binds, and that a
-  // path is the literal it ends in, not every literal a `const` named anywhere in it holds.
+  // R-T12 and R-T13 hold that a read whose path is not built of literals is an item in a file that
+  // names a .ts or .tsx path, while a path ending in a literal of another kind stays none.
   {
     id: "R-T12",
     rule: sourceTextRead,
-    what: "a read of a loop's variable or a parameter, where another scope binds the name to a .tsx path, is none",
-    expected: 0,
+    what: "a read of a loop's variable or a parameter, in a file that names a .tsx path, is an item",
+    expected: 2,
   },
   {
     id: "R-T13",
     rule: sourceTextRead,
-    what: "a read of a path under a property of a const that holds a .ts literal is none",
-    expected: 0,
+    what: "a read of a property in a file that names a .ts path is an item, and a read whose path ends in a literal of another kind is none",
+    expected: 1,
   },
   {
     id: "R-T14",
@@ -280,6 +280,30 @@ const rows: readonly Row[] = [
     rule: sourceTextRead,
     what: "a read of app.tsx under a name destructured off a require of node:fs or an import() of fs/promises is an item",
     expected: 1,
+  },
+  {
+    id: "R-T17",
+    rule: sourceTextRead,
+    what: "a read of a parameter or a loop variable in a file that names a .ts or .tsx path is an item",
+    expected: 1,
+  },
+  {
+    id: "R-T18",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal in a file that names web/src or a src/ segment is an item",
+    expected: 1,
+  },
+  {
+    id: "R-T19",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal in a file that names only .json paths is none",
+    expected: 0,
+  },
+  {
+    id: "R-T20",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal under the census comment of eight words or more is none",
+    expected: 0,
   },
 
   {
@@ -491,8 +515,8 @@ const rows: readonly Row[] = [
   {
     id: "R-Q4",
     rule: handSql,
-    what: "a statement reading a constant that names no table is none",
-    expected: 0,
+    what: "a statement reading a constant that names no table, handed to sql of e2e/psql.ts, is an item",
+    expected: 2,
   },
   {
     id: "R-Q5",
@@ -512,7 +536,7 @@ const rows: readonly Row[] = [
     id: "R-Q9",
     rule: handSql,
     what: "a statement making a temporary table is an item",
-    expected: 1,
+    expected: 2,
   },
   {
     id: "R-Q10",
@@ -536,6 +560,54 @@ const rows: readonly Row[] = [
     id: "R-Q13",
     rule: handSql,
     what: "a jq program filtering on a field named from, and building a key of that name, is none",
+    expected: 0,
+  },
+  {
+    id: "R-Q14",
+    rule: handSql,
+    what: "a string or template passed to sql or sqlAt of e2e/psql.ts, under any local name, is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q15",
+    rule: handSql,
+    what: "a string or template written to a psql child's stdin is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q16",
+    rule: handSql,
+    what: "a string passed to a database client's query, unsafe, exec or execute method is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q17",
+    rule: handSql,
+    what: "a sql or Bun.sql tagged template is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q18",
+    rule: handSql,
+    what: "a psql -c argument or psql heredoc body is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q19",
+    rule: handSql,
+    what: "a statement that matches a SQL shape and is passed to a database client or psql is one item, not two",
+    expected: 1,
+  },
+  {
+    id: "R-Q20",
+    rule: handSql,
+    what: "a page.evaluate string, a RegExp.exec call and a query call on page, document or locator are none",
+    expected: 0,
+  },
+  {
+    id: "R-Q21",
+    rule: handSql,
+    what: "a statement reading a constant that names no table, in a literal that no client call takes, is none",
     expected: 0,
   },
 
@@ -582,19 +654,43 @@ const rows: readonly Row[] = [
     what: "an execSync whose command line runs psql is an item",
     expected: 1,
   },
-  // R-P9 and R-P10 hold that a child is found by its module and its export: an execSync of another
-  // module is none, and exec through a namespace or under an alias through promisify is a child.
+  // R-P9 and R-P10 hold that a psql command line starts a child whatever helper or import takes it:
+  // an execSync of another module, and exec through a namespace or under an alias through promisify.
   {
     id: "R-P9",
     rule: psqlChild,
-    what: "an execSync of a psql command line imported from a module that is not child_process is none",
-    expected: 0,
+    what: "an execSync of a psql command line imported from a module that is not child_process is an item, as any helper's is",
+    expected: 1,
   },
   {
     id: "R-P10",
     rule: psqlChild,
     what: "exec of child_process through a namespace, and under an alias through promisify, whose command line runs psql is an item",
     expected: 1,
+  },
+  {
+    id: "R-P11",
+    rule: psqlChild,
+    what: "a call of a helper with an options object whose argv property starts with psql is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P12",
+    rule: psqlChild,
+    what: "a call of any helper with an argv array, directly or through a const, whose first word ends in /psql is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P13",
+    rule: psqlChild,
+    what: "a call of any helper with a command line whose program is psql, as an argument or an options property, is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P14",
+    rule: psqlChild,
+    what: "a call of a helper with an argv array whose first element is pg_dump is none",
+    expected: 0,
   },
 
   { id: "R-L1", rule: shellSleep, what: "a sleep of five seconds is an item", expected: 1 },

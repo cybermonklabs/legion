@@ -122,3 +122,147 @@ CREATE TABLE x (id int);
 #!/usr/bin/env bash
 expect A9 "the longest block is long" true --arg b "$id" '[.[] | select(.id == $b) | .to - .from][0] > 32000'
 jq -c '[.blocks[] | {id: .id, from: .start}] | map(select(.from != null))' "$work/body"
+=== R-Q14 packages/dispatch/e2e/legion-state-seed.ts
+import { sql } from "./psql";
+
+export async function notify(project: string): Promise<void> {
+  await sql(`SELECT pg_notify('dispatch_legion_state', ${project})`);
+}
+=== R-Q14 packages/dispatch/e2e/failed-room.e2e.ts
+import { sql } from "./psql";
+
+export async function cancel(pid: string): Promise<string> {
+  return await sql(`select pg_cancel_backend(${pid})`);
+}
+=== R-Q14 packages/dispatch/e2e/harness-postgres.ts
+import { sqlAt } from "./psql";
+
+export async function ping(url: string): Promise<string> {
+  return await sqlAt(url, ["select 1"]);
+}
+=== R-Q14 packages/dispatch/e2e/aliased-psql.ts
+import { sql as run } from "./psql";
+
+export async function vacuum(): Promise<void> {
+  await run("VACUUM ANALYZE");
+}
+=== R-Q15 packages/dispatch/e2e/reset.e2e.ts
+import { spawnPsql } from "./psql";
+
+export function lock(key: string): void {
+  const holder = spawnPsql("holder");
+  holder.stdin.write(`select pg_advisory_lock(${key});\n`);
+}
+=== R-Q15 packages/dispatch/e2e/reset.e2e.ts
+import { spawnPsql } from "./psql";
+
+export function block(key: string): void {
+  const abandoned = spawnPsql();
+  abandoned.stdin.write(
+    `begin;\nlock table agent_read_tokens in access exclusive mode;\nselect pg_advisory_lock(${key});\n`
+  );
+}
+=== R-Q15 packages/dispatch/e2e/direct-spawn.ts
+import { spawn } from "node:child_process";
+
+export function lock(url: string): void {
+  const child = spawn("psql", [url]);
+  child.stdin.write("begin; lock table issues in share mode;\n");
+}
+=== R-Q16 packages/dispatch/e2e/client-calls.ts
+export async function query(client: { query(s: string): Promise<unknown> }): Promise<void> {
+  await client.query("LISTEN dispatch_events");
+}
+=== R-Q16 packages/dispatch/e2e/client-calls.ts
+export async function query(db: { unsafe(s: string): Promise<unknown> }): Promise<void> {
+  await db.unsafe("BEGIN; LOCK TABLE issues IN ACCESS EXCLUSIVE MODE");
+}
+=== R-Q16 packages/dispatch/e2e/client-calls.ts
+export async function query(db: { exec(s: string): Promise<unknown> }): Promise<void> {
+  await db.exec("SET statement_timeout = '5s'");
+}
+=== R-Q16 packages/dispatch/e2e/client-calls.ts
+export async function query(db: { execute(s: string): Promise<unknown> }): Promise<void> {
+  await db.execute("SHOW server_version");
+}
+=== R-Q17 packages/dispatch/e2e/bun-sql.ts
+import { sql } from "bun";
+
+export async function ping(key: number): Promise<unknown> {
+  return await sql`select pg_advisory_lock(${key})`;
+}
+=== R-Q17 packages/dispatch/e2e/bun-sql.ts
+export async function ping(): Promise<unknown> {
+  return await Bun.sql`SELECT version()`;
+}
+=== R-Q18 packages/dispatch/e2e/psql-c.ts
+import { runBounded } from "./bounded";
+
+export async function ask(url: string): Promise<unknown> {
+  return await runBounded({
+    argv: ["psql", "-XAtqw", "--dbname", url, "-c", "select current_database(), inet_server_port()"],
+  });
+}
+=== R-Q18 packages/dispatch/e2e/psql-c.ts
+import { execSync } from "node:child_process";
+
+export function ask(url: string): string {
+  return execSync(`psql ${url} -Atc "select pg_is_in_recovery()"`).toString();
+}
+=== R-Q18 packages/dispatch/e2e/acceptance/replace-blocks.sh
+#!/usr/bin/env bash
+env -u PGHOSTADDR PGCONNECT_TIMEOUT=10 \
+  psql -XAtqw --dbname="$1" -c 'select current_database(), inet_server_port()' \
+  </dev/null 2>/dev/null
+=== R-Q18 packages/dispatch/e2e/acceptance/lease.sh
+#!/usr/bin/env bash
+env -u PGHOSTADDR psql "$database_url" -Atq <<SQL
+select pg_advisory_lock(hashtext('lease'));
+SQL
+=== R-Q19 packages/dispatch/e2e/dedupe.ts
+import { sql } from "./psql";
+
+export async function ids(): Promise<string> {
+  return await sql("SELECT id FROM issues");
+}
+=== R-Q19 packages/dispatch/e2e/dedupe.ts
+export async function ids(client: { query(s: string): Promise<unknown> }): Promise<unknown> {
+  return await client.query("SELECT id FROM issues");
+}
+=== R-Q19 packages/dispatch/e2e/dedupe.ts
+import { sql } from "bun";
+
+export async function ids(): Promise<unknown> {
+  return await sql`SELECT id FROM issues`;
+}
+=== R-Q19 packages/dispatch/e2e/dedupe.ts
+import { runBounded } from "./bounded";
+
+export async function ids(url: string): Promise<unknown> {
+  return await runBounded({ argv: ["psql", url, "-c", "DELETE FROM issues"] });
+}
+=== R-Q20 packages/dispatch/e2e/dom-and-regex.e2e.ts
+import type { Locator, Page } from "@playwright/test";
+
+export async function inspect(page: Page, locator: Locator, text: string): Promise<void> {
+  await page.evaluate("document.title");
+  await locator.evaluate("el => el.textContent");
+  const pattern = /^row (\d+)$/;
+  void pattern.exec(text);
+  void /^row (\d+)$/.exec("row 1");
+  void new RegExp("^row (\\d+)$").exec("row 2");
+  void document.querySelector(".row");
+}
+=== R-Q20 packages/dispatch/e2e/dom-query.ts
+export function read(
+  page: { query(s: string): string },
+  document: { query(s: string): string },
+  locator: { query(s: string): string }
+): void {
+  void page.query("button");
+  void document.query("main");
+  void locator.query("span");
+}
+=== R-Q21 packages/dispatch/e2e/plain-constant.ts
+export const probe = "select 1";
+export const other = "SELECT 3";

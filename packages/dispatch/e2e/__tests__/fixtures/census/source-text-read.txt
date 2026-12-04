@@ -139,3 +139,79 @@ export async function appOf(): Promise<string> {
   const { readFile: load } = await import("fs/promises");
   return await load("../web/src/app.tsx", "utf8");
 }
+=== R-T17 packages/dispatch/web/src/features/issue-page/RowText.closure.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+function visit(file: string): string {
+  return readFileSync(file, "utf8");
+}
+
+const entry = join(import.meta.dir, "RowText.tsx");
+void visit(entry);
+=== R-T17 packages/dispatch/web/src/__tests__/hold-lazy-loads.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const SOURCES = join(import.meta.dir, "..");
+const SCRIPT_EXTENSIONS = new Set([".ts", ".tsx"]);
+
+for (const relative of new Bun.Glob("**/*.{ts,tsx}").scanSync(SOURCES)) {
+  const file = join(SOURCES, relative);
+  void readFileSync(file, "utf8");
+}
+void SCRIPT_EXTENSIONS;
+=== R-T18 packages/dispatch/web/src/features/issue-page/page-typeface.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = "web/src";
+
+function read(path: string): string {
+  return readFileSync(join(import.meta.dir, path), "utf8");
+}
+
+void root;
+void read("page");
+=== R-T18 packages/dispatch/e2e/check-sources.ts
+import { readFile } from "node:fs/promises";
+
+const dir = "packages/dispatch/src/features";
+
+export async function load(entry: string): Promise<string> {
+  void dir;
+  return await readFile(entry, "utf8");
+}
+=== R-T19 packages/dispatch/e2e/__tests__/answers.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const fixture = "answers.json";
+
+function readFixture(name: string): string {
+  return readFileSync(join(import.meta.dir, "fixtures", name), "utf8");
+}
+
+void readFixture(fixture);
+=== R-T19 packages/dispatch/e2e/__tests__/answers.test.ts
+import { readFileSync } from "node:fs";
+
+const fixture = "fixtures/answers.json";
+
+function readFixture(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+void readFixture(fixture);
+=== R-T20 packages/dispatch/web/src/theme/no-raw-colors.test.ts
+import { readFileSync } from "node:fs";
+
+const ext = ".tsx";
+void ext;
+
+function check(file: string): string {
+  // census: checks how source is written: every component file uses theme tokens rather than raw colors
+  return readFileSync(file, "utf8");
+}
+
+void check;

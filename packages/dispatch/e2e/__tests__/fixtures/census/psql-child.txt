@@ -84,3 +84,52 @@ const shellAsync = promisify(shell);
 export async function run(dir: string): Promise<void> {
   await shellAsync(`${dir}/psql -Atc 'select 1'`);
 }
+=== R-P11 packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts
+import { runBounded } from "../bounded";
+
+export async function ask(url: string) {
+  return await runBounded({
+    argv: ["psql", "-XAtqw", "--dbname", url, "-c", "select current_database()"],
+    timeoutMs: 10_000,
+  });
+}
+=== R-P12 packages/dispatch/e2e/statements.ts
+import { runHelper } from "./runner";
+
+const argv = ["/usr/lib/postgresql/16/bin/psql", "-c", "select 1"];
+
+export function ask() {
+  return runHelper(argv);
+}
+=== R-P12 packages/dispatch/e2e/statements.ts
+import { runHelper } from "./runner";
+
+export function ask(dir: string) {
+  return runHelper({ command: [`${dir}/psql`, "-X", "-c", "select 1"] });
+}
+=== R-P13 packages/dispatch/e2e/statements.ts
+import { runShell } from "./runner";
+
+export function ask(url: string) {
+  return runShell({ cmd: `env -u PGHOSTADDR psql ${url} -Atc "select 1"` });
+}
+=== R-P13 packages/dispatch/e2e/statements.ts
+import { runShell } from "./runner";
+
+export function ask() {
+  return runShell("psql -Atc 'select 1'");
+}
+=== R-P14 packages/dispatch/e2e/dump.ts
+import { runBounded } from "./bounded";
+
+export async function dump(url: string) {
+  return await runBounded({ argv: ["pg_dump", "--schema-only", url] });
+}
+=== R-P14 packages/dispatch/e2e/dump.ts
+import { runHelper } from "./runner";
+
+const argv = ["pg_dump", "-Fc"];
+
+export function dump() {
+  return runHelper(argv);
+}

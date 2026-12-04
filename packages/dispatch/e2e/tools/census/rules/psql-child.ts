@@ -1,22 +1,26 @@
 /** Job: Playwright and bun test run a row that starts a psql of its own against the database
  *  and cannot say which rows do, so this rule names each psql child in e2e.
  *
- *  In a code file of `e2e`, an item is a call of `spawn`, `spawnSync`, `execFile` or
- *  `execFileSync` (bare, of a module, or `Bun.spawn` and `Bun.spawnSync`), or of a `const` that
- *  binds `promisify` of one of them, whose command is `psql` or ends in `/psql`: its first
- *  argument as a string, the first word of its argv as an array, or of the `cmd` of its options;
- *  through the `const`s that name them, and past an `env` with its options and assignments. A
- *  call of any export of `node:child_process` or `child_process` (`exec`, `execSync`, `spawn` and
- *  the rest) under any local name or through a namespace (`importOf`), or of a `const` that binds
- *  `promisify` of one, is an item too when its first argument is a command line one of whose
- *  commands (`commandsOf`) is `psql` or a path ending `/psql`: a string or a template literal,
- *  directly or through the `const`s that name it, each substitution standing as one word the
- *  file does not spell. So an `execSync` of `node:child_process` whose command line starts
- *  `psql` is one, and an `execSync` imported from another module is none. A `$` template of Bun's
- *  shell is an item when a command it runs is `psql`. Its content is the call's text. In a shell
- *  file under `e2e`, an item is a command line (`shellParts`) one of whose commands
- *  (`commandsOf`) is `psql`; its content is the line. A comment and `psql` as an argument
- *  (`require_commands psql`) are none. The rule skips `e2e/__recordings__`.
+ *  In a code file of `e2e`, an item is any call (other than a test, a describe or an `expect`
+ *  assertion) that starts the program `psql`, whatever the helper:
+ *
+ *  - a call of `spawn`, `spawnSync`, `execFile` or `execFileSync` (bare, of a module, or
+ *    `Bun.spawn` and `Bun.spawnSync`), or of a `const` that binds `promisify` of one of them,
+ *    whose command is `psql` or ends in `/psql` (as its first argument, as the first word of its
+ *    argv array, or as the `cmd` of its options, past `env` and other prefix commands);
+ *  - a call of any export of `node:child_process` or `child_process` (under any local name or
+ *    namespace, or through `promisify`) whose first argument is a command line one of whose
+ *    commands (`commandsOf`) is `psql`;
+ *  - any call that passes an argv list (an array literal, directly or through `const`s, whose
+ *    command by `commandOf` is `psql`) or a command line whose program is `psql` (a string or
+ *    template literal, directly or through `const`s, other than the bare word `"psql"` alone, one
+ *    of whose commands is `psql`) in any argument or any property of an options object;
+ *  - a `$` template of Bun's shell one of whose commands is `psql`.
+ *
+ *  Its content is the call's or template's text. In a shell file under `e2e`, an item is a
+ *  command line (`shellParts`) one of whose commands (`commandsOf`) is `psql`; its content is the
+ *  line. A comment and `psql` as an argument (`require_commands psql`) are none. The rule skips
+ *  `e2e/__recordings__`.
  */
 
 import * as ts from "typescript";
@@ -29,8 +33,10 @@ import {
   forEachNode,
   importOf,
   isCodeFile,
+  isDescribeCall,
   isShellFile,
   literalText,
+  namesTest,
   oneLine,
   parseCode,
   perFile,
@@ -61,9 +67,20 @@ function promisified(callee: ts.Expression): ts.Expression | undefined {
   return value.arguments[0];
 }
 
+/** Whether a call is `expect(…)` or a matcher on it (`expect(x).toEqual(…)`), which asserts on
+ *  values and starts no child. */
+function isExpectCall(call: ts.CallExpression): boolean {
+  let at: ts.Expression = withoutWrappers(call.expression);
+  while (ts.isPropertyAccessExpression(at)) {
+    at = withoutWrappers(at.expression);
+    if (ts.isCallExpression(at)) at = withoutWrappers(at.expression);
+  }
+  return ts.isIdentifier(at) && at.text === "expect";
+}
+
 /** A word of a command as the file writes it: a literal, or a template's text after its last
  *  substitution (`${dir}/psql` ends in `/psql`); nothing for a word the file does not spell. */
-function wordOf(expression: ts.Expression): string | undefined {
+export function commandWordOf(expression: ts.Expression): string | undefined {
   const at = resolveConst(expression, constSteps);
   const text = literalText(at);
   if (text !== undefined) return text;
@@ -72,33 +89,8 @@ function wordOf(expression: ts.Expression): string | undefined {
   return tail === undefined || tail === "" ? undefined : `…${tail}`;
 }
 
-/** The words of an array the file writes out; none for anything else. */
-function wordsOf(list: ts.Expression | undefined): (string | undefined)[] {
-  const at = list === undefined ? undefined : resolveConst(list, constSteps);
-  return at !== undefined && ts.isArrayLiteralExpression(at) ? at.elements.map(wordOf) : [];
-}
-
-/** The argv a spawning call starts: an array first, the `cmd` of an options object first, or a
- *  command first and the array of its arguments after it; none where the file does not spell it. */
-function argvOf(call: ts.CallExpression): (string | undefined)[] {
-  const [first, second] = call.arguments;
-  if (first === undefined) return [];
-  const command = resolveConst(first, constSteps);
-  if (ts.isArrayLiteralExpression(command)) return wordsOf(command);
-  if (ts.isObjectLiteralExpression(command)) {
-    const cmd = command.properties.find(
-      (property): property is ts.PropertyAssignment =>
-        ts.isPropertyAssignment(property) &&
-        (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
-        property.name.text === "cmd"
-    );
-    return wordsOf(cmd?.initializer);
-  }
-  return [wordOf(command), ...wordsOf(second)];
-}
-
 /** A template's text, each substitution standing as one word the file does not spell. */
-function templateText(template: ts.TemplateLiteral): string {
+export function templateText(template: ts.TemplateLiteral): string {
   if (ts.isNoSubstitutionTemplateLiteral(template)) return template.text;
   return (
     template.head.text + template.templateSpans.map((span) => `…${span.literal.text}`).join("")
@@ -106,24 +98,97 @@ function templateText(template: ts.TemplateLiteral): string {
 }
 
 /** Whether a command line runs `psql`: one of its commands (`commandsOf`) is named so. */
-function runsPsql(line: string): boolean {
+export function runsPsql(line: string): boolean {
   return commandsOf(line).some(({ name }) => name === "psql");
 }
 
-/** Whether a call starts a psql child. Its callee, or the function a name bound to `promisify`
- *  of it calls, is a spawner by name whose argv starts `psql`, or an export of `child_process`
- *  the file imports whose first argument is a command line, as the file spells it, that runs it. */
-function startsPsql(call: ts.CallExpression): boolean {
+export type PsqlCommandLine = {
+  readonly node: ts.StringLiteral | ts.TemplateLiteral;
+  readonly text: string;
+};
+
+/** The string or template literal `expression` names through `const`s, with its shell text. */
+function commandLineOf(expression: ts.Expression): PsqlCommandLine | undefined {
+  const at = resolveConst(expression, constSteps);
+  if (ts.isStringLiteral(at) || ts.isNoSubstitutionTemplateLiteral(at)) {
+    return { node: at, text: at.text };
+  }
+  if (ts.isTemplateExpression(at)) {
+    return { node: at, text: templateText(at) };
+  }
+  return undefined;
+}
+
+/** Each argument of `call` and each property value of any object-literal argument, resolved through
+ *  `const`s. */
+function passedValues(call: ts.CallExpression): ts.Expression[] {
+  const values: ts.Expression[] = [];
+  for (const argument of call.arguments) {
+    const at = resolveConst(argument, constSteps);
+    values.push(at);
+    if (!ts.isObjectLiteralExpression(at)) continue;
+    for (const property of at.properties) {
+      if (ts.isPropertyAssignment(property)) {
+        values.push(resolveConst(property.initializer, constSteps));
+      } else if (ts.isShorthandPropertyAssignment(property)) {
+        values.push(resolveConst(property.name, constSteps));
+      }
+    }
+  }
+  return values;
+}
+
+export type PsqlCallForms = {
+  /** Argv element lists whose command by `commandOf` is `psql`. */
+  readonly argvs: readonly (readonly ts.Expression[])[];
+  /** Command-line literals whose commands include `psql`. */
+  readonly commandLines: readonly PsqlCommandLine[];
+};
+
+/** The psql argv lists and command lines a call passes, whatever the helper. */
+export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
+  if (namesTest(call) || isDescribeCall(call) || isExpectCall(call)) {
+    return { argvs: [], commandLines: [] };
+  }
+  const argvs: (readonly ts.Expression[])[] = [];
+  const commandLines: PsqlCommandLine[] = [];
   const wrapped = promisified(call.expression);
   const callees = wrapped === undefined ? [call.expression] : [call.expression, wrapped];
   const spawns = callees.some((callee) => spawners.has(spawnerName(callee) ?? ""));
-  if (spawns && commandOf(argvOf(call))?.name === "psql") return true;
-  const [first] = call.arguments;
+  const [first, second] = call.arguments;
+  if (spawns && first !== undefined) {
+    const command = resolveConst(first, constSteps);
+    if (!ts.isArrayLiteralExpression(command) && !ts.isObjectLiteralExpression(command)) {
+      const rest = second === undefined ? undefined : resolveConst(second, constSteps);
+      const args = rest !== undefined && ts.isArrayLiteralExpression(rest) ? rest.elements : [];
+      const combined = [command, ...args];
+      if (commandOf(combined.map(commandWordOf))?.name === "psql") argvs.push(combined);
+    }
+  }
   const exported = callees.some((callee) => childModules.has(importOf(callee)?.module ?? ""));
-  if (first === undefined || !exported) return false;
-  const line = resolveConst(first, constSteps);
-  const text = ts.isTemplateExpression(line) ? templateText(line) : literalText(line);
-  return text !== undefined && runsPsql(text);
+  if (exported && first !== undefined) {
+    const line = commandLineOf(first);
+    if (line !== undefined && runsPsql(line.text)) commandLines.push(line);
+  }
+  for (const value of passedValues(call)) {
+    if (ts.isArrayLiteralExpression(value)) {
+      if (commandOf(value.elements.map(commandWordOf))?.name === "psql") {
+        argvs.push(value.elements);
+      }
+      continue;
+    }
+    const line = commandLineOf(value);
+    if (line !== undefined && line.text.trim() !== "psql" && runsPsql(line.text)) {
+      commandLines.push(line);
+    }
+  }
+  return { argvs, commandLines };
+}
+
+/** Whether a call starts a psql child. */
+export function startsPsql(call: ts.CallExpression): boolean {
+  const forms = psqlCallForms(call);
+  return forms.argvs.length > 0 || forms.commandLines.length > 0;
 }
 
 export const rule: Rule = {
