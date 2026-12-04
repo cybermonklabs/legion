@@ -352,6 +352,29 @@ read -r commit dirty <<<"$BUILD"
 # LOADTEST_QUIET_WAIT (each reading takes 5 s besides), and
 # past that the step is refused, its not-run record carrying every reading and the bar (finish).
 # `loadgen run` gets the readings and the bar, for meta.json.
+# stats_snapshot FILE (INFRA-7548's HOT and WAL measurement, scratch only): with
+# LOADTEST_STATS_SNAPSHOT=1, one JSON object of the dispatch database's issues counters and sizes,
+# each index of issues and pg_stat_wal, written to FILE.
+stats_snapshot() {
+  [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ] || return 0
+  local port
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "stats_snapshot: stack.json names no Postgres port"
+  "$LOADTEST_PG_BINDIR/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch -c "
+    select json_build_object(
+      'at', clock_timestamp(),
+      'wal_lsn', pg_current_wal_lsn()::text,
+      'wal', (select row_to_json(w) from pg_stat_wal w),
+      'issues', (select row_to_json(t) from (
+        select n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_newpage_upd, n_tup_del, n_live_tup, n_dead_tup,
+               last_vacuum, last_autovacuum, vacuum_count, autovacuum_count,
+               pg_relation_size('public.issues') as heap_bytes,
+               pg_indexes_size('public.issues') as indexes_bytes
+        from pg_stat_user_tables where relid = 'public.issues'::regclass) t),
+      'indexes', (select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan) order by indexrelname)
+        from pg_stat_user_indexes where relid = 'public.issues'::regclass))" >"$1" ||
+    die "stats_snapshot: the snapshot to $1 failed"
+}
+
 wait_for_quiet_box
 gate_args=(-box-busy-gate "$(quiet_readings ,)" -box-busy-gate-max "$QUIET_BAR")
 
@@ -377,10 +400,16 @@ else
       die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
   fi
 fi
+if [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ]; then
+  "$LOADTEST_PG_BINDIR/psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(jq -er .ports.postgres "$ROOT/stack.json")" -U postgres -d dispatch -c 'vacuum (analyze)' ||
+    die "the step's vacuum (analyze) before its stats snapshot failed"
+  stats_snapshot "$out/stats-before.json"
+fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
+stats_snapshot "$out/stats-after.json"
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"
