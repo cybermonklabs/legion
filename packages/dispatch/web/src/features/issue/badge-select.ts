@@ -2,8 +2,13 @@ import type { SyntheticEvent } from "react";
 
 import { hasFocusVisibleRing } from "../../theme/classes";
 
-const badgeSelectFrame =
-  "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9";
+/** The frame is no control: it draws the design language's one control height and the focus
+ *  ring, and the list's trigger inside it is the control (`badgeSelectTrigger`, which carries
+ *  `ds-control` and so draws the 44 px press square). A frame marked `ds-control` was read as
+ *  a control of its own by the audits, which owe every one of them a 44 by 44 px square, and a
+ *  `<span>` can draw none (`styles.css` draws the square for a link, a button, a label or an
+ *  element with a role). */
+const badgeSelectFrame = "relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9";
 
 /** The "tinted badge with a control over it" wrappers (the priority, the issue header's
  *  assignee, an ask card's hand-on, an Inbox Snooze): the wrapper is the design language's one
@@ -18,7 +23,7 @@ export const badgeSelectWrapper = `${badgeSelectFrame} has-focus-visible:ring-2 
  *  width, from `md` too, since a 24 px target holds at every width and not only on a phone. It
  *  holds a value - a person, a priority - so it narrows to its line rather than keep its width,
  *  and the value inside breaks anywhere (`min-w-0 max-w-full`). */
-export const badgeSelectHeaderWrapper = `ds-control relative inline-flex h-7 min-w-0 max-w-full items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectHeaderWrapper = `relative inline-flex h-7 min-w-0 max-w-full items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
   "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold";
@@ -41,11 +46,11 @@ export const badgeSelectTruncatedBadge =
  *  there the badge ends a long name in an ellipsis (`badgeSelectTruncatedBadge`), with the whole
  *  name as its title, rather than wrap, since a `title` can give back what it cut. */
 const badgeSelectPageFrame =
-  "ds-control relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9";
+  "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9";
 export const badgeSelectPageWrapper = `${badgeSelectPageFrame} has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
 /** The trigger of a list laid over the badge, filling its wrapper's tap target and leaving the
- *  focus ring to the wrapper; each wrapper's overhang is added below. */
+ *  focus ring to the wrapper. */
 const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 /** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority, the issue

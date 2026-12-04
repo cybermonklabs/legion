@@ -688,10 +688,13 @@ export function IssueHeader({
               triggerClassName={dsGhostTrigger}
               value={shownStatus}
             >
-              <span className="inline-flex">
+              {/* One inline row: the shared trigger draws the words it is given inside a box
+                  of its own, which lays them out inline, so a squeezed head wrapped the mark
+                  and the chevron onto lines of their own. */}
+              <span className="inline-flex items-center gap-1">
                 <StatusIcon status={shownStatus} />
+                {isClosed ? null : <ChevronDownIcon />}
               </span>
-              {isClosed ? null : <ChevronDownIcon />}
             </MultiSelect>
           </span>
           <PriorityEditor

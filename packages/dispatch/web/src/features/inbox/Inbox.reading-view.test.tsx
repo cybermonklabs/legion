@@ -1693,8 +1693,10 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    // The card's head draws Assign to me in this part's look, whose name is the act alone
-    // (`AssignToMe`'s `look="design"`), where main's named the issue: "Assign CORE-3 to me".
+    // In the phone's reading view Assign to me stands in the head's "⋯" menu: the head's one
+    // line has no room for it (`AskFrameHead`'s `inReadingView`). Its name is the act alone,
+    // this part's look (`AssignToMe`'s `look="design"`), where main's named the issue.
+    await user.click(within(view).getByRole("button", { name: /^More/ }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)

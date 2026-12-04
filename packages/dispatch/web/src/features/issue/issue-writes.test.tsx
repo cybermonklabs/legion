@@ -584,7 +584,9 @@ test("IssuePage restores the previous priority after a failed save", async () =>
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    // The header's priority says "No priority" where the issue has none, this part's word for
+    // it (`PriorityControl`'s design variant), where main's control said "Priority".
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {
@@ -1930,7 +1932,12 @@ test("IssuePage saves a parent from the header's parent editor", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    const link = (await screen.findByRole("link", { name: "CORE-9" })) as HTMLAnchorElement;
+    // The sidebar draws the parent as one unit - its mark, its key, its status word and its
+    // title (`IssueKeyLine`, the design's 21.2 rule 5) - so the link is named by its key and
+    // what the read adds after it, where today's header named it by the key alone.
+    const link = (await screen.findByRole("link", {
+      name: /^CORE-9\b/,
+    })) as HTMLAnchorElement;
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
   } finally {
     unmount();
@@ -1967,7 +1974,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
     await act(async () => {
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
-    const link = await screen.findByRole("link", { name: "CORE-9" });
+    const link = await screen.findByRole("link", { name: /^CORE-9\b/ });
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
     await user.click(screen.getByRole("button", { name: "Edit parent issue" }));
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
@@ -2042,7 +2049,7 @@ test("IssuePage clears the parent with an empty editor save", async () => {
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: null }, keyedAttempt)
     );
     await screen.findByRole("button", { name: "None, set parent issue" });
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^CORE-9\b/ })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();

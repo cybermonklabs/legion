@@ -109,14 +109,19 @@ export function SnoozePick({
         triggerClassName={design ? dsGhostTrigger : badgeSelectTrigger}
       >
         {design ? (
-          <>
+          // One inline row: the shared trigger draws the words it is given inside a box of its
+          // own, which lays them out as a block, so the clock, the word and the chevron stood
+          // one under another and the control's content reached 24 px past its 28 px box, over
+          // the issue on the head's next line (the row that no badge of the head overlaps the
+          // title).
+          <span className="inline-flex items-center gap-1">
             <ClockIcon />
             {/* Inside `NoTooltips` the control's word is the page's own (R21). */}
             <span aria-hidden="true" className="max-md:sr-only" {...page?.pageChrome}>
               {badge}
             </span>
             <ChevronDownIcon className="max-md:hidden" />
-          </>
+          </span>
         ) : (
           <span
             aria-hidden="true"

@@ -2213,7 +2213,9 @@ test("the Parent row's own control is the one that opens its editor, after the p
 
     getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
     const { unmount } = renderDetails();
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    // The sidebar draws an issue as one unit - its mark, its key, its status word and its
+    // title (`IssueKeyLine`) - so each link is named by its key and what the read adds.
+    const link = await screen.findByRole("link", { name: /CORE-2/ });
     const row = link.closest(SIDEBAR_PLACE_OF.parent);
     expect(row, "the parent's link is outside the Parent row").not.toBeNull();
     const control = firstUsableControlIn(row);
@@ -2277,7 +2279,7 @@ test("Details saves a parent from the Parent row's editor", async () => {
     );
     // The row draws the parent it saved as the way to it.
     const link = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
-      name: "CORE-9",
+      name: /CORE-9/,
     });
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
   } finally {
@@ -2293,7 +2295,7 @@ test("Details clears the parent with an empty editor save", async () => {
   const { unmount } = renderDetails();
 
   try {
-    await screen.findByRole("link", { name: "CORE-9" });
+    await screen.findByRole("link", { name: /CORE-9/ });
     await user.click(
       within(detailsRow(PROPERTY_LABELS.parent)).getByRole("button", {
         name: CONTROL_LABELS.edit_parent,
@@ -2314,7 +2316,7 @@ test("Details clears the parent with an empty editor save", async () => {
         "the Parent row still offers to edit a parent the issue no longer has"
       ).toHaveTextContent(CONTROL_LABELS.none)
     );
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /CORE-9/ })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();
@@ -2808,7 +2810,7 @@ test("leaving the parent's or the route's editor gives the focus back to its row
       )
     );
 
-    await within(rowAt("parent")).findByRole("link", { name: "CORE-9" });
+    await within(rowAt("parent")).findByRole("link", { name: /CORE-9/ });
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.edit_parent }));
     await user.click(within(rowAt("parent")).getByRole("button", { name: CONTROL_LABELS.cancel }));
     expect(document.activeElement, "Cancel of the parent's editor left the focus on the page").toBe(
@@ -2954,7 +2956,7 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    const link = await screen.findByRole("link", { name: /CORE-2/ });
     act(() => link.focus());
     drawIssue(getIssue, queryClient, { ...closedIssue, parent: "CORE-2" });
     await waitFor(() =>
@@ -3738,7 +3740,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, parent: null } },
       before: { issue: { ...issue, parent: "CORE-2" } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", { name: /CORE-2/ }),
     },
   ],
   [

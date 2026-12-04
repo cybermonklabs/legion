@@ -6154,12 +6154,14 @@ test(`${HEADER_MENU}, Copy reference: closed, a press: the reference copied and 
   }
 });
 
-/** Whether the browser is drawing `picker`'s list: a native `<select>` matches `:open` while
- *  its own list is open, which is the only sign of it a reading has - the list is the browser's
- *  widget and no element of the page. Every other list of the app is the page's own, and says
- *  so with `aria-expanded`. */
+/** Whether `picker`'s list stands open. Each of the header's picks is the shared list's trigger
+ *  since #3729, a button of the page that says so with `aria-expanded`; a native `<select>`,
+ *  which said so by matching `:open` alone - the browser's own widget, no element of the page -
+ *  is read the same way, since it carries `aria-expanded` nowhere and matches neither. */
 function listOpen(picker: Locator): Promise<boolean> {
-  return picker.evaluate((node) => node.matches(":open"));
+  return picker.evaluate(
+    (node) => node.getAttribute("aria-expanded") === "true" || node.matches(":open")
+  );
 }
 
 // Verification v38 row 24: N's tester's round 6 found Escape closed the new page header's

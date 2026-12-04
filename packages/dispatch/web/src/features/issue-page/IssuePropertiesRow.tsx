@@ -90,9 +90,13 @@ export function IssuePropertiesRow({
       // which `styles.css` centres a pixel above its box, reached 1 px into the square of the
       // copy control and of Pin on the row above (step 9's review, the 390 px hit targets of
       // Part 5, 22.3). 12 px is the step of the scale that leaves the two lines apart.
+      // Below 768 px the state line's controls stand 12 px apart, not 8: each is 36 px with a
+      // 44 px press square, which reaches 4 px past it on each side, so at 8 px the status's
+      // square and the priority's overlapped by 3 px (the audit of press squares, Part 5,
+      // 22.3). The card's head holds its controls apart by the same step (`AskFrameHead`).
       className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
-          ? "mt-3 pb-2"
+          ? "mt-3 pb-2 max-md:gap-x-3"
           : `border-b px-4 pt-1 pb-2 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pt-0.5 min-[761px]:pb-2 ${pageLineBorder}`
       } ${pageMutedText}`}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
@@ -140,8 +144,13 @@ export function IssuePropertiesRow({
                 triggerClassName={dsGhostTrigger}
                 value={status}
               >
-                <StatusIcon status={status} />
-                <ChevronDownIcon />
+                {/* One inline row: the shared trigger draws what it is given inside a box of
+                    its own, which lays it out inline, so a squeezed line wrapped the mark and
+                    the chevron onto lines of their own. */}
+                <span className="inline-flex items-center gap-1">
+                  <StatusIcon status={status} />
+                  <ChevronDownIcon />
+                </span>
               </MultiSelect>
             )}
           </span>
