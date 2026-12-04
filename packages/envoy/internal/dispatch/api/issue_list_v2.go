@@ -216,15 +216,15 @@ func issuePlainFiltersV2(oneProject bool) string {
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 
 // issuePlainListingV2Query writes one text of a plain /api/v2 read (answerPlainIssueListV2), each
-// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2) and with
-// the terms the priority and advances filters read (issueAdvancesFilterTerms,
-// issuePriorityFilterTermsV2WithAccess), which a request that names neither leaves gated off: the
-// keys of the page in the list's order (keys), which the plan made for the request's values reads
-// through issues_list_order, or issues_project_list_order over one project (k.filters.ProjectScan),
-// and stops at the page's offset and limit; the count of every issue the filters keep (count); or
-// every such issue's key and route in the list's order (routes), which a route_status request
-// judges in Go. None reads an issue's summary or components. A text of k.index is
-// issuePlainIndexListingV2Query's.
+// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2), or for a
+// pinned read over the reader's pins (issuePlainPinnedFromV2), and with the terms the priority and
+// advances filters read (issueAdvancesFilterTerms, issuePriorityFilterTermsV2WithAccess), which a
+// request that names neither leaves gated off: the keys of the page in the list's order (keys),
+// which the plan made for an unpinned request's values reads through issues_list_order, or
+// issues_project_list_order over one project (k.filters.ProjectScan), and stops at the page's
+// offset and limit; the count of every issue the filters keep (count); or every such issue's key
+// and route in the list's order (routes), which a route_status request judges in Go. None reads an
+// issue's summary or components. A text of k.index is issuePlainIndexListingV2Query's.
 //
 // Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the pinned login (if k.pinned) and
 // the limit and the offset (keys).
@@ -233,15 +233,15 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 		return issuePlainIndexListingV2Query(k)
 	}
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
-	pinnedJoin := ""
+	from := `issues i
+	` + issuePlainFiltersV2(k.filters.ProjectScan)
 	if k.pinned {
-		pinnedJoin = issuePinnedJoin(param())
+		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
 	}
 	read := func(columns string) string {
 		return `with recursive ` + issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `
 	select ` + columns + `
-	from issues i` + pinnedJoin + `
-	` + issuePlainFiltersV2(k.filters.ProjectScan)
+	from ` + from
 	}
 	switch {
 	case k.count:
@@ -257,6 +257,36 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	order by ` + issueListOrder + `
 	limit ` + limit + ` offset ` + offset + `
 `
+}
+
+// issuePlainPinnedFromV2 is the FROM list and the where clause of a pinned plain /api/v2 text: the
+// reader's pins, the rows of user_issue_state whose login is login's and that are pinned, each
+// reading its issue through a lateral subquery of issues with `limit 1`, which holds the issue to
+// the plain filters and the reader's access (issuePlainFiltersV2, over one project where oneProject
+// says so) and answers the columns the list's order and the routes text read. Postgres never pulls
+// such a subquery up into the join (refs.IssueChainTermByKey reads each parent so), so every plan
+// reads the reader's pins and probes issues_pkey once for each, and reads no issue the reader did
+// not pin, whatever it estimates of the issues the filters keep: the text reads as many issues as
+// the reader pins, on every plan.
+//
+// The pinned join of the other listings (issuePinnedJoin) leaves how the pins and the issues meet
+// to that estimate, which on the generic plan is one issue, since the filters' arms over
+// parameters cannot fold away there: it looped a sequential scan of user_issue_state over every
+// issue the filters kept, where the plan made for the arguments hashed the pins. On
+// seedListCorpus, whose reader pins every eleventh issue, a priority's pinned issues of two
+// projects read 13,885 shared buffers on the generic plan against 4,263 on the plan made for its
+// arguments (TestNoListingRequestReadsMoreOnTheGenericPlan), and the list of every pinned issue
+// 269,166 against 1,349; each reads 7,182 and 3,639 on both plans this way.
+func issuePlainPinnedFromV2(login string, oneProject bool) string {
+	return `user_issue_state s
+	cross join lateral (
+		select i.key, i.status, i.rank, i.created_at, i.route
+		from issues i
+		` + issuePlainFiltersV2(oneProject) + `
+		  and i.key = s.issue_key
+		limit 1
+	) i
+	where s.login = ` + login + ` and s.pinned`
 }
 
 // issuePlainIndexListingV2Query writes the keys (keys) or the count (count) of a plain /api/v2 read

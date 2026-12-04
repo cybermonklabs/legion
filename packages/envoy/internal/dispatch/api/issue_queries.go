@@ -181,8 +181,9 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 }
 
 // issuePinnedJoin is the join of a pinned listing (`?pinned=true`) over the issue aliased `i`: it
-// keeps each issue that the person whose login the parameter login binds has pinned. Every pinned
-// listing text of either version joins it.
+// keeps each issue that the person whose login the parameter login binds has pinned. /api/v1's
+// pinned listing texts and the filtered /api/v2 ones join it; a plain /api/v2 text reads the pins
+// first and each pinned issue by its key (issuePlainPinnedFromV2).
 func issuePinnedJoin(login string) string {
 	return "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = " + login + " and s.pinned"
 }
