@@ -45,6 +45,8 @@ const TABLE_NOTE = "table-note";
 const DECISION = "Store the release checks";
 const QUESTION = "Which checks should run first?";
 const AGENT = asSession(referenceSession);
+// At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
+// table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 
@@ -94,13 +96,14 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
 
 /** Seed one small issue and use the same locators and actions as the reading drivers. The
  * outline gets its own signed-in context so its page preference cannot change the legacy
- * Conversation, Decisions, and margin routes used by the other surfaces. */
+ * Conversation, Decisions, and margin routes used by the other surfaces.
+ * With a citation, `tableMarkdown` makes a narrower table to fit the server's item excerpt. */
 export async function visitTablePlaces(
   browser: Browser,
   page: Page,
   project: string,
   group: TablePlaceGroup,
-  tableMarkdown: (lastCell?: string) => string,
+  tableMarkdown: (citation?: string) => string,
   visit: (place: string, table: Locator) => Promise<void>
 ): Promise<void> {
   const markdown = tableMarkdown();
@@ -456,13 +459,18 @@ export async function visitTablePlaces(
       "referenced-by-excerpt": documents(async () => {
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
         // Put the citation in a cell, so either an item excerpt or the link's containing block
-        // is the table itself. The compact fixture fits the server's excerpt cap.
+        // is the table itself.
         const excerpt = tableMarkdown(target.key);
         expect(
           excerpt.length,
           "the server's 240-character excerpt must include the whole table"
         ).toBeLessThan(240);
         await createComment(key, { body: excerpt }, AGENT);
+        const size = page.viewportSize();
+        if (size !== null) {
+          const width = Math.min(size.width, BACKLINK_DESKTOP_WIDTH);
+          if (width !== size.width) await page.setViewportSize({ ...size, width });
+        }
         await page.goto(`/issues/${target.key}`);
         const details = await openIssueDetails(page);
         await details.getByRole("button", { name: /^Referenced by/ }).click();
@@ -487,19 +495,18 @@ export async function visitTablePlaces(
       const route = routes[surface];
       if (route?.group === group) {
         await test.step(surface, async () => {
-          // Its excerpt budget does not allow the three extra columns to reach 24em each.
-          // Use a compact desktop window for that route, without resizing the phone.
-          const viewport =
-            surface === "referenced-by-excerpt" && project !== "iphone"
-              ? page.viewportSize()
-              : null;
-          if (viewport !== null) {
-            await page.setViewportSize({ ...viewport, width: BACKLINK_DESKTOP_WIDTH });
-          }
+          const viewport = page.viewportSize();
           try {
             await visit(surface, (await route.open()).locator(POST_TABLE));
           } finally {
-            if (viewport !== null) await page.setViewportSize(viewport);
+            const current = page.viewportSize();
+            if (
+              viewport !== null &&
+              current !== null &&
+              (current.width !== viewport.width || current.height !== viewport.height)
+            ) {
+              await page.setViewportSize(viewport);
+            }
           }
         });
       } else if (route === undefined) {

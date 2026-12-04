@@ -1704,23 +1704,26 @@ test("a node whose read sends no reading of its text draws nothing while the eng
 // read, since no DOM of a unit test lays any out.
 test("a table and a code block in a row's words each scroll sideways on their own", () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
-  const view = renderRow(
-    node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
-  );
   const sheet = wordsScrollSheet();
-  document.head.append(sheet);
   try {
-    for (const block of ["table", "pre"]) {
-      const drawn = view.container.querySelector(`[data-node-words] ${block}`);
-      if (drawn === null) throw new Error(`the row's words draw no ${block}`);
-      const style = getComputedStyle(drawn);
-      expect(
-        [style.display, style.maxWidth, style.overflowX],
-        `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
-      ).toEqual(["block", "100%", "auto"]);
+    document.head.append(sheet);
+    const view = renderRow(
+      node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
+    );
+    try {
+      for (const block of ["table", "pre"]) {
+        const drawn = view.container.querySelector(`[data-node-words] ${block}`);
+        if (drawn === null) throw new Error(`the row's words draw no ${block}`);
+        const style = getComputedStyle(drawn);
+        expect(
+          [style.display, style.maxWidth, style.overflowX],
+          `no rule of styles.css scrolls the ${block} in a row's words sideways on its own`
+        ).toEqual(["block", "100%", "auto"]);
+      }
+    } finally {
+      view.unmount();
     }
   } finally {
-    view.unmount();
     sheet.remove();
   }
 });
