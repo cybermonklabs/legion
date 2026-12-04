@@ -774,9 +774,10 @@ const CI_CHECK_RULE =
   "A check that already holds a result never becomes CI's: write a new check block under a new id.";
 
 const CHECK_BRANCHES_RULE =
-  "When present, a check's branches attribute must list one or more literal Git branch names " +
-  "separated by whitespace. A write that adds or changes an invalid value is refused with " +
-  "400 INVALID_CHECK_BRANCHES.";
+  "When present, a check's branches attribute must list one or more entries separated by whitespace. " +
+  "Each entry is a Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository name. " +
+  "A repository name cannot end in .git, regardless of letter case. " +
+  "If a write adds or changes branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 /** Which check CI proves, written once for the two tools that record and read results, each

@@ -1,0 +1,3 @@
+{"type":"session","id":"synthetic-run"}
+{"type":"message","timestamp":"2000-01-01T00:00:02Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"task-one","name":"task","arguments":{"tasks":[{"name":"cleanup-review","task":"Review cleanup commit d53b6b03c22c7a4720819a7dba7ea943f4071ebd; does it change behavior?"},{"name":"other-review","task":"Audit the original change."}]}}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:03Z","message":{"role":"toolResult","toolName":"task","toolCallId":"task-one","details":{"results":[{"id":"cleanup-review","exitCode":0,"output":"The GUIDE.md wording is the only change."},{"id":"other-review","exitCode":1,"output":"No result"}]}}}

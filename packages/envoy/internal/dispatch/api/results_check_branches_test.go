@@ -204,6 +204,8 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 		{"acme/:main", `invalid repository-qualified branch "acme/:main"`},
 		{"acme/one:", `invalid repository-qualified branch "acme/one:"`},
 		{"acme/one:release/../broken", `invalid repository-qualified branch "acme/one:release/../broken"`},
+		{"acme/widgets.git:main", `invalid repository-qualified branch "acme/widgets.git:main"`},
+		{"Acme/Widgets.GIT:main", `invalid repository-qualified branch "Acme/Widgets.GIT:main"`},
 	} {
 		w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+row.value+`"`))
 		expectRefusal(t, fmt.Sprintf("write branches %q", row.value), w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
@@ -273,4 +275,38 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 			t.Errorf("after the part merged, %s's CI = %+v, %d results, pass_stands %q; want one result and a pass at %s", id, check.CI, len(check.Results), check.PassStands.Answer, commit)
 		}
 	}
+}
+
+func TestCheckBranchScopeUsesTheRenamedRepository(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const project, oldRepo, newRepo = "RENM", "sjawhar/legion", "cybermonklabs/legion"
+	options := resultsGitHubOptions(t, map[string]bool{newRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+	options.store, options.renames = renamedRepositoryStore(t, project, oldRepo, newRepo)
+	handler, database, _ := newTestServer(t, options)
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "A part in the renamed repository", "repo": newRepo}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create issue: status %d: %s", response.Code, response.Body)
+	}
+	issue := decodeBody[model.Issue](t, response)
+	text := ciCheckBlock("part", `branches="SJawhar/Legion:release/Part"`) + "\n" + ciCheckBlock("whole", "")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+	for _, head := range []delivery.PullRequestHead{
+		{Repo: newRepo, Number: 1, HeadRef: "release/Part", HeadSHA: eachHeadH1},
+		{Repo: newRepo, Number: 2, HeadRef: "release/part", HeadSHA: eachHeadH2},
+	} {
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store %s head: %v", head.HeadRef, err)
+		}
+	}
+	recordStored(t, handler, issue.Key, "part", eachHeadH1)
+
+	read := readResults(t, handler, issue.Key)
+	partHead := []string{eachHeadH1}
+	requireBranchCheck(t, "renamed repository", checkOf(t, read, "part"), partHead, partHead, "yes", "")
+	requireBranchCheck(t, "renamed repository", checkOf(t, read, "whole"), nil, nil, "no", model.ReasonNotYetDue)
 }

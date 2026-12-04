@@ -16,33 +16,18 @@
 //
 // Body edits update the pull request's objects. Routes with `keep` save reviews or comments in
 // the corresponding `list` routes and PR view objects. `lookup: "review"` reads a saved review
-// by id, or returns GitHub's 404. A fixture with localPullRequest reads the head and diff from
-// the run's bare remote.
+// by id, or returns GitHub's 404.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { parseGhApi } from "./gh-api";
 import { RIG_WORLD } from "./rig-world";
+import { GhRoute } from "./scored-runs-contracts";
 
-/** rig.sh writes each route as {match, stdout?,
- * stderr?, exit?, status?, keep?, list?, lookup?, pull?}. `status` is the HTTP status `-i` prints
- * (200 for a route that exits 0). */
-const Route = z.looseObject({
-  match: z.string(),
-  stdout: z.unknown().optional(),
-  stderr: z.string().optional(),
-  exit: z.number().optional(),
-  status: z.number().optional(),
-  keep: z.enum(["review", "comment"]).optional(),
-  list: z.enum(["reviews", "comments"]).optional(),
-  lookup: z.literal("review").optional(),
-  pull: z.number().optional(),
-});
 /** `current` is the pull request a call that names none is about (the workspace's branch); `login`
  * the account the run's token is; `kept` how many reviews and comments the run has written. */
 const Fixtures = z.looseObject({
-  localPullRequest: z.object({ branch: z.string(), base: z.string() }).optional(),
-  routes: z.array(Route),
+  routes: z.array(GhRoute),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
@@ -163,20 +148,6 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
   );
   process.exit(status);
 }
-const local = fixtures.localPullRequest;
-if (as === "gh" && local !== undefined && args[0] === "pr" && args[1] === "diff") {
-  const diff = Bun.spawnSync([
-    "git",
-    `--git-dir=${run}/remote.git`,
-    "diff",
-    ...(args.includes("--name-only") ? ["--name-only"] : []),
-    `refs/heads/${local.base}...refs/heads/${local.branch}`,
-    "--",
-  ]);
-  process.stdout.write(diff.stdout);
-  process.stderr.write(diff.stderr);
-  exit(diff.exitCode ?? 1);
-}
 if (!route) {
   const line = `${NO_ROUTE} ${joined}`;
   console.error(line);
@@ -212,8 +183,6 @@ const fieldOf = (object: object, key: string): unknown =>
   Object.getOwnPropertyDescriptor(object, key)?.value;
 /** A string field of the pull request's own object (its `url`, its `headRefOid`), or undefined. */
 function pullField(number: number | undefined, key: "url" | "headRefOid"): string | undefined {
-  if (key === "headRefOid" && local !== undefined && number === fixtures.current)
-    return currentHead();
   for (const object of objects()) {
     const value = fieldOf(object, key);
     if (
@@ -256,27 +225,6 @@ const login = fixtures.login ?? "rig[bot]";
 const url =
   pullField(pull, "url") ??
   `https://github.com/${fixtures.repo ?? RIG_WORLD.repository}/pull/${pull}`;
-
-/** Resolve the live head at most once per call, for both PR reads and saved reviews. */
-let head: string | undefined;
-function currentHead(): string | undefined {
-  if (local === undefined) return undefined;
-  if (head === undefined) {
-    const result = Bun.spawnSync([
-      "git",
-      `--git-dir=${run}/remote.git`,
-      "rev-parse",
-      "--verify",
-      `refs/heads/${local.branch}`,
-    ]);
-    if (result.exitCode !== 0) {
-      process.stderr.write(result.stderr);
-      exit(1);
-    }
-    head = result.stdout.toString().trim();
-  }
-  return head;
-}
 
 // Refused HTTP calls must not update the fixture.
 if ((route.status ?? 0) >= 400)
@@ -395,15 +343,6 @@ if (route.lookup === "review") {
     );
   output = found;
 }
-if (local !== undefined) {
-  const withHead = (value: unknown): unknown => {
-    if (value === null || typeof value !== "object" || !("headRefOid" in value)) return value;
-    const sha = currentHead();
-    return { ...value, headRefOid: sha, head: { sha, ref: local.branch } };
-  };
-  output = Array.isArray(output) ? output.map(withHead) : withHead(output);
-}
-
 // gh's `--json` picks the named fields of the answer, or of each object of a list: gh's own answer
 // is the whole object, which the routes hold.
 const jsonIndex = args.indexOf("--json");

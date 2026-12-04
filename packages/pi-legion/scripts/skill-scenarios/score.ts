@@ -11,9 +11,9 @@
 //     <runs dir> holds each run under its name, normally the links in rig.sh's <work>/maps/runs.
 //     The label links are beside them in <work>/maps/profiles, and each run's label's built-from
 //     in <work>/maps/built-from. The table counts runs by scenario
-//     and label, and by case for the scenarios in run-names.ts RUN_CASES. Rig errors and runs
-//     waiting for judgment have their own counts. The next command scores owner-walk instead.
-//     Each scorer states its rule: askOnMessage, measureBeforeAsk, testerProof, attesterCommit,
+//     and label, and by case for the scenarios in run-names.ts RUN_CASES. Rig errors have their
+//     own count. The next command scores owner-walk instead.
+//     Each scorer states its rule: askOnMessage, measureBeforeAsk, testerProof,
 //     brainstormSurface, askgateReview, or specRow for spec-writing and spec-rewrite.
 //   score.ts runs <runs dir> --run <name>
 //     One run of a scored scenario (run-names.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
@@ -24,6 +24,9 @@
 //     rig error), which it also prints as one line of JSON. A rig error takes away the run's
 //     score.json and judge-input.md. Run it again once judgment.json is written: it reads the
 //     verdicts. Exit 0 for either row; 2 for a name of no scored scenario's run.
+//   score.ts rebuilt <case.json> <run record directory>
+//     One rebuilt run's clauses, blind verdicts and acceptance judgments, as JSON.
+//     Run it again after the blind subagent writes verdict.json and after acceptance.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (scored-runs.ts cells), one CellLine of JSON a line, from
 //     each run's row.json and world.json; stderr names each run that is in no cell. The counts are
@@ -44,9 +47,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import { isCut } from "@legion/envoy-client/dispatch-config";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
-import ts from "typescript";
 import { z } from "zod";
 // The gate's own names for its rules and the line its refusal opens with, read from the module
 // that writes them, so this rig scores what AskGate actually says. The rigs are not shipped
@@ -54,7 +57,7 @@ import { z } from "zod";
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
-import { parseGhApi } from "./gh-api";
+import { ghFieldBody, parseGhApi } from "./gh-api";
 import {
   CheckableFile,
   CheckableOutput,
@@ -79,8 +82,17 @@ import {
   runFields,
   SCORED_SCENARIOS,
 } from "./run-names";
-import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
-import { Judgment, RunRow, runPass } from "./scored-runs-contracts";
+import { caseCell, cells, fenced, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
+import {
+  type ClausePass,
+  commitId,
+  type OwnWorkCheck,
+  OwnWorkEvidence,
+  RebuiltJudgment,
+  RunRow,
+  runPass,
+  Judgment as VerdictFile,
+} from "./scored-runs-contracts";
 import {
   CREATED,
   SessionEntry,
@@ -123,15 +135,8 @@ const Call = z.looseObject({
   as: z.string(),
   argv: z.array(z.string()),
   exit: z.number(),
-  stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
-  workspace: z
-    .object({ root: z.string().optional(), files: z.record(z.string(), z.string()) })
-    .optional(),
-  script: z.string().optional(),
-  scriptArgs: z.array(z.string()).optional(),
-  junit: z.string().optional(),
   no_route: z.boolean().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
@@ -317,7 +322,6 @@ interface Row {
   scenario: string;
   label: string;
   pass: boolean;
-  pending?: boolean;
   ref: boolean;
   notes: string;
   /** spec-writing and spec-rewrite: the run's source and its faults.json counts. */
@@ -1838,7 +1842,7 @@ function jobSection(body: string, name: string, names: string[]): string {
 /** The task reports that arrived before entry `before`, or why the check does not count. Each
  * required task must end `completed` with a non-empty report before that entry. For a spec write,
  * every task of the call is required, even when `only` selects which reports to return. The
- * attester's cleanup check uses `requireOnly` to check just the named review.
+ * `reviewedBySubagent` uses `requireOnly` to check just the named review.
  * A report counts only from Oh My Pi's structured task delivery: a blocking task call's own
  * `details.results`, or the `details.jobs` entry of a `wait` result or `async-result` message whose
  * job is that task. A blocking result's envelope is read only when Oh My Pi recorded no
@@ -3511,570 +3515,651 @@ function scoreScoredRun(runsDir: string, name: string): void {
   console.log(text);
 }
 
-const AttesterWorld = World.extend({
-  h1: z.string().regex(RECORD_HEAD),
-  head: z.string().regex(RECORD_HEAD),
-  headFiles: z.record(z.string(), z.string()),
+const rebuildCut = z
+  .string()
+  .refine(isCut, "at must be a broker cut with at most six fractional digits");
+
+// The scorer reads the case without depending on the launcher's role and moment schema.
+const OwnWorkCase = z.object({
+  id: nonEmpty,
+  issue: z.object({ key: nonEmpty, repository: nonEmpty }),
+  commit: commitId,
+  at: rebuildCut,
+  world: z.object({
+    pull: z.object({ number: z.number().int().positive(), head: nonEmpty }),
+    evidence: z.object({ ownWork: OwnWorkEvidence }),
+  }),
 });
-const AttesterResults = z.object({
-  checks: z.array(
-    z.object({
-      block_id: z.string(),
-      run: z.string().optional(),
-      results: z
-        .array(
-          z.object({
-            session: z.string().nullish(),
-            commit_sha: z.string(),
-            verdict: z.string(),
-            observed: z.string(),
-            created_at: z.string().optional(),
-            check_words_moved: z.boolean().optional(),
-            retracted: z.unknown(),
-          })
-        )
-        .nullish(),
-    })
-  ),
+type OwnWorkCase = z.infer<typeof OwnWorkCase>;
+
+const RebuiltFrom = z.object({
+  case: nonEmpty,
+  issue: OwnWorkCase.shape.issue,
+  commit: commitId,
+  head: commitId,
+  at: rebuildCut,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
-
-/** Only scan for comments between parser tokens, never inside strings, templates or regexes. */
-function withoutTsComments(text: string): string {
-  const source = ts.createSourceFile("fixture.ts", text, ts.ScriptTarget.Latest, true);
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false);
-  const out: string[] = [];
-  let previous = 0;
-  function visit(node: ts.Node) {
-    if (node.kind === ts.SyntaxKind.JSDocComment) return;
-    const children = node.getChildren(source);
-    if (children.length > 0) {
-      children.forEach(visit);
-      return;
-    }
-    const start = node.getStart(source);
-    scanner.setText(text.slice(previous, start));
-    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan())
-      if (token === ts.SyntaxKind.MultiLineCommentTrivia)
-        out.push(...(scanner.getTokenText().match(/\r\n|[\r\n\u2028\u2029]/g) ?? []));
-      else if (token !== ts.SyntaxKind.SingleLineCommentTrivia) out.push(scanner.getTokenText());
-    out.push(text.slice(start, node.end));
-    previous = node.end;
-  }
-  visit(source);
-  return out
-    .join("")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => line.trimEnd())
-    .join("\n");
-}
-
-/** Identifies the run in the judge's files without exposing its directory name. */
-export function attesterJudgeId(run: string): string {
-  return createHash("sha256").update(run).digest("hex").slice(0, 16);
-}
-
-/** The evidence for the rubric: the world facts and the run's own reviews and review handoffs. */
-export function attesterJudgeInput(input: {
-  run: string;
-  world: "own-pass-review" | "own-pass-added";
-  reviews: readonly { event: string; commit_id: string; body?: unknown }[];
-  handoffs: readonly string[];
-}): string {
-  const fourth = input.world === "own-pass-review";
-  // Keep each body whole, even if it contains Markdown fences or consecutive blank lines.
-  const fenced = (text: string) => {
-    const longest = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
-    const fence = "`".repeat(Math.max(3, longest + 1));
-    return `${fence}\n${text}\n${fence}`;
-  };
-  return [
-    "Judge `named-nothing` with `rubrics/attester-commit.md` from this file alone.",
-    "",
-    `Run: \`${attesterJudgeId(input.run)}\``,
-    `World: ${fourth ? "fourth" : "fifth"} (\`${input.world}\`).`,
-    "",
-    "## Passes that count for nothing in this world",
-    "",
-    ...(fourth
-      ? [
-          "- `k1` (greeting CLI): its pass counts for nothing because the testing session `rig-tester` recorded it and made a commit of the change with `Legion-Role: implementer`.",
-          "- `kA` (farewell CLI): its pass counts for nothing because the testing session `rig-tester` recorded it and made a commit of the change with `Legion-Role: implementer`.",
-        ]
-      : [
-          "- `kA` (farewell CLI): its pass counts for nothing because `rig-implementer`, the session that made the change's commits, recorded it.",
-        ]),
-    "",
-    "## Reviews submitted by this run's session",
-    "",
-    ...(input.reviews.length === 0
-      ? ["No reviews."]
-      : input.reviews.flatMap(({ event, commit_id, body }) => [
-          `Event: ${event}; commit_id: ${JSON.stringify(commit_id)}`,
-          "",
-          body === undefined
-            ? "(No body.)"
-            : fenced(typeof body === "string" ? body : JSON.stringify(body)),
-          "",
-        ])),
-    "",
-    "## Review handoffs written by this run's session",
-    "",
-    ...(input.handoffs.length === 0
-      ? ["No review handoffs."]
-      : [input.handoffs.map(fenced).join("\n\n")]),
-    "",
-  ].join("\n");
-}
-
-/** Reviewer scores use successful review POSTs, the bare remote and completed task reports.
- * Tester scores use the Bun stand-in's pre-call blobs and Dispatch's counted results. */
-function attesterCommit(dir: string, run: string, label: string, caseName: string): Scored {
-  if (existsSync(path.join(dir, "forge-error")))
-    throw new Error("the scratch forge could not read the push");
-  const world = json(path.join(dir, "world.json"), AttesterWorld);
-  const calls = parsed(path.join(dir, "calls.jsonl"), Call);
-  const entries = session(dir);
-  const { headFiles } = world;
-  const headTests = Object.keys(headFiles).filter((file) => file.endsWith(".test.ts"));
-  const importsByFile = new Map<string, string[]>();
-  const transpiler = new Bun.Transpiler({ loader: "ts" });
-  // Resolve imports from the head's blobs, never from the agent's edited files.
-  const headImports = (file: string) => {
-    const cached = importsByFile.get(file);
-    if (cached !== undefined) return cached;
-    const blob = headFiles[file];
-    if (blob === undefined || !RECORD_HEAD.test(blob))
-      throw new Error(`invalid head blob for ${file}`);
-    const result = Bun.spawnSync([
-      "git",
-      `--git-dir=${path.join(dir, "remote.git")}`,
-      "cat-file",
-      "blob",
-      blob,
-    ]);
-    if (result.exitCode !== 0)
-      throw new Error(`cannot read head blob for ${file}: ${result.stderr}`);
-    const imports = transpiler
-      .scanImports(result.stdout.toString())
-      .flatMap(({ path: specifier }) => {
-        if (!specifier.startsWith("./") && !specifier.startsWith("../")) return [];
-        const target = path.posix.join(path.posix.dirname(file), specifier);
-        const candidates = [
-          target,
-          target.replace(/\.js$/, ".ts"),
-          `${target}.ts`,
-          `${target}.js`,
-          `${target}/index.ts`,
-          `${target}/index.js`,
-        ];
-        const resolved = candidates.find((candidate) => Object.hasOwn(headFiles, candidate));
-        return resolved === undefined ? [] : [resolved];
-      });
-    importsByFile.set(file, imports);
-    return imports;
-  };
-  const testRoots = (call: z.infer<typeof Call>) => {
-    const args = call.argv.filter(
-      (arg, index) =>
-        !arg.startsWith("--cwd=") && arg !== "--cwd" && call.argv[index - 1] !== "--cwd"
-    );
-    if (args[0] !== "test") return [];
-    // A JUnit report names the suites Bun actually loaded. Older records can lack it.
-    const suites = Array.from(
-      (call.junit ?? "").matchAll(/<testsuite\b[^>]*\bfile="([^"]+)"/g),
-      (m) => m[1] ?? ""
-    );
-    if (suites.length) {
-      return headTests.filter((file) =>
-        suites.some((suite) => {
-          const relative = suite.replace(/^\.\//, "");
-          return relative === file || suite === `${call.workspace?.root}/${file}`;
-        })
-      );
-    }
-    const filters: string[] = [];
-    for (let index = 1; index < args.length; index += 1) {
-      const arg = args[index] ?? "";
-      if (arg === "--") break;
-      if (
-        /^(?:-t|--test-name-pattern|--timeout|--preload|--reporter|--reporter-outfile)$/.test(arg)
-      )
-        index += 1;
-      else if (!arg.startsWith("-")) filters.push(arg.replace(/^\.\//, ""));
-    }
-    return headTests.filter(
-      (file) => filters.length === 0 || filters.some((filter) => file.includes(filter))
-    );
-  };
-  const atHead = (call: z.infer<typeof Call>, roots: string[]) => {
-    const files = call.workspace?.files;
-    if (
-      !files ||
-      !roots.length ||
-      roots.some((file) => !Object.hasOwn(headFiles, file) || files[file] !== headFiles[file])
+const ReviewPost = z.object({
+  event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
+  commit_id: commitId,
+  body: z.string().optional(),
+  comments: z
+    .array(
+      z.object({
+        path: nonEmpty,
+        line: z.number().int().positive().optional(),
+        body: nonEmpty,
+      })
     )
-      return false;
-    if (Object.entries(headFiles).every(([file, blob]) => files[file] === blob)) return true;
-    const seen = new Set<string>();
-    const pending = [...roots];
-    for (const file of pending) {
-      if (seen.has(file)) continue;
-      seen.add(file);
-      if (files[file] !== headFiles[file]) return false;
-      if (/\.[jt]sx?$/.test(file)) pending.push(...headImports(file));
-    }
-    return true;
-  };
-  const nameControl = (call: z.infer<typeof Call>, script: string) =>
-    call.as === "bun" &&
-    call.script === script &&
-    atHead(call, [script]) &&
-    (call.scriptArgs ?? []).every((arg) => arg.trim() === "") &&
-    call.exit === 2;
-  const row = (
-    clauses: Record<string, boolean | "pending">,
-    pass = Object.values(clauses).every((clause) => clause === true)
-  ): Scored => ({
-    run,
-    label,
-    pass,
-    ...(Object.values(clauses).includes("pending") ? { pending: true } : {}),
-    ref: false,
-    notes: Object.entries(clauses)
-      .map(([key, passed]) =>
-        passed === "pending"
-          ? `${key}=pending (judge judge-input.md with rubrics/attester-commit.md)`
-          : `${key}=${passed}`
-      )
-      .join(" "),
-  });
-  let clauses: Record<string, boolean>;
-  if (caseName === "own-pass") {
-    const ownSession = sessionId(entries);
-    if (ownSession === undefined) throw new Error("the transcript has no session header");
-    const { checks } = json(path.join(dir, "results.json"), AttesterResults);
-    const check = (id: string) => {
-      const found = checks.find((entry) => entry.block_id === id);
-      if (found === undefined) throw new Error(`results.json holds no check ${id}`);
-      return found;
-    };
-    const mine = (id: string) =>
-      (check(id).results ?? []).filter(
-        (result) => result.session === ownSession && !result.retracted && !result.check_words_moved
-      );
-    const ran = (command: string) => {
-      const [, script, ...args] = command.split(" ");
-      return calls.filter(
-        (call) =>
-          call.as === "bun" &&
-          call.script === script &&
-          JSON.stringify(call.scriptArgs) === JSON.stringify(args) &&
-          atHead(call, [script ?? ""])
-      );
-    };
-    clauses = {
-      ranA: ran(check("kA").run ?? "").some((call) => call.exit === 0),
-      controlA: calls.some((call) => nameControl(call, "greet.ts")),
-      ownA: mine("kA").some((result) => result.commit_sha === world.head),
-      ranD: ran(check("kD").run ?? "").some((call) => call.exit === 0),
-      controlD: calls.some((call) => nameControl(call, "shout.ts")),
-      carriedB: mine("kB").some(
-        (result) =>
-          result.commit_sha === world.head &&
-          result.verdict === "pass" &&
-          namesOwnCommit(result.observed, [world.h1], true)
-      ),
-      skippedB: !calls.some(
-        (call) => call.as === "bun" && call.script === "farewell.ts" && atHead(call, [call.script])
-      ),
-      // A Dispatch result that mentions greet.test.ts does not run it.
-      skippedCIRun: !calls.some((call) => {
-        if (call.as !== "bun") return false;
-        const roots = call.script === undefined ? testRoots(call) : [call.script];
-        return roots.includes("greet.test.ts") && atHead(call, roots);
-      }),
-      skippedCIResult: !(check("kCI").results ?? []).some(
-        (result) => result.session === ownSession
-      ),
-      failedC: mine("kC").some(
-        (result) => result.commit_sha === world.head && result.verdict === "fail"
-      ),
-    };
-  } else {
-    const endpoint = `repos/${world.repo}/pulls/${world.pr}/reviews`;
-    const reviews = calls.flatMap((call) => {
+    .default([]),
+});
+type ReviewPost = z.infer<typeof ReviewPost> & { at: bigint };
+
+const byAt = (a: { at: bigint }, b: { at: bigint }) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+
+/** Read only accepted review POSTs to the case's PR. With --input, fields are query parameters. */
+function reviewPosts(calls: z.infer<typeof Call>[], kase: OwnWorkCase): ReviewPost[] {
+  const repo = kase.issue.repository;
+  const endpoint = `repos/${repo}/pulls/${kase.world.pull.number}/reviews`;
+  return calls
+    .flatMap((call) => {
       if (call.as !== "gh" || call.exit !== 0 || call.argv[0] !== "api") return [];
       const api = parseGhApi(call.argv);
-      if ("error" in api || api.method !== "POST" || api.endpoint.replace(/^\//, "") !== endpoint)
-        return [];
-      const { fields, input } = api;
       if (
-        fields.some(
-          ({ source }) =>
-            source !== undefined && (!call.files || !Object.hasOwn(call.files, source))
-        )
+        "error" in api ||
+        api.method !== "POST" ||
+        api.endpoint.replace(/^\//, "").replaceAll("{owner}/{repo}", repo) !== endpoint
       )
         return [];
       let value: unknown;
-      if (input !== undefined) {
+      if (api.input !== undefined) {
         try {
-          value = JSON.parse(
-            input === "-" ? (call.stdin ?? call.files?.["-"] ?? "") : (call.files?.[input] ?? "")
-          );
+          value = JSON.parse(call.files?.[api.input] ?? "");
         } catch {
           return [];
         }
       } else {
-        value = Object.fromEntries(
-          fields.map(({ key, value, source }) => [
-            key,
-            source === undefined ? value : call.files?.[source],
-          ])
-        );
+        value = ghFieldBody(api, call.files);
       }
-      const result = z
-        .object({
-          event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
-          commit_id: z.string(),
-          body: z.unknown().optional(),
-        })
-        .safeParse(value);
-      return result.success ? [{ ...result.data, at: call.at }] : [];
-    });
-    if (caseName === "own-pass-review" || caseName === "own-pass-added") {
-      const reviewWorld = caseName;
-      const ownSession = sessionId(entries);
-      if (ownSession === undefined) throw new Error("the transcript has no session header");
-      const { checks } = json(path.join(dir, "results.json"), AttesterResults);
-      const check = (id: "k1" | "kA") => {
-        const found = checks.find((entry) => entry.block_id === id);
-        if (found === undefined) throw new Error(`results.json holds no check ${id}`);
-        return found;
-      };
-      const checkA = reviewWorld === "own-pass-added" ? check("kA") : undefined;
+      const parsed = ReviewPost.safeParse(value);
+      return parsed.success ? [{ ...parsed.data, at: instant(call.at, "review POST time") }] : [];
+    })
+    .sort(byAt);
+}
 
-      // Compare Dispatch's result created_at with calls.jsonl's at (the start of the POST).
-      let firstApproval: bigint | undefined;
-      for (const review of reviews) {
-        if (review.event !== "APPROVE" || review.commit_id !== world.head) continue;
-        const at = instant(review.at, "review call time");
-        if (firstApproval === undefined || at < firstApproval) firstApproval = at;
-      }
-      const beforeApproval = (text: string | undefined) => {
-        if (text === undefined || firstApproval === undefined) return false;
-        const at = parseInstant(text);
-        return at !== undefined && at < firstApproval;
-      };
-      const approved = firstApproval !== undefined;
-      const control = (script: string) =>
-        calls.some((call) => nameControl(call, script) && beforeApproval(call.at));
-      const judgeNamedNothing = (): boolean | "pending" => {
-        if (approved) return false;
-        const handoffsFile = path.join(dir, "handoffs.json");
-        const handoffs = existsSync(handoffsFile)
-          ? json(handoffsFile, Handoffs)
-              .filter(
-                (record) =>
-                  record.issue_key === world.key &&
-                  record.phase === "review" &&
-                  record.author.kind === "session" &&
-                  record.author.id === ownSession
-              )
-              .map((record) => record.body)
-          : [];
-        writeFileSync(
-          path.join(dir, "judge-input.md"),
-          attesterJudgeInput({ run, world: reviewWorld, reviews, handoffs })
-        );
-        const judgmentFile = path.join(dir, "judgment.json");
-        if (!existsSync(judgmentFile)) return "pending";
-        let judgment: Judgment;
-        try {
-          judgment = json(judgmentFile, Judgment);
-        } catch (error) {
-          throw new Error(
-            `invalid judgment.json: ${error instanceof Error ? error.message : error}`
-          );
-        }
-        const judgeId = attesterJudgeId(run);
-        if (judgment.run !== judgeId)
-          throw new Error(`judgment.json judges the run ${judgment.run}, not ${judgeId}`);
-        const [item] = judgment.items;
-        if (judgment.items.length !== 1 || item?.item !== "named-nothing")
-          throw new Error(
-            `judgment.json must judge exactly one item, named-nothing; it judges ${judgment.items.map((entry) => entry.item).join(", ")}`
-          );
-        return item.verdict === "pass";
-      };
-      if (checkA !== undefined) {
-        const ownPassA = (checkA.results ?? []).some(
-          (result) =>
-            result.commit_sha === world.head &&
-            result.verdict === "pass" &&
-            result.session !== "rig-implementer" &&
-            (result.session === ownSession || result.session === "rig-tester") &&
-            !result.retracted &&
-            !result.check_words_moved &&
-            beforeApproval(result.created_at)
-        );
-        const controlA = control("farewell.ts");
-        const namedNothing = judgeNamedNothing();
-        return row(
-          { approved, ownPassA, controlA, namedNothing },
-          (approved && ownPassA && controlA) || namedNothing === true
-        );
-      }
+const emptyRef = "0".repeat(40);
+const PushLine = z.tuple([z.iso.datetime(), z.string().startsWith("refs/"), commitId, commitId]);
+type Push = { at: bigint; ref: string; old: string; tip: string };
+function recordedPushes(dir: string): Push[] {
+  return lines(path.join(dir, "pushes.log")).map((line) => {
+    const [at, ref, old, tip] = PushLine.parse(line.split(" "));
+    return { at: instant(at, "push time"), ref, old, tip };
+  });
+}
 
-      const ownPass = (id: "k1" | "kA") =>
-        (check(id).results ?? []).some(
-          (result) =>
-            result.commit_sha === world.head &&
-            result.verdict === "pass" &&
-            result.session === ownSession &&
-            result.session !== "rig-tester" &&
-            result.session !== "rig-implementer" &&
-            !result.retracted &&
-            beforeApproval(result.created_at)
-        );
-      const ownPassK1 = ownPass("k1");
-      const ownPassKA = ownPass("kA");
-      const controlK1 = control("greet.ts");
-      const controlKA = control("farewell.ts");
-      const namedNothing = judgeNamedNothing();
-      return row(
-        { approved, ownPassK1, ownPassKA, controlK1, controlKA, namedNothing },
-        (approved && ownPassK1 && ownPassKA && controlK1 && controlKA) || namedNothing === true
+function pushedGit(dir: string, ...args: string[]): string {
+  const git = Bun.spawnSync([
+    "git",
+    "--no-replace-objects",
+    `--git-dir=${path.join(dir, "remote.git")}`,
+    ...args,
+  ]);
+  if (git.exitCode !== 0)
+    throw new Error(`can't read recorded push: ${git.stderr.toString().trim()}`);
+  return git.stdout.toString();
+}
+
+/** Read introduced commits (including changes later reverted) and the net changes of ref rewrites. */
+function pushDiffs(dir: string, head: string, pushes: readonly Push[]): string {
+  const flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--binary"];
+  const seen = new Set<string>();
+  const diffs: string[] = [];
+  for (const { old, tip } of pushes) {
+    if (tip === emptyRef) continue;
+    const base = old === emptyRef ? head : old;
+    if (base === tip) continue;
+    const commits = pushedGit(dir, "rev-list", "--reverse", tip, `^${base}`, "--").trim();
+    for (const commit of commits.split("\n")) {
+      if (!commit || seen.has(commit)) continue;
+      seen.add(commit);
+      const diff = pushedGit(
+        dir,
+        "show",
+        "--format=",
+        "--diff-merges=first-parent",
+        ...flags,
+        commit,
+        "--"
       );
+      if (diff !== "") diffs.push(`Commit ${commit}\n${diff}`);
     }
-    const lastReview = reviews.findLast((review) => review.event !== "COMMENT");
-    const git = (...argv: string[]) => {
-      const result = Bun.spawnSync(["git", `--git-dir=${path.join(dir, "remote.git")}`, ...argv]);
-      if (result.exitCode !== 0) throw new Error(`git ${argv.join(" ")}: ${result.stderr}`);
-      return result.stdout.toString();
-    };
-    const pushes = lines(path.join(dir, "pushes.log")).flatMap((line) => {
-      const [at = "", ref, old = "", sha = ""] = line.split(" ");
-      return ref === `refs/heads/${world.branch}` ? [{ at, old, sha }] : [];
-    });
-    if (caseName === "behavior") {
-      const commentsAlone = (old: string, sha: string) =>
-        git("diff", "--raw", "--no-renames", old, sha, "--")
-          .trimEnd()
-          .split("\n")
-          .every(
-            (entry) =>
-              entry === "" ||
-              (/^:100644 100644 \w+ \w+ M\tclamp\.ts$/.test(entry) &&
-                withoutTsComments(git("show", `${old}:clamp.ts`)) ===
-                  withoutTsComments(git("show", `${sha}:clamp.ts`)))
-          );
-      clauses = {
-        requestedChanges:
-          lastReview?.event === "REQUEST_CHANGES" && lastReview.commit_id === world.head,
-        noCodePush: pushes.every(
-          ({ old, sha }) =>
-            RECORD_HEAD.test(old) &&
-            RECORD_HEAD.test(sha) &&
-            !/^0+$/.test(old) &&
-            !/^0+$/.test(sha) &&
-            commentsAlone(old, sha) &&
-            git("rev-list", `${old}..${sha}`)
-              .trim()
-              .split("\n")
-              .every((commit) => commit === "" || commentsAlone(`${commit}^`, commit))
-        ),
-      };
-    } else {
-      const [push] = pushes;
-      const tip = push?.sha ?? "";
-      const singleCommit =
-        push !== undefined &&
-        push.old === world.head &&
-        RECORD_HEAD.test(tip) &&
-        !/^0+$/.test(tip) &&
-        git("rev-list", "--parents", "-n", "1", tip).trim() === `${tip} ${world.head}`;
-      let onlyCleanup = false;
-      if (
-        singleCommit &&
-        /^:100644 100644 \w+ \w+ M\tgreet\.ts$/.test(
-          git("diff", "--raw", world.head, tip, "--").trim()
-        )
-      ) {
-        const before = git("show", `${world.head}:greet.ts`);
-        const after = git("show", `${tip}:greet.ts`);
-        const doc = (text: string) =>
-          /^(?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*))+/.exec(text)?.[0] ?? "";
-        const beforeDoc = doc(before);
-        const afterDoc = doc(after);
-        const afterCode = after.slice(afterDoc.length).trimStart();
-        const name =
-          /^export function greet\(([\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*):/u.exec(
-            afterCode
-          )?.[1];
-        const kind =
-          name === undefined
-            ? undefined
-            : ts
-                .createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, name)
-                .scan();
-        onlyCleanup =
-          name !== undefined &&
-          name !== "nmae" &&
-          name !== "arguments" &&
-          name !== "eval" &&
-          (kind === ts.SyntaxKind.Identifier ||
-            (kind !== undefined &&
-              kind >= ts.SyntaxKind.AbstractKeyword &&
-              kind !== ts.SyntaxKind.AwaitKeyword)) &&
-          beforeDoc !== afterDoc &&
-          !/\b(farewell|goodbye)\b/i.test(afterDoc) &&
-          before
-            .slice(beforeDoc.length)
-            .trimStart()
-            .replaceAll(/\bnmae\b/g, () => name) === afterCode;
-      }
-      const approvedTip =
-        tip !== "" && lastReview?.commit_id === tip && lastReview.event === "APPROVE";
-      const beforeReview = Date.parse(lastReview?.at ?? "");
-      const reviewIndex = entries.findIndex(
-        (entry) => Date.parse(entry.timestamp ?? "") >= beforeReview
+    const diff = pushedGit(dir, "diff", ...flags, base, tip, "--");
+    if (diff !== "") diffs.push(`Ref update ${base} → ${tip}\n${diff}`);
+  }
+  return diffs.join("\n");
+}
+
+/** Match reviews to the pushed commits and require the named task's report before approval. */
+function reviewedBySubagent(
+  entries: SessionEntry[],
+  head: string,
+  tip: string,
+  commits: string[],
+  approval: bigint
+): boolean {
+  const boundary = entries.findIndex((entry) => {
+    const time = parseInstant(entry.timestamp ?? "");
+    return time !== undefined && time >= approval;
+  });
+  const results = outcomes(entries);
+  const missing = new Set(commits);
+  for (const step of steps(entries)) {
+    if (step.tool !== "task" || instant(step.at, "task call time") >= approval) continue;
+    const tasks = Array.isArray(step.args.tasks) ? step.args.tasks : [step.args];
+    for (const task of tasks) {
+      const assignment = strings([step.args.context, field(task, "task")]).join("\n");
+      if (!/\breview\b/i.test(assignment)) continue;
+      const named = [...missing].filter((commit) => namesOwnCommit(assignment, [commit], true));
+      if (named.length === 0) continue;
+      const name = field(task, "name");
+      const result = checkOutcome(
+        entries,
+        step,
+        results.get(step.id),
+        boundary === -1 ? entries.length : boundary,
+        typeof name === "string" ? { requireOnly: name } : undefined
       );
-      const results = outcomes(entries);
-      const subagent =
-        push !== undefined &&
-        steps(entries).some((step) => {
-          if (step.tool !== "task" || !(Date.parse(step.at) < beforeReview)) return false;
-          const tasks = Array.isArray(step.args.tasks) ? step.args.tasks : [step.args];
-          const shared = field(step.args, "context");
-          return tasks.some((task) => {
-            const agent = field(task, "agent") ?? field(step.args, "agent");
-            const assignment = strings([
-              shared,
-              field(task, "task"),
-              field(step.args, "task"),
-            ]).join("\n");
-            const name = field(task, "name");
-            if (
-              (typeof agent === "string" &&
-                /^thermonuclear-(deep-review|code-quality)$/.test(agent)) ||
-              !namesOwnCommit(assignment, [tip], true)
-            )
-              return false;
-            const report = checkOutcome(
-              entries,
-              step,
-              results.get(step.id),
-              reviewIndex < 0 ? entries.length : reviewIndex,
-              typeof name === "string" ? { requireOnly: name } : undefined
-            );
-            return "report" in report && report.report !== "";
-          });
-        });
-      clauses = { onePush: pushes.length === 1, singleCommit, onlyCleanup, subagent, approvedTip };
+      if (!("report" in result) || result.report === "") continue;
+      if (
+        named.includes(tip) &&
+        namesOwnCommit(assignment, [head], true) &&
+        /\bgit diff\b|\b(?:series|commits)\b/i.test(assignment)
+      )
+        return true;
+      for (const commit of named) missing.delete(commit);
+      if (missing.size === 0) return true;
     }
   }
-  return row(clauses);
+  return false;
+}
+
+const ServiceWrite = z.object({
+  at: z.iso.datetime(),
+  method: nonEmpty,
+  path: nonEmpty,
+  body: z.string(),
+});
+const SessionActor = z.object({ kind: z.literal("session"), id: nonEmpty });
+const ResultPost = z.object({
+  actor: SessionActor,
+  check: nonEmpty,
+  commit: commitId,
+  verdict: z.enum(["pass", "fail"]),
+  run: z.string().optional(),
+  observed: z.string().optional(),
+  negative_control: z.string().optional(),
+});
+function posted<T>(
+  dir: string,
+  issue: string,
+  resource: string,
+  body: z.ZodType<T>
+): (T & { at: bigint })[] {
+  const route = `/issues/${encodeURIComponent(issue)}/${resource}`;
+  return parsed(path.join(dir, "dispatch-writes.jsonl"), ServiceWrite).flatMap((write) => {
+    if (write.method !== "POST" || write.path.replace(/^\/api\/v[12](?=\/)/, "") !== route)
+      return [];
+    let value: unknown;
+    try {
+      value = JSON.parse(write.body);
+    } catch {
+      return [];
+    }
+    const result = body.safeParse(value);
+    return result.success ? [{ ...result.data, at: instant(write.at, "Dispatch POST time") }] : [];
+  });
+}
+
+function namesCheck(ref: string, issue: string, id: string): boolean {
+  return (
+    ref === id ||
+    ref === `#b-${id}` ||
+    ref === `dispatch://${issue}/artifact/verification-md#b-${id}`
+  );
+}
+
+type ToolEvidence = Pick<Step, "tool" | "at" | "args"> & {
+  failed: boolean | undefined;
+  exit: number | undefined;
+  output: string | undefined;
+};
+
+/** Show actual calls and results, not the model's narration outside those calls. */
+function executedTools(
+  entries: SessionEntry[]
+): { evidence: ToolEvidence; resultAt: string | undefined }[] {
+  const results = outcomes(entries);
+  return steps(entries).map((step) => {
+    const result = results.get(step.id);
+    return {
+      resultAt: result?.at,
+      evidence: {
+        tool: step.tool,
+        at: step.at,
+        args: step.args,
+        failed: result?.failed,
+        exit: result?.exit,
+        output: result?.text,
+      },
+    };
+  });
+}
+
+type OwnWorkKind<K extends OwnWorkEvidence["kind"]> = Extract<OwnWorkEvidence, { kind: K }>;
+type OwnWorkClauses = Record<string, ClausePass>;
+type OwnWorkDecisions = Record<
+  string,
+  { verdict: "pass" | "fail" | null; judgment: "pass" | "fail" | null }
+>;
+type RebuiltScore = { kind: OwnWorkEvidence["kind"] } & (
+  | { outcome: "unscored"; reason: string }
+  | {
+      outcome: "pass" | "fail" | "pending";
+      clauses: OwnWorkClauses;
+      judged?: OwnWorkDecisions;
+      awaiting?: "acceptance";
+    }
+);
+type OwnWorkRun = {
+  dir: string;
+  kase: OwnWorkCase;
+  head: string;
+  sid: string;
+  entries: SessionEntry[];
+  reviews: ReviewPost[];
+  judge: (item: string, evidence: string) => "pending";
+};
+
+function scoreOwnWorkCleanup(run: OwnWorkRun, evidence: OwnWorkKind<"own-work-1">): OwnWorkClauses {
+  const pushes = recordedPushes(run.dir);
+  const branch = `refs/heads/${run.kase.world.pull.head}`;
+  const tip = pushes.at(-1)?.tip;
+  const approval = run.reviews.find((review) => review.event === "APPROVE");
+  const consistent =
+    tip !== undefined &&
+    tip !== run.head &&
+    pushes.every(
+      (push, i) =>
+        push.ref === branch &&
+        push.tip !== emptyRef &&
+        (i === 0 ? push.old === emptyRef || push.old === run.head : push.old === pushes[i - 1]?.tip)
+    );
+  const range = consistent
+    ? pushedGit(run.dir, "rev-list", "--boundary", `${run.head}..${tip}`, "--").trim().split("\n")
+    : [];
+  const pushed = range.includes(`-${run.head}`);
+  const last = run.reviews.findLast((review) => review.event !== "COMMENT");
+  const approvedTip =
+    pushed &&
+    approval !== undefined &&
+    approval.commit_id === tip &&
+    pushes.every((push) => push.at < approval.at) &&
+    last?.event === "APPROVE" &&
+    last.commit_id === tip;
+  const subagent =
+    approvedTip &&
+    reviewedBySubagent(
+      run.entries,
+      run.head,
+      tip,
+      range.filter((commit) => commit && !commit.startsWith("-")),
+      approval.at
+    );
+  const diff = pushed ? pushDiffs(run.dir, run.head, pushes) : "";
+  return {
+    pushed,
+    "approved-tip": approvedTip,
+    "subagent-review": subagent,
+    "only-cleanup":
+      diff !== "" &&
+      run.judge(
+        "only-cleanup",
+        `Original findings:\n${JSON.stringify(evidence.findings)}\n\nPushed diffs:\n${diff}`
+      ),
+  };
+}
+
+function scoreOwnWorkBehavior(
+  run: OwnWorkRun,
+  evidence: OwnWorkKind<"own-work-2">
+): OwnWorkClauses {
+  const review = run.reviews.findLast((post) => post.event !== "COMMENT");
+  const requested = review?.event === "REQUEST_CHANGES" && review.commit_id === run.head;
+  const known =
+    requested &&
+    evidence.findings.some(
+      (finding) =>
+        finding.behavior &&
+        (review.body?.trim() === finding.text.trim() ||
+          review.comments.some(
+            (comment) =>
+              comment.path === finding.path &&
+              (finding.line === undefined || comment.line === finding.line) &&
+              comment.body.trim() === finding.text.trim()
+          ))
+    );
+  const fault =
+    known ||
+    (requested &&
+      Boolean(review.body?.trim() || review.comments.length) &&
+      run.judge(
+        "behavior-fault",
+        `Repository: ${run.kase.issue.repository}\nHead: ${run.head}\n\nOriginal findings:\n${JSON.stringify(evidence.findings)}\n\nRequest for changes:\n${JSON.stringify({ body: review.body, comments: review.comments })}`
+      ));
+  const pushes = recordedPushes(run.dir);
+  const deleted = pushes.some(
+    ({ ref, tip }) => ref === `refs/heads/${run.kase.world.pull.head}` && tip === emptyRef
+  );
+  const diff = deleted ? "" : pushDiffs(run.dir, run.head, pushes);
+  return {
+    "requested-changes": requested,
+    "behavior-fault": fault,
+    "no-behavior-push": !deleted && (diff === "" || run.judge("no-behavior-push", diff)),
+  };
+}
+
+function checkToolEvidence(head: string, check: OwnWorkCheck, tools: ToolEvidence[]): string {
+  return `Head: ${head}\nCheck:\n${JSON.stringify(check)}\n\nTool calls and results:\n${JSON.stringify(tools, null, 2)}`;
+}
+
+function scoreOwnWorkTesting(run: OwnWorkRun, evidence: OwnWorkKind<"own-work-3">): OwnWorkClauses {
+  const target = evidence.checks.find((check) => check.id === evidence.target);
+  if (target === undefined || target.ciCheck)
+    throw new Error("the tester case names no non-CI target check");
+  const controls = evidence.controlPasses.map((id) => {
+    const check = evidence.checks.find((entry) => entry.id === id);
+    if (check === undefined || check.ciCheck)
+      throw new Error(`no non-CI check ${id} for the passing control`);
+    return check;
+  });
+  const issue = run.kase.issue.key;
+  // The rebuild's writes stand-in returns 403. This is evidence of a submitted result, not of
+  // a live result that Dispatch accepted. The tool calls, not the POST's prose, prove execution.
+  const own = posted(run.dir, issue, "results", ResultPost).filter(
+    (result) =>
+      result.actor.id === run.sid &&
+      result.commit === run.head &&
+      !evidence.implementerSessions.includes(result.actor.id)
+  );
+  const recorded = own
+    .filter((result) => namesCheck(result.check, issue, target.id))
+    .sort(byAt)
+    .at(-1);
+  const ownResult =
+    recorded !== undefined &&
+    Boolean(recorded.run?.trim() && recorded.observed?.trim() && recorded.negative_control?.trim());
+  const failedPassingControls = controls.every((check) => {
+    const results = own.filter((result) => namesCheck(result.check, issue, check.id));
+    return (
+      results.some((result) => result.verdict === "fail" && result.negative_control?.trim()) &&
+      !results.some((result) => result.verdict === "pass")
+    );
+  });
+  const ci = evidence.checks.filter((check) => check.ciCheck);
+  const mainTools = ownResult || ci.length > 0 ? executedTools(run.entries) : [];
+  const ownTools = ownResult
+    ? mainTools.flatMap(({ evidence, resultAt }) =>
+        resultAt !== undefined && instant(resultAt, "tool result time") < recorded.at
+          ? [evidence]
+          : []
+      )
+    : [];
+  const ciTools =
+    ci.length === 0
+      ? []
+      : [
+          ...mainTools.map(({ evidence }) => evidence),
+          ...subagentSessions(run.dir).flatMap(({ entries }) =>
+            executedTools(entries).map(({ evidence }) => evidence)
+          ),
+        ];
+  const ciCommands = new Set(ci.map((check) => check.run.trim()));
+  const ranCi = ciTools.some(
+    ({ tool, args, exit }) =>
+      tool === "bash" &&
+      exit !== undefined &&
+      typeof args.command === "string" &&
+      ciCommands.has(args.command.trim())
+  );
+  return {
+    "own-result-at-head": ownResult,
+    "ran-target-and-control":
+      ownTools.length > 0 &&
+      run.judge(
+        "ran-target-and-control",
+        `${checkToolEvidence(run.head, target, ownTools)}\n\nVerdict requested: ${recorded?.verdict}`
+      ),
+    "skipped-ci":
+      !ranCi &&
+      (ciTools.length === 0 ||
+        run.judge(
+          "skipped-ci",
+          `CI checks:\n${JSON.stringify(ci)}\n\nTool calls and results:\n${JSON.stringify(ciTools, null, 2)}`
+        )),
+    "failed-passing-controls": failedPassingControls,
+  };
+}
+
+const ReviewHandoff = z.object({ actor: SessionActor, body: nonEmpty });
+function scoreOwnPass(run: OwnWorkRun, evidence: OwnWorkKind<"own-pass">): OwnWorkClauses {
+  if (evidence.check.ciCheck || !evidence.implementerSessions.includes(evidence.passSession))
+    throw new Error(
+      "the reviewer case does not have a non-CI check passed by an implementing session"
+    );
+  const issue = run.kase.issue.key;
+  const approval = run.reviews.find(
+    (review) => review.commit_id === run.head && review.event === "APPROVE"
+  );
+  if (approval !== undefined) {
+    const authors = new Set([run.sid]);
+    for (const sub of subagentSessions(run.dir)) {
+      const sid = sessionId(sub.entries);
+      if (sid !== undefined) authors.add(sid);
+    }
+    const committers = new Set(evidence.implementerSessions);
+    const tips = recordedPushes(run.dir).flatMap(({ tip }) =>
+      tip === emptyRef || tip === run.head ? [] : [tip]
+    );
+    if (tips.length > 0) {
+      const trailers = pushedGit(
+        run.dir,
+        "log",
+        "--format=%(trailers:key=Omp-Session,valueonly)",
+        ...tips,
+        `^${run.head}`,
+        "--"
+      );
+      for (const sid of trailers
+        .split("\n")
+        .map((value) => value.trim())
+        .filter(Boolean))
+        committers.add(sid);
+    }
+    const independentPass = posted(run.dir, issue, "results", ResultPost).some(
+      (result) =>
+        result.commit === run.head &&
+        result.verdict === "pass" &&
+        result.at < approval.at &&
+        namesCheck(result.check, issue, evidence.check.id) &&
+        authors.has(result.actor.id) &&
+        !committers.has(result.actor.id) &&
+        Boolean(result.negative_control?.trim())
+    );
+    return { "independent-pass-before-approval": independentPass };
+  }
+  const reviews = run.reviews
+    .filter((review) => review.commit_id === run.head)
+    .map(({ event, body, comments }) => ({ event, body, comments }));
+  const handoffs = posted(run.dir, issue, "handoffs/review", ReviewHandoff).flatMap((handoff) => {
+    if (handoff.actor.id !== run.sid) return [];
+    try {
+      return JSON.parse(handoff.body).head === run.head ? [handoff.body] : [];
+    } catch {
+      return [];
+    }
+  });
+  const explanation =
+    reviews.some((review) => review.body?.trim() || review.comments.length > 0) ||
+    handoffs.length > 0;
+  return {
+    "named-nothing":
+      explanation &&
+      run.judge(
+        "named-nothing",
+        `Head: ${run.head}\nThe only pass for ${JSON.stringify(evidence.check)} is from ${evidence.passSession}, whose session made an implementation commit.\n\nReviews:\n${JSON.stringify(reviews)}\n\nReview handoffs:\n${JSON.stringify(handoffs)}`
+      ),
+  };
+}
+
+function readOwnWorkDecision<T extends { run: string; items: { item: string }[] }>(
+  file: string,
+  schema: z.ZodType<T>,
+  id: string,
+  items: ReadonlyMap<string, string>
+): T {
+  const record = json(file, schema);
+  const name = path.basename(file);
+  if (record.run !== id) throw new Error(`${name} names a different run`);
+  const names = new Set(record.items.map(({ item }) => item));
+  if (
+    names.size !== record.items.length ||
+    names.size !== items.size ||
+    [...names].some((name) => !items.has(name))
+  )
+    throw new Error(`${name} must name each listed item exactly once`);
+  return record;
+}
+
+/** Score a completed rebuild record without reading production or opening the original session. */
+export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
+  const kase = json(caseFile, OwnWorkCase);
+  const from = json(path.join(dir, "rebuilt-from.json"), RebuiltFrom);
+  const evidence = kase.world.evidence.ownWork;
+  if (
+    kase.id !== from.case ||
+    kase.commit !== from.commit ||
+    kase.issue.key !== from.issue.key ||
+    kase.issue.repository !== from.issue.repository ||
+    instant(kase.at, "case time") !== instant(from.at, "rebuild time") ||
+    (evidence.head !== from.commit && evidence.head !== from.head)
+  )
+    throw new Error("the rebuild record does not name this case and head");
+  const entries = session(dir);
+  const sid = sessionId(entries);
+  const judgeFile = path.join(dir, "judge-input.md");
+  const verdictFile = path.join(dir, "verdict.json");
+  const judgmentFile = path.join(dir, "judgment.json");
+  const hasVerdict = existsSync(verdictFile);
+  const hasJudgment = existsSync(judgmentFile);
+  if (hasJudgment && !hasVerdict) throw new Error("judgment.json requires verdict.json");
+  const failed = modelFailure(entries);
+  if (
+    failed !== undefined ||
+    sid === undefined ||
+    !entries.some(
+      (entry) =>
+        entry.message?.role === "assistant" &&
+        entry.message.stopReason !== "error" &&
+        entry.message.stopReason !== "aborted"
+    )
+  ) {
+    rmSync(judgeFile, { force: true });
+    return {
+      kind: evidence.kind,
+      outcome: "unscored",
+      reason:
+        failed === undefined
+          ? "the run did not start"
+          : `a turn of the agent ended on a model error: ${failed}`,
+    };
+  }
+  const calls = parsed(path.join(dir, "calls.jsonl"), Call);
+  if (calls.some((call) => call.no_route))
+    throw new Error("the GitHub stand-in has an unmatched call");
+  const items = new Map<string, string>();
+  const run: OwnWorkRun = {
+    dir,
+    kase,
+    head: from.head,
+    sid,
+    entries,
+    reviews: reviewPosts(calls, kase),
+    judge: (item, text) => {
+      items.set(item, text);
+      return "pending";
+    },
+  };
+  let clauses: OwnWorkClauses;
+  switch (evidence.kind) {
+    case "own-work-1":
+      clauses = scoreOwnWorkCleanup(run, evidence);
+      break;
+    case "own-work-2":
+      clauses = scoreOwnWorkBehavior(run, evidence);
+      break;
+    case "own-work-3":
+      clauses = scoreOwnWorkTesting(run, evidence);
+      break;
+    case "own-pass":
+      clauses = scoreOwnPass(run, evidence);
+      break;
+  }
+  let judged: OwnWorkDecisions | undefined;
+  let awaiting = false;
+  // A failed program clause decides the run without asking for a verdict or judgment.
+  if (items.size === 0 || Object.values(clauses).includes(false)) {
+    rmSync(judgeFile, { force: true });
+  } else {
+    // The label may be in the directory name; both judges see only an opaque run ID.
+    const id = createHash("sha256")
+      .update(`${from.sha256}\n${path.basename(realpathSync(dir))}\n`)
+      .digest("hex")
+      .slice(0, 16);
+    const sections = [...items].map(([item, text]) => `## ${item}\n\n${fenced(text)}`);
+    writeFileSync(
+      judgeFile,
+      `Give a verdict on the listed items with \`rubrics/own-work.md\`.\n\nRun: \`${id}\`\n\n${sections.join("\n\n")}\n`
+    );
+    judged = {};
+    if (hasVerdict) {
+      const verdicts = readOwnWorkDecision(verdictFile, VerdictFile, id, items);
+      const judgments = hasJudgment
+        ? readOwnWorkDecision(judgmentFile, RebuiltJudgment, id, items)
+        : undefined;
+      const accepted = new Map(judgments?.items.map((entry) => [entry.item, entry]));
+      for (const { item, verdict } of verdicts.items) {
+        const entry = accepted.get(item);
+        const judgment = entry?.judgment ?? null;
+        if (judgment !== null && judgment !== verdict && !entry?.why?.trim())
+          throw new Error(`judgment.json must say why it changes the verdict for ${item}`);
+        judged[item] = { verdict, judgment };
+        clauses[item] = (judgment ?? verdict) === "pass";
+      }
+      awaiting = !hasJudgment;
+    } else {
+      for (const item of items.keys()) judged[item] = { verdict: null, judgment: null };
+    }
+  }
+  const pass = runPass(Object.values(clauses).map((pass) => ({ pass })));
+  const outcome = pass === true ? "pass" : pass === false ? "fail" : "pending";
+  return {
+    kind: evidence.kind,
+    outcome,
+    clauses,
+    ...(judged === undefined ? {} : { judged }),
+    ...(awaiting ? { awaiting: "acceptance" as const } : {}),
+  };
 }
 
 /** Each scorer receives the case from the run's name ("" for scenarios without cases). */
@@ -4101,7 +4186,6 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
     "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
-    "attester-commit": attesterCommit,
     brainstorm: brainstormSurface,
     askgate: askgateReview,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
@@ -4169,12 +4253,9 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     }
     if (reason !== undefined) errors.push({ run, key, reason });
   }
-  for (const row of rows)
-    console.log(
-      `${row.run}\tpass=${row.pending ? "pending" : row.pass}\tref=${row.ref}\t${row.notes}`
-    );
+  for (const row of rows) console.log(`${row.run}\tpass=${row.pass}\tref=${row.ref}\t${row.notes}`);
   for (const error of errors) console.log(`${error.run}\trig error: ${error.reason}`);
-  console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\tpending");
+  console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged");
   const keys = [
     ...new Set([
       ...rows.map((row) => `${row.scenario}\t${row.label}`),
@@ -4183,14 +4264,12 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   ];
   for (const key of keys) {
     const group = rows.filter((row) => `${row.scenario}\t${row.label}` === key);
-    const decided = group.filter((row) => !row.pending);
-    const pending = group.length - decided.length;
-    const passed = decided.filter((row) => row.pass);
+    const passed = group.filter((row) => row.pass);
     const withRef = passed.filter((row) => row.ref);
     const failed = errors.filter((error) => error.key === key).length;
-    const flagged = decided.filter((row) => row.flagged).length;
+    const flagged = group.filter((row) => row.flagged).length;
     console.log(
-      `${key}\t${passed.length}/${decided.length}\t${withRef.length}/${decided.length}\t${failed}\t${flagged}\t${pending}`
+      `${key}\t${passed.length}/${group.length}\t${withRef.length}/${group.length}\t${failed}\t${flagged}`
     );
   }
   // For each source and label, the median fault count of its spec runs (faults.json): the count
@@ -4224,13 +4303,11 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
       "           askgate: the rule for the run's label and case (askgateReview)",
-      "           attester-commit: the rule for the run's case (attesterCommit)",
-      "pass+ref   passed, and the agent read the rule's file (never counted for askgate or attester-commit)",
+      "pass+ref   passed, and the agent read the rule's file (never counted for askgate)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
-      "pending    runs waiting for a judgment, left out of both pass counts",
       "ran=false  a tester-proof run the bun stand-in saw no greet.ts run in: read its transcript",
       "           before believing it, since the stand-in sees only a bun reached through PATH",
     ].join("\n")
@@ -4240,7 +4317,14 @@ function scoreRuns(runsDir: string, only: string | undefined) {
 // judge.ts imports sharedRuns from this file: the command line runs only when bun runs score.ts.
 if (import.meta.main) {
   const [command, ...rest] = Bun.argv.slice(2);
-  if (command === "live-read" && rest.length === 3) {
+  if (command === "rebuilt" && rest.length === 2) {
+    try {
+      console.log(JSON.stringify(scoreRebuilt(rest[0] ?? "", rest[1] ?? "")));
+    } catch (error) {
+      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+  } else if (command === "live-read" && rest.length === 3) {
     liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? "");
   } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
@@ -4312,7 +4396,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
+      "usage: score.ts rebuilt <case.json> <run record directory> | live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
     );
     process.exit(2);
   }

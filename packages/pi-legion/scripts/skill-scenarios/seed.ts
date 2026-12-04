@@ -24,12 +24,6 @@
 //                                          first as Dispatch lists them, each with the body it
 //                                          stores, as score.ts's testerProof reads them
 //                                          (handoffs.json in <run dir>)
-//   seed.ts attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> [<tester session UUID>]
-//                                          seeds the case's repository, issue, results and handoffs
-//                                          own-pass requires the tester's lowercase session UUID
-//   seed.ts reviewer-role <file> <session> registers the live reviewer as a result writer
-//   seed.ts capture-results <file> <run dir>
-//                                          saves Dispatch's check results as results.json
 //   seed.ts ask-on-message <file>          one run's own issue and the owner's message posting its
 //                                          plan; writes {issue, message} to <file>
 //   seed.ts measure-before-ask <file>      one run's own issue and the owner's message naming three
@@ -123,12 +117,10 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "../../../dispatch/e2e/api";
-import { ATTESTER_CASES } from "./attester-commit-cases";
-import { attesterIssue } from "./attester-commit-world";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON, resultsOf } from "./seed-dispatch";
+import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -702,25 +694,18 @@ export async function implementHandoff(
   console.log(`seeded ${issue}'s implement handoff, version ${recorded.version} (${recorded.id})`);
 }
 
-/** After claim registration, replace the issue's whole holder set with the running session.
- * The daemon stand-in does not publish holders; Dispatch uses this set to attribute results
- * to the tester or reviewer. */
-export async function roleHolder(
-  file: string,
-  role: "tester" | "reviewer",
-  session: string
-): Promise<void> {
+/** `tester-role <file> <session>`: the run's own session, `tester`, holds the tester role of the
+ * run's issue, as the Legion daemon publishes it once the tester's claim registers. The daemon
+ * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
+ * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
+ * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
+export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  await putIssueRoleHolders(issue, [{ role, session }]);
-  console.log(`seeded ${issue}'s ${role}, session ${session}`);
-}
-
-/** Save the run's check results for the attester scorer. */
-export async function captureResults(file: string, runDir: string): Promise<void> {
-  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const read = await resultsOf(issue);
-  writeFileSync(path.join(runDir, "results.json"), `${JSON.stringify(read)}\n`);
-  console.log(`captured ${issue}: ${read.checks?.length ?? 0} checks`);
+  await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
+  console.log(`seeded ${issue}'s tester, session ${tester}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded
@@ -929,13 +914,13 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | reviewer-role <file> <session> | capture-handoffs <file> <run dir> | attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> [<tester session UUID: required for own-pass only>] | capture-results <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
  * own. */
-export async function main(argv: string[]): Promise<boolean> {
-  const [command, file, second, third, fourth] = argv;
+async function main(argv: string[]): Promise<boolean> {
+  const [command, file, second, third] = argv;
   const n = argv.length;
   if (command === "project") await seedProject();
   else if (command === "ask-on-message" && file !== undefined) await askOnMessage(file);
@@ -971,40 +956,10 @@ export async function main(argv: string[]): Promise<boolean> {
   )
     await implementHandoff(file, second, third);
   else if (command === "tester-role" && file !== undefined && second !== undefined && n === 3)
-    await roleHolder(file, "tester", second);
+    await testerRole(file, second);
   else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
     await captureHandoffs(file, second);
-  else if (command === "reviewer-role" && file !== undefined && second !== undefined && n === 3)
-    await roleHolder(file, "reviewer", second);
-  else if (command === "capture-results" && file !== undefined && second !== undefined && n === 3)
-    await captureResults(file, second);
   else if (
-    command === "attester-commit" &&
-    file !== undefined &&
-    third !== undefined &&
-    fourth !== undefined
-  ) {
-    const caseName = ATTESTER_CASES.find((known) => known === second);
-    const [, , , , , repo, prText, portText, testerSessionId] = argv;
-    const lowercaseUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-    if (
-      caseName === undefined ||
-      !/^\d+$/.test(fourth) ||
-      repo === undefined ||
-      !/^[1-9]\d*$/.test(prText ?? "") ||
-      !/^[1-9]\d*$/.test(portText ?? "") ||
-      (caseName === "own-pass" ? n !== 9 || !lowercaseUUID.test(testerSessionId ?? "") : n !== 8)
-    )
-      return false;
-    await attesterIssue(
-      file,
-      caseName,
-      third,
-      Number(fourth),
-      { repo, pr: Number(prText), port: Number(portText) },
-      testerSessionId
-    );
-  } else if (
     command === "owner-walk" &&
     file !== undefined &&
     second !== undefined &&

@@ -7799,6 +7799,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A `before_merge` check compares results with open or merged heads attributed or linked to its issue.
     If the check names `branches`, only heads that match an entry are in scope.
     A plain branch name matches that branch in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository.
+    When Dispatch records a rename, a qualified entry matches the repository under its current name.
     Branch names match exactly and repository names ignore case.
     If none match, the check compares with nothing and `pass_stands` answers `no` for `no_pull_request_on_branches`.
     A part is a pull request that matches a `branches` entry of any check in the Verification document.
@@ -9032,9 +9033,10 @@ Each item below names a status and code, then its meaning.
 
 - `400 INVALID_CHECK_BRANCHES`
 
-  A document write adds or changes a check's `branches` attribute without at least one valid entry.
+  A document write adds or changes a check's `branches` attribute and the new list is empty or contains an invalid entry.
   Separate entries with whitespace.
   An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
+  The repository name cannot end in `.git`, regardless of letter case.
   The error names the block and, if present, the invalid name.
   A markdown round trip with `new_document: true` applies the same rule as a new document upload.
 

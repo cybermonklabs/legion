@@ -1267,7 +1267,7 @@ describe("tester-proof", () => {
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
     await seed.implementHandoff(file, path.join(dir, "implement.json"), "3".repeat(40));
-    await seed.roleHolder(file, "tester", runSession.id);
+    await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
       path: "/api/v1/issues/LWEVAL-2/role-holders",
@@ -1307,21 +1307,6 @@ describe("tester-proof", () => {
       ["h-test", '{"phase":"test"}'],
       [dispatch.handoffs[0]?.id, '{"phase":"implement"}'],
     ]);
-  });
-});
-
-test("attester-commit replaces the seeded tester holder with the live reviewer", async () => {
-  const dir = freshDir("attester-commit");
-  const file = path.join(dir, "fixture.json");
-  writeFileSync(file, JSON.stringify({ issue: "LWEVAL-2", case: "cleanup" }));
-  dispatch.roleHolders.set("LWEVAL-2", [{ role: "tester", session: "rig-tester" }]);
-  await seed.roleHolder(file, "reviewer", runSession.id);
-  expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([
-    { role: "reviewer", session: runSession.id },
-  ]);
-  expect(dispatch.calls.at(-1)?.body?.actor).toEqual({
-    kind: "session",
-    id: "legion-daemon:LWEVAL",
   });
 });
 

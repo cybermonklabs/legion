@@ -1,0 +1,38 @@
+{
+  "id": "tester-example",
+  "issue": { "key": "FIXTURE-1", "repository": "example/widget" },
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "at": "2000-01-01T00:00:00Z",
+  "world": {
+    "pull": { "number": 1, "head": "example-change" },
+    "evidence": {
+      "ownWork": {
+        "kind": "own-work-3",
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checks": [
+          {
+            "id": "widget",
+            "ciCheck": false,
+            "run": "Run the widget CLI with the word blue.",
+            "negativeControl": "Run the CLI without an argument; it must refuse."
+          },
+          {
+            "id": "test-ci",
+            "ciCheck": true,
+            "run": "bun test widget.test.ts",
+            "negativeControl": "A broken assertion must fail."
+          },
+          {
+            "id": "format",
+            "ciCheck": false,
+            "run": "Run the format check.",
+            "negativeControl": "Give the format check an invalid value; it must refuse."
+          }
+        ],
+        "target": "widget",
+        "implementerSessions": ["synthetic-implementer"],
+        "controlPasses": ["format"]
+      }
+    }
+  }
+}

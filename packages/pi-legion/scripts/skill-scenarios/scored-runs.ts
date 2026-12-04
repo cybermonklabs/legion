@@ -238,7 +238,7 @@ function sharedWords(text: string, source: string, n: number): string | undefine
   return undefined;
 }
 /** A block of text in a fence longer than any run of backticks in it. */
-function fenced(text: string, language = ""): string {
+export function fenced(text: string, language = ""): string {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
   return `${fence}${language}\n${text.replace(/\n$/, "")}\n${fence}`;

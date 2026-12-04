@@ -1,5 +1,11 @@
 type Field = { key: string; value?: string; source?: string };
-type Request = { endpoint: string; method: string; fields: Field[]; input?: string };
+type Request = {
+  endpoint: string;
+  method: string;
+  fields: Field[];
+  params: ParamMap;
+  input?: string;
+};
 
 const valueFlag =
   /^(--(?:method|input|field|raw-field|header|hostname|cache|jq|preview|template)(?==|$)|-[XfFHqpt])/;
@@ -85,25 +91,27 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     endpoint,
     method: method ?? (input !== undefined || fields.length ? "POST" : "GET"),
     fields,
+    params,
     input,
   };
 }
 
-// Only the Go types matter to the tree checks. No value needs to be read from a file.
-type Param = "string" | "int" | "bool" | null | ParamMap | Param[];
+type Param = string | number | boolean | null | { source: string } | ParamMap | Param[];
 type ParamMap = Map<string, Param>;
 
 function paramType(value: Param): string {
   if (value === null) return "<nil>";
   if (value instanceof Map) return "map[string]interface {}";
   if (Array.isArray(value)) return "[]interface {}";
-  return value;
+  if (typeof value === "number") return "int";
+  if (typeof value === "boolean") return "bool";
+  return "string";
 }
 
-function scalarType(text: string | undefined, magic: boolean): Param {
+function scalarValue(text: string | undefined, magic: boolean): Param {
   if (text === undefined || (magic && text === "null")) return null;
   if (magic) {
-    if (text === "true" || text === "false") return "bool";
+    if (text === "true" || text === "false") return text === "true";
     if (/^[+-]?[0-9]+$/.test(text)) {
       // strconv.Atoi on 64-bit gh accepts signed decimal integers in this range.
       const magnitude = text.replace(/^[+-]?0*/, "");
@@ -112,16 +120,37 @@ function scalarType(text: string | undefined, magic: boolean): Param {
         magnitude.length < limit.length ||
         (magnitude.length === limit.length && magnitude <= limit)
       )
-        return "int";
+        return Number(text);
     }
   }
-  return "string";
+  return text;
+}
+
+/** Recover the nested body from a recorded call. Files are the captured bytes, not live paths. */
+export function ghFieldBody(
+  request: Request,
+  files?: Record<string, string>
+): Record<string, unknown> | undefined {
+  let missing = false;
+  function object(params: ParamMap): Record<string, unknown> {
+    return Object.fromEntries(Array.from(params, ([key, value]) => [key, read(value)]));
+  }
+  function read(value: Param): unknown {
+    if (value === null || typeof value !== "object") return value;
+    if (value instanceof Map) return object(value);
+    if (Array.isArray(value)) return value.map(read);
+    const content = files?.[value.source];
+    missing ||= content === undefined;
+    return content;
+  }
+  const body = object(request.params);
+  return missing ? undefined : body;
 }
 
 /** Apply gh v2.98.0's fields.go tree rules to a field without resolving its value. */
 function addField(
   params: ParamMap,
-  { key, value: text }: Field,
+  { key, value: text, source }: Field,
   magic: boolean
 ): string | undefined {
   const parts: string[] = [];
@@ -181,7 +210,7 @@ function addField(
     subkey = part;
   }
 
-  const value = scalarType(text, magic);
+  const value = source === undefined ? scalarValue(text, magic) : { source };
   const existing = dest.get(subkey);
   if (array) {
     if (value === null) dest.set(subkey, []);

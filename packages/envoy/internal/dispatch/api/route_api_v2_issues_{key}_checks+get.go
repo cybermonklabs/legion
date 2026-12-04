@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"no_pull_request_on_branches (no pull request matches a before_merge check's branches) or " +
 			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches " +
 			"is open; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
-			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, ignoring case in the repository name. " +
+			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +

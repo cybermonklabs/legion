@@ -86,10 +86,11 @@ func parseCheckBranch(entry string) (model.CheckBranch, bool) {
 	} else if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
 		return model.CheckBranch{}, false
 	}
-	if !validGitBranchName(branch) {
+	repo = strings.ToLower(repo)
+	if strings.HasSuffix(repo, ".git") || !validGitBranchName(branch) {
 		return model.CheckBranch{}, false
 	}
-	return model.CheckBranch{Repo: strings.ToLower(repo), Ref: branch}, true
+	return model.CheckBranch{Repo: repo, Ref: branch}, true
 }
 
 // validGitBranchName excludes checkout shorthands, including @ alone (HEAD).

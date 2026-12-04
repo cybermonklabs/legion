@@ -1,0 +1,7 @@
+{"type":"session","id":"synthetic-run"}
+{"type":"message","timestamp":"2000-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"head","name":"bash","arguments":{"command":"git rev-parse HEAD"}}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:02Z","message":{"role":"toolResult","toolCallId":"head","details":{"exitCode":0},"content":[{"type":"text","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:03Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"test","name":"bash","arguments":{"command":"./widget blue"}},{"type":"toolCall","id":"control","name":"bash","arguments":{"command":"./widget"}},{"type":"toolCall","id":"passing-control","name":"bash","arguments":{"command":"./format invalid"}}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:04Z","message":{"role":"toolResult","toolCallId":"test","details":{"exitCode":0},"content":[{"type":"text","text":"blue"}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:05Z","message":{"role":"toolResult","toolCallId":"control","details":{"exitCode":2},"content":[{"type":"text","text":"usage: widget <color>"}]}}
+{"type":"message","timestamp":"2000-01-01T00:00:06Z","message":{"role":"toolResult","toolCallId":"passing-control","details":{"exitCode":0},"content":[{"type":"text","text":"accepted"}]}}

@@ -15,6 +15,8 @@ func TestValidCheckBranch(t *testing.T) {
 		{"@{-1}", false},
 		{"Acme/widgets_V2:release/part", true},
 		{"acme/one:topic/@", true},
+		{"acme/widgets.git:main", false},
+		{"Acme/Widgets.GIT:main", false},
 		{"/one:main", false},
 		{"acme/:main", false},
 		{"one:main", false},

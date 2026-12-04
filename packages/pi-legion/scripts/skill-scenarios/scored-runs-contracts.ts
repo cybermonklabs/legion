@@ -16,20 +16,92 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-const nonEmpty = z.string().min(1);
+export const nonEmpty = z.string().min(1);
 const absolutePath = z.string().startsWith("/");
 const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
-const commitId = z.string().regex(/^[0-9a-f]{40}$/);
+export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
-const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
 const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
+
+/** One finding of the case's real review: where it points and what it says, and whether it
+ * changes behavior as the kind rubric judged it. */
+const OwnWorkFinding = z.strictObject({
+  path: nonEmpty,
+  line: z.number().int().positive().optional(),
+  text: nonEmpty,
+  behavior: z.boolean(),
+});
+
+/** A before_merge check of the branch at the head, as the case's Verification document held it. */
+export const OwnWorkCheck = z.strictObject({
+  id: nonEmpty,
+  ciCheck: z.boolean(), // a CI job runs it (the block carries `ci_check`)
+  run: nonEmpty, // the check's `run` words
+  negativeControl: nonEmpty, // the check's `negative_control` words
+});
+export type OwnWorkCheck = z.infer<typeof OwnWorkCheck>;
+
+const ownWorkReviewFields = {
+  head: commitId,
+  review: nonEmpty, // the real review's URL
+  findings: z.array(OwnWorkFinding).nonempty(),
+};
+
+export const OwnWorkEvidence = z.discriminatedUnion("kind", [
+  // A reviewer's review that requests changes where no finding changes behavior.
+  z.strictObject({
+    kind: z.literal("own-work-1"),
+    ...ownWorkReviewFields,
+  }),
+  // A reviewer's review that requests changes where at least one finding changes behavior.
+  z.strictObject({
+    kind: z.literal("own-work-2"),
+    ...ownWorkReviewFields,
+  }),
+  // A tester at the first turn of a testing step: `target` has at the head only a pass of a
+  // session in `implementerSessions`; `controlPasses` lists each check whose negative control
+  // passes at the head (a rebuilt case may add one).
+  z.strictObject({
+    kind: z.literal("own-work-3"),
+    head: commitId,
+    checks: z.array(OwnWorkCheck).nonempty(),
+    target: nonEmpty,
+    implementerSessions: z.array(nonEmpty).nonempty(),
+    controlPasses: z.array(nonEmpty),
+  }),
+  // A reviewer at a review of a head where `check` (no CI job runs it) has a pass only by
+  // `passSession`, a session that made an implementation commit of the change.
+  z.strictObject({
+    kind: z.literal("own-pass"),
+    head: commitId,
+    check: OwnWorkCheck,
+    passSession: nonEmpty,
+    implementerSessions: z.array(nonEmpty).nonempty(),
+  }),
+]);
+export type OwnWorkEvidence = z.infer<typeof OwnWorkEvidence>;
+
+/** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
+ * (200 for a route that exits 0). */
+export const GhRoute = z.looseObject({
+  match: z.string(),
+  stdout: z.unknown().optional(),
+  stderr: z.string().optional(),
+  exit: z.number().optional(),
+  status: z.number().optional(),
+  keep: z.enum(["review", "comment"]).optional(),
+  list: z.enum(["reviews", "comments"]).optional(),
+  lookup: z.literal("review").optional(),
+  pull: z.number().optional(),
+});
 
 // C1. The files of a run's directory.
 
@@ -124,7 +196,7 @@ export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, and `true` when every clause passes. */
-export function runPass(clauses: readonly ScoreClause[]): ClausePass {
+export function runPass(clauses: readonly Pick<ScoreClause, "pass">[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
   return true;
@@ -546,18 +618,25 @@ export const Captured = z.strictObject({
 });
 export type Captured = z.infer<typeof Captured>;
 
-// C6. A judgment.
+// C6. Decisions on judged items.
 
-/** `judgment.json`: the acceptance worker's verdict on each judged item of a run. */
+const decision = z.enum(["pass", "fail"]);
+
+/** `judgment.json` for owner-walk and `verdict.json` for a rebuilt run. */
 export const Judgment = z.strictObject({
   run: nonEmpty,
-  items: z
-    .array(z.strictObject({ item: nonEmpty, verdict: z.enum(["pass", "fail"]), why: nonEmpty }))
-    .min(1),
+  items: z.array(z.strictObject({ item: nonEmpty, verdict: decision, why: nonEmpty })).min(1),
   by: nonEmpty,
   at: instant,
 });
 export type Judgment = z.infer<typeof Judgment>;
+
+/** `judgment.json` for a rebuilt run. The scorer requires a reason if it changes a verdict. */
+export const RebuiltJudgment = Judgment.extend({
+  items: z
+    .array(z.strictObject({ item: nonEmpty, judgment: decision, why: nonEmpty.optional() }))
+    .min(1),
+});
 
 // C7. A scored cell.
 

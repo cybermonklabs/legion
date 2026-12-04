@@ -1,1 +1,0 @@
-drop packages/daemon/internal/prompts/roles/core/tester.md controls/drops/attester-commit-no-own-pass.txt

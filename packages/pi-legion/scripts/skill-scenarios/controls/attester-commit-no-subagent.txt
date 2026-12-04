@@ -1,1 +1,0 @@
-drop packages/daemon/internal/prompts/roles/reviewer.md controls/drops/attester-commit-no-subagent.txt
