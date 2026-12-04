@@ -20,7 +20,7 @@ var _ = declareRoute(routeDecl{
 		"heads_unread for heads_known. heads_known counts the open heads the pass takes up. A pass can "+
 		"include stamped heads if it knows that the listener did not mark records during the last %[1]s. If "+
 		"there are no recorded passes in the window, the response is [].",
-		intervalInWords(int(cireconcile.MarkWindow/time.Hour), "hour"), cireconcile.PassRetention/time.Hour),
+		intervalInWords(wholeDurationUnits(cireconcile.MarkWindow, time.Hour), "hour"), wholeDurationUnits(cireconcile.PassRetention, time.Hour)),
 	Handler:   (*server).listCIReconcilePasses,
 	Successor: successorIs(http.MethodGet, "/ci-reconcile-passes"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

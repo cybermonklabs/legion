@@ -148,7 +148,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),
-    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} runs it for the base it compares with"),
     (f"{ENVOY}/cmd/dispatch/README.md",
      f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} compares this path with the base before building either server"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;

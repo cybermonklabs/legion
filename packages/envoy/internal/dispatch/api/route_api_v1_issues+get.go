@@ -60,7 +60,8 @@ var _ = declareRoute(routeDecl{
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit,
-		routeRosterTTL/time.Second, routeRosterTimeout/time.Second, routeRosterSilenceTTL/time.Second, refs.IssueDepthCap,
+		wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
+		wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),
 	Handler:   (*server).listIssues,
 	Successor: successorIs(http.MethodGet, "/issues"),

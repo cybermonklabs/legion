@@ -252,17 +252,17 @@ jobs:
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
       - name: Check that a pull request that adds a route or a setting leaves the server README alone
         env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
+          BASE: ${{ steps.edited-migrations.outputs.base }}
         run: |
-          base=$(../../.github/scripts/edited-migrations-base.sh)
           go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
-          "$RUNNER_TEMP/dispatch-readme-guard" --base "$base"
+          "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
       # editor's read-only engine. A nonzero GATE count fails the step.
-      # It runs in this job because Bun is installed here and the step above fetches the base
-      # and passes it as an output.
+      # It runs in this job because Bun is installed here and `edited-migrations`
+      # ("Check that no migration a database may have run is edited without its replaces line")
+      # fetches the base and passes it as an output.
       # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
       # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
       # 3 minutes leaves room for the two cold compiles on a slower runner.

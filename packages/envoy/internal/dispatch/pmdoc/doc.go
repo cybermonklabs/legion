@@ -21,53 +21,8 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc imports these packages directly:
-//
-//	bytes
-//	cmp
-//	crypto/rand
-//	crypto/sha256
-//	embed
-//	encoding/base64
-//	encoding/json
-//	errors
-//	fmt
-//	github.com/google/uuid
-//	github.com/reearth/ygo/crdt
-//	github.com/sjawhar/envoy/internal/contracts
-//	github.com/sjawhar/envoy/internal/dispatch/bytelru
-//	github.com/sjawhar/envoy/internal/dispatch/model
-//	github.com/sjawhar/envoy/internal/dispatch/text
-//	github.com/yuin/goldmark
-//	github.com/yuin/goldmark/ast
-//	github.com/yuin/goldmark/extension
-//	github.com/yuin/goldmark/extension/ast
-//	github.com/yuin/goldmark/parser
-//	github.com/yuin/goldmark/text
-//	github.com/yuin/goldmark/util
-//	golang.org/x/text/cases
-//	golang.org/x/text/language
-//	html
-//	iter
-//	log/slog
-//	maps
-//	math
-//	math/bits
-//	math/rand/v2
-//	reflect
-//	regexp
-//	runtime/debug
-//	slices
-//	sort
-//	strconv
-//	strings
-//	sync
-//	sync/atomic
-//	time
-//	unicode
-//	unicode/utf16
-//	unicode/utf8
-//	unsafe
+// pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
+// its server.
 //
 // The Dispatch server uses pmdoc.
 //

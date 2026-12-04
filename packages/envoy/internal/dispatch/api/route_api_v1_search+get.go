@@ -60,8 +60,8 @@ func searchTimingDescription() string {
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or %s at a cut. ",
-		SearchStatementBound/time.Second, secondsDescription(meaning),
-		intervalInWords(int(searchClientConnectionCheckInterval/time.Second), "second"),
+		wholeDurationUnits(SearchStatementBound, time.Second), secondsDescription(meaning),
+		intervalInWords(wholeDurationUnits(searchClientConnectionCheckInterval, time.Second), "second"),
 		secondsDescription(searchTimeoutFallbackBudget), secondsDescription(keyword),
 	)
 }

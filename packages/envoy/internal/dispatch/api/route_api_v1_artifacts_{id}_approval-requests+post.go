@@ -37,9 +37,9 @@ var _ = declareRoute(routeDecl{
 		"records. An ask block with no backing record or valid copy does not qualify. The carry rejects " +
 		"unreadable asks, ask attributes that disagree with their records, and repeated block IDs. It records " +
 		"an approved review in the original approver's name in the same transaction. The reason explains the " +
-		"carry and Dispatch emits artifact.approved. When all documents named by an open request stand " +
-		"approved at their named versions, Dispatch answers that request with Approve in the approver's name. " +
-		"It emits ask.answered and records the request's ask_id on the review. A repeat request depends on " +
+		"carry and Dispatch emits artifact.approved. Whenever an approval request is open, the carried review records its ask_id. " +
+		"Dispatch answers that request with Approve in the approver's name and emits ask.answered only when every named " +
+		"document stands approved at its named version. A repeat request depends on " +
 		"whose turn the open ask records. When a new version or a thread reply since the last hand-back " +
 		"leaves the request waiting on the agent, another call returns it to the human. A changed summary or " +
 		"an added document first rewrites the question and emits ask.edited. Omit summary to keep it. The " +
