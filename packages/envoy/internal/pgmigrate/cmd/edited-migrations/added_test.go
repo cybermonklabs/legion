@@ -18,6 +18,7 @@ import (
 
 const testDir = "packages/envoy/internal/dispatch/store/migrations"
 const testFile = "20000000000001_plant.up.sql"
+const ownershipFixtureSQL = `create table issues (id int, title text, scratch_note text); create table events (id int);`
 
 func loadTestRecords(t *testing.T) *tables.Set {
 	t.Helper()
@@ -43,7 +44,8 @@ func loadTestMigrations(t *testing.T, files map[string]string) []pgmigrate.Migra
 
 func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal string) {
 	t.Helper()
-	checkTestMigrationWithBase(t, nil, records, records, sql, wantRefusal)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL})
+	checkTestMigrationWithBase(t, history, records, records, sql, wantRefusal)
 }
 
 func checkTestMigrationWithBase(t *testing.T, history []pgmigrate.Migration, base, head *tables.Set, sql, wantRefusal string) {
@@ -185,6 +187,8 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"alter foreign function", `alter function events_session_title() stable;`, ownedBy(`alter function "events_session_title"`, "agents")},
 		{"grant on foreign table", `grant all on events to public;`, ownedBy(`grant on table "events"`, "platform")},
 		{"grant in schema", `grant select on all tables in schema public to public;`, `cannot attribute grant on all objects in schema "public" to one owner`},
+		{"revoke on own table", `revoke select on issues from public;`, ""},
+		{"revoke cascade on own table", `revoke select on issues from public cascade;`, "REVOKE CASCADE has no statically readable targets"},
 		{"revoke on foreign sequence", `revoke usage on sequence public.events_id_seq from public;`, ownedOn(`revoke on sequence "events_id_seq"`, "platform", "events")},
 		{"restart foreign sequence", `alter sequence events_id_seq restart with 1;`, ownedOn(`alter sequence "events_id_seq"`, "platform", "events")},
 		{"setval on foreign sequence", `select pg_catalog.setval('public.events_id_seq'::regclass, 1);`, ownedOn(`setval on sequence "events_id_seq"`, "platform", "events")},
@@ -296,6 +300,8 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	const renamed = `create table obsolete (id bigserial); create index retained_index on obsolete (id); alter table obsolete rename to issues;`
 	const moved = renamed + `alter table issues set schema archive;`
 	const partitions = `create table issues (id int) partition by range (id); create table events partition of issues for values from (1) to (10);`
+	const ownPartitions = `create table issues (id int) partition by range (id); create table issue_links partition of issues for values from (1) to (10);`
+	const inheritance = `create table issues (id int); create table events () inherits (issues);`
 	const attachment = `create table issues (id int) partition by range (id); create table events (id int); alter table issues attach partition events for values from (1) to (10);`
 	const baseIndex = `create table issues (id int); create index fixture_idx on issues (id);`
 	const foreignIndex = `create table events (id int); create index fixture_idx on events (id);`
@@ -304,6 +310,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	}{
 		{"comment on another owner's primary index", "", "", "platform", `comment on index issues_pkey is 'x';`, ownedOn(`comment on index "issues_pkey"`, "issues", "issues")},
 		{"platform sets default privileges", "", "", "platform", `alter default privileges in schema public grant select on tables to public;`, ""},
+		{"platform revokes default privileges with cascade", "", "", "platform", `alter default privileges in schema public revoke select on tables from public cascade;`, "REVOKE CASCADE has no statically readable targets"},
 		{"platform owns schema, extension and event trigger", "", "", "platform", `create schema scratch; alter schema scratch rename to scratch2; drop schema scratch2; create extension if not exists vector; alter extension vector update; create function scratch() returns event_trigger language plpgsql as $$ begin null; end $$; create event trigger scratch on ddl_command_end execute function scratch(); alter event trigger scratch disable; drop event trigger scratch;`, ""},
 		{"owner calls its own volatile schema function", "", "", "graph", `select priority_members_lock();`, ""},
 		{"drop index of own renamed table", renamed, renamed, "issues", `drop index retained_index;`, ""},
@@ -317,6 +324,15 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"index on foreign partition", partitions, partitions, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
 		{"index on partition parent only", partitions, partitions, "issues", `create index scratch on only issues (id);`, ""},
 		{"truncate foreign partition", partitions, partitions, "issues", `truncate issues;`, ownedOn(`truncate table "issues"`, "platform", "events")},
+		{"add column reaches foreign partition", partitions, partitions, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"set not null reaches foreign partition", partitions, partitions, "issues", `alter table issues alter column id set not null;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"drop table reaches foreign partition", partitions, partitions, "issues", `drop table issues;`, `owner "issues" cannot ` + ownedOn(`drop table "issues"`, "platform", "events")},
+		{"alter column default on partition parent only", partitions, partitions, "issues", `alter table only issues alter column id set default 1;`, ""},
+		{"set not null on inheritance parent only", inheritance, inheritance, "issues", `alter table only issues alter column id set not null;`, ""},
+		{"add column reaches foreign inheritance child", inheritance, inheritance, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"add column reaches only own partitions", ownPartitions, ownPartitions, "issues", `alter table issues add column x int;`, ""},
+		{"set not null reaches only own partitions", ownPartitions, ownPartitions, "issues", `alter table issues alter column id set not null;`, ""},
+		{"drop table reaches only own partitions", ownPartitions, ownPartitions, "issues", `drop table issues;`, ""},
 		{"index on attached foreign partition", attachment, attachment, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
 		{"index after detaching foreign partition", attachment + `alter table issues detach partition events;`, attachment + `alter table issues detach partition events;`, "issues", `create index scratch on issues (id);`, ""},
 		{"index when partitions cannot be read", `select 1;`, `select 1;`, "issues", `create index scratch on issues (id);`, `cannot read partitions of table "issues"`},
@@ -344,6 +360,7 @@ func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {
 	head.FunctionOwners = maps.Clone(base.FunctionOwners)
 	delete(head.FunctionOwners, "issues_search")
 	head.FunctionOwners["events_session_title"] = "issues"
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL})
 	for _, row := range []struct{ name, sql, refusal string }{
 		{"drop own", "drop table public.issues;", ""},
 		{"drop foreign", "drop table public.events;", `owner "issues" cannot write or alter table "events", owned by "platform"`},
@@ -354,7 +371,7 @@ func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {
 		{"replace foreign function reassigned at head", "create or replace function events_session_title() returns trigger language plpgsql as $$ begin return new; end $$;", `function "events_session_title", owned by "agents"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			checkTestMigrationWithBase(t, nil, base, &head, "-- owner: issues\n"+row.sql, row.refusal)
+			checkTestMigrationWithBase(t, history, base, &head, "-- owner: issues\n"+row.sql, row.refusal)
 		})
 	}
 }
@@ -395,9 +412,9 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 	}
 	const first = "20000000000001_added.up.sql"
 	const second = "20000000000002_added.up.sql"
-	base := loadTestMigrations(t, map[string]string{"0001_old.up.sql": "select 1;"})
+	base := loadTestMigrations(t, map[string]string{"0001_old.up.sql": ownershipFixtureSQL + "select 1;"})
 	head := loadTestMigrations(t, map[string]string{
-		"0001_renamed.up.sql": "select 2;", // Same version: the replaces check judges it, not the added-file policy.
+		"0001_renamed.up.sql": ownershipFixtureSQL + "select 2;", // Same version: the replaces check judges it.
 		first:                 "-- owner: issues\n" + part("legion-envoy-v35.69.0") + part("legion-envoy-v30.11.0"),
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})

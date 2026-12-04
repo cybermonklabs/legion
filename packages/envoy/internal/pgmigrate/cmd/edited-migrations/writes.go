@@ -26,9 +26,15 @@ func (r relation) String() string {
 }
 
 type writeReader struct {
+	*ownership
+	ownerJudge
+	functions map[string][]string
+	report    func(protoreflect.ProtoMessage, error) error
+}
+
+type ownership struct {
 	owner                        string
 	base, head                   map[string]tables.Record
-	functions                    map[string][]string
 	baseFunctions, headFunctions map[string]string
 	created                      map[relation]bool
 	createdFunctions             map[relation]bool
@@ -36,13 +42,19 @@ type writeReader struct {
 	history                      objectHistories
 	writableHistory              bool
 	triggers                     map[triggerKey]relation
-	observe                      func(protoreflect.ProtoMessage, error)
 }
 
-func (w *writeReader) check(rel relation, records map[string]tables.Record, creates bool) error {
-	if w.observe != nil {
-		return nil
-	}
+type ownerJudge interface {
+	check(relation, map[string]tables.Record, bool) error
+	checkOwner(action, kind string, object relation, owner string) error
+	objectChange(string, pg.ObjectType, relation) error
+	liveObject(pg.ObjectType, relation) bool
+	checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error
+}
+
+type migrationJudge struct{ *ownership }
+
+func (w migrationJudge) check(rel relation, records map[string]tables.Record, creates bool) error {
 	if rel.name == "" {
 		return fmt.Errorf("cannot read the statement's table target")
 	}
@@ -59,7 +71,7 @@ func (w *writeReader) check(rel relation, records map[string]tables.Record, crea
 	return fmt.Errorf("table %q has no owner record and is not created by this migration", rel)
 }
 
-func (w *writeReader) tableOwner(rel relation, records map[string]tables.Record) string {
+func (w *ownership) tableOwner(rel relation, records map[string]tables.Record) string {
 	if owner := recordOwner(rel, records); owner != "" {
 		return owner
 	}
@@ -76,10 +88,7 @@ func recordOwner(rel relation, records map[string]tables.Record) string {
 	return ""
 }
 
-func (w *writeReader) checkOwner(action, kind string, object relation, owner string) error {
-	if w.observe != nil {
-		return nil
-	}
+func (w migrationJudge) checkOwner(action, kind string, object relation, owner string) error {
 	if owner == "" || object.name == "" {
 		return fmt.Errorf("cannot attribute %s %s %q to one owner", action, kind, object)
 	}
@@ -94,7 +103,10 @@ func (w *writeReader) tableChange(action, kind string, object, table relation) e
 }
 
 func (w *writeReader) checkTableOwner(action, kind string, object, table relation, owner string) error {
-	err := w.checkOwner(action, kind, object, owner)
+	return tableDiagnostic(w.checkOwner(action, kind, object, owner), kind, object, table)
+}
+
+func tableDiagnostic(err error, kind string, object, table relation) error {
 	if err != nil && table.name != "" && (kind != "table" || object != table) {
 		return fmt.Errorf("%w (on table %q)", err, table)
 	}
@@ -114,10 +126,7 @@ func objectKind(kind pg.ObjectType) string {
 	}
 }
 
-func (w *writeReader) objectChange(action string, kind pg.ObjectType, object relation) error {
-	if w.observe != nil {
-		return nil
-	}
+func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object relation) error {
 	key := tableObjectName{kind, object}
 	before := w.history.base.tables[w.history.base.objects[key].table]
 	after := w.history.head.tables[w.history.head.objects[key].table]
@@ -125,7 +134,7 @@ func (w *writeReader) objectChange(action string, kind pg.ObjectType, object rel
 	newOwner := w.historyOwner(after, w.head, w.base)
 	kindName := objectKind(kind)
 	if oldOwner == newOwner && (before.name == after.name || newOwner == w.owner) {
-		return w.checkTableOwner(action, kindName, object, after.name, newOwner)
+		return tableDiagnostic(w.checkOwner(action, kindName, object, newOwner), kindName, object, after.name)
 	}
 	if oldOwner == newOwner {
 		return fmt.Errorf("%w (on table %q in the base history and %q in the head history)",
@@ -135,7 +144,7 @@ func (w *writeReader) objectChange(action string, kind pg.ObjectType, object rel
 		action, kindName, object, before.name, oldOwner, after.name, newOwner)
 }
 
-func (w *writeReader) historyOwner(table historyTable, first, second map[string]tables.Record) string {
+func (w migrationJudge) historyOwner(table historyTable, first, second map[string]tables.Record) string {
 	for _, name := range [2]relation{table.name, table.publicName} {
 		if owner := recordOwner(name, first); owner != "" {
 			return owner
@@ -150,17 +159,13 @@ func (w *writeReader) historyOwner(table historyTable, first, second map[string]
 	return ""
 }
 
-func (w *writeReader) liveObject(kind pg.ObjectType, name relation) bool {
+func (w migrationJudge) liveObject(kind pg.ObjectType, name relation) bool {
 	key := tableObjectName{kind, name}
 	return w.history.base.objects[key].live || w.history.head.objects[key].live
 }
 
-// Without ONLY, the statement reaches each attached partition. TRUNCATE
-// also includes ordinary inherited tables; CREATE INDEX does not.
-func (w *writeReader) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
-	if w.observe != nil {
-		return nil
-	}
+// partitionsOnly limits the check to declarative partitions, not ordinary inheritance.
+func (w migrationJudge) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
 	for i, history := range [2]*objectHistory{w.history.base, w.history.head} {
 		first, second := w.base, w.head
 		if i == 1 {
@@ -185,7 +190,8 @@ func (w *writeReader) checkChildren(action, kind string, object, parent relation
 				if !child.known {
 					return fmt.Errorf("cannot attribute %s %s %q: cannot read partition %q of table %q", action, kind, object, child.name, parent)
 				}
-				if err := w.checkTableOwner(action, kind, object, child.name, w.historyOwner(child, first, second)); err != nil {
+				err := w.checkOwner(action, kind, object, w.historyOwner(child, first, second))
+				if err := tableDiagnostic(err, kind, object, child.name); err != nil {
 					return err
 				}
 				if err := visit(edge.child); err != nil {
@@ -301,25 +307,16 @@ func (w *writeReader) readSQL(sql string) error {
 func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bool) error {
 	for _, stmt := range parsed.Stmts {
 		root := stmt.Stmt.ProtoReflect()
-		field := root.WhichOneof(root.Descriptor().Oneofs().Get(0))
-		if field == nil {
+		if root.WhichOneof(root.Descriptor().Oneofs().Get(0)) == nil {
 			return fmt.Errorf("statement kind <empty> has no rule")
-		}
-		if node := root.Get(field).Message().Interface(); sqltree.StatementKind(node) == "" {
-			err := fmt.Errorf("statement kind %s has no rule", node.ProtoReflect().Descriptor().Name())
-			if w.observe == nil {
-				return err
-			}
-			w.observe(node, err)
-			continue
 		}
 		if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
 			if err := w.visit(fn); err != nil {
 				return err
 			}
 		}
-		if do := stmt.Stmt.GetDoStmt(); do != nil && w.observe != nil {
-			w.observe(do, nil)
+		if do := stmt.Stmt.GetDoStmt(); do != nil {
+			w.report(do, nil)
 		}
 		if stmt.Stmt.GetDoStmt() != nil || stmt.Stmt.GetCreateFunctionStmt() != nil {
 			end := len(sql)
@@ -327,10 +324,9 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bo
 				end = int(stmt.StmtLocation + stmt.StmtLen)
 			}
 			if err := catalogstore.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end], w.readSQL, w.walk); err != nil {
-				if w.observe == nil {
-					return fmt.Errorf("cannot read SQL body: %w", err)
+				if err := w.report(stmt.Stmt, fmt.Errorf("cannot read SQL body: %w", err)); err != nil {
+					return err
 				}
-				w.observe(stmt.Stmt, err)
 			}
 			continue
 		}
@@ -351,11 +347,10 @@ func (w *writeReader) walk(tree protoreflect.Message) error {
 }
 
 func (w *writeReader) visit(node protoreflect.ProtoMessage) error {
-	err := w.checkNode(node)
-	if w.observe != nil {
-		w.observe(node, err)
-		return nil
-	}
+	return w.report(node, w.checkNode(node))
+}
+
+func ruleError(_ protoreflect.ProtoMessage, err error) error {
 	return err
 }
 
@@ -405,7 +400,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.AlterEventTrigStmt:
 		return w.platformChange("alter", "event trigger", n.Trigname)
 	case *pg.AlterDefaultPrivilegesStmt:
-		return w.platformChange("alter", "default privileges", "default privileges")
+		return nil // The nested GrantStmt checks cascade and the platform owner.
 	case *pg.CreatePublicationStmt:
 		return w.publication(n.Pubname, n.ForAllTables, n.Pubobjects)
 	case *pg.AlterPublicationStmt:
@@ -458,7 +453,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		if err := w.tableChange(action, kind, target, table); err != nil {
 			return err
 		}
-		if w.observe == nil && n.IfNotExists && w.liveObject(indexObject, index) {
+		if n.IfNotExists && w.liveObject(indexObject, index) {
 			if err := w.objectChange(action, indexObject, index); err != nil {
 				return err
 			}
@@ -468,7 +463,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		}
 	case *pg.CreateSeqStmt:
 		name := relationOf(n.Sequence)
-		if w.observe == nil && w.liveObject(sequenceObject, name) {
+		if w.liveObject(sequenceObject, name) {
 			if err := w.objectChange("create", sequenceObject, name); err != nil {
 				return err
 			}
@@ -611,7 +606,11 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 			var err error
 			switch {
 			case tableObject(n.RemoveType):
-				err = w.check(objectRelation(target, false), w.base, false)
+				table := objectRelation(target, false)
+				err = w.check(table, w.base, false)
+				if err == nil && n.RemoveType == pg.ObjectType_OBJECT_TABLE {
+					err = w.checkChildren("drop", "table", table, table, true)
+				}
 			case n.RemoveType == pg.ObjectType_OBJECT_TRIGGER:
 				table, trigger := memberTarget(target)
 				function, records := w.priorTrigger(table, trigger)
@@ -681,6 +680,9 @@ func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) e
 }
 
 func (w *writeReader) grant(n *pg.GrantStmt) error {
+	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+		return fmt.Errorf("REVOKE CASCADE has no statically readable targets")
+	}
 	if n.Targtype == pg.GrantTargetType_ACL_TARGET_DEFAULTS {
 		return w.platformChange("alter", "default privileges", "default privileges")
 	}
@@ -705,7 +707,7 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 }
 
 func (w *writeReader) call(fn *pg.FuncCall) error {
-	name, writes, kind := sqltree.ResolveCall(fn, w.functions)
+	name, writes, kind, builtin := sqltree.ResolveCall(fn, w.functions)
 	if objectKind := sqltree.ObjectCall(name); objectKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		return w.changeRelationArgument(name.Name, objectKind, fn)
 	}
@@ -721,7 +723,6 @@ func (w *writeReader) call(fn *pg.FuncCall) error {
 			}
 		}
 	case sqltree.CallBuiltin:
-		builtin, _ := sqltree.LookupBuiltin(name)
 		_, err := sqltree.BuiltinCallRule(builtin)
 		return err
 	}

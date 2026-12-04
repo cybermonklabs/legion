@@ -67,8 +67,14 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	}
 	builtin := make([]sqltree.Builtin, 0, len(schema.Builtins))
 	for _, fn := range schema.Builtins {
-		file, _ := sqltree.LookupBuiltin(fn.NameKey())
-		builtin = append(builtin, sqltree.Builtin{FunctionName: fn.NameKey(), Volatility: fn.Volatility, Reason: file.Reason})
+		key := fn.NameKey()
+		entry := sqltree.Builtin{FunctionName: key, Volatility: fn.Volatility}
+		if fn.Volatility == sqltree.Volatile {
+			if file, ok := sqltree.LookupBuiltin(key); ok {
+				entry.Reason = file.Reason
+			}
+		}
+		builtin = append(builtin, entry)
 	}
 	definitions := make([]Definition, len(schema.Functions))
 	for i, fn := range schema.Functions {
@@ -103,7 +109,7 @@ func AnalyzeFunctions(definitions []Definition, builtinNames []string) map[uint3
 			return b, true
 		}
 		// Callers can provide the names of built-ins represented by a captured fixture.
-		return sqltree.Builtin{FunctionName: name, Volatility: "i"}, (name.Schema == "" || name.Schema == "pg_catalog") && builtins[name.Name]
+		return sqltree.Builtin{FunctionName: name, Volatility: sqltree.Immutable}, (name.Schema == "" || name.Schema == "pg_catalog") && builtins[name.Name]
 	}, nil)
 }
 
@@ -152,12 +158,16 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(writes, fn.writes)
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
-			if call.MayBePublic() && len(public[call.Name]) > 0 && sqltree.ObjectCall(call) == pg.ObjectType_OBJECT_TYPE_UNDEFINED {
-				queue = append(queue, public[call.Name]...)
+			var callees []*parsedFunction
+			if call.MayBePublic() && sqltree.ObjectCall(call) == pg.ObjectType_OBJECT_TYPE_UNDEFINED {
+				callees = public[call.Name]
+			}
+			callKind, b := sqltree.ResolveNamedCall(call, len(callees) > 0, builtin)
+			if callKind == sqltree.CallRecorded {
+				queue = append(queue, callees...)
 				continue
 			}
-			b, ok := builtin(call)
-			if !ok {
+			if callKind != sqltree.CallBuiltin {
 				return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: unresolved function %s", root.Name, fn.Name, call)}
 			}
 			kind, err := sqltree.BuiltinCallRule(b)

@@ -110,7 +110,7 @@ func writeBuiltins(ctx context.Context, dsn, path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	text := catalogstore.FormatBuiltinFunctions(functions, reasons)
+	text := sqltree.FormatBuiltinFunctions(functions, reasons)
 	if _, err := sqltree.ParseBuiltinInventory(text); err != nil {
 		return err
 	}

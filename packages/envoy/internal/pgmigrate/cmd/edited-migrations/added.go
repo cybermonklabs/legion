@@ -126,11 +126,12 @@ func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, 
 	if err != nil {
 		return nil, fmt.Errorf("parse SQL: %w", err)
 	}
-	reader := writeReader{
-		owner: owner, base: base.Records, head: head.Records, functions: functions,
+	state := &ownership{
+		owner: owner, base: base.Records, head: head.Records,
 		baseFunctions: base.FunctionOwners, headFunctions: head.FunctionOwners,
 		history: history,
 	}
+	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: functions, report: ruleError}
 	if err := reader.readParsedSQL(migration.SQL, parsed, true); err != nil {
 		return nil, err
 	}

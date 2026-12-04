@@ -4,7 +4,6 @@ package catalogstore
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
@@ -86,21 +85,13 @@ func ReadFunctions(ctx context.Context, db DB) ([]Function, error) {
 	return collect[Function](rows, err, "functions")
 }
 
-// BuiltinFunction identifies a catalog or extension function, without its
-// signature. One entry represents all overloads in that schema.
-type BuiltinFunction struct {
-	Schema     string
-	Name       string
-	Volatility string
-}
-
-func (fn BuiltinFunction) NameKey() sqltree.FunctionName {
-	return sqltree.FunctionName{Schema: fn.Schema, Name: fn.Name}
-}
+// BuiltinFunction is the catalog row for all overloads of a qualified name.
+type BuiltinFunction = sqltree.BuiltinFunction
 
 // ReadBuiltinFunctions lists the functions owned by PostgreSQL or an installed
 // extension, in schema and name order.
 func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
+	// The C collation sorts the catalog's letters in volatility order: i < s < v.
 	rows, err := db.Query(ctx, `
 		select n.nspname::text collate "C" as schema, p.proname::text collate "C" as name,
 		       max(p.provolatile::text collate "C") as volatility
@@ -116,25 +107,6 @@ func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error)
 		group by schema, name
 		order by schema, name`)
 	return collect[BuiltinFunction](rows, err, "built-in and extension functions")
-}
-
-// FormatBuiltinFunctions writes the catalog inventory and preserves the supplied reasons.
-func FormatBuiltinFunctions(functions []BuiltinFunction, reasons ...map[sqltree.FunctionName]string) string {
-	var out strings.Builder
-	out.WriteString(sqltree.BuiltinHeader)
-	for _, fn := range functions {
-		out.WriteString(fn.Schema)
-		out.WriteByte('\t')
-		out.WriteString(fn.Name)
-		out.WriteByte('\t')
-		out.WriteString(fn.Volatility)
-		if len(reasons) > 0 && reasons[0][fn.NameKey()] != "" {
-			out.WriteByte('\t')
-			out.WriteString(reasons[0][fn.NameKey()])
-		}
-		out.WriteByte('\n')
-	}
-	return out.String()
 }
 
 // ReadFunctionDefinitions returns each SQL or PL/pgSQL function's CREATE FUNCTION

@@ -12,10 +12,63 @@ import (
 
 const BuiltinHeader = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins internal/dispatch/tables/sqltree/builtins.txt -migrate -dsn <database-url>\n"
 
+type Volatility string
+
+const (
+	Immutable Volatility = "i"
+	Stable    Volatility = "s"
+	Volatile  Volatility = "v"
+)
+
+func (v Volatility) rank() int {
+	switch v {
+	case Immutable:
+		return 1
+	case Stable:
+		return 2
+	case Volatile:
+		return 3
+	}
+	return 0
+}
+
+// BuiltinFunction is one catalog row for all overloads of a qualified name.
+type BuiltinFunction struct {
+	Schema     string
+	Name       string
+	Volatility Volatility
+}
+
+func (fn BuiltinFunction) NameKey() FunctionName {
+	return FunctionName{Schema: fn.Schema, Name: fn.Name}
+}
+
+// FormatBuiltinFunctions writes the inventory, keeping reasons only on volatile rows.
+func FormatBuiltinFunctions(functions []BuiltinFunction, reasons map[FunctionName]string) string {
+	var out strings.Builder
+	out.WriteString(BuiltinHeader)
+	for _, fn := range functions {
+		key := fn.NameKey()
+		out.WriteString(key.Schema)
+		out.WriteByte('\t')
+		out.WriteString(key.Name)
+		out.WriteByte('\t')
+		out.WriteString(string(fn.Volatility))
+		if fn.Volatility == Volatile {
+			if reason := reasons[key]; reason != "" {
+				out.WriteByte('\t')
+				out.WriteString(reason)
+			}
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
 // Builtin records the most volatile overload and, for a write-free volatile function, its reason.
 type Builtin struct {
 	FunctionName
-	Volatility string
+	Volatility Volatility
 	Reason     string
 }
 
@@ -34,12 +87,12 @@ func ParseBuiltinInventory(text string) ([]Builtin, error) {
 		if !newline || len(fields) < 3 || len(fields) > 4 || fields[0] == "" || fields[1] == "" || strings.ContainsRune(row, '\r') {
 			return nil, fmt.Errorf("line %d: expected tab-separated schema, name, volatility and optional reason followed by a newline", line)
 		}
-		b := Builtin{FunctionName: FunctionName{Schema: fields[0], Name: fields[1]}, Volatility: fields[2]}
-		if b.Volatility != "i" && b.Volatility != "s" && b.Volatility != "v" {
+		b := Builtin{FunctionName: FunctionName{Schema: fields[0], Name: fields[1]}, Volatility: Volatility(fields[2])}
+		if b.Volatility.rank() == 0 {
 			return nil, fmt.Errorf("line %d: invalid volatility %q for %s", line, b.Volatility, b.FunctionName)
 		}
 		if len(fields) == 4 {
-			if b.Volatility != "v" || strings.TrimSpace(fields[3]) == "" {
+			if b.Volatility != Volatile || strings.TrimSpace(fields[3]) == "" {
 				return nil, fmt.Errorf("line %d: only a volatile function may have a non-empty write-free reason: %s", line, b.FunctionName)
 			}
 			b.Reason = fields[3]
@@ -72,7 +125,7 @@ func IndexBuiltins(entries []Builtin) map[FunctionName]Builtin {
 		m[b.FunctionName] = b
 		unqualified := FunctionName{Name: b.Name}
 		old := m[unqualified]
-		if old.Schema != "pg_catalog" && (b.Schema == "pg_catalog" || b.Volatility > old.Volatility) {
+		if old.Schema != "pg_catalog" && (b.Schema == "pg_catalog" || b.Volatility.rank() > old.Volatility.rank()) {
 			m[unqualified] = b
 		} else if old.Schema != "pg_catalog" && b.Volatility == old.Volatility && b.Reason == "" {
 			m[unqualified] = b
@@ -103,7 +156,7 @@ func ObjectCall(name FunctionName) pg.ObjectType {
 // BuiltinCallRule names the relation effect or refuses a volatile call without a rule.
 func BuiltinCallRule(b Builtin) (pg.ObjectType, error) {
 	kind := ObjectCall(b.FunctionName)
-	if kind != pg.ObjectType_OBJECT_TYPE_UNDEFINED || b.Volatility == "i" || b.Volatility == "s" || b.Volatility == "v" && b.Reason != "" {
+	if kind != pg.ObjectType_OBJECT_TYPE_UNDEFINED || b.Volatility == Immutable || b.Volatility == Stable || b.Volatility == Volatile && b.Reason != "" {
 		return kind, nil
 	}
 	return kind, fmt.Errorf("volatile built-in %s has no rule", b.FunctionName)

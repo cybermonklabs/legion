@@ -2,10 +2,11 @@
 package sqltree
 
 import (
+	"strings"
+
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"strings"
 )
 
 // RelationName omits the public schema unless the name also specifies a catalog.
@@ -128,18 +129,28 @@ const (
 
 // ResolveCall looks up a public or unqualified name in the owner functions' write
 // map before consulting the builtin inventory. A recorded function may write no tables.
-func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, []string, CallKind) {
+func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, []string, CallKind, Builtin) {
 	name, ok := CallName(fn)
 	if !ok {
-		return name, nil, CallUnreadable
+		return name, nil, CallUnreadable, Builtin{}
 	}
 	if name.MayBePublic() {
 		if writes, known := functions[name.Name]; known {
-			return name, writes, CallRecorded
+			return name, writes, CallRecorded, Builtin{}
 		}
 	}
-	if _, ok := LookupBuiltin(name); ok {
-		return name, nil, CallBuiltin
+	kind, builtin := ResolveNamedCall(name, false, LookupBuiltin)
+	return name, nil, kind, builtin
+}
+
+// ResolveNamedCall resolves a name already extracted from SQL, with the
+// caller's function inventory and built-in catalog.
+func ResolveNamedCall(name FunctionName, recorded bool, lookup func(FunctionName) (Builtin, bool)) (CallKind, Builtin) {
+	if recorded && name.MayBePublic() {
+		return CallRecorded, Builtin{}
 	}
-	return name, nil, CallUnresolved
+	if builtin, ok := lookup(name); ok {
+		return CallBuiltin, builtin
+	}
+	return CallUnresolved, Builtin{}
 }

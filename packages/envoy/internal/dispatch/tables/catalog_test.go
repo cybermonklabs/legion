@@ -134,27 +134,28 @@ func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 // cannot add a function to pg_catalog, and a missing name makes the analyzer refuse the call.
 func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
 	const file = "sqltree/builtins.txt"
-	abs := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "abs", Volatility: "i"}
-	sum := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "sum", Volatility: "i"}
+	abs := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "abs", Volatility: sqltree.Immutable}
+	sum := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "sum", Volatility: sqltree.Immutable}
 	one := []catalogstore.BuiltinFunction{abs}
 	both := []catalogstore.BuiltinFunction{abs, sum}
-	header := catalogstore.FormatBuiltinFunctions(nil)
+	header := sqltree.BuiltinHeader
 	changed := abs
-	changed.Volatility = "s"
+	changed.Volatility = sqltree.Stable
 	for _, tt := range []struct {
 		name string
 		text string
 		live []catalogstore.BuiltinFunction
 		want string
 	}{
-		{"missing catalog name", catalogstore.FormatBuiltinFunctions(one), both, "missing catalog functions: pg_catalog.sum"},
-		{"extra file name", catalogstore.FormatBuiltinFunctions(both), one, ""},
-		{"unsorted", catalogstore.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{sum, abs}), both, "not in schema and name order"},
+		{"missing catalog name", sqltree.FormatBuiltinFunctions(one, nil), both, "missing catalog functions: pg_catalog.sum"},
+		{"extra file name", sqltree.FormatBuiltinFunctions(both, nil), one, ""},
+		{"unsorted", sqltree.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{sum, abs}, nil), both, "not in schema and name order"},
 		{"wrong header", "# inventory\npg_catalog\tabs\n", one, "line 1"},
 		{"wrong delimiter", header + "pg_catalog abs\n", one, "line 2"},
 		{"no final newline", header + "pg_catalog\tabs", one, "line 2"},
-		{"different volatility", catalogstore.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{changed}), one, "pg_catalog.abs: file volatility s, catalog volatility i"},
+		{"different volatility", sqltree.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{changed}, nil), one, "pg_catalog.abs: file volatility s, catalog volatility i"},
 		{"reason for non-volatile function", header + "pg_catalog\tabs\ti\treads a value\n", one, "only a volatile function may have a non-empty write-free reason: pg_catalog.abs"},
+		{"regeneration drops a reason after volatility changes", sqltree.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{changed}, map[sqltree.FunctionName]string{changed.NameKey(): "reads a value"}), []catalogstore.BuiltinFunction{changed}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wantError(t, checkBuiltinFunctions(tt.text, tt.live), tt.want)
@@ -181,7 +182,7 @@ func checkBuiltinFunctions(text string, live []catalogstore.BuiltinFunction) err
 	if err != nil {
 		return err
 	}
-	have := make(map[sqltree.FunctionName]string, len(rows))
+	have := make(map[sqltree.FunctionName]sqltree.Volatility, len(rows))
 	for _, row := range rows {
 		have[row.FunctionName] = row.Volatility
 	}

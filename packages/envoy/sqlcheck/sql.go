@@ -173,7 +173,7 @@ func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions ma
 }
 
 func (d *sqlDetails) call(fn *pg.FuncCall, functions map[string][]string) {
-	name, writes, kind := sqltree.ResolveCall(fn, functions)
+	name, writes, kind, _ := sqltree.ResolveCall(fn, functions)
 	switch kind {
 	case sqltree.CallUnreadable:
 		d.opaque("unreadable SQL function name")

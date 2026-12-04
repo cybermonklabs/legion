@@ -11,6 +11,7 @@ import (
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -40,16 +41,13 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 		}
 		sources = append(sources, source{name, sql, parsed})
 		// Also read functions shipped in older SQL but removed by a later file.
-		if err := sqltree.Walk(parsed.ProtoReflect(), func(node protoreflect.Message) error {
-			if fn, ok := node.Interface().(*pg.CreateFunctionStmt); ok {
+		for _, stmt := range parsed.Stmts {
+			if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
 				name := qualifiedName(fn.Funcname)
-				if name.catalog == "" && name.schema == "public" {
+				if _, known := functions[name.name]; !known && name.catalog == "" && name.schema == "public" {
 					functions[name.name] = nil
 				}
 			}
-			return nil
-		}); err != nil {
-			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	for _, migration := range migrations {
@@ -69,15 +67,14 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 			}
 		}
 	})
-	shipped := map[string]bool{} // Exact source and reason, never a statement or function wildcard.
-	seen, problems := map[string]bool{}, map[string]bool{}
+	problems := map[string]bool{}
 	kinds := map[string]bool{}
 	subtypes := map[pg.AlterTableType]bool{}
 	volatile := map[sqltree.FunctionName]bool{}
 	calls := map[sqltree.FunctionName]bool{}
 	for _, src := range sources {
-		w := writeReader{functions: functions}
-		w.observe = func(node protoreflect.ProtoMessage, err error) {
+		w := writeReader{ownership: &ownership{}, ownerJudge: grammarJudge{}, functions: functions}
+		w.report = func(node protoreflect.ProtoMessage, err error) error {
 			if kind := sqltree.StatementKind(node); kind != "" {
 				kinds[kind] = true
 			}
@@ -85,22 +82,16 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 			case *pg.AlterTableCmd:
 				subtypes[n.Subtype] = true
 			case *pg.FuncCall:
-				name, _, kind := sqltree.ResolveCall(n, functions)
+				name, _, kind, builtin := sqltree.ResolveCall(n, functions)
 				calls[name] = true
-				if kind == sqltree.CallBuiltin {
-					if b, ok := sqltree.LookupBuiltin(name); ok && b.Volatility == "v" {
-						volatile[b.FunctionName] = true
-					}
+				if kind == sqltree.CallBuiltin && builtin.Volatility == sqltree.Volatile {
+					volatile[builtin.FunctionName] = true
 				}
 			}
 			if err != nil {
-				finding := fmt.Sprintf("%s: %v", src.name, err)
-				if shipped[finding] {
-					seen[finding] = true
-				} else {
-					problems[finding] = true
-				}
+				problems[fmt.Sprintf("%s: %v", src.name, err)] = true
 			}
+			return nil
 		}
 		if err := w.readParsedSQL(src.sql, src.parsed, false); err != nil {
 			t.Errorf("%s: %v", src.name, err)
@@ -109,15 +100,20 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 	for _, finding := range slices.Sorted(maps.Keys(problems)) {
 		t.Error(finding)
 	}
-	for exception := range shipped {
-		if !seen[exception] {
-			t.Errorf("unused shipped exception: %s", exception)
-		}
-	}
 	var names []string
 	for name := range volatile {
 		names = append(names, name.String())
 	}
 	slices.Sort(names)
-	t.Logf("%d migrations, %d installed function bodies: %d statement kinds, %d ALTER TABLE subtypes, %d called names, %d volatile built-ins: %v; %d shipped exceptions", len(migrations), liveSources, len(kinds), len(subtypes), len(calls), len(volatile), names, len(seen))
+	t.Logf("%d migrations, %d installed function bodies: %d statement kinds, %d ALTER TABLE subtypes, %d called names, %d volatile built-ins: %v", len(migrations), liveSources, len(kinds), len(subtypes), len(calls), len(volatile), names)
+}
+
+type grammarJudge struct{}
+
+func (grammarJudge) check(relation, map[string]tables.Record, bool) error { return nil }
+func (grammarJudge) checkOwner(string, string, relation, string) error    { return nil }
+func (grammarJudge) objectChange(string, pg.ObjectType, relation) error   { return nil }
+func (grammarJudge) liveObject(pg.ObjectType, relation) bool              { return false }
+func (grammarJudge) checkChildren(string, string, relation, relation, bool) error {
+	return nil
 }
