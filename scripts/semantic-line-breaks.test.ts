@@ -194,8 +194,10 @@ test("R3 gives a nested item the same verdict whether a sibling follows it or no
 });
 
 // Each file below passes the check, so --write leaves it as it is: a line break the writer put
-// after a clause stays, and a sentence over 160 characters is not cut after its colon. The shapes
-// are those of packages/envoy/cmd/dispatch/README.md, which --write once changed in 214 places.
+// after a clause stays, and a sentence over 160 characters is not cut after its colon. The
+// fixtures use the prose and list-item shapes of the guides in
+// docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md ("Read-only tokens")
+// and docs/site/src/content/docs/dispatch/server/ci-reconcile.md ("CI reconcile").
 for (const [shape, text] of [
   [
     "a sentence over 160 characters with a colon in it",

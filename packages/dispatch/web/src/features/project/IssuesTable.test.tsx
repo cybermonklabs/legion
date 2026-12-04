@@ -80,8 +80,8 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
  *  `created_at` answers it: neither member is there, nor the due date that came after them. While
- *  a release rolls out, a page of this build reads such a row ("Two builds at once",
- *  `packages/envoy/cmd/dispatch/README.md`). */
+ *  a release rolls out, a page of this build reads such a row (the response members rule in
+ *  `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;

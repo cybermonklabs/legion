@@ -170,8 +170,9 @@ async function liveFleet(): Promise<LiveFleet> {
  * registry the two servers write, so the row holds for any previous build CI picks.
  *
  * A server of a build with the fleet columns admits a page by the whole fleet's numbers
- * (`packages/envoy/cmd/dispatch/README.md`, "Two builds at once"; `schemaFleet.admits`): the
- * page's R is at most every live process's V and at most the highest live R, and its V is at
+ * (`schemaFleet.admits`; see "Stored documents: the document socket, and ygo's encoding"
+ * under "Two builds at once" in `docs/site/src/content/docs/dispatch/server/processes.md`):
+ * the page's R is at most every live process's V and at most the highest live R, and its V is at
  * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).
  * This tree's server is one, and it registers its own numbers, so a live row of V 0 is the
  * previous build's: a build before the fleet columns, which registers none. That V of 0 is under

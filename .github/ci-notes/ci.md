@@ -1131,7 +1131,7 @@ packages/envoy).
 The hand-held `packages/envoy/**` read leaves out Markdown and Go test files.
 The job still selects Markdown that other reads name, such as the store's search corpus in a `//ci:reads` line.
 It also selects files that its steps' scripts and rule 15 of `check-ci-filters.sh` name.
-No Go test in the shared race job reads `packages/envoy/cmd/dispatch/README.md`.
+No Go test in the shared race job reads the Dispatch server's guide index (`packages/envoy/cmd/dispatch/README.md`).
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
 every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
 `internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
@@ -3988,8 +3988,8 @@ of it waiting, with the runner's four cores 91% idle.
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
-socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+socket and bus traffic against the other (see [Two builds at once](../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
+They build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
