@@ -3818,19 +3818,23 @@ first page it sends writes a continuation. As the caller, one request at a time,
    (`sizes.tsv`).
 4. Outside every timed sample, the reads of the server's own executions: for one second page and one
    last page of a new continuation of that list (`measure-walk-<list>`, then
-   `measure-second-<list>` and `measure-last-<list>`), each in a window that opens when the
+   `measure-second-<list>` and `measure-last-<list>`), each try first runs
+   `vacuum (analyze) issue_continuations, issue_continuation_keys` on the run's own database
+   connection (outside any transaction block, as the tables' owner) so autovacuum and autoanalyze
+   have nothing pending on the two tables during the window, and then opens the window when the
    `boundary` of the maintenance lease's `duty_passes` row (`suggestion-outcomes/60000000000`)
-   moves, a settled reading (two reads of `pg_stat_user_tables` and `pg_statio_user_tables` 11 s
-   apart that agree, each after `pg_stat_clear_snapshot()`), the one request, and a settled reading
-   after it. Each read also reads that `boundary` and whether the lease's advisory lock is held in
-   `pg_locks`. A window in which the `boundary` moved again, the lease was held at a read,
-   `n_tup_del` of either table moved, or a vacuum or an analyze of either table ended (each counts
-   the blocks it read) is measured again, at most three times, and the run fails after the third.
-   A page's reads of a table are its rows (`seq_tup_read` plus `idx_tup_fetch`) and its bytes (the
-   blocks hit and read of the heap, its indexes, its TOAST table and the TOAST index, 8,192 bytes
-   each); every reading is in `table-counters.tsv`. After the largest list's timed phases it reads
-   the largest continuation's size with its header and every column of its key rows, its keys
-   alone, its key rows and its largest key row.
+   moves: a settled reading (two reads of `pg_stat_user_tables` and `pg_statio_user_tables` 11 s
+   apart that agree, each after `pg_stat_clear_snapshot()`, read after that vacuum ended so its
+   counts sit outside the window), the one request, and a settled reading after it. A failure of
+   the vacuum ends the run as a harness failure naming it. Each read also reads that `boundary` and
+   whether the lease's advisory lock is held in `pg_locks`. A window in which the `boundary` moved
+   again, the lease was held at a read, `n_tup_del` of either table moved, or a vacuum or an
+   analyze of either table ended (each counts the blocks it read) is measured again, at most three
+   times, and the run fails after the third. A page's reads of a table are its rows (`seq_tup_read`
+   plus `idx_tup_fetch`) and its bytes (the blocks hit and read of the heap, its indexes, its TOAST
+   table and the TOAST index, 8,192 bytes each); every reading is in `table-counters.tsv`. After
+   the largest list's timed phases it reads the largest continuation's size with its header and
+   every column of its key rows, its keys alone, its key rows and its largest key row.
 5. The judge, `loadgen continuation-judge` in the same process, over the access log.
 
 It writes `summary.json` and `report.md` as each phase ends and after each wait for a quiet

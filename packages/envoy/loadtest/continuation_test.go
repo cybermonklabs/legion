@@ -896,3 +896,142 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 		t.Errorf("the last pages of project read the continuations %v, want the second walk's %d alone (the walks read %v)", fake.ids["last-project"], again, walks)
 	}
 }
+
+// fakeWindowDB is a fake of the database calls measureWindow makes: each vacuum, boundary and
+// counters call is recorded in calls in the order it ran, beside the fake server's requests.
+// boundary returns the current boundary and moves it on every second read (one poll after the
+// start read of a try). counters answers the phase's reading of the try's scripted window (with
+// opened as its boundary_us, so the window opens cleanly) twice in a row, so settle settles on its
+// second read. Where vacuumErr is set, vacuum fails with it.
+type fakeWindowDB struct {
+	costDatabase
+	mu            sync.Mutex
+	calls         *[]string
+	windows       []counterWindow
+	vacuumErr     error
+	boundaryValue int64
+	boundaryReads int
+}
+
+func (f *fakeWindowDB) record(call string) {
+	f.mu.Lock()
+	*f.calls = append(*f.calls, call)
+	f.mu.Unlock()
+}
+
+func (f *fakeWindowDB) vacuum(context.Context) error {
+	f.record("vacuum")
+	return f.vacuumErr
+}
+
+func (f *fakeWindowDB) boundary(context.Context) (int64, error) {
+	f.record("boundary")
+	f.boundaryReads++
+	if f.boundaryReads%2 == 0 {
+		f.boundaryValue += 60_000_000
+	}
+	return f.boundaryValue, nil
+}
+
+func (f *fakeWindowDB) counters(_ context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error) {
+	f.record(fmt.Sprintf("counters:%d:%s:%d", try, phase, read))
+	w := f.windows[min(try-1, len(f.windows)-1)]
+	src := w.Before[len(w.Before)-1]
+	if phase == "after" {
+		src = w.After[len(w.After)-1]
+	}
+	return counterReading{
+		Window: window, Try: try, Phase: phase, Read: read, OpenedUs: opened, BoundaryUs: opened,
+		LeaseHeld: src.LeaseHeld, Tables: maps.Clone(src.Tables),
+	}, nil
+}
+
+// TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt holds measureWindow over a
+// fake database and a fake server: at the start of each try and before waiting for a maintenance
+// pass's boundary or reading the baseline counters, the run vacuums and analyzes the two
+// continuation tables once; a try whose window still sees a vacuum of either table end is measured
+// again, keeping the guard, and the next clean try answers its page read while table-counters.tsv
+// keeps every try's readings; and a vacuum failure ends the window at once as a harness failure
+// (not errContinuationVerdict) naming the vacuum, before any boundary read or request.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 86cba0c5,
+// whose measureWindow runs no vacuum before a try, so the test does not compile at either.
+func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testing.T) {
+	fixtures := counterFixture(t)
+	wantRead := measured(t, fixtures["second"])
+	vacuumInWindow := cloneWindow(fixtures["second"])
+	afterKeys := vacuumInWindow.After[len(vacuumInWindow.After)-1].Tables[keysTable]
+	afterKeys.Vacuums++
+	vacuumInWindow.After[len(vacuumInWindow.After)-1].Tables[keysTable] = afterKeys
+
+	var calls []string
+	db := &fakeWindowDB{
+		calls:         &calls,
+		windows:       []counterWindow{vacuumInWindow, fixtures["second"]},
+		boundaryValue: 1_796_361_240_000_000,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		db.record("request:" + r.Header.Get("User-Agent"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"items":[{"key":"P01-1"}],"total":1}`)
+	}))
+	defer server.Close()
+
+	cost := &continuationCost{
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"),
+		db:     db,
+		sleep:  func(time.Duration) {},
+		out:    t.TempDir(),
+	}
+	read, again, err := cost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	if err != nil {
+		t.Fatalf("measureWindow failed: %v", err)
+	}
+	if read != wantRead {
+		t.Errorf("measureWindow read %+v, want %+v", read, wantRead)
+	}
+	if len(again) != 1 || !strings.Contains(again[0], "vacuum") || !strings.Contains(again[0], keysTable) {
+		t.Errorf("measureWindow repeated for %v, want try 1 refused for a vacuum of %s", again, keysTable)
+	}
+	wantCalls := []string{
+		"vacuum", "boundary", "boundary",
+		"counters:1:before:1", "counters:1:before:2",
+		"request:" + continuationAgent + "measure-last-project",
+		"counters:1:after:1", "counters:1:after:2",
+		"vacuum", "boundary", "boundary",
+		"counters:2:before:1", "counters:2:before:2",
+		"request:" + continuationAgent + "measure-last-project",
+		"counters:2:after:1", "counters:2:after:2",
+	}
+	if !slices.Equal(calls, wantCalls) {
+		t.Errorf("the window ran %v, want %v", calls, wantCalls)
+	}
+	readings, err := readCounterReadings(bytes.NewReader(readCostOutput(t, cost, "table-counters.tsv")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := counterWindows(readings); len(got) != 2 || got[0].Try != 1 || got[1].Try != 2 {
+		t.Errorf("table-counters.tsv holds %d windows (%+v), want tries 1 and 2", len(got), got)
+	}
+
+	var failCalls []string
+	failDB := &fakeWindowDB{
+		calls:         &failCalls,
+		windows:       []counterWindow{fixtures["second"]},
+		vacuumErr:     errors.New("permission denied"),
+		boundaryValue: 1_796_361_240_000_000,
+	}
+	failCost := &continuationCost{
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"),
+		db:     failDB,
+		sleep:  func(time.Duration) {},
+		out:    t.TempDir(),
+	}
+	_, _, err = failCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "vacuum") || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("a failing vacuum ended measureWindow with %v, want a harness failure (no verdict) naming the vacuum and its cause", err)
+	}
+	if !slices.Equal(failCalls, []string{"vacuum"}) {
+		t.Errorf("after a failing vacuum the window ran %v, want nothing after vacuum", failCalls)
+	}
+}

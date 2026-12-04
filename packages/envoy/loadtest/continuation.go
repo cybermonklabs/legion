@@ -777,9 +777,9 @@ func readWALReadings(r io.Reader) ([]walReading, error) {
 	return readings, scanner.Err()
 }
 
-// The statements the cost run reads the database the server serves with, as its owner and with no
-// privilege beyond it, so the same reads run on the stack's Postgres and on INFRA-7159's Cloud SQL
-// copy.
+// The statements the cost run runs on the database the server serves, as its owner and with no
+// privilege beyond it, so the same statements run on the stack's Postgres and on INFRA-7159's
+// Cloud SQL copy.
 const (
 	// continuationCountersStatement reads the two tables' counters and the boundary of the
 	// duty_passes row of the maintenance lease's passes ($1): table-counters.tsv's relname, its
@@ -838,10 +838,39 @@ const (
 		         where datname = current_database() and pid <> pg_backend_pid() and state = 'active') a
 		 group by statement
 		 order by statement`
+	// continuationVacuumStatement vacuums and analyzes the two continuation tables before each try
+	// of measureWindow, so autovacuum and autoanalyze have nothing pending on them during the
+	// window (the window's own request inserts nothing). A table's owner may vacuum it with no
+	// privilege beyond ownership, and Exec runs it outside any transaction block (VACUUM refuses
+	// one).
+	continuationVacuumStatement = `vacuum (analyze) issue_continuations, issue_continuation_keys`
 )
 
 // continuationDB is the cost run's one session on the database the server serves.
 type continuationDB struct{ conn *pgx.Conn }
+
+// costDatabase is what the cost run reads and runs on the database the server serves:
+// continuationDB, or a test's fake of a window's database calls.
+type costDatabase interface {
+	visibleCounts(ctx context.Context, caller string) ([]continuationProjectCount, error)
+	wal(ctx context.Context, at string) (walReading, error)
+	sizes(ctx context.Context, sent int) (continuationSizes, error)
+	largest(ctx context.Context) (continuationSize, error)
+	vacuum(ctx context.Context) error
+	boundary(ctx context.Context) (int64, error)
+	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
+}
+
+// vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so
+// autovacuum and autoanalyze have nothing pending on the two tables during a measurement window.
+// continuationDB opens no transaction on conn, and passing QueryExecModeSimpleProtocol sends the
+// single statement on Postgres's simple query protocol outside any transaction block.
+func (d continuationDB) vacuum(ctx context.Context) error {
+	if _, err := d.conn.Exec(ctx, continuationVacuumStatement, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return fmt.Errorf("vacuum (analyze) %s, %s: %w", headerTable, keysTable, err)
+	}
+	return nil
+}
 
 // counters reads the two tables' counters after pg_stat_clear_snapshot(), so no snapshot of an
 // earlier read is answered again, and then whether a session holds the maintenance lease
@@ -1531,13 +1560,15 @@ type pageReadPair struct {
 	Last   pageRead `json:"last"`
 }
 
-// continuationCost is one cost run: its client, its session on the database, the gate that holds
-// each timed phase until the database is quiet, where it writes, and what it has read so far;
-// summary holds its inputs, the measured caller among them.
+// continuationCost is one cost run: its client, its session on the database (continuationDB,
+// through costDatabase), the gate that holds each timed phase until the database is quiet, the
+// clock it waits on between two reads (sleep, time.Sleep), where it writes, and what it has read so
+// far; summary holds its inputs, the measured caller among them.
 type continuationCost struct {
 	client  *continuationClient
-	db      continuationDB
+	db      costDatabase
 	gate    *quietGate
+	sleep   func(time.Duration)
 	out     string
 	log     string
 	project string
@@ -1613,7 +1644,7 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 // flushed what they wrote (continuationSettle), keeps the reading in pg-stat-wal.tsv and answers it.
 func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (walReading, error) {
 	if after {
-		time.Sleep(continuationSettle)
+		r.sleep(continuationSettle)
 	}
 	reading, err := r.db.wal(ctx, at)
 	if err != nil {
@@ -1679,7 +1710,7 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 	var previous counterReading
 	for read := 1; read <= continuationSettleReads; read++ {
 		if read > 1 {
-			time.Sleep(continuationSettle)
+			r.sleep(continuationSettle)
 		}
 		reading, err := r.db.counters(ctx, w.Name, w.Try, phase, read, w.OpenedUs)
 		if err != nil {
@@ -1700,14 +1731,23 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 }
 
 // measureWindow measures the reads of the server's own executions of one request of target, sent
-// as name (measure-second-<list> or measure-last-<list>), outside every timed sample: right after
-// a maintenance pass has ended (the boundary of its duty_passes row moved), a settled reading of
-// the counters, the one request, and a settled reading after it. A window that did not settle, or
-// that counterWindow.measure says to measure again, is measured again, at most continuationTries
-// times; every reading goes to table-counters.tsv.
+// as name (measure-second-<list> or measure-last-<list>), outside every timed sample: at the start
+// of each try, before waiting for a maintenance pass to end, it vacuums and analyzes
+// issue_continuations and issue_continuation_keys on the run's own database connection (outside any
+// transaction block), so autovacuum and autoanalyze have nothing pending on the two tables and
+// their counts are settled before the window opens; then right after a maintenance pass has ended
+// (the boundary of its duty_passes row moved), a settled reading of the counters, the one request,
+// and a settled reading after it. A failure of the vacuum ends the run as a harness failure naming
+// it. A window that did not settle, or that counterWindow.measure says to measure again (a vacuum
+// or an analyze ending in it still among them), is measured again, at most continuationTries times;
+// every reading goes to table-counters.tsv.
 func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (pageRead, []string, error) {
 	var again []string
 	for try := 1; try <= continuationTries; try++ {
+		if err := r.db.vacuum(ctx); err != nil {
+			return pageRead{}, again, fmt.Errorf("%s try %d: vacuum %s and %s before the window: %w", name, try, headerTable, keysTable, err)
+		}
+		fmt.Printf("continuation-cost: %s try %d: vacuumed and analyzed %s and %s before the window\n", name, try, headerTable, keysTable)
 		start, err := r.db.boundary(ctx)
 		if err != nil {
 			return pageRead{}, again, err
@@ -1717,7 +1757,7 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 			if time.Now().After(deadline) {
 				return pageRead{}, again, fmt.Errorf("no maintenance pass ended within %s: the boundary of duty_passes' %s stayed %d", continuationBoundaryWait, continuationPassKey, start)
 			}
-			time.Sleep(500 * time.Millisecond)
+			r.sleep(500 * time.Millisecond)
 			if opened, err = r.db.boundary(ctx); err != nil {
 				return pageRead{}, again, err
 			}
@@ -2004,7 +2044,7 @@ func runContinuationCost(args []string) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 	db := continuationDB{conn: conn}
 	cost := &continuationCost{
-		client: newContinuationClient(baseURL, token), db: db, out: *out, log: *logPath, project: *project,
+		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, project: *project,
 		gate: &quietGate{
 			read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
 			sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
