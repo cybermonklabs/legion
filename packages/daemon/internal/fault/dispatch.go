@@ -1,6 +1,7 @@
 package fault
 
 import (
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -37,10 +38,7 @@ const (
 	DispatchClaimContended Op = "read_claim_contention"
 )
 
-const (
-	DispatchChildStatusRefusal Op = "read_child_status_refusal"
-	DispatchKeyedWrite         Op = "write_under_key"
-)
+const DispatchChildStatusRefusal Op = "read_child_status_refusal"
 
 // dispatchAnswer lets the Dispatch client keep its wire error type. Its
 // accessor reports the fields unchanged; only this policy interprets them.
@@ -163,25 +161,137 @@ func DispatchKeyedAnswer(status int, code string, echoed, replayed bool, keys Di
 	}
 }
 
-type dispatchIssueRowAnswer struct {
-	status int
-	code   string
+type dispatchInput struct {
+	status        int
+	code, message string
+	tls, noAnswer bool
 }
 
-var dispatchIssueRowRules = []ruleRow[dispatchIssueRowAnswer]{
-	{DispatchIssueRow, Architect, []rule[dispatchIssueRowAnswer]{
-		{input: "404 ISSUE_NOT_FOUND", class: Gone, matches: func(a dispatchIssueRowAnswer) bool {
-			return a.status == http.StatusNotFound && a.code == DispatchIssueNotFound
-		}, code: DispatchIssueNotFound},
-		{input: "status under 400 or outage", class: Transient, matches: func(a dispatchIssueRowAnswer) bool {
+func (a dispatchInput) missingIssue() bool {
+	return a.status == http.StatusNotFound && a.code == DispatchIssueNotFound
+}
+
+func (a dispatchInput) noRoute() bool {
+	return a.status == http.StatusNotFound && a.code == DispatchNotFound && strings.HasPrefix(a.message, DispatchNoRoutePrefix)
+}
+
+func (a dispatchInput) recordedCode(op Op) string {
+	if a.code == "" || a.code == UnknownCode {
+		if op == DispatchReach || httpoutage.Is(a.status) {
+			return strconv.Itoa(a.status)
+		}
+		return UnknownCode
+	}
+	return a.code
+}
+
+func dispatchConflict(class Class, wire, recorded string) rule[dispatchInput] {
+	return rule[dispatchInput]{input: "409 " + wire, class: class, code: recorded, matches: func(a dispatchInput) bool {
+		return a.status == http.StatusConflict && a.code == wire
+	}}
+}
+
+var (
+	dispatchTLS = rule[dispatchInput]{input: "TLS configuration", class: Permanent, code: "tls_configuration",
+		matches: func(a dispatchInput) bool { return a.tls }}
+	dispatchFinalWrite      = rule[dispatchInput]{input: "coded refusal ending the write", class: Permanent, matches: dispatchWriteFinal}
+	dispatchOther           = rule[dispatchInput]{input: "other HTTP answer", class: Transient}
+	dispatchUnrecognized    = rule[dispatchInput]{input: "unrecognized answer", class: Transient, code: UnknownCode}
+	dispatchMissingArtifact = rule[dispatchInput]{input: "404 ARTIFACT_NOT_FOUND", class: Gone, matches: func(a dispatchInput) bool {
+		return a.status == http.StatusNotFound && a.code == DispatchArtifactNotFound
+	}}
+	dispatchWriteRules  = []rule[dispatchInput]{dispatchFinalWrite, dispatchOther}
+	dispatchRecordRules = []rule[dispatchInput]{
+		// STEP_WRITER means the route and daemon disagree: the daemon always writes as its own session.
+		{input: "missing issue, final 400, STEP_WRITER or record of another issue", class: Permanent, matches: func(a dispatchInput) bool {
+			return a.missingIssue() || a.status == http.StatusBadRequest && dispatchWriteFinal(a) ||
+				a.status == http.StatusForbidden && a.code == steprecord.CodeWriter ||
+				a.status == http.StatusConflict && (a.code == steprecord.CodeOtherIssue || a.code == steprecord.CodePlanOtherIssue)
+		}},
+		dispatchOther,
+	}
+)
+
+var dispatchRows = [...]ruleRow[dispatchInput]{
+	{DispatchStatus, Architect, dispatchWriteRules},
+	{DispatchStatusAt, Log, []rule[dispatchInput]{
+		dispatchConflict(CallerFault, DispatchIssueChanged, DispatchIssueChanged),
+		{input: "other Dispatch answer", class: Permanent},
+	}},
+	{DispatchChildStatusRefusal, Architect, []rule[dispatchInput]{
+		dispatchConflict(Permanent, DispatchForeignChildOpen, DispatchForeignChildOpen),
+		dispatchConflict(Permanent, DispatchParentStatusConflict, DispatchParentStatusConflict),
+		dispatchUnrecognized,
+	}},
+	{DispatchMessage, Architect, dispatchWriteRules},
+	{DispatchRelease, Architect, dispatchWriteRules},
+	{DispatchArtifact, Architect, dispatchWriteRules},
+	{DispatchDesignGates, Architect, []rule[dispatchInput]{
+		{input: "404 ISSUE_NOT_FOUND", class: Permanent, matches: dispatchInput.missingIssue},
+		dispatchOther,
+	}},
+	{DispatchRoleHolders, Architect, []rule[dispatchInput]{
+		// A coded 400 is the daemon's set, not a codeless proxy answer.
+		{input: "404 ISSUE_NOT_FOUND or a coded 400", class: Permanent, matches: func(a dispatchInput) bool {
+			return a.missingIssue() || a.status == http.StatusBadRequest && a.code != ""
+		}},
+		dispatchOther,
+	}},
+	{DispatchRecord, Architect, dispatchRecordRules},
+	{DispatchPlan, Architect, dispatchRecordRules},
+	{DispatchReach, Controller, []rule[dispatchInput]{
+		dispatchTLS,
+		{input: "no answer", class: Transient, code: "no_answer", matches: func(a dispatchInput) bool { return a.noAnswer }},
+		dispatchFinalWrite, dispatchOther,
+	}},
+	{DispatchCatchUp, Architect, []rule[dispatchInput]{
+		// A root gets bounded attempts on a server outage, not on a credential refusal.
+		{input: "outage", class: Transient, matches: func(a dispatchInput) bool { return httpoutage.Is(a.status) }},
+		{input: "other HTTP refusal", class: Permanent},
+	}},
+	{DispatchTransport, Controller, []rule[dispatchInput]{dispatchTLS}},
+	{DispatchRead, Architect, []rule[dispatchInput]{
+		{input: "404", class: Gone, matches: func(a dispatchInput) bool { return a.status == http.StatusNotFound }},
+		dispatchOther,
+	}},
+	{DispatchHandoff, Architect, []rule[dispatchInput]{
+		// A final refusal or a 404 means no handoff record can be used.
+		{input: "404 or final refusal", class: Gone, matches: func(a dispatchInput) bool {
+			return a.status == http.StatusNotFound || dispatchWriteFinal(a)
+		}},
+		dispatchOther,
+	}},
+	{DispatchRoute, Architect, []rule[dispatchInput]{
+		{input: "router 404", class: Gone, matches: dispatchInput.noRoute},
+		dispatchOther,
+	}},
+	{DispatchChanges, Architect, []rule[dispatchInput]{
+		dispatchMissingArtifact,
+		{input: "router 404 or 405", class: Transient, code: DispatchRouteUnserved, matches: func(a dispatchInput) bool {
+			return a.noRoute() || a.status == http.StatusMethodNotAllowed
+		}},
+		dispatchOther,
+	}},
+	{DispatchReviews, Architect, []rule[dispatchInput]{dispatchMissingArtifact, dispatchOther}},
+	{DispatchClaimHeld, Architect, []rule[dispatchInput]{
+		dispatchConflict(Transient, DispatchIssueClaimed, DispatchClaimHeldCode),
+		dispatchUnrecognized,
+	}},
+	{DispatchClaimContended, Architect, []rule[dispatchInput]{
+		dispatchConflict(Transient, DispatchClaimContendedCode, DispatchClaimContendedResult),
+		dispatchUnrecognized,
+	}},
+	{DispatchIssueRow, Architect, []rule[dispatchInput]{
+		{input: "404 ISSUE_NOT_FOUND", class: Gone, matches: dispatchInput.missingIssue, code: DispatchIssueNotFound},
+		{input: "status under 400 or outage", class: Transient, matches: func(a dispatchInput) bool {
 			return a.status < http.StatusBadRequest || httpoutage.Is(a.status)
-		}, codeFrom: func(a dispatchIssueRowAnswer) string {
+		}, codeFrom: func(a dispatchInput) string {
 			if a.code == "" && httpoutage.Is(a.status) {
 				return strconv.Itoa(a.status)
 			}
-			return a.code
+			return cmp.Or(a.code, UnknownCode)
 		}},
-		{input: "other 4xx", class: Permanent, codeFrom: func(a dispatchIssueRowAnswer) string { return a.code }},
+		{input: "other refusal", class: Permanent, codeFrom: func(a dispatchInput) string { return cmp.Or(a.code, UnknownCode) }},
 	}},
 }
 
@@ -192,112 +302,39 @@ func Dispatch(op Op, err error) *Error {
 	if err == nil {
 		return &Error{Boundary: DispatchBoundary, Op: op}
 	}
-	if op == DispatchTransport || op == DispatchReach {
-		// A certificate failure, TLS alert, wrong TLS record, or HTTPS to a
-		// plain HTTP port wins over an outage of a joined read at boot.
-		var cert *tls.CertificateVerificationError
-		var record tls.RecordHeaderError
-		if errors.As(err, &cert) || errors.As(err, &record) || tlsalert.In(err) || errors.Is(err, http.ErrSchemeMismatch) {
-			return &Error{DispatchBoundary, op, Permanent, "tls_configuration", err}
-		}
-		if op == DispatchTransport {
+	if op == DispatchTransport {
+		return classifyRules(DispatchBoundary, op, err, dispatchRows[:], dispatchInput{tls: dispatchTLSFailure(err)})
+	}
+	input := dispatchInput{tls: op == DispatchReach && dispatchTLSFailure(err)}
+	if !input.tls {
+		var noAnswer dispatchNoAnswer
+		var answer dispatchAnswer
+		if op == DispatchReach && errors.As(err, &noAnswer) {
+			input.noAnswer = true
+		} else if errors.As(err, &answer) {
+			input.status, input.code, input.message = answer.DispatchResponse()
+		} else {
 			return Unknown(DispatchBoundary, op, err)
 		}
 	}
-	var noAnswer dispatchNoAnswer
-	if op == DispatchReach && errors.As(err, &noAnswer) {
-		return &Error{DispatchBoundary, op, Transient, "no_answer", err}
+	r := matchRule(op, dispatchRows[:], input)
+	if r == nil {
+		r = &dispatchOther
 	}
-	var answer dispatchAnswer
-	if !errors.As(err, &answer) {
-		return Unknown(DispatchBoundary, op, err)
+	code := r.code
+	if r.codeFrom != nil {
+		code = r.codeFrom(input)
+	} else if code == "" {
+		code = input.recordedCode(op)
 	}
-	status, code, message := answer.DispatchResponse()
-	if op == DispatchIssueRow {
-		return classifyRules(DispatchBoundary, op, err, dispatchIssueRowRules, dispatchIssueRowAnswer{status, code})
-	}
-	noRoute := status == http.StatusNotFound && code == DispatchNotFound && strings.HasPrefix(message, DispatchNoRoutePrefix)
-	missingIssue := status == http.StatusNotFound && code == DispatchIssueNotFound
-	class := Transient
-	recorded := code
-	if recorded == "" {
-		recorded = UnknownCode
-	}
-	if recorded == UnknownCode && (op == DispatchReach || httpoutage.Is(status)) {
-		recorded = strconv.Itoa(status)
-	}
-	switch op {
-	case DispatchStatus, DispatchMessage, DispatchRelease, DispatchArtifact, DispatchReach:
-		class = dispatchWriteClass(status, code, message)
-	case DispatchStatusAt:
-		class = Permanent
-		if status == http.StatusConflict && code == DispatchIssueChanged {
-			class = CallerFault
-		}
-	case DispatchChildStatusRefusal:
-		if status == http.StatusConflict && (code == DispatchForeignChildOpen || code == DispatchParentStatusConflict) {
-			class = Permanent
-		} else {
-			recorded = UnknownCode
-		}
-	case DispatchHandoff:
-		// Handoff completion calls both a coded final refusal and any 404
-		// a missing record. Other failures ask the worker to try again.
-		if status == http.StatusNotFound || dispatchWriteClass(status, code, message) == Permanent {
-			class = Gone
-		}
-	case DispatchDesignGates:
-		if missingIssue {
-			class = Permanent
-		}
-	case DispatchRoleHolders:
-		// A coded 400 is the daemon's set, not a codeless proxy answer.
-		if missingIssue || status == http.StatusBadRequest && code != "" {
-			class = Permanent
-		}
-	case DispatchRecord, DispatchPlan:
-		// The daemon always writes as its own session. STEP_WRITER means the
-		// route and daemon disagree, not a token an operator can restore.
-		if missingIssue || status == http.StatusBadRequest && dispatchWriteClass(status, code, message) == Permanent ||
-			status == http.StatusForbidden && code == steprecord.CodeWriter ||
-			status == http.StatusConflict && (code == steprecord.CodeOtherIssue || code == steprecord.CodePlanOtherIssue) {
-			class = Permanent
-		}
-	case DispatchRead:
-		if status == http.StatusNotFound {
-			class = Gone
-		}
-	case DispatchRoute:
-		if noRoute {
-			class = Gone
-		}
-	case DispatchChanges, DispatchReviews:
-		if status == http.StatusNotFound && code == DispatchArtifactNotFound {
-			class = Gone
-		}
-		if op == DispatchChanges && (noRoute || status == http.StatusMethodNotAllowed) {
-			recorded = DispatchRouteUnserved
-		}
-	case DispatchClaimHeld:
-		if status == http.StatusConflict && code == DispatchIssueClaimed {
-			recorded = DispatchClaimHeldCode
-		} else {
-			recorded = UnknownCode
-		}
-	case DispatchClaimContended:
-		if status == http.StatusConflict && code == DispatchClaimContendedCode {
-			recorded = DispatchClaimContendedResult
-		} else {
-			recorded = UnknownCode
-		}
-	case DispatchCatchUp:
-		// A root gets bounded attempts on a server outage, not on a
-		// credential refusal. Keep the latter as Dispatch's answer.
-		if !httpoutage.Is(status) {
-			class = Permanent
-		}
-	}
-	return &Error{DispatchBoundary, op, class, recorded, err}
+	return &Error{DispatchBoundary, op, r.class, code, err}
+}
+
+func dispatchTLSFailure(err error) bool {
+	// TLS configuration wins over an outage of a joined read at boot.
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	return errors.As(err, &cert) || errors.As(err, &record) || tlsalert.In(err) || errors.Is(err, http.ErrSchemeMismatch)
 }
 
 // A 401/403 says nothing about the write: an operator can restore the token.
@@ -305,17 +342,12 @@ func Dispatch(op Op, err error) *Error {
 // and PARENT_CONTENDED applied nothing, and retry after a fresh read or once
 // concurrent reparents stop. Unknown-field refusals for labels_add or
 // expected_sequence let either side deploy first.
-func dispatchWriteClass(status int, code, message string) Class {
-	switch {
-	case code == DispatchIssueChanged, code == "", status < 400, httpoutage.Is(status),
-		status == http.StatusUnauthorized, status == http.StatusForbidden,
-		status == http.StatusConflict && code == DispatchParentContended,
-		status == http.StatusBadRequest && code == DispatchInvalidJSON &&
-			(strings.Contains(message, `unknown field "labels_add"`) || strings.Contains(message, `unknown field "expected_sequence"`)):
-		return Transient
-	default:
-		return Permanent
-	}
+func dispatchWriteFinal(a dispatchInput) bool {
+	return !(a.code == DispatchIssueChanged || a.code == "" || a.status < http.StatusBadRequest || httpoutage.Is(a.status) ||
+		a.status == http.StatusUnauthorized || a.status == http.StatusForbidden ||
+		a.status == http.StatusConflict && a.code == DispatchParentContended ||
+		a.status == http.StatusBadRequest && a.code == DispatchInvalidJSON &&
+			(strings.Contains(a.message, `unknown field "labels_add"`) || strings.Contains(a.message, `unknown field "expected_sequence"`)))
 }
 
 // DispatchRoleHoldersRejection separates a bad set, logged as an error, from
@@ -328,33 +360,5 @@ func DispatchRoleHoldersRejection(status int) Class {
 }
 
 func dispatchOperations() []Operation {
-	write := []KnownError{{"coded 4xx refusing the write", Permanent}, {"outage, credentials, contention or newer field", Transient}}
-	record := []KnownError{{"missing issue, final 400, STEP_WRITER or record of another issue", Permanent}}
-	return append([]Operation{
-		{DispatchBoundary, DispatchStatus, Architect, write},
-		{DispatchBoundary, DispatchStatusAt, Log, []KnownError{{"409 ISSUE_CHANGED", CallerFault}, {"other Dispatch answer", Permanent}}},
-		{DispatchBoundary, DispatchChildStatusRefusal, Architect, []KnownError{{"409 " + DispatchForeignChildOpen, Permanent}, {"409 " + DispatchParentStatusConflict, Permanent}}},
-		{DispatchBoundary, DispatchKeyedWrite, Architect, []KnownError{
-			{"no matching echo, redirect, 401, outage or key in flight", Transient},
-			{"committed transaction with lost answer", Transient},
-			{"replayed, stored or key reuse refusal", Permanent},
-		}},
-		{DispatchBoundary, DispatchMessage, Architect, write},
-		{DispatchBoundary, DispatchRelease, Architect, write},
-		{DispatchBoundary, DispatchArtifact, Architect, write},
-		{DispatchBoundary, DispatchDesignGates, Architect, []KnownError{{"404 ISSUE_NOT_FOUND", Permanent}, {"router 404", Transient}}},
-		{DispatchBoundary, DispatchRoleHolders, Architect, []KnownError{{"404 ISSUE_NOT_FOUND or a coded 400", Permanent}, {"codeless 400 or router 404", Transient}}},
-		{DispatchBoundary, DispatchRecord, Architect, record},
-		{DispatchBoundary, DispatchPlan, Architect, record},
-		{DispatchBoundary, DispatchReach, Controller, append([]KnownError{{"TLS configuration", Permanent}, {"no answer", Transient}}, write...)},
-		{DispatchBoundary, DispatchCatchUp, Architect, []KnownError{{"outage", Transient}, {"other HTTP refusal", Permanent}}},
-		{DispatchBoundary, DispatchTransport, Controller, []KnownError{{"TLS configuration", Permanent}}},
-		{DispatchBoundary, DispatchRead, Architect, []KnownError{{"404", Gone}}},
-		{DispatchBoundary, DispatchHandoff, Architect, []KnownError{{"404 or final refusal", Gone}}},
-		{DispatchBoundary, DispatchRoute, Architect, []KnownError{{"router 404", Gone}}},
-		{DispatchBoundary, DispatchChanges, Architect, []KnownError{{"404 ARTIFACT_NOT_FOUND", Gone}, {"router 404 or 405", Transient}}},
-		{DispatchBoundary, DispatchReviews, Architect, []KnownError{{"404 ARTIFACT_NOT_FOUND", Gone}}},
-		{DispatchBoundary, DispatchClaimHeld, Architect, []KnownError{{"409 ISSUE_CLAIMED", Transient}}},
-		{DispatchBoundary, DispatchClaimContended, Architect, []KnownError{{"409 CLAIM_CONTENDED", Transient}}},
-	}, ruleOperations(DispatchBoundary, dispatchIssueRowRules)...)
+	return ruleOperations(DispatchBoundary, dispatchRows[:])
 }
