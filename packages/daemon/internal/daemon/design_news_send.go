@@ -162,12 +162,16 @@ type renderedNews struct {
 // news it encoded again under the narrowed text (narrowedNews, through designNews), so news it
 // keeps as it was is answered as those bytes, under that text.
 //
-// A reviewer's task that ends with the daemon's two sentences of its review round says so by a
-// fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
-// a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them: the text is carried's Task cut before them (reviewround.Split), a blank line,
-// the news, and then the two sentences. A task that does not end with them as Sentences writes
-// them is rendered whole, as any other.
+// A task that ends with the daemon's sentences of a review round (workflow's namingTheReviewRound)
+// says so by a fact (roundNamed: record.SuperviseRequest.RoundNamed at a start,
+// supervise.Delivery.RoundNamed at a send): a reviewer's task its two, the commit its newest
+// deciding review read and the entry of its round, and a task of a review step of a role of the
+// deployment its one, the commit that step's newest run read. Those sentences stay the last of the
+// text the worker is sent, which is where its prompt reads them: the text is carried's Task cut
+// before them (reviewround.Split), a blank line and the news after the cut text where it leaves
+// any, the news alone where it leaves none (a start queued for news alone), and then the
+// sentences. A task that does not end with either form as reviewround writes it is rendered whole,
+// as any other.
 func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
 	carried record.DeliveryNews, encoded []byte, roundNamed bool, now func() time.Time) (renderedNews, error) {
 	sent, err := readNewsAtSend(ctx, tx, records, steps, reader, carried, now)
