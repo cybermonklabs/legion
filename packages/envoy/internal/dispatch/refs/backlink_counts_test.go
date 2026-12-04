@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -535,7 +534,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 
 // A count read arm by arm is the view's count. For every node kind this build resolves, under no
 // exclusion and under each exclusion the kind's arms carry, BacklinkCounts answers exactly what
-// the whole view answers over the same addresses (docstest.ViewBacklinkCountSQL over graph_edges).
+// the whole view answers over the same addresses (refstest.ViewBacklinkCountSQL over graph_edges).
 //
 // The fixture's rows make the comparison able to fail rather than merely agree: one node is
 // pointed at through several arms, so a dropped arm shows as a lower count; the issue cited
@@ -589,7 +588,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := docstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}

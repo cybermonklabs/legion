@@ -1972,6 +1972,7 @@ skills/legion-retro/references/pr-body-content.md	no
 skills/legion-worker/SKILL.md	no
 skills/legion-worker/references/ci-checks.md	no
 skills/legion-worker/references/conflicts-and-rewrites.md	no
+skills/legion-worker/references/conflicts-and-rewrites-steps.md	no
 skills/legion-worker/references/findings-steps.md	no
 skills/legion-worker/references/findings.md	no
 skills/legion-worker/references/gvisor.md	no
