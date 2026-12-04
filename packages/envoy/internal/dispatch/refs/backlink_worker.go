@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,19 +32,23 @@ import (
 //   - the count pass, for one issue, claims the issue's row of backlink_count_claims, which every
 //     definition shares, so no two workers count one issue at once; checks the catalog still
 //     reads as the definition was registered over; reads the definition's issue marks of the
-//     issue; counts every part of the issue in one REPEATABLE READ snapshot, the first part for a
-//     reader who is the author of no node and one for each author of a node reserved for its
-//     author that links into it (backlinkAuthorsSQL); stores them, deletes exactly the issue
-//     marks it read and notifies, all at one commit. Another connection sees none of it before
-//     that commit and all of it after, and a stop before it leaves every issue mark it read.
+//     issue and the part set it stores of it; counts every part of the issue in one REPEATABLE
+//     READ snapshot, the first part for a reader who is the author of no node and one for each
+//     author of a node reserved for its author that links into it (backlinkAuthorsSQL); where the
+//     parts differ from the ones stored, stores them and notifies; and deletes exactly the issue
+//     marks it read, all at one commit. A pass whose parts are the ones stored, each with its
+//     count, writes no part row and sends no notice (countIn says why). Another connection sees
+//     none of it before that commit and all of it after, and a stop before it leaves every issue
+//     mark it read.
 //
 // A count never replaces a count of a later snapshot: the claim is made by an update of the
 // claim row, so a pass whose snapshot is older than another pass's commit is refused at the
 // claim (40001), rolls back, acknowledges nothing and leaves its marks for a later pass.
 
 // BacklinkMarksChannel is the channel each mark notifies at its write's commit, which wakes the
-// mark loop (RunBacklinkMarks), and BacklinkCountsChannel the one each stored count notifies at
-// its commit, with {"i": issue, "d": definition, "g": generation}.
+// mark loop (RunBacklinkMarks), and BacklinkCountsChannel the one each count that stored a changed
+// part set notifies at its commit, with {"i": issue, "d": definition, "g": generation}; a count
+// that found the part set stored notifies nothing.
 const (
 	BacklinkMarksChannel  = "dispatch_backlink_marks"
 	BacklinkCountsChannel = "dispatch_backlink_counts"
@@ -392,9 +397,13 @@ func retireBacklinkDefinitions(ctx context.Context, tx pgx.Tx) ([]string, error)
 	return retired, nil
 }
 
-// count is one count pass of issue. It answers whether it stored a count: false for an issue
-// another worker's claim holds or whose claim a later commit refused, and for an issue the test
-// hold keeps from being counted (HoldBacklinkIssues), each of which keeps its marks.
+// count is one count pass of issue. It answers whether it counted the issue and acknowledged its
+// marks, a count that found the part set stored and so stored nothing included: false for an
+// issue another worker's claim holds or whose claim a later commit refused, and for an issue the
+// test hold keeps from being counted (HoldBacklinkIssues), each of which keeps its marks. It logs
+// `dispatch: backlink count stored` for a count that stored a changed part set, and `dispatch:
+// backlink count unchanged`, with the same fields and the generation still stored, for one that
+// did not.
 func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) {
 	if backlinkIssueHeld(issue) {
 		return false, nil
@@ -410,20 +419,24 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if err := w.reach(ctx, backlinkCountBegun, tx, issue); err != nil {
 		return false, err
 	}
-	stored, err := w.countIn(ctx, tx, issue)
+	counted, err := w.countIn(ctx, tx, issue)
 	switch {
 	case err != nil && backlinkRetry(err):
 		return false, nil
-	case err != nil || !stored.claimed:
+	case err != nil || !counted.claimed:
 		return false, err
 	}
 	committedAt := time.Now()
 	var oldest any = "none"
-	if !stored.oldest.IsZero() {
-		oldest = stored.oldest
+	if !counted.oldest.IsZero() {
+		oldest = counted.oldest
 	}
-	w.logger().Info("dispatch: backlink count stored", "process", w.Process, "definition", w.Definition, "issue", issue,
-		"generation", stored.generation, "oldest_mark_at", oldest, "claimed_at", stored.claimedAt, "committed_at", committedAt)
+	line := "dispatch: backlink count stored"
+	if !counted.changed {
+		line = "dispatch: backlink count unchanged"
+	}
+	w.logger().Info(line, "process", w.Process, "definition", w.Definition, "issue", issue,
+		"generation", counted.generation, "oldest_mark_at", oldest, "claimed_at", counted.claimedAt, "committed_at", committedAt)
 	if err := w.reach(ctx, backlinkCountAfterCommit, nil, issue); err != nil {
 		return true, err
 	}
@@ -483,9 +496,12 @@ func (w *BacklinkWorker) requireCatalog(ctx context.Context, tx pgx.Tx, issue st
 	return nil
 }
 
-// backlinkCounted is what one count pass stored.
+// backlinkCounted is what one count pass did: whether it claimed the issue, whether the parts it
+// counted differ from the ones stored (changed), and the generation the issue's parts carry at its
+// commit, the next one where it stored them and the one still stored where it did not.
 type backlinkCounted struct {
 	claimed    bool
+	changed    bool
 	generation int64
 	oldest     time.Time
 	claimedAt  time.Time
@@ -493,6 +509,19 @@ type backlinkCounted struct {
 
 // countIn is the count pass's transaction, tx, from its claim to its commit, its steps marked (a)
 // to (i) in the order it takes them.
+//
+// A pass whose parts are the part set stored, the same parts each with the same count (an issue
+// that counts to no part and stores none among them), is unchanged: it writes no part row, so
+// each part keeps its count, generation, counted_at and first_counted_at, and it sends no notice
+// (h); it still deletes the marks it read (g), reaches every test point a storing pass reaches,
+// and commits. The generation stays because the relay's recovery (api/backlink_count_relay.go,
+// backlinkGenerationsSQL) sends a frame to each subscription whose stored generation moved past
+// its position after a LISTEN: a pass that moved the generation and sent no notice would have
+// the recovery send a notice of a count that did not move. counted_at stays because nothing reads
+// it: the sweep reads part and count (backlink_sweep.go), the fill only whether the first part
+// exists (backlink_fill.go), and the issue read the count (backlink_store.go). So `dispatch:
+// backlink count stored`, the line the c-lag and c-production checks time, stays the line of a
+// count that changed.
 func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (backlinkCounted, error) {
 	var counted backlinkCounted
 	// (a) The claim.
@@ -527,15 +556,22 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}); err != nil {
 		return counted, fmt.Errorf("read the backlink marks of %s: %w", issue, err)
 	}
+	// The part set the definition stores of the issue, each part with its count, sorted by its
+	// bytes (collate "C", Go's order of strings) for the comparison after (e), and the generation
+	// the parts carry.
 	var exists bool
 	var previous int64
+	var storedParts []string
+	var storedCounts []int
 	if err := tx.QueryRow(ctx, `
 		select exists (select 1 from public.issues where key = $1),
-			coalesce((select pg_catalog.max(generation) from public.issue_backlink_counts where issue_key = $1 and definition_id = $2), 0)
-	`, issue, w.Definition).Scan(&exists, &previous); err != nil {
+			coalesce(pg_catalog.max(c.generation), 0),
+			pg_catalog.array_agg(c.part order by c.part collate "C"),
+			pg_catalog.array_agg(c.count order by c.part collate "C")
+		from public.issue_backlink_counts c where c.issue_key = $1 and c.definition_id = $2
+	`, issue, w.Definition).Scan(&exists, &previous, &storedParts, &storedCounts); err != nil {
 		return counted, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
 	}
-	counted.generation = previous + 1
 	// (d) and (e): every part, in this one snapshot.
 	parts, counts := []string{}, []int{}
 	if exists {
@@ -546,25 +582,31 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	if err := w.reach(ctx, backlinkCountAfterCount, tx, issue); err != nil {
 		return counted, err
 	}
-	// (f) The whole part set: the first part first, then each author's, then the parts no longer
-	// counted deleted. An issue that no longer exists keeps no part.
-	if len(parts) > 0 {
+	counted.changed = !sameBacklinkParts(parts, counts, storedParts, storedCounts)
+	counted.generation = previous
+	// (f) A changed part set, stored whole under the next generation: the first part first, then
+	// each author's, then the parts no longer counted deleted. An issue that no longer exists
+	// keeps no part. An unchanged one writes no part row.
+	if counted.changed {
+		counted.generation = previous + 1
+		if len(parts) > 0 {
+			if _, err := tx.Exec(ctx, `
+				insert into public.issue_backlink_counts (issue_key, definition_id, part, count, counted_at, first_counted_at, generation)
+				select $1, $2, p.part, p.count, pg_catalog.clock_timestamp(), pg_catalog.clock_timestamp(), $5
+				from unnest($3::text[], $4::int[]) with ordinality p (part, count, place)
+				order by p.place
+				on conflict (issue_key, definition_id, part) do update
+				set count = excluded.count, counted_at = excluded.counted_at, generation = excluded.generation
+			`, issue, w.Definition, parts, counts, counted.generation); err != nil {
+				return counted, fmt.Errorf("store the backlink count of %s: %w", issue, err)
+			}
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into public.issue_backlink_counts (issue_key, definition_id, part, count, counted_at, first_counted_at, generation)
-			select $1, $2, p.part, p.count, pg_catalog.clock_timestamp(), pg_catalog.clock_timestamp(), $5
-			from unnest($3::text[], $4::int[]) with ordinality p (part, count, place)
-			order by p.place
-			on conflict (issue_key, definition_id, part) do update
-			set count = excluded.count, counted_at = excluded.counted_at, generation = excluded.generation
-		`, issue, w.Definition, parts, counts, counted.generation); err != nil {
+			delete from public.issue_backlink_counts
+			where issue_key = $1 and definition_id = $2 and not (part = any($3::text[]))
+		`, issue, w.Definition, parts); err != nil {
 			return counted, fmt.Errorf("store the backlink count of %s: %w", issue, err)
 		}
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from public.issue_backlink_counts
-		where issue_key = $1 and definition_id = $2 and not (part = any($3::text[]))
-	`, issue, w.Definition, parts); err != nil {
-		return counted, fmt.Errorf("store the backlink count of %s: %w", issue, err)
 	}
 	// (g) Exactly the issue marks (c) read: a mark taken since is the next pass's.
 	if _, err := tx.Exec(ctx, `
@@ -572,16 +614,29 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	`, w.Definition, issue, marks); err != nil {
 		return counted, fmt.Errorf("acknowledge the backlink marks of %s: %w", issue, err)
 	}
-	// (h) The notice, which Postgres delivers at the commit and not before.
-	if _, err := tx.Exec(ctx, `
-		select pg_catalog.pg_notify($4, pg_catalog.json_build_object('i', $1::text, 'd', $2::text, 'g', $3::bigint)::text)
-	`, issue, w.Definition, counted.generation, BacklinkCountsChannel); err != nil {
-		return counted, fmt.Errorf("notify the backlink count of %s: %w", issue, err)
+	// (h) The notice of a changed part set, which Postgres delivers at the commit and not before.
+	// An unchanged one sends none.
+	if counted.changed {
+		if _, err := tx.Exec(ctx, `
+			select pg_catalog.pg_notify($4, pg_catalog.json_build_object('i', $1::text, 'd', $2::text, 'g', $3::bigint)::text)
+		`, issue, w.Definition, counted.generation, BacklinkCountsChannel); err != nil {
+			return counted, fmt.Errorf("notify the backlink count of %s: %w", issue, err)
+		}
 	}
 	if err := w.reach(ctx, backlinkCountAfterStoreAndDelete, tx, issue); err != nil {
 		return counted, err
 	}
-	if err := waitBacklinkCountHold(ctx, issue); err != nil {
+	hold := armedBacklinkCountHold(issue)
+	if hold != nil && !counted.changed {
+		// The hold holds the issue's part rows (HoldBacklinkCount), which an unchanged pass wrote
+		// none of: it locks them for the hold alone.
+		if _, err := tx.Exec(ctx, `
+			select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 for update
+		`, issue, w.Definition); err != nil {
+			return counted, fmt.Errorf("lock the backlink count of %s for the claim hold: %w", issue, err)
+		}
+	}
+	if err := waitBacklinkCountHold(ctx, hold); err != nil {
 		return counted, err
 	}
 	// (i)
@@ -589,6 +644,22 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 		return counted, fmt.Errorf("commit the backlink count of %s: %w", issue, err)
 	}
 	return counted, nil
+}
+
+// sameBacklinkParts says the parts and counts a pass counted, which name each part once, are the
+// part set stored: the same parts, each with the same count. storedParts is sorted by its bytes,
+// storedCounts in step with it.
+func sameBacklinkParts(parts []string, counts []int, storedParts []string, storedCounts []int) bool {
+	if len(parts) != len(storedParts) {
+		return false
+	}
+	for i, part := range parts {
+		at, found := slices.BinarySearch(storedParts, part)
+		if !found || storedCounts[at] != counts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // parts counts issue for every reader its links tell apart, in tx's snapshot, with the statement
@@ -754,9 +825,9 @@ var backlinkAuthorsSQL = func() string {
 }()
 
 // The claim hold is the worker's one test hook a process serves (POST and DELETE
-// /api/v1/_test/backlink-claim-hold): it holds the process's next count of one issue after that
-// count has stored its parts and before its commit, so a test can show what waits on the count's
-// rows and what does not. A process with no hold armed reads one atomic pointer per count.
+// /api/v1/_test/backlink-claim-hold): it holds the process's next count of one issue before its
+// commit, holding the issue's claim row and its part rows, so a test can show what waits on the
+// count's rows and what does not. A process with no hold armed reads one atomic pointer per count.
 var backlinkCountHold atomic.Pointer[BacklinkCountHold]
 
 // ErrBacklinkCountHeld is a hold refused because one is armed already.
@@ -769,9 +840,12 @@ type BacklinkCountHold struct {
 	stood, unblocked sync.Once
 }
 
-// HoldBacklinkCount arms the hold of this process's next count of issue: the count stops once it
-// has stored its parts, deleted its marks and notified, before its commit, until
-// ReleaseBacklinkCount. Only a test hook calls it.
+// HoldBacklinkCount arms the hold of this process's next count of issue: the count stops before
+// its commit, until ReleaseBacklinkCount, once it has deleted its marks and either stored a
+// changed part set and notified, or, where the parts it counted are the ones stored, sent no
+// notice and locked the issue's part rows (for update), a lock only a pass a hold is armed for
+// takes. Either way it holds the issue's claim row and its part rows, so a second connection's
+// `for update nowait` of either fails. Only a test hook calls it.
 func HoldBacklinkCount(issue string) (*BacklinkCountHold, error) {
 	hold := &BacklinkCountHold{issue: issue, standing: make(chan struct{}), freed: make(chan struct{})}
 	if !backlinkCountHold.CompareAndSwap(nil, hold) {
@@ -794,11 +868,19 @@ func ReleaseBacklinkCount() bool {
 	return true
 }
 
-// waitBacklinkCountHold stands at the hold armed for issue, if there is one, until it is released
-// or ctx ends.
-func waitBacklinkCountHold(ctx context.Context, issue string) error {
+// armedBacklinkCountHold is the hold armed for issue, nil where none is.
+func armedBacklinkCountHold(issue string) *BacklinkCountHold {
 	hold := backlinkCountHold.Load()
 	if hold == nil || hold.issue != issue {
+		return nil
+	}
+	return hold
+}
+
+// waitBacklinkCountHold stands at hold, the one armedBacklinkCountHold answered, until it is
+// released or ctx ends; a nil hold returns at once.
+func waitBacklinkCountHold(ctx context.Context, hold *BacklinkCountHold) error {
+	if hold == nil {
 		return nil
 	}
 	hold.stood.Do(func() { close(hold.standing) })

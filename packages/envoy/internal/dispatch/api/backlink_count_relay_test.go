@@ -151,19 +151,20 @@ func settleWorker(t *testing.T, r *backlinkRelayRig, worker *refs.BacklinkWorker
 	}, worker.Definition)
 }
 
-// recount marks issue, as the sweep and the repairs mark one, and settles the worker, which counts
-// the issue again and stores its next generation, notifying at the commit.
+// recount writes a mention of issue into refs from a comment the store holds no row of, which
+// every reader sees (refs.VisibleKind) and no access rule keeps from being written, so the
+// issue's first part moves, and settles the worker, which counts the issue again and stores its
+// next generation, notifying at the commit. A mark alone would move no part, and a count that
+// moves none stores nothing and notifies nobody (refs.BacklinkWorker's count pass); so does the
+// count of an issue the store does not hold, which counts to no part.
 func (r *backlinkRelayRig) recount(t *testing.T, issue string) {
 	t.Helper()
-	r.mark(t, issue)
-	r.settle(t)
-}
-
-func (r *backlinkRelayRig) mark(t *testing.T, issue string) {
-	t.Helper()
-	if _, err := r.database.Pool.Exec(context.Background(), `select public.backlink_mark_issues(array[$1::text], 'relay-test')`, issue); err != nil {
-		t.Fatalf("mark %s: %v", issue, err)
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', gen_random_uuid()::text, 'issue', $1, 'mentions')
+	`, issue); err != nil {
+		t.Fatalf("cite %s: %v", issue, err)
 	}
+	r.settle(t)
 }
 
 // generation is the generation definition stores of issue, 0 for none.

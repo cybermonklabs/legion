@@ -25,7 +25,10 @@ type backlinkClaimHoldInput struct {
 // next count of the issue (refs.HoldBacklinkCount), marks the issue so the process's mark loop
 // counts it next, and answers 204 once that count stands at the hold, holding the issue's claim row
 // and its part rows in its open transaction, so a second connection's `for update nowait` of either
-// fails until DELETE of the same path lets it go. A request that ends before the count stands
+// fails until DELETE of the same path lets it go. The mark alone changes no part, so the count it
+// holds is usually one that finds the part set stored: that count writes no part row and sends no
+// notice, and holds the part rows by a lock it takes for the hold; a count that changed a part
+// holds them by its writes, and notifies at its commit. A request that ends before the count stands
 // there disarms the hold.
 func (s *server) holdBacklinkCount(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

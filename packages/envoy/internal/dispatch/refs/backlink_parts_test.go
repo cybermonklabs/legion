@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -428,6 +430,141 @@ func TestNoticeOnlyAfterCommit(t *testing.T) {
 		t.Errorf("the worker's notice is %q on %s, want ACME-2, %s and the generation stored, %d", notification.Payload, notification.Channel, worker.Definition, generation)
 	}
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-2")
+}
+
+// TestAPassThatChangesNoPartSendsNoNotice holds spec R6's notice "after a write that changes the
+// count": on a settled seed, a write that changes ACME-2's count and one pass send one notice,
+// naming the generation stored; ACME-2 marked again with no write that changes any part
+// (backlink_mark_issues, as the claim hold and the sweep mark an issue) and one pass over that
+// mark send none and write no part row, so every part keeps the generation and counted_at the
+// first pass stored, and the pass still counts ACME-2 and acknowledges its mark. A notice is
+// proved absent by a later action's effect (testwait, "Proving an absence"): Postgres hands a
+// listener the notifications of the transactions it delivers them for in the order those
+// transactions committed, so a notification another connection sends after the pass's commit
+// reaches the listener after any notice the pass sent.
+func TestAPassThatChangesNoPartSendsNoNotice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, seed, worker := backlinkSettledSeed(t, "definition")
+	listener, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the listener: %v", err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, `listen `+BacklinkCountsChannel); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Exec(context.Background(), `unlisten *`)
+	// noticesBefore sends marker from another connection, after the pass's commit, and answers
+	// every notification the listener has before it.
+	noticesBefore := func(marker string) []string {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, BacklinkCountsChannel, marker); err != nil {
+			t.Fatalf("notify %q from another connection: %v", marker, err)
+		}
+		var notices []string
+		for {
+			notification, err := listener.Conn().WaitForNotification(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("wait for the notification %q: %v", marker, err)
+			}
+			if notification.Payload == marker {
+				return notices
+			}
+			notices = append(notices, notification.Payload)
+		}
+	}
+
+	before := baseBacklinkCount(t, database.Pool, "ACME-2", nil)
+	citeFromTheComment(t, database, seed, "ACME-2")
+	requireBacklinkQChanged(t, database, "ACME-2", nil, before)
+	if _, err := worker.Pass(ctx); err != nil {
+		t.Fatalf("the pass after the write: %v", err)
+	}
+	stored := storedBacklinkRows(t, database.Pool, "ACME-2", worker.Definition)
+	notices := noticesBefore("after the pass that counted the write")
+	var notice struct {
+		Issue      string `json:"i"`
+		Definition string `json:"d"`
+		Generation int64  `json:"g"`
+	}
+	if len(notices) != 1 {
+		t.Fatalf("the pass after a write that changed ACME-2's count sent the notices %q, want one", notices)
+	}
+	if err := json.Unmarshal([]byte(notices[0]), &notice); err != nil {
+		t.Fatalf("the notice %q: %v", notices[0], err)
+	}
+	if notice.Issue != "ACME-2" || notice.Definition != worker.Definition || notice.Generation != stored[""].generation {
+		t.Errorf("the pass after the write sent %q, want ACME-2, %s and the generation stored, %d", notices[0], worker.Definition, stored[""].generation)
+	}
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-2")
+
+	markBacklinkIssue(t, database, "ACME-2")
+	pass, err := worker.Pass(ctx)
+	if err != nil {
+		t.Fatalf("the pass after the mark: %v", err)
+	}
+	if pass.Counted != 1 || pass.Skipped != 0 {
+		t.Errorf("the pass after the mark counted %d issues and skipped %d, want ACME-2 counted", pass.Counted, pass.Skipped)
+	}
+	if notices := noticesBefore("after the pass that counted no change"); len(notices) != 0 {
+		t.Errorf("a pass that changed no part of ACME-2 sent the notices %q, want none", notices)
+	}
+	if after := storedBacklinkRows(t, database.Pool, "ACME-2", worker.Definition); !maps.EqualFunc(after, stored, backlinkStoredRow.equal) {
+		t.Errorf("a pass that changed no part of ACME-2 left its parts %v, want the ones the pass before stored, %v", after, stored)
+	}
+	var marks int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from backlink_issue_marks where definition_id = $1 and issue_key = 'ACME-2'
+	`, worker.Definition).Scan(&marks); err != nil {
+		t.Fatalf("read ACME-2's issue marks: %v", err)
+	}
+	if untaken, _ := backlinkOwed(t, database.Pool, worker.Definition); untaken != 0 || marks != 0 {
+		t.Errorf("after a pass that changed no part of ACME-2 the definition has %d raw marks untaken and %d issue marks of ACME-2, want the mark acknowledged", untaken, marks)
+	}
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-2")
+}
+
+// backlinkStoredRow is one part of an issue's stored count with what its pass stored beside it.
+type backlinkStoredRow struct {
+	count                     int
+	generation                int64
+	countedAt, firstCountedAt time.Time
+}
+
+func (r backlinkStoredRow) String() string {
+	return fmt.Sprintf("{count %d, generation %d, counted_at %s, first_counted_at %s}",
+		r.count, r.generation, r.countedAt.Format(time.RFC3339Nano), r.firstCountedAt.Format(time.RFC3339Nano))
+}
+
+func (r backlinkStoredRow) equal(other backlinkStoredRow) bool {
+	return r.count == other.count && r.generation == other.generation &&
+		r.countedAt.Equal(other.countedAt) && r.firstCountedAt.Equal(other.firstCountedAt)
+}
+
+// storedBacklinkRows is every part definition stores of issue, by part, read through q.
+func storedBacklinkRows(t *testing.T, q Queryer, issue, definition string) map[string]backlinkStoredRow {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select part, count, generation, counted_at, first_counted_at from issue_backlink_counts
+		where issue_key = $1 and definition_id = $2
+	`, issue, definition)
+	if err != nil {
+		t.Fatalf("read %s's stored parts: %v", issue, err)
+	}
+	stored := map[string]backlinkStoredRow{}
+	var part string
+	var row backlinkStoredRow
+	if _, err := pgx.ForEachRow(rows, []any{&part, &row.count, &row.generation, &row.countedAt, &row.firstCountedAt}, func() error {
+		stored[part] = row
+		return nil
+	}); err != nil {
+		t.Fatalf("read %s's stored parts: %v", issue, err)
+	}
+	if len(stored) == 0 {
+		t.Fatalf("the definition stores no part of %s", issue)
+	}
+	return stored
 }
 
 // TestEventlessReindexKeepsQ holds the writers that append no event (group G of the writers'
