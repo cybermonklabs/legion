@@ -215,8 +215,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // (20261115060739 with the controller's source, and the project release's 20261115073241 after it
 // with that source and its own), one deletes the controller notices of two kinds the daemon no
 // longer writes, and 20261126110259 rewrites outbox_kind_check over the rows main's daemon left,
-// and so do dispatch://INFRA-3931's state events (20261126163320), dispatch://INFRA-5602's run
-// retros (20261126164240), the removal of the merge holds (20261129041016), the controller
+// and so do the state events (20261126163320), the run retros (20261126164240), the removal of
+// the merge holds (20261129041016), the controller
 // publication (20261201022639, beside 20261201022640, which adds controllers.publication_revision),
 // the done-by-checks and merged-new-work migrations and then the task copies (20261202072600),
 // whose list, written after every other, is the last word of the check. The stacked merge record
