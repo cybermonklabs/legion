@@ -7,4 +7,6 @@ body: |-
   `X-RateLimit-Remaining` is `0`.
 
   If an endpoint asks for more time than a model run has left, the loop does not make the call
-  again in that run. The broker helper waits at most one minute after a 429 that asks for longer.
+  again in that run. The broker helper's refresh waits at most one minute after a 429 that asks for
+  longer. Its device-code login poll waits the wait an outage's answer names, a 429 among them,
+  where that is longer than the poll's interval, up to the hour and never past the code's lifetime.
