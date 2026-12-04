@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // serverMain is where the server registers the schema channel. The test reads it, because what
 // makes the reinstall safe is that the registration is a Wake and not a Handle.
@@ -234,12 +235,29 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 				_ = pmdoc.HasLinkKinds()
 				_ = pmdoc.IsTypedBlock("claim")
 				_ = pmdoc.BlockPointers(tree)
+				// Yield after each whole-value read, so the installer, whose reinstall each
+				// round waits on, runs between the readers' reads instead of competing with
+				// eight busy loops for the CPUs. Every reader still reads continuously through
+				// each reinstall.
+				runtime.Gosched()
 			}
 		}()
 	}
 
 	wake := make(chan struct{}, 1)
-	runInstaller(t, ctx, &Installer{Store: pool, Wake: wake, Retry: 10 * time.Millisecond}, func() {
+	// Each read that moves the installed schema signals switched. A round's flip moves it once,
+	// since the store holds what the flip wrote until the next round's flip, so the one place in
+	// switched holds the round's signal and no older one. The send never blocks, so a switch no
+	// round waits for never holds up the installer's goroutine, and with it Run's return once the
+	// test stops it.
+	switched := make(chan struct{}, 1)
+	installer := &Installer{Store: pool, Wake: wake, Retry: 10 * time.Millisecond, OnSwitch: func() {
+		select {
+		case switched <- struct{}{}:
+		default:
+		}
+	}}
+	runInstaller(t, ctx, installer, func() {
 		for round := range 40 {
 			version := built - 1
 			if round%2 == 0 {
@@ -256,11 +274,12 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 			}
 			// Each flip is installed before the next is written, so the readers read through a
 			// reinstall every round however long one read of the store takes on a loaded machine;
-			// a fixed pause between flips let the installer read only one of them there.
-			testwait.Until(t, fmt.Sprintf("round %d: the installer to install version %d, the flip that round wrote", round, version), func() (int, bool) {
-				installed := pmdoc.SchemaVersion()
-				return installed, installed == version
-			})
+			// a fixed pause between flips let the installer read only one of them there. The flip
+			// moves what the process serves, so the read that installs it runs OnSwitch.
+			testwait.Receive(t, fmt.Sprintf("round %d: the installer's switch (OnSwitch) to version %d, which the round's flip wrote", round, version), switched)
+			if installed := pmdoc.SchemaVersion(); installed != version {
+				t.Fatalf("round %d: the installer switched to version %d, want version %d, which the round's flip wrote", round, installed, version)
+			}
 		}
 	})
 	stopReading()

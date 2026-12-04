@@ -37,6 +37,11 @@ const (
 	DispatchClaimContended Op = "read_claim_contention"
 )
 
+const (
+	DispatchChildStatusRefusal Op = "read_child_status_refusal"
+	DispatchKeyedWrite         Op = "write_under_key"
+)
+
 // dispatchAnswer lets the Dispatch client keep its wire error type. Its
 // accessor reports the fields unchanged; only this policy interprets them.
 type dispatchAnswer interface {
@@ -73,6 +78,11 @@ const (
 // every attempt to lock it. The issue PATCH applied nothing.
 const DispatchParentContended = "PARENT_CONTENDED"
 
+const (
+	DispatchForeignChildOpen     = "FOREIGN_CHILD_OPEN"
+	DispatchParentStatusConflict = "PARENT_STATUS_CONFLICT"
+)
+
 // DispatchNotFound with DispatchNoRoutePrefix identifies a router 404.
 // Dispatch uses it when no handler ran, including during a rollout. A
 // handler can also return NOT_FOUND, but with a different message. Keep
@@ -108,6 +118,49 @@ func FormatDispatchRefusal(status int, code string) string {
 		return label
 	}
 	return label + " " + code
+}
+
+type DispatchKeyedVerdict uint8
+
+const (
+	DispatchKeyUnsettled DispatchKeyedVerdict = iota
+	DispatchKeyLanded
+	DispatchKeyRefused
+	DispatchKeyCommitted
+)
+
+// DispatchKeyedCodes comes from the generated client constants so the policy
+// does not have to keep its own copy of the wire spellings.
+type DispatchKeyedCodes struct {
+	Reused, InFlight, Committed string
+}
+
+func DispatchKeyedAnswer(status int, code string, echoed, replayed bool, keys DispatchKeyedCodes) DispatchKeyedVerdict {
+	switch {
+	case status == 0 || !echoed:
+		return DispatchKeyUnsettled
+	case accepted(status):
+		return DispatchKeyLanded
+	case status/100 == 3:
+		return DispatchKeyUnsettled
+	// The keyed layer releases the key on a 401, which can follow a commit.
+	case status == http.StatusUnauthorized, httpoutage.Is(status),
+		status == http.StatusConflict && code == keys.InFlight:
+		return DispatchKeyUnsettled
+	case code == keys.Committed:
+		return DispatchKeyCommitted
+	case replayed:
+		return DispatchKeyRefused
+	case status < http.StatusBadRequest:
+		return DispatchKeyUnsettled
+	case code == keys.Reused:
+		return DispatchKeyRefused
+	// A fresh in-flight answer is not a handler's stored refusal.
+	case code == keys.InFlight:
+		return DispatchKeyUnsettled
+	default:
+		return DispatchKeyRefused
+	}
 }
 
 type dispatchIssueRowAnswer struct {
@@ -180,6 +233,12 @@ func Dispatch(op Op, err error) *Error {
 		class = Permanent
 		if status == http.StatusConflict && code == DispatchIssueChanged {
 			class = CallerFault
+		}
+	case DispatchChildStatusRefusal:
+		if status == http.StatusConflict && (code == DispatchForeignChildOpen || code == DispatchParentStatusConflict) {
+			class = Permanent
+		} else {
+			recorded = UnknownCode
 		}
 	case DispatchHandoff:
 		// Handoff completion calls both a coded final refusal and any 404
@@ -274,6 +333,12 @@ func dispatchOperations() []Operation {
 	return append([]Operation{
 		{DispatchBoundary, DispatchStatus, Architect, write},
 		{DispatchBoundary, DispatchStatusAt, Log, []KnownError{{"409 ISSUE_CHANGED", CallerFault}, {"other Dispatch answer", Permanent}}},
+		{DispatchBoundary, DispatchChildStatusRefusal, Architect, []KnownError{{"409 " + DispatchForeignChildOpen, Permanent}, {"409 " + DispatchParentStatusConflict, Permanent}}},
+		{DispatchBoundary, DispatchKeyedWrite, Architect, []KnownError{
+			{"no matching echo, redirect, 401, outage or key in flight", Transient},
+			{"committed transaction with lost answer", Transient},
+			{"replayed, stored or key reuse refusal", Permanent},
+		}},
 		{DispatchBoundary, DispatchMessage, Architect, write},
 		{DispatchBoundary, DispatchRelease, Architect, write},
 		{DispatchBoundary, DispatchArtifact, Architect, write},
