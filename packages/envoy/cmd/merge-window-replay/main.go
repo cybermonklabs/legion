@@ -9,6 +9,7 @@
 //	        CPU and replica count over a question set, fetching from a local
 //	        clone (--git) or a real origin (--origin), with one maintenance pass
 //	        of each worker placed inside the warm target base (--maintain-at).
+//	commits Write the sorted, unique commit SHAs named by a question set, one per line.
 package main
 
 import (
@@ -33,6 +34,7 @@ type subcommand struct {
 var subcommands = []subcommand{
 	{name: "sample", run: runSample},
 	{name: "bound", run: runBound},
+	{name: "commits", run: runCommits},
 }
 
 func main() {
