@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import type { Listing } from "../configurations";
 import { type BoundName, runBounded } from "./bounded-subprocess";
+import { cachedListing } from "./listing-cache";
 
 /** The working directory every listing runs in, and what a config path is read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -46,28 +47,41 @@ export async function listing(
   reporters: readonly string[] = [],
   bound: BoundName = "listing"
 ): Promise<Listing> {
-  const { code, named, stderr, stdout } = await runBounded({
-    argv: [
-      "bunx",
-      "playwright",
-      "test",
-      "--config",
-      configPath,
-      ...extra,
-      "--list",
-      `--reporter=${["json", ...reporters].join(",")}`,
-    ],
-    bound,
-    cwd: dispatchPackage,
-    // Nothing of the shell's environment reaches the listing, and nothing needs to: a listing
-    // runs no `globalSetup`, so it starts no stack and reads no port.
-    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment },
+  // The cache keys the same environment the child receives. A listing runs no globalSetup,
+  // so it starts no stack and reads no port.
+  const env = { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment };
+  const argv = [
+    "bunx",
+    "playwright",
+    "test",
+    "--config",
+    configPath,
+    ...extra,
+    "--list",
+    `--reporter=${["json", ...reporters].join(",")}`,
+  ];
+  return cachedListing({
     from,
+    configPath,
+    cwd: dispatchPackage,
+    env,
+    extra,
+    reporters,
+    bound,
+    run: async () => {
+      const { code, named, stderr, stdout } = await runBounded({
+        argv,
+        bound,
+        cwd: dispatchPackage,
+        env,
+        from,
+      });
+      if (code !== 0) {
+        throw new Error(`listing ${named} exited ${code}:\n${stderr}\n${stdout}`);
+      }
+      return JSON.parse(stdout) as Listing;
+    },
   });
-  if (code !== 0) {
-    throw new Error(`listing ${named} exited ${code}:\n${stderr}\n${stdout}`);
-  }
-  return JSON.parse(stdout) as Listing;
 }
 
 /** The `--project` arguments naming `projects` on such a command line, in the list's own order.

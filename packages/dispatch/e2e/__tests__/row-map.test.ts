@@ -37,9 +37,14 @@ const generation = retained(
     argv: ["bun", "e2e/tools/row-map.ts"],
     bound: "generation",
     cwd: dispatchPackage,
-    // The generation lists the config in a subprocess of its own, and a listing runs no
-    // `globalSetup`, so it starts no stack and nothing of this shell's environment reaches it.
-    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+    // Forward the harness's cache bypass to the tool, not the Playwright children it starts.
+    env: {
+      HOME: process.env.HOME ?? "",
+      PATH: process.env.PATH ?? "",
+      ...(process.env.DISPATCH_E2E_NO_LISTING_CACHE === undefined
+        ? {}
+        : { DISPATCH_E2E_NO_LISTING_CACHE: process.env.DISPATCH_E2E_NO_LISTING_CACHE }),
+    },
     from: import.meta.url,
     // The two listings are bounded children of the generation, so their cost lines are in its
     // stderr. This brings them up to the reader rather than losing them with the rest of it.

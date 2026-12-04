@@ -220,7 +220,7 @@ export async function beforeDeadline<T>(
 }
 
 /** Checks a fact on an interval without starting another read while one is pending. */
-async function pollUntil(
+export async function pollUntil(
   holds: () => boolean | Promise<boolean>,
   intervalMs: number,
   {
@@ -1148,8 +1148,8 @@ interface BoundedOptions extends Child {
   readonly bound: BoundName;
   /** The working directory, or undefined for this process's. */
   readonly cwd?: string;
-  /** Writes every cost line this child captured on to this process's stderr. One caller passes
-   *  it: the `row-map` generation, whose two listings are bounded children of its own. */
+  /** Relays the child's bounded-run and listing-cache diagnostics to this process's stderr.
+   *  The `row-map` generation, whose two listings run inside it, passes this flag. */
   readonly relaysLines?: boolean;
 }
 
@@ -1284,7 +1284,9 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   const stderr = stderrChunks.join("");
   if (relaysLines) {
     for (const line of stderr.split("\n")) {
-      if (line.startsWith(marker)) process.stderr.write(`${line}\n`);
+      if (line.startsWith(marker) || line.startsWith("listing cache: ")) {
+        process.stderr.write(`${line}\n`);
+      }
     }
   }
   // A stuck child can have exited 0 while a process it left held a pipe, so its own status alone

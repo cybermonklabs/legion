@@ -655,6 +655,13 @@ under `packages/dispatch`, and each command runs there.
   seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
   that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
 
+- Harness calls to `playwright test --list` share successful JSON listings across files,
+  processes and reruns in `packages/dispatch/node_modules/.cache/dispatch-listings`. The key
+  includes the config path, arguments, extra reporters, child environment, Bun and Playwright
+  versions, and the paths and contents of the listing's suite, source and manifest inputs.
+  Any changed input misses on the next run. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to run
+  Playwright directly without reading or writing the listing cache.
+
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and
   the preload (`web/src/__tests__/setup.ts`) runs it after each row (`resetRowReferenceReadings`,
