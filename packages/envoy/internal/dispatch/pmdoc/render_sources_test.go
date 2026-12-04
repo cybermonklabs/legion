@@ -117,7 +117,7 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 				t.Fatalf("fixture has %d live characters but %d expected spellings", len(wants), len(wantBytes))
 			}
 
-			markdown, offsets, ranges, err := RenderWithSources(row.tree, wants)
+			markdown, offsets, _, ranges, err := RenderWithSources(row.tree, wants)
 			if err != nil {
 				t.Fatalf("RenderWithSources: %v", err)
 			}
@@ -183,16 +183,16 @@ func TestRenderWithSourcesKeepsSegmentOrigins(t *testing.T) {
 		{Textblock: 2, From: 0, To: 4},
 		{Textblock: 3, From: 0, To: 4},
 	}
-	markdown, offsets, got, err := RenderWithSources(doc, wants)
+	markdown, offsets, top, got, err := RenderWithSources(doc, wants)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, baseOffsets, none, err := RenderWithSources(doc, nil)
+	base, baseOffsets, baseTop, none, err := RenderWithSources(doc, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base != markdown || !reflect.DeepEqual(baseOffsets, offsets) || none != nil {
-		t.Fatalf("RenderWithSources without requests = (%q, %+v, %+v), want (%q, %+v, nil)", base, baseOffsets, none, markdown, offsets)
+	if base != markdown || !reflect.DeepEqual(baseOffsets, offsets) || !reflect.DeepEqual(baseTop, top) || none != nil {
+		t.Fatalf("RenderWithSources without requests = (%q, %+v, %+v, %+v), want (%q, %+v, %+v, nil)", base, baseOffsets, baseTop, none, markdown, offsets, top)
 	}
 
 	wantRange := func(from int, text string) RenderSourceRange {

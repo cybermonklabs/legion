@@ -150,7 +150,7 @@ func renderStampFixture(t *testing.T, live *Node, records map[string]Attrs) (str
 	if len(wants) == 0 {
 		t.Fatal("live fixture has no mark segments")
 	}
-	markdown, blocks, ranges, err := RenderWithSources(live, wants)
+	markdown, _, blocks, ranges, err := RenderWithSources(live, wants)
 	if err != nil {
 		t.Fatalf("RenderWithSources: %v", err)
 	}

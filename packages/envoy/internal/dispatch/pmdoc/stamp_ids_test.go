@@ -81,13 +81,6 @@ func TestStampTopLevelBlockIDs(t *testing.T) {
 			live:  stampDoc(para("before", "Before"), stampParagraph(stampText("Body")), para("after", "After")),
 			types: []string{"paragraph", "paragraph", "paragraph"},
 			want:  []string{"before", "", "after"},
-			prepare: func(_ *Node, _ DisplaySources, offsets []BlockOffset) []BlockOffset {
-				// The renderer's block inventory omits un-ID'd children. Supply
-				// their known live range explicitly at the stamp boundary.
-				const from = len("Before\n\n")
-				anonymous := BlockOffset{Type: "paragraph", From: from, To: from + len("Body")}
-				return []BlockOffset{offsets[0], anonymous, offsets[1]}
-			},
 		},
 		{
 			name:  "repeated ID is served on neither block",
@@ -107,7 +100,7 @@ func TestStampTopLevelBlockIDs(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			markdown, offsets, _, err := RenderWithSources(row.live, nil)
+			markdown, _, offsets, _, err := RenderWithSources(row.live, nil)
 			if err != nil {
 				t.Fatalf("RenderWithSources: %v", err)
 			}

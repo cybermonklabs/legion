@@ -77,7 +77,7 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 				wants = append(wants, RenderSourceSegment{Textblock: ordinal, From: unit, To: unit + runeUnits(char)})
 				liveChars = append(liveChars, corpusSourceCharacter{top: top, offset: unit, char: char})
 			})
-			markdown, offsets, ranges, err := RenderWithSources(live, wants)
+			markdown, _, offsets, ranges, err := RenderWithSources(live, wants)
 			if err != nil || len(ranges) != len(wants) {
 				t.Errorf("%s: RenderWithSources returned %d ranges for %d characters: %v", name, len(ranges), len(wants), err)
 				continue
@@ -106,17 +106,15 @@ func TestEveryLiveCharacterReachesTheServedCharacterItDraws(t *testing.T) {
 				continue
 			}
 			liveIDs := servedStampIDs(live)
-			byID := make(map[string]int, len(liveIDs))
-			for i, id := range liveIDs {
-				byID[id] = i
+			if len(offsets) != len(liveIDs) {
+				t.Errorf("%s: %d live top-level source blocks, want %d", name, len(offsets), len(liveIDs))
 			}
-			var topOffsets []BlockOffset
-			for _, offset := range offsets {
-				if _, isTop := byID[offset.ID]; isTop {
-					topOffsets = append(topOffsets, offset)
+			for i, offset := range offsets {
+				if i >= len(liveIDs) || offset.ID != liveIDs[i] || offset.Type != live.Children[i].Type {
+					t.Errorf("%s: live top-level source block %d does not describe the corresponding live child: %+v", name, i, offset)
 				}
 			}
-			StampTopLevelBlockIDs(served, sources, topOffsets, nil)
+			StampTopLevelBlockIDs(served, sources, offsets, nil)
 			servedIDs := servedStampIDs(served)
 			counts := make(map[string]int, len(servedIDs))
 			for _, id := range servedIDs {

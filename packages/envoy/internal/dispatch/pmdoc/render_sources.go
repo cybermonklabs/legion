@@ -21,20 +21,17 @@ type RenderSourceRange struct {
 	OK       bool
 }
 
-// RenderWithSources returns the Markdown and offsets of RenderWithBlockOffsets, with
-// one source range per requested segment, in request order. The caller keeps any mark
-// type and attributes associated with each segment.
-func RenderWithSources(doc *Node, wants []RenderSourceSegment) (string, []BlockOffset, []RenderSourceRange, error) {
-	if len(wants) == 0 {
-		markdown, offsets, err := RenderWithBlockOffsets(doc)
-		return markdown, offsets, nil, err
-	}
+// RenderWithSources returns the Markdown and the offsets of RenderWithBlockOffsets,
+// followed by the live top-level blocks and one byte range per requested segment.
+// The top-level list is in document order and includes blocks without IDs, but not
+// the sole empty paragraph of an empty document. Its Attributes are not populated.
+func RenderWithSources(doc *Node, wants []RenderSourceSegment) (string, []BlockOffset, []BlockOffset, []RenderSourceRange, error) {
 	sources := newRenderSources(wants)
 	r, err := renderDocumentWithSources(doc, maxSpanCells, true, false, sources)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
-	return r.b.String(), r.blockOffsets, sources.results, nil
+	return r.b.String(), r.blockOffsets, sources.topLevel, sources.results, nil
 }
 
 type sourceBlock struct {
@@ -60,6 +57,8 @@ type sourceRun struct {
 type renderSources struct {
 	wants         []RenderSourceSegment
 	results       []RenderSourceRange
+	liveTop       []*Node
+	topLevel      []BlockOffset
 	blocks        []sourceBlock
 	written, next int
 	active        *sourceBlock
@@ -67,7 +66,11 @@ type renderSources struct {
 }
 
 func newRenderSources(wants []RenderSourceSegment) *renderSources {
-	s := &renderSources{wants: wants, results: make([]RenderSourceRange, len(wants))}
+	s := &renderSources{wants: wants}
+	if len(wants) == 0 {
+		return s
+	}
+	s.results = make([]RenderSourceRange, len(wants))
 	starts := make([]int, 0, len(wants))
 	for i, want := range wants {
 		if want.Textblock >= 0 && want.From >= 0 && want.From < want.To {
@@ -130,6 +133,7 @@ func (s *renderSources) bindOrigins(written *Node) {
 func (s *renderSources) restartDocument() {
 	clear(s.results)
 	s.written, s.next, s.active = 0, 0, nil
+	s.topLevel = s.topLevel[:0]
 	s.restartRun()
 }
 

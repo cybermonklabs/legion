@@ -178,6 +178,9 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
+	if sources != nil {
+		sources.liveTop = doc.Children
+	}
 	doc = asWritten(doc)
 	if sources != nil {
 		sources.bindOrigins(doc)
@@ -188,6 +191,9 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
+	}
+	if sources != nil {
+		sources.topLevel = make([]BlockOffset, 0, len(sources.liveTop))
 	}
 	labels := definedFootnoteLabels(doc)
 	r = renderBlocks(doc, labels, false, spanCells, recordLayout, sources)
@@ -306,7 +312,13 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		start := r.b.Len()
 		r.block(n, prefix)
+		if s := r.sources; s != nil {
+			live := s.liveTop[i]
+			id, _ := live.Attrs[BlockIDAttr].(string)
+			s.topLevel = append(s.topLevel, BlockOffset{ID: id, Type: live.Type, From: start, To: r.b.Len()})
+		}
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
