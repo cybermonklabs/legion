@@ -276,7 +276,7 @@ func TestResolveBootConfigReadsTheDomainSignIn(t *testing.T) {
 func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_SIGNIN_GROUP": ""})))
-	if want := "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
+	if want := "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
 		t.Fatalf("sign-in with neither a group nor a domain: err = %v, want %q", err, want)
 	}
 }
@@ -286,7 +286,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 // malformed domain, a group under Google's issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
+	const lead = "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
 	const both = "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"
 	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
@@ -652,7 +652,9 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
+	embedProblems := settingProblems{firstOnly: true}
+	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
+	embedErr := embedProblems.first()
 	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
@@ -1843,6 +1845,10 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		}
 		read, err := src.Read(buffer)
 		if read > 0 {
+			// The link may have been cut while Read was waiting for these bytes.
+			for blackholed.Load() {
+				time.Sleep(20 * time.Millisecond)
+			}
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}

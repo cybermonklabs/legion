@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,6 +30,13 @@ import (
 // withdrawal closed or reopened to what the close or the reopen leaves them: withdrawn by its
 // latest closer, restored by its reopener, and, on a closed issue whose document another
 // process's room wrote, the close's final sweep.
+
+// RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
+func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
+	s := &server{deps: deps}
+	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
+	return repair, err
+}
 
 // repairFixture is a server the repair runs against, with the dependencies it is handed and the
 // server register mounted, whose background work a test may run on.
@@ -263,6 +271,54 @@ func captureLogs(t *testing.T) *storetest.LockedLog {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	return logs
+}
+
+func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", "Context")
+	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	closer := repairActor("session-older-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	callers, err := f.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `select id from asks where id = $1 for no key update`, ask); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+	}()
+	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
+		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	})
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the first leased pass to withdraw the ask", func() bool {
+		return readBlockAsk(t, f.handler, ask).State == "resolved"
+	})
+	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
+	cancel()
+	testwait.Receive(t, "the issue ask repair loop to stop", stopped)
 }
 
 // A closed issue still holding a plain ask, an ask block and an approval request has each
@@ -813,9 +869,9 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 }
 
 // The deploy of the block index: migration 0121 marks every document owed a block index, with no
-// block indexed, and the boot repairs the asks (RepairIssueAsks, bounded as the boot bounds it)
-// before the block-index loop starts (RunBlockIndexReconciliation), as cmd/dispatch's main runs
-// them. An issue an older release closed without withdrawing still holds an open ask block,
+// block indexed. This test runs one ask repair pass before starting the block-index loop
+// (RunBlockIndexReconciliation) to exercise that ordering.
+// An issue an older release closed without withdrawing still holds an open ask block,
 // which the repair withdraws, writing its state into the live document and no version - while
 // another build serves, for that build's pages (docs.WriteIssueAskStates), so the test registers
 // a process of each of two builds. That write leaves the document owing a settlement, which runs

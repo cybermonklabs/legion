@@ -144,7 +144,7 @@ func register(t *testing.T, database *store.Store, commit string) *processes.Reg
 	}
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
 		Commit: commit, SigningKeys: keys.Fingerprints(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %q: %v", commit, err)
 	}

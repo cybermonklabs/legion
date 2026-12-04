@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,6 +40,11 @@ func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchAr
 		edit(args)
 		return args
 	}
+}
+
+// dispatchArgsWith edits the default Dispatch fixture.
+func dispatchArgsWith(edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
+	return editedDispatchArgs(dispatchArgs, edit)
 }
 
 // appOriginEnv is the app's envoy-dispatch environment from DISPATCH_SERVER_URL up to
@@ -356,55 +360,19 @@ func TestDispatchFrontDoorIsByteEqualWithAndWithoutTheNewInputs(t *testing.T) {
 		"the app's own pods carry the new inputs")
 }
 
-// With none of the new inputs set, every object renders as it did before they existed: every
-// committed golden of the app's pod renders byte for byte from the fixture it was committed for,
-// and the front door's and the listener's pods, serve.json and the whole declaration, the
-// sandbox's included, render as their goldens hold. So do they with the new inputs sent at what
-// they are when unset (empty lists, a 5-second wait and a 35-second grace period), so a stack
-// that adds them at those values restarts no pod. The table is held to the goldens on disk, so a
-// pod golden added later without its fixture here fails rather than escaping the check.
+// Sending the address lists and drain at their defaults renders the same pods as leaving them
+// unset. The Serve configuration and registrations also stay unchanged in both modes.
 func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
+	setDefaults := func(a *gcp.DispatchArgs) {
+		a.ServedOrigins, a.FormerOrigins, a.TrustedProxyRanges = []string{}, []string{}, []string{}
+		a.PreStopSeconds, a.TerminationGracePeriodSeconds = pulumi.IntRef(5), pulumi.IntRef(35)
+	}
+	t.Run("pods with the inputs set to their defaults", func(t *testing.T) {
+		requireDispatchStepOffPodGoldens(t, setDefaults)
+	})
 	atTheirDefaults := func(base func() *gcp.DispatchArgs) func() *gcp.DispatchArgs {
-		return editedDispatchArgs(base, func(a *gcp.DispatchArgs) {
-			a.ServedOrigins, a.FormerOrigins, a.TrustedProxyRanges = []string{}, []string{}, []string{}
-			a.PreStopSeconds, a.TerminationGracePeriodSeconds = pulumi.IntRef(5), pulumi.IntRef(35)
-		})
+		return editedDispatchArgs(base, setDefaults)
 	}
-	pods := []struct {
-		golden string
-		args   func() *gcp.DispatchArgs
-	}{
-		{"dispatch-pod.golden", dispatchArgs},
-		{"dispatch-pod-with-broker-and-app.golden", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }},
-		{"dispatch-pod-with-verdict-app.golden", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }},
-		{"dispatch-pod-with-azure-key.golden", dispatchArgsWith(setAzureKey)},
-		{"dispatch-pod-with-azure-federation.golden", dispatchArgsWith(setAzureFederation)},
-		{"dispatch-pod-with-azure-answerer.golden", dispatchArgsWith(setAzureChat)},
-		{"dispatch-pod-with-chat-endpoint.golden", dispatchArgsWith(setChatEndpoint)},
-		{dispatchOutsideGolden, dispatchOutsideArgs},
-		{dispatchPasskeyGolden, dispatchPasskeyArgs},
-		{dispatchPublicOriginGolden, dispatchPublicOriginArgs},
-		{dispatchIAPGolden, dispatchIAPArgs},
-		{dispatchServiceIdentityGolden, dispatchServiceIdentityArgs},
-	}
-	committed, err := filepath.Glob("testdata/dispatch-pod*.golden")
-	require.NoError(t, err)
-	require.NotEmpty(t, committed, "the glob found the committed pod goldens")
-	var covered []string
-	for _, row := range pods {
-		covered = append(covered, "testdata/"+row.golden)
-		for _, sent := range []struct {
-			name string
-			args func() *gcp.DispatchArgs
-		}{{"unset", row.args}, {"at their defaults", atTheirDefaults(row.args)}} {
-			t.Run(row.golden+", the new inputs "+sent.name, func(t *testing.T) {
-				m, err := runDispatch(t, sent.args(), true)
-				require.NoError(t, err)
-				requirePodGolden(t, m, "example-dispatch", row.golden)
-			})
-		}
-	}
-	require.ElementsMatch(t, committed, covered, "every committed pod golden has its fixture in this test's table")
 
 	for _, sent := range []struct {
 		name             string
@@ -426,7 +394,7 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 
 // Every new input reaches the pod over the wire a consumer's SDK sends it on, through the
 // plugin's own Construct, in a preview: publicOrigin beside the tailnet inputs and the two lists
-// as plain strings and lists of strings, the proxy ranges without signInPasskey, and the drain as
+// as plain strings and lists of strings, the proxy ranges, and the drain as
 // two integers, each decoded and rendered as the direct path renders it, with the url output the
 // canonical address.
 func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {

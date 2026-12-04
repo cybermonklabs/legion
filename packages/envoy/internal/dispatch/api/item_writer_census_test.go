@@ -171,11 +171,8 @@ var itemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
+			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
@@ -251,11 +248,10 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 // given holds one of the stored repository fields repoRenameLines lists, none of them an item
 // row: the pass writes no comment, message or ask and no block-state row of one, so there is no
 // owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
+// (repoRenameLockNamespace), inside the leased repair that runs after the server listens.
 const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
 	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
-	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
-	"the process serves (cmd/dispatch's renameRepositories boot task)"
+	"repository fields repoRenameLines lists, no item row. The leased pass runs after the server listens."
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
@@ -455,7 +451,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeMessages": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowCallersTransaction},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,

@@ -203,10 +203,9 @@ func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 
 // RetirePlainRefreshTokens retires every refresh token people holds in plain text (retire): one
 // stored before Dispatch sealed them, or by a task of that earlier release since, during a roll or
-// after a rollback. Dispatch runs it at every boot. It returns how many the pool revoked and how
-// many it did not, each of those logged at ERROR naming the person and left in its row for the next
-// boot; once ctx is done, each token not yet revoked fails at once. The error is the database's,
-// and stops the sweep.
+// after a rollback. It returns how many the pool revoked and how many it did not. It logs each
+// failure at ERROR naming the person, and leaves the token for another pass. Once ctx is done,
+// each token not yet revoked fails at once. A database error stops the sweep.
 func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, failed int, err error) {
 	rows, err := s.pool.Query(ctx, `select email, refresh_token from people where refresh_token is not null and refresh_token not like '`+sealedRefreshTokenPrefix+`%' order by email`)
 	if err != nil {

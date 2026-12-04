@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -98,18 +99,35 @@ func gateRowSkip(pairing ownerLockPairing) (reason string, skip bool) {
 		store.OwnerLockProtocol), true
 }
 
-// skipGateRowBeside skips a row of the owner lock gate when gateRowSkip skips it beside build, by
-// the protocol build registers when it boots alone (previousBuildOwnerLockProtocol), and fails the
-// row when no row states a case for that protocol (ownerLockPairingOf).
-func skipGateRowBeside(t *testing.T, build previousBuild) {
+// openOwnerLockGateBuild opens the earlier build for a row of the owner lock gate. When the
+// previous release still registers protocol 0, the row runs beside it. Once the previous release
+// carries store.OwnerLockProtocol, the row falls back to DISPATCH_FIRST_ROLLOUT_BUILD (a protocol-0
+// release, edb69e0d) when that variable is set, so dispatch-two-builds keeps exercising the legacy
+// gate trigger until no supported build is protocol 0; when it is unset (dispatch-two-builds-same),
+// the row skips with gateRowSkip's reason.
+func openOwnerLockGateBuild(t *testing.T) previousBuild {
 	t.Helper()
+	build := openPreviousBuild(t)
 	pairing, err := ownerLockPairingOf(previousBuildOwnerLockProtocol(t, build))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, skip := gateRowSkip(pairing)
+	if !skip {
+		return build
+	}
+	if _, set := os.LookupEnv(firstRolloutBuildVariable); !set {
+		t.Skip(reason)
+	}
+	build = openFirstRolloutBuild(t)
+	pairing, err = ownerLockPairingOf(previousBuildOwnerLockProtocol(t, build))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reason, skip := gateRowSkip(pairing); skip {
 		t.Skip(reason)
 	}
+	return build
 }
 
 // The owner lock rows decide their case from the protocol the previous build reports as it
@@ -175,8 +193,8 @@ var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner
 // beside an earlier build in the fleet (store's noteOwnerLockMode).
 const rowModeLine = "owner locks now take the owner's row too"
 
-// startNamed starts a process of the previous build (previous) or of this tree, its connections
-// named application, and returns once it answers /healthz.
+// startNamed starts a process whose connections carry application, and waits for the earlier
+// build's health or the candidate's step-on readiness.
 func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
 	t.Helper()
 	options := b.options(nil)
@@ -187,9 +205,8 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 		b.a.waitHealthy(t)
 		return b.a
 	}
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, url, options)
-	b.b.waitHealthy(t)
+	b.b = b.launchCurrent(t, url, nil)
+	waitReadyz(t, b.b)
 	return b.b
 }
 
@@ -506,9 +523,7 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // with, it skips (gateRowSkip): that build takes the owner lock as this build does, so its arrival
 // never takes the gate, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
-	build := openPreviousBuild(t)
-	skipGateRowBeside(t, build)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuildsOf(t, openOwnerLockGateBuild(t))
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "GATE")
 	current.createProject(t, project, "Owner lock gate")
@@ -688,9 +703,7 @@ func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop 
 // row's reason (gateRowSkip): such a build registers without taking the gate, and
 // TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testing.T) {
-	build := openPreviousBuild(t)
-	skipGateRowBeside(t, build)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuildsOf(t, openOwnerLockGateBuild(t))
 	current := builds.startNamed(t, false, currentApplication)
 	project := uniqueProjectKey(t, "BND")
 	current.createProject(t, project, "Registration bound")

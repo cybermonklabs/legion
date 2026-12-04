@@ -2,14 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +25,7 @@ import (
 // has stopped, which drops out of the live window (processes.LiveWindow) on its own.
 const deregisterTimeout = 5 * time.Second
 
-// bootProbeTimeout bounds the one probe that this process's boot makes of the database, below. It
+// bootProbeTimeout bounds each probe that this process's boot makes of the database, below. It
 // is the cold-read bound store.Pool.HealthyWithin exists to take, where store's
 // healthProbeTimeout - two seconds - is the warm one /healthz reads within, and it is fifteen
 // times that.
@@ -49,40 +55,99 @@ const deregisterTimeout = 5 * time.Second
 const bootProbeTimeout = 30 * time.Second
 
 // joinRegistry enters this process into the registry of live server processes (INFRA-555) as
-// instance, once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD) and before it
-// serves its first request, after one probe the database answers within bootProbeTimeout, and
-// starts the loops that run once it is registered. The kernel queues the connections that arrive
-// meanwhile on the listener, and none is served until the registration admits this process. The
-// registration refuses a key set a live peer does not share (processes.Register): a cookie this
+// instance once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD). It probes the
+// database within bootProbeTimeout before trying to register. Admission checks the build's stored
+// assets under the registry lock; when they are missing it waits for publication and tries again.
+// In step-on mode a connection error, or a probe that reaches bootProbeTimeout, keeps the gate
+// closed, and /readyz reports database beside registry until a readiness read succeeds. After two
+// seconds, the process probes again and tries to register on a new connection.
+// In step-off mode a connection error ends the boot without a retry.
+// Until admission, step-off leaves requests queued on the listener and step-on serves only its
+// starting handler; neither serves application requests.
+// Registration refuses a key set a live peer does not share (processes.Register): a cookie this
 // process minted would not verify there, or the reverse, and the people it signed in would be
 // signed out on the next request the load balancer sends to the other. A refusal stands only once
 // the refusing process has kept heartbeating for a live window and a heartbeat after it
 // (Register's wait), so a process restarted after a kill starts once the dead process's row
-// lapses; a refusal that stands ends the process with 1 in main, before anything is served, so a
-// roll stalls on the new pod while the old ones keep serving, and a signal during the wait ends it
-// with 0, logged at INFO, since a process stopped before it served anything has not failed. The
-// registration's heartbeat runs until shutdown deregisters it, after the HTTP drain (shutdown), so
+// lapses. A refusal that stands ends the process with 1 before it serves application requests.
+// The new pod stalls while the old ones keep serving. A signal during the wait ends it with 0.
+// The registration's heartbeat runs until shutdown deregisters it, after the HTTP drain, so
 // a draining process counts as live until its last request is answered. A heartbeat that lapsed
 // (the process frozen, or cut from the database) or whose row was pruned checks the keys again
 // before the process counts as live once more; beside a live process whose keys it does not share
 // it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
-// once drained (serveUntilStopped). The prune loop deletes what processes that died without
-// deregistering left behind, once overall under its lease. The announcer starts only now, so its
-// first pass counts this process among the live ones and never announces a build the fleet is
-// rolling away from.
-func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
-	announcer *startup.Announcer) (*processes.Registration, error) {
-	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
-		return nil, fmt.Errorf("probe the database: %w", err)
+// once drained (serveUntilStopped). The caller starts the serving loops after admission.
+func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
+	assets []string, gate *readinessGate) (*processes.Registration, error) {
+	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
 	}
-	registration, err := processes.Register(ctx, database.Pool, instance)
-	if err != nil {
-		return nil, err
+	waitingForAssets, retryingConnection := false, false
+	for first := true; ; first = false {
+		var registration *processes.Registration
+		var err error
+		if first || retryingConnection {
+			if _, err = database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
+				err = fmt.Errorf("probe the database: %w", err)
+			}
+		}
+		if err == nil {
+			registration, err = processes.Register(ctx, database.Pool, instance, precondition)
+		}
+		switch {
+		case err == nil:
+			slog.Info("dispatch: registered this server process", "instance", registration.ID)
+			return registration, nil
+		case gate != nil && ctx.Err() != nil:
+			return nil, err
+		case errors.Is(err, processes.ErrNotYet):
+			if gate != nil {
+				gate.noteMissingAssets()
+			}
+			if !waitingForAssets {
+				slog.Info("dispatch: waiting for this build's dashboard assets to register", "build", instance.DashboardBuild)
+				waitingForAssets = true
+			}
+			retryingConnection = false
+		// ctx is alive here, so a deadline is the probe's own bootProbeTimeout: a database that
+		// drops packets rather than refusing them.
+		case gate != nil && (isConnectionError(err) || errors.Is(err, context.DeadlineExceeded)):
+			gate.noteFailedRead()
+			if !retryingConnection {
+				slog.Warn("dispatch: database connection failed during registration; retrying", "error", err)
+			}
+			retryingConnection = true
+		default:
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(readinessPollPeriod):
+		}
 	}
-	slog.Info("dispatch: registered this server process", "instance", registration.ID)
-	go processes.RunPrune(ctx, database.Pool, leases)
-	go announcer.Run(ctx)
-	return registration, nil
+}
+
+// isConnectionError recognizes a pgconn dial failure or closed connection, EOF or unexpected EOF,
+// a network error (not the context deadline itself), or a Postgres connection exception (SQLSTATE
+// class 08), admin shutdown (57P01), crash shutdown (57P02), or server not accepting connections
+// (57P03). Wrapped errors count too.
+func isConnectionError(err error) bool {
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+		return true
+	}
+	if errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		switch pgErr.Code {
+		case "57P01", "57P02", "57P03":
+			return true
+		}
+		return strings.HasPrefix(pgErr.Code, "08")
+	}
+	networkErr, ok := errors.AsType[net.Error](err)
+	return ok && networkErr != context.DeadlineExceeded
 }
 
 // schemaRefreshTimeout bounds one write of this process's schema numbers into its registry row

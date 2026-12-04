@@ -6,6 +6,15 @@ paths: [packages/dispatch]
 ---
 The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. The list shows each ask's state and a link to the original ask.
 
+During a rolling update or rollback, any Dispatch server can serve the content-hashed assets another build's page requests.
+With the migrate step on, `envoy-dispatch migrate` publishes the assets through `dashboard.Publish`; the serving process writes no asset bytes.
+Publication does not write the server commit to `dashboard_builds.commit`; the registry records it from each serving process.
+`dashboard.Prune` keeps the 20 most recently published or started builds and all builds served by a live process, reading the live set under the registry lock.
+A server does not join the live registry until its own build and asset links are present.
+If an older prune deletes the build before the registration transaction can update its serving-start timestamps, registration rolls back and the process waits for publication.
+The replacement build's first registration starts the page-retirement clock; publishing its assets earlier does not start that clock.
+The mixed-build browser test switches the asset requests of an already-loaded page to the other server, checks that a feature loads without reloading the page, and verifies that the peer serves the original build's entry chunk.
+
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.
 `selectRow` reports a result row before it navigates and closes the bar, through `reportOpenedHit` (`features/search/opened-hits.ts`), which sends `api.reportOpenedHit` (`POST /api/v1/search-records/{id}/opened-hits`) under a new `Idempotency-Key`.

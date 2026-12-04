@@ -96,7 +96,7 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 	firstDist, secondDist := writeDist(t, firstFiles), writeDist(t, secondFiles)
 	for _, dist := range []string{firstDist, secondDist} {
-		if _, err := Publish(ctx, pool, dist, ""); err != nil {
+		if _, err := Publish(ctx, pool, dist); err != nil {
 			t.Fatalf("publish %s: %v", dist, err)
 		}
 	}

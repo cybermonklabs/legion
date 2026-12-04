@@ -1,12 +1,22 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +38,7 @@ const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 // and it waits for that process's heartbeat to lapse (processes.Register).
 const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
 
-// The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
+// The boot's first probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
 // always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
 // boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
@@ -142,5 +152,60 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	}
 	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
 		t.Fatalf("a process stopped while waiting for admission did not log the stop at INFO:\n%s", output)
+	}
+}
+
+func TestIsConnectionError(t *testing.T) {
+	t.Parallel()
+	config, err := pgconn.ParseConfig("host=127.0.0.1 port=5432 user=dispatch dbname=dispatch sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("test dial failed")
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		return nil, dialErr
+	}
+	_, connectErr := pgconn.ConnectConfig(t.Context(), config)
+	if connectErr == nil {
+		t.Fatal("pgconn connected despite the failed dial")
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"connect error", connectErr, true},
+		{"pgconn closed connection", pgconn.ErrConnClosed, true},
+		{"unexpected EOF", io.ErrUnexpectedEOF, true},
+		{"EOF", io.EOF, true},
+		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, true},
+		{"connection reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, true},
+		{"network timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
+		{"connection exception", &pgconn.PgError{Code: "08006"}, true},
+		{"admin shutdown", &pgconn.PgError{Code: "57P01"}, true},
+		{"crash shutdown", &pgconn.PgError{Code: "57P02"}, true},
+		{"cannot connect now", &pgconn.PgError{Code: "57P03"}, true},
+		{"nil", nil, false},
+		{"context canceled", context.Canceled, false},
+		{"context deadline", context.DeadlineExceeded, false},
+		{"key set mismatch", processes.ErrKeySetMismatch, false},
+		{"missing signing key", errors.New("register this server process: it names no signing key"), false},
+		{"missing assets", processes.ErrNotYet, false},
+		{"undefined table", &pgconn.PgError{Code: "42P01"}, false},
+		{"serialization failure", &pgconn.PgError{Code: "40001"}, false},
+		{"query canceled", &pgconn.PgError{Code: "57014"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isConnectionError(tc.err); got != tc.want {
+				t.Errorf("isConnectionError(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+			if tc.err != nil {
+				wrapped := fmt.Errorf("register this server process: %w", tc.err)
+				if got := isConnectionError(wrapped); got != tc.want {
+					t.Errorf("isConnectionError(%v) = %t, want %t", wrapped, got, tc.want)
+				}
+			}
+		})
 	}
 }

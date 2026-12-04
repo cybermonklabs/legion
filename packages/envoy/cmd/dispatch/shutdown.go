@@ -76,19 +76,8 @@ const outboxStopBudget = httpDrainBeforeDocuments + documentShutdownTimeout
 // included.
 var processStarted = time.Now()
 
-// serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
-// httpDrain as its drain before the document service), deregistering it once HTTP has drained. It
-// logs the address listener is bound to, whether main bound it or inherited it
-// (DISPATCH_LISTEN_FD), so the line names the port a kernel chose, and the milliseconds since the
-// process started (processStarted). Two things end
-// serving before the signal does, each logged at ERROR and returned once shutdown has run, so main
-// exits 1 and a supervisor never reads either as a clean stop: serving failed, or the registry
-// refused to count this process as live again beside a live process whose signing keys it does not
-// share (lost, processes.Registration.Lost). Either cancels ctx, so the stop is the one a signal
-// makes: the listener closes at once, the requests in flight are answered, the intakes stop, and
-// the registry's row is deleted.
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) error {
+// startServing starts the process's one HTTP server. A serve failure cancels boot or serving.
+func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -98,6 +87,13 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 			cancel()
 		}
 	}()
+	return serveErr
+}
+
+// serveUntilStopped waits for a signal, a serve failure or a registry refusal and drains HTTP
+// before deregistering. Both boot modes pass the error channel of the server they already started.
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) error {
 	var refused error
 	select {
 	case <-ctx.Done():

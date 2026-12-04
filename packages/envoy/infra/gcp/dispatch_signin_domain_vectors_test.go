@@ -1,8 +1,5 @@
 package gcp_test
 
-// infra/gcp/imports_test.go moved to infra/internal/textcheck/gcp_imports_test.go in this
-// change, and main's entry for the old path came with the forward merge; the guard's own
-// entry is under its new path below.
 //ci:reads packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json readDispatchDomainVectors reads it with os.ReadFile ../../cmd/dispatch/testdata/signin-domain-vectors.json
 
 import (
@@ -19,18 +16,12 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchDomainVectors are the domains Dispatch's boot takes and refuses, in
-// packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json: as DISPATCH_SIGNIN_DOMAIN
-// (signInDomain) and as one entry of DISPATCH_SIGNIN_WORKSPACE_DOMAINS (workspaceDomains), each
-// judged once trimmed of surrounding whitespace, as the boot trims it. The component holds
-// signInDomain and each signInWorkspaceDomains entry to copies of Dispatch's rules, the trim
-// included, and Dispatch's own test (packages/envoy/cmd/dispatch/signin_domain_vectors_test.go)
-// reads the same file, so neither copy of a rule changes without a test failing.
+// dispatchDomainVectors are the DISPATCH_SIGNIN_DOMAIN values Dispatch accepts and refuses.
+// The server and the component each read the same file and check their own copy of the rule.
 // .github/scripts/ci_job_reads.py declares this read, so a change to the file alone runs this
 // module's job too.
 type dispatchDomainVectors struct {
-	SignInDomain     dispatchDomainVectorSet `json:"signInDomain"`
-	WorkspaceDomains dispatchDomainVectorSet `json:"workspaceDomains"`
+	SignInDomain dispatchDomainVectorSet `json:"signInDomain"`
 }
 
 type dispatchDomainVectorSet struct {
@@ -46,36 +37,31 @@ func readDispatchDomainVectors(t *testing.T) dispatchDomainVectors {
 	require.NoError(t, err)
 	var vectors dispatchDomainVectors
 	require.NoError(t, json.Unmarshal(raw, &vectors))
-	for name, set := range map[string]dispatchDomainVectorSet{"signInDomain": vectors.SignInDomain, "workspaceDomains": vectors.WorkspaceDomains} {
-		require.NotEmpty(t, set.Accepted, "the vectors hold %s values Dispatch takes", name)
-		require.NotEmpty(t, set.Refused, "the vectors hold %s values Dispatch refuses", name)
-	}
+	require.NotEmpty(t, vectors.SignInDomain.Accepted, "the vectors hold signInDomain values Dispatch takes")
+	require.NotEmpty(t, vectors.SignInDomain.Refused, "the vectors hold signInDomain values Dispatch refuses")
 	return vectors
 }
 
-// requireDispatchJudgesDomainsAsDispatchDoes resolves args with each vector set by set: one
-// Dispatch takes resolves, to its text trimmed of surrounding whitespace as resolved reads it off
-// the settings (what the component renders, and what Dispatch reads once it has trimmed it), and
-// one it refuses is refused as a core.InputError naming input, so a domain Dispatch's boot would
-// refuse fails the preview rather than the pod.
-func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDomainVectorSet, input string, set func(*gcp.DispatchArgs, string), resolved func(gcp.DispatchSettings) string) {
+// requireDispatchJudgesDomainsAsDispatchDoes compares every vector against the resolver,
+// including the trimmed value the accepted input renders.
+func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDomainVectorSet) {
 	t.Helper()
 	for i, domain := range vectors.Accepted {
 		t.Run(fmt.Sprintf("accepted %d", i), func(t *testing.T) {
 			args := dispatchArgs()
-			set(args, domain)
+			args.SignInDomain = domain
 			settings, err := gcp.ResolveDispatch(args)
-			require.NoError(t, err, "%s %q, which Dispatch takes", input, domain)
-			require.Equal(t, strings.TrimSpace(domain), resolved(settings), "%s %q renders trimmed", input, domain)
+			require.NoError(t, err, "signInDomain %q, which Dispatch takes", domain)
+			require.Equal(t, strings.TrimSpace(domain), settings.SignInDomain, "signInDomain %q renders trimmed", domain)
 		})
 	}
 	for i, domain := range vectors.Refused {
 		t.Run(fmt.Sprintf("refused %d", i), func(t *testing.T) {
 			args := dispatchArgs()
-			set(args, domain)
+			args.SignInDomain = domain
 			_, err := gcp.ResolveDispatch(args)
-			require.Error(t, err, "%s %q, which Dispatch refuses", input, domain)
-			requireInputError(t, err, input)
+			require.Error(t, err, "signInDomain %q, which Dispatch refuses", domain)
+			requireInputError(t, err, "signInDomain")
 		})
 	}
 }
@@ -85,9 +71,7 @@ func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDo
 // two labels or more, each of at most 63 characters, and at most 253 characters in all. A padded
 // domain renders trimmed on the pod, under Google sign-in and under IAP.
 func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
-	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).SignInDomain, "signInDomain",
-		func(a *gcp.DispatchArgs, domain string) { a.SignInDomain = domain },
-		func(s gcp.DispatchSettings) string { return s.SignInDomain })
+	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).SignInDomain)
 	t.Run("a padded domain renders trimmed", func(t *testing.T) {
 		for _, row := range []struct {
 			name string
@@ -108,15 +92,4 @@ func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
 			})
 		}
 	})
-}
-
-// Each signInWorkspaceDomains entry is held to the rule Dispatch holds a
-// DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry to: trimmed of surrounding whitespace, lowercase, taken by
-// IDNA lookup, and then a DNS name of two labels or more, each of at most 63 characters, at most
-// 253 in all. TestDispatchRefusesASignInWorkspaceDomainsItCannotServe holds the refusals' messages,
-// and TestDispatchSignInWorkspaceDomainsRenderWithSignIn the trimmed render.
-func TestDispatchSignInWorkspaceDomainsTakeEveryDomainDispatchTakes(t *testing.T) {
-	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).WorkspaceDomains, "signInWorkspaceDomains",
-		func(a *gcp.DispatchArgs, domain string) { a.SignInWorkspaceDomains = []string{domain} },
-		func(s gcp.DispatchSettings) string { return strings.Join(s.SignInWorkspaceDomains, ",") })
 }

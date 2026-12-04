@@ -106,7 +106,11 @@ function dispatchListeners(): HarnessListener[] {
   });
   const dispatchA = {
     ...dispatchServer,
-    env: inputs(undefined, undefined),
+    env: {
+      ...inputs(undefined, undefined),
+      DISPATCH_E2E_MIGRATE_STEP: binaryB === undefined ? "0" : "1",
+    },
+    health: binaryB === undefined ? "/healthz" : "/readyz",
     heldAhead,
     id: "dispatch-a",
     key: "dispatchA",
@@ -114,7 +118,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
-    env: inputs(webDistB, binaryB),
+    env: { ...inputs(webDistB, binaryB), DISPATCH_E2E_MIGRATE_STEP: "0" },
     heldAhead,
     id: "dispatch-b",
     key: "dispatchB",
@@ -131,11 +135,11 @@ function dispatchListeners(): HarnessListener[] {
       report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
     },
     // The first server to start migrates the empty database, and each listener starts once the one
-    // before it serves (e2e/harness-start.ts). Where B is an earlier build, it starts first and A,
-    // this tree, migrates the database forward: production's order. A database this tree migrated
-    // from empty records this tree's text of each migration as applied, which an earlier build that
-    // judges the applied text refuses wherever this tree edits a migration it holds
-    // (packages/envoy/cmd/dispatch/README.md, "A recorded version under another file").
+    // before it serves (e2e/harness-start.ts). Where B is an earlier build, it starts first.
+    // A then runs migrate (run-server.sh) and starts step-on; it must answer /readyz before tests.
+    // Starting A on an empty database would record this tree's text of each migration as applied,
+    // which an earlier build that judges the applied text refuses when this tree edits a migration
+    // it holds (packages/envoy/cmd/dispatch/README.md, "A recorded version under another file").
     ...(binaryB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
 }

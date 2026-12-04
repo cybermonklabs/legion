@@ -138,6 +138,8 @@ var processBuild = sync.OnceValue(func() string {
 
 type bootConfig struct {
 	DatabaseURL string
+	// MigrateStep makes the server wait for release work instead of running it at boot.
+	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one.
 	AgentTokens *auth.SharedAgentTokens
@@ -145,9 +147,8 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
-	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
-	// parent's status out of line with its children's. Unset or off is false.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: the server refuses writes that
+	// leave a parent's status out of line with its children's. Unset or off is false.
 	ParentStatusRule bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
@@ -286,6 +287,8 @@ type bootConfig struct {
 	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
 	// searchFillTableLockTimeoutFloor.
 	SearchFillLockTimeout time.Duration
+	// BootRepairRetry overrides the wait between boot repair attempts only under test hooks.
+	BootRepairRetry time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
 	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
@@ -511,13 +514,53 @@ func main() {
 		slog.Warn("dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; "+cookies, "origin", serverURL)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signals)
 	defer cancel()
 	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
 	// boot can be profiled and a port clash refuses the boot before anything connects.
 	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
 		slog.Error("dispatch: pprof", "error", err)
 		os.Exit(1)
+	}
+
+	met := metrics.New()
+	var server *http.Server
+	var listener net.Listener
+	var serveErr <-chan error
+	var gate *readinessGate
+	var registration *processes.Registration
+	stopEarlyHTTP := func() {
+		if boot.MigrateStep && gate.served.Load() == nil {
+			drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
+			defer stop()
+			_ = server.Shutdown(drain)
+			_ = listener.Close()
+		}
+	}
+	exitBoot := func() {
+		cancel()
+		stopEarlyHTTP()
+		if registration != nil {
+			deregisterAfterDrain(registration)()
+		}
+		if boot.MigrateStep && signals.Err() != nil {
+			slog.Info("dispatch: stopped before opening application routes")
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
+	if boot.MigrateStep {
+		listener, err = listenDispatch(boot)
+		if err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			os.Exit(1)
+		}
+		gate = newReadinessGate(met.Handler())
+		server = newHTTPServer(gate, time.Now)
+		serveErr = startServing(cancel, server, listener)
+		defer stopEarlyHTTP()
 	}
 
 	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
@@ -531,7 +574,7 @@ func main() {
 		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		defer natsClient.Close()
 	}
@@ -552,7 +595,7 @@ func main() {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		defer streamConn.Close()
 		agentStream = agentstream.NewNATS(streamConn)
@@ -575,14 +618,41 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
-		slog.Error("dispatch: open database", "error", err)
-		os.Exit(1)
+		slog.Error("dispatch: resolve web dist dir", "error", err)
+		exitBoot()
 	}
-	if err := database.Migrate(ctx); err != nil {
-		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-		os.Exit(1)
+	// Step-off only needs the release ID to record the decisions pass's receipt.
+	needReleaseBuild := boot.MigrateStep || !boot.HoldDecisionsStep
+	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir, needReleaseBuild)
+	if err != nil {
+		slog.Error("dispatch: identify release prerequisites", "error", err)
+		exitBoot()
+	}
+
+	var database *store.Store
+	if boot.MigrateStep {
+		database = openStepDatabase(ctx, boot.DatabaseURL)
+		if database == nil {
+			exitBoot()
+		}
+		go gate.poll(ctx, database.Pool, release)
+		select {
+		case <-gate.prerequisites:
+		case <-ctx.Done():
+			exitBoot()
+		}
+	} else {
+		database, err = store.Open(ctx, boot.DatabaseURL)
+		if err != nil {
+			slog.Error("dispatch: open database", "error", err)
+			os.Exit(1)
+		}
+		if err := database.Migrate(ctx); err != nil {
+			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+			os.Exit(1)
+		}
 	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -601,7 +671,7 @@ func main() {
 	// each marks its context for the pool's nested-acquire guard (store.WithTransactionTracking).
 	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 
 	// The change rows a Legion write recorded in the change log's outbox and never moved into
@@ -642,96 +712,47 @@ func main() {
 	}
 	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow)
 
-	// document_search (migration 20261101182447) holds each document's latest search vector,
-	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
-	// documents stored before that. It runs here, in committed batches, rather than as migration
-	// 20261101182501: one transaction over artifact_versions measured 35.5 s on a
-	// production-shaped database, and 20261101182454's trigger makes every concurrent version
-	// write to a document the pass has already written wait that whole transaction out
-	// (20261101182501's comment holds the measurement).
-	//
-	// A failure stops the boot, unlike the count below: this release's search reads
-	// document_search alone, so a process that served with the table unfilled would answer a
-	// search with documents missing. The rolling deploy keeps that correct - the release
-	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
-		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
-	}
-
-	// session_titles (migration 20261117100008) holds each session's newest stamped title,
-	// 20261117100015's trigger keeps it in step from the deploy on, and this fills it for the
-	// events stored before that, in committed batches, for document_search's reason above
-	// (20261117100016's comment). Production runs two replicas under `strategy: RollingUpdate`.
-	// This pod listens only after the fill, so the old pods serve while it migrates and fills.
-	// The old build reads titles from events, and the trigger stores the titles the old pods write.
-	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
-	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
-	if filled, err := database.FillSessionTitles(ctx); err != nil {
-		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
-	}
-
-	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
-	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
-	// the answer from the node, which reads an ask the backfill has not stated as open, so a
-	// failure stops the boot, and the release before keeps serving in a roll until this process
-	// can. The process waits here for the step's lock only while the first phase owes a row, so a
-	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up and its later passes run on its own tick once the server listens, below: the boot
-	// reads only what the first phase reads, so a table it does not need, held by another
-	// transaction, keeps no process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		if err := decisionStep.Boot(ctx); err != nil {
-			slog.Error("dispatch: the decisions step's backfill", "error", err)
+	releaseEnv := releasePassEnv{
+		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+	}
+	if !boot.MigrateStep {
+		// Fill the two reader tables and finish decisions phase 1 before serving. Each pass
+		// commits its batches separately, so a process killed here leaves progress for the next.
+		for _, pass := range [...]struct {
+			index   int
+			failure string
+		}{
+			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
+		} {
+			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
+				slog.Error(pass.failure, "error", err)
+				os.Exit(1)
+			}
+		}
+
+		// Migration 0148 indexes only lower-case document ids in anchors. Report the rows
+		// an older release left outside that index, but keep serving if the count fails.
+		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
+			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
+		} else if outside > 0 {
+			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
+		}
+		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
-	}
-
-	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
-	// lower-case document id, the form every server-written anchor carries. A row an earlier
-	// release stored with another spelling is left out, and settlement records no mark for it:
-	// the migration refuses no such row, so the log is where its count is visible. A count that
-	// fails is a log line too, never a boot that stops: the server serves without it.
-	if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-		slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-	} else if outside > 0 {
-		slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-	}
-
-	webDistDir, err := defaultWebDistDir(boot.WebDist)
-	if err != nil {
-		slog.Error("dispatch: resolve web dist dir", "error", err)
-		os.Exit(1)
-	}
-	// The build's assets are in the database before the process serves, before it binds its port
-	// or adopts the socket DISPATCH_LISTEN_FD names, so a page of this build that another process
-	// serves, during a rolling update or a rollback, finds its chunks here, and this process
-	// answers another build's from there (dashboard.Store below). A process that cannot publish
-	// exits before it is ready, and a rolling update keeps the processes it would have replaced.
-	// The build is what the process registers below as the build it serves, and its entry chunk
-	// what GET /api/v1/dashboard/builds answers as this process's and GET /api/v2/dashboard-builds
-	// marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
-	if err != nil {
-		slog.Error("dispatch: publish dashboard assets", "error", err)
-		os.Exit(1)
 	}
 
 	// The store's construction reads no network: credentials come with the first request.
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
@@ -744,15 +765,13 @@ func main() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
-		go signIn.Run(ctx)
 	}
 
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
 	if err != nil {
 		slog.Error("dispatch: load signing key", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
-	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := store.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
@@ -770,24 +789,18 @@ func main() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	// The restoration below schedules settlements, whose version writes carry approvals, before
-	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
-	// no carry passes it (api.NewSpecForm). The form reads links against the service's own list of
-	// origins. The API judges with this same form.
+	// The leased wording restoration can schedule settlements, whose version writes carry
+	// approvals. Set the gate before the repairs start; the API judges with this same form.
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	publishRoomFigures(documentService)
-	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
-	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
 
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
 		logServiceTokens(boot)
-		go serviceTokens.Run(ctx)
 	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
@@ -802,7 +815,7 @@ func main() {
 		client, err := newEmbedder(ctx, boot.Embedder)
 		if err != nil {
 			slog.Error("dispatch: build the embedder", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		embedder = client
 	}
@@ -813,7 +826,7 @@ func main() {
 	answerer, err := newAnswerer(boot.Answerer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
 	// kind, which the two GitHub clients of the process that call with an installation token
@@ -831,7 +844,7 @@ func main() {
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
 		AssetStore:     dashboard.NewStore(database.Pool),
-		DashboardEntry: dashboardBuild.Entry,
+		DashboardEntry: dashboardEntry,
 		BuildCommit:    buildCommit,
 		People:         people,
 		Sessions:       sessions,
@@ -867,14 +880,10 @@ func main() {
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {
 		slog.Error("dispatch: build the broker access-token verifier", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
+	// The same registry serves /metrics on the starting and full handlers.
 	built.Metrics = met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -915,6 +924,9 @@ func main() {
 	//     once overall under the lease search-items-fill, with no period, and which a process that
 	//     finds the lease held tries for again every five minutes until the fill's record reads
 	//     done.
+	//     The four one-shot boot repairs run after listening, in order on one lease caller;
+	//     each has its own lease, and a skipped or failed pass is tried again until done.
+	//     Step-on starts them only after the serving gate opens.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -933,8 +945,8 @@ func main() {
 	//   - timers that poll the database: the block-index reconciliation (every 30 s, 2 s while a
 	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
-	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
+	//     (api.RunIssueAskRepair, a leased pass after listening, then every 10 minutes), the
+	//     prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
@@ -990,13 +1002,12 @@ func main() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories above, repairIssueAsks after the parent status fix below, and the
-	//     embedding coverage pass (two processes' passes at once leave what one leaves).
+	//     log's lock and move each row once) and the embedding coverage pass (two processes'
+	//     passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// reserve takes the lease pool's connection for one caller, by a name that says which caller
 	// it is, and ends the process if that name has reserved one already. Every caller reserves
@@ -1013,7 +1024,7 @@ func main() {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
 			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		return leases
 	}
@@ -1063,10 +1074,13 @@ func main() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
-	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
-	// process's count is the same with the setting off.
+	// The step-off parent status fix takes this lease only when the rule is on. Reserve
+	// it in both modes so every configuration has the same lease pool size.
 	parentStatusFixLeases := reserve("parent status fix")
+	// The four sequential one-shot boot repairs take their leases on the same caller: a step-off
+	// process finishes the parent status fix above before startBootRepairs starts them, and a
+	// step-on process does not run the fix, so the fix and a repair never hold a connection at once.
+	bootRepairsLeases := parentStatusFixLeases
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	legionFactsLeases := reserve("Legion facts")
@@ -1075,60 +1089,60 @@ func main() {
 	intakeLeases, err := delivery.ReserveIntakeLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
 	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
 	legionIntakeLeases, err := legion.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The keyword fill's two callers - its own goroutine's hold statements, batches and reads, and
 	// its hold's renewal (textversions.ReserveLeases).
 	textVersionsLeases, err := textversions.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
 	// process's real one: a caller short of a connection would wait for one for as long as the
 	// longest pass - minutes, for the compaction - with an intake's hold reported lost
 	// meanwhile, and a connection short of a caller is one the process opens and nothing uses.
-	// Either is a wiring mistake, so the process refuses to serve rather than run short. Nothing
-	// has started yet - no loop, no intake, no listener - so this exit has nothing to stop.
+	// Either is a wiring mistake, so the process refuses to serve rather than run short.
 	if err := leaseCallers.Complete(); err != nil {
 		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 
-	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
-	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
-	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
-	// A process that finds the lease held waits for that record. The fix runs here, before the
-	// outbox, every loop and the listen, so the server takes no write and no loop writes until it is
-	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
-	// as one during the registry's admission wait below is; a step that fails ends the boot with no
-	// record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+	if !boot.MigrateStep {
+		// Finish the status fix before assigning owners and before the server can write.
+		releaseEnv.ParentStatusRule = boot.ParentStatusRule
+		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
+		releaseEnv.ParentStatusLeases = parentStatusFixLeases
+		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				slog.Info("dispatch: stopped while waiting for the parent status fix")
+				return
+			}
+			slog.Error("dispatch: run the parent status fix", "error", err)
+			os.Exit(1)
+		}
+	}
+	parentStatusRule, err := api.ReadParentStatusFix(ctx, database.Pool, boot.ParentStatusRule)
 	if err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			slog.Info("dispatch: stopped while waiting for the parent status fix")
+		if !boot.MigrateStep && ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return
 		}
-		slog.Error("dispatch: run the parent status fix", "error", err)
-		os.Exit(1)
+		slog.Error("dispatch: read the parent status fix", "error", err)
+		exitBoot()
 	}
-	// Every project has an owner: a project the access migration left with none is given to
-	// DISPATCH_PROJECT_OWNER_FALLBACK's full member, recorded as an operator's grant is
-	// (giveOwnerlessProject), and while one still has none the boot refuses, naming each and both
-	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
-	// lock (restoreDecidedWordings above, the parent status fix just before it), and before the
-	// outbox, every loop and the listen, so the server serves no project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
-		slog.Error("dispatch: give every project an owner", "error", err)
-		os.Exit(1)
+	if !boot.MigrateStep {
+		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: give every project an owner", "error", err)
+			os.Exit(1)
+		}
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -1136,15 +1150,44 @@ func main() {
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
-	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
-	// interval below. The pass restores an approval request as a reopen does, so it runs on the
-	// API's own dependencies (appCtx.APIDeps), which the routes run on, and never on a set built
-	// here beside them that could leave a field out. It appends events and takes no copy lock, so
-	// it runs after restoreDecidedWordings, which takes the copy lock (see above), and after the
-	// parent status fix, before which nothing writes.
-	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
+
+	// In step-on mode the starting listener is already bound. Do not start serving loops until
+	// the registry has admitted this build with its assets present. In step-off mode, serving
+	// starts after registration.
+	join := func() (*processes.Registration, error) {
+		embedderIdentity := ""
+		if embedder != nil {
+			embedderIdentity = embedder.Identity()
+		}
+		return joinRegistry(ctx, database, processes.Instance{
+			Commit:           buildCommit,
+			DashboardBuild:   release.DashboardBuild,
+			SigningKeys:      signingKey.Fingerprints(),
+			SchemaVersion:    pmdoc.SchemaVersion(),
+			SchemaCreatable:  pmdoc.SchemaCreatable(),
+			EmbedderIdentity: embedderIdentity,
+			FileStore:        fileStore != nil,
+		}, release.DashboardAssets, gate)
+	}
+	if boot.MigrateStep {
+		registration, err = join()
+		if err != nil {
+			if signals.Err() != nil {
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitBoot()
+		}
+	}
+	if signIn != nil {
+		go signIn.Run(ctx)
+	}
+	if serviceTokens != nil {
+		go serviceTokens.Run(ctx)
+	}
 
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
 	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
@@ -1172,7 +1215,7 @@ func main() {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		// One reader of the role and session buckets serves both: a role route's holder is read
 		// straight from the buckets on the bus client's connection, with no watcher, and judged
@@ -1291,8 +1334,8 @@ func main() {
 	// numbers it serves now into its registry row, which every process's socket admission reads,
 	// and then closes its document sockets, so each editor connects again and its admission
 	// decides against the schema installed now, rather than writing against types this process
-	// no longer holds. The registration is made further down, once this process holds its
-	// listener, so the installer reaches it through registered.
+	// no longer holds. The installer reaches the registration through registered; step-off
+	// registers only after binding the listener below.
 	var registered atomic.Pointer[processes.Registration]
 	go (&schemanodes.Installer{
 		Store: database.Pool,
@@ -1409,7 +1452,7 @@ func main() {
 	// release before wrote stands unmarked, and the catch-up of what a process of another build
 	// writes while one lives.
 	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx)
 	}
 	// The reference forms drain: each comment, ask, issue message and document a build that
@@ -1419,9 +1462,6 @@ func main() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own
 	// index of the document.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
-	// The asks a process older than the withdrawal leaves on an issue it closes or
-	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1443,7 +1483,7 @@ func main() {
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	redeliveryInterval := redeliver.Interval
 	if boot.RedeliveryInterval > 0 {
@@ -1484,7 +1524,7 @@ func main() {
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
@@ -1580,9 +1620,8 @@ func main() {
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
 	// holder's and take it over. Every exit after the intakes start runs it too (exitAfterIntakes,
-	// stopIntakesOnExit, and the stop during the registry's admission wait), since each intake can
-	// hold its durable before this process serves anything. With no NATS client there is nothing
-	// to wait for.
+	// stopIntakesOnExit, and a step-off stop during admission), since an intake can hold its
+	// durable before this process serves requests. With no NATS client there is nothing to wait for.
 	waitIntakes := func() {}
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
@@ -1608,7 +1647,7 @@ func main() {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion
@@ -1622,7 +1661,7 @@ func main() {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
-			os.Exit(1)
+			exitBoot()
 		}
 		waitIntakes = func() {
 			stopIntakes()
@@ -1638,10 +1677,10 @@ func main() {
 
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once this process is registered, below
-	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
-	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// announcement's commit as fleet_commit. It runs below, once this process is registered.
+	// A process without NATS announces into the database and leaves the publish to a process
+	// whose bus answers. It announces only the commit it registers under, with the relation kinds
+	// this build writes as tuples, the list graph_edges' tuple arm renders.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
@@ -1731,15 +1770,14 @@ func main() {
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// loop and will not serve: it cancels ctx and waits for all three to stop, which releases
+	// the intakes' holds. The deferred stop (stopIntakesOnExit) does not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
-		os.Exit(1)
+		exitBoot()
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
@@ -1790,61 +1828,51 @@ func main() {
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
-	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
-	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
-	// the process with 1: a supervisor must not read a port clash as a clean stop.
-	var listener net.Listener
-	if boot.ListenSocket != nil {
-		listener, err = listenfd.Adopt(*boot.ListenSocket)
-	} else {
-		listener, err = net.Listen("tcp", boot.ListenAddr)
-	}
-	if err != nil {
-		slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
-		exitAfterIntakes()
-	}
-	// The registry row carries the document schema numbers this build reads and creates,
-	// which every process's document socket admission reads; the identity of its embedder, "" with
-	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
-	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
-	embedderIdentity := ""
-	if embedder != nil {
-		embedderIdentity = embedder.Identity()
-	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
-	if err != nil {
-		// A deploy that stops this process while the registration waits for a refusing peer's
-		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
-		// a process that has served nothing: a clean stop, not a failed start.
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			waitIntakes()
-			waitFill()
-			waitCounts()
-			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
-			return
+	if !boot.MigrateStep {
+		server = newHTTPServer(handler, time.Now)
+		listener, err = listenDispatch(boot)
+		if err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			exitAfterIntakes()
 		}
-		slog.Error("dispatch: register this server process", "error", err)
-		exitAfterIntakes()
+		registration, err = join()
+		if err != nil {
+			// A shutdown while admission waits stops a process that has served nothing.
+			if signals.Err() != nil && errors.Is(err, context.Canceled) {
+				waitIntakes()
+				waitFill()
+				waitCounts()
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitAfterIntakes()
+		}
 	}
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	// The CI reconcile loop started before this, so it has been reading the holder and finding
-	// nothing; from here each of its passes records its counts under this process's row.
+	// Each CI reconcile pass from here records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	go processes.RunPrune(ctx, database.Pool, registryPruneLeases)
+	go announcer.Run(ctx)
+	if boot.MigrateStep {
+		if !gate.openAfterRegistration(ctx, handler) {
+			exitAfterIntakes()
+		}
+		// kept for one release: decisions-step
+		if !boot.HoldDecisionsStep {
+			go decisionStep.Run(ctx)
+		}
+	}
+	// Both modes have bound the listener now. In step-on, the gate also admits requests.
+	var repairWorkers sync.WaitGroup
+	startBootRepairs(ctx, &repairWorkers, bootRepairsLeases, &bootRepairDeps{
+		Deps: appCtx.APIDeps(), documents: documentService, people: people, canRevoke: signIn != nil,
+		renamePairs: renamePairs, renameReadErr: renamesErr, issueLeases: issueAskRepairLeases, retry: boot.BootRepairRetry,
+	})
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop start (above).
 	close(serving)
@@ -1855,12 +1883,16 @@ func main() {
 	// statement in flight rolls back through the pool.
 	waitBackground := func() {
 		background.Wait()
+		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
+	if !boot.MigrateStep {
+		serveErr = startServing(cancel, server, listener)
+	}
+	if err := serveUntilStopped(ctx, cancel, server, serveErr, documentService, database.Pool, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
@@ -2064,6 +2096,15 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
+	problems := settingProblems{logger: slog.Default(), firstOnly: true}
+	boot := collectBootConfig(env, &problems)
+	if err := problems.first(); err != nil {
+		return bootConfig{}, err
+	}
+	return boot, nil
+}
+
+func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -2087,73 +2128,63 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 	}
 	if boot.DatabaseURL == "" {
-		return bootConfig{}, errors.New("DATABASE_URL required")
-	}
-	// Before the dev sign-in fence parses it (loopbackDatabase), which would print part of a
-	// password a refused DSN leaves in its host or in pgx's quote of it.
-	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
-		return bootConfig{}, err
+		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
+	} else {
+		// Check the DSN before the dev sign-in fence parses it (loopbackDatabase).
+		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
 	if boot.GitHubAPIBase != "" {
-		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
-			return bootConfig{}, err
-		}
+		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
 	if fallback := boot.ProjectOwnerFallback; fallback != "" {
 		if err := principal.CheckPersonLogin(fallback); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
+			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	agentTokens := env.get("DISPATCH_AGENT_TOKEN")
 	if strings.TrimSpace(agentTokens) == "" {
-		return bootConfig{}, errors.New("DISPATCH_AGENT_TOKEN required")
+		problems.add("DISPATCH_AGENT_TOKEN", "required", errors.New("DISPATCH_AGENT_TOKEN required"))
+	} else {
+		tokens, err := auth.ParseSharedAgentTokens(agentTokens)
+		if err != nil {
+			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
+		}
+		boot.AgentTokens = tokens
 	}
-	tokens, err := auth.ParseSharedAgentTokens(agentTokens)
-	if err != nil {
-		return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
-	}
-	boot.AgentTokens = tokens
+	var err error
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
+			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
 		}
 	}
-	boot.ListenAddr, boot.ListenSocket, err = resolveListen(env)
-	if err != nil {
-		return bootConfig{}, err
+	if problems.stop() {
+		return boot
 	}
-	pprofAddr, err := pprofAddress(env)
-	if err != nil {
-		return bootConfig{}, err
+	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
+	boot.PprofAddr, err = pprofAddress(env)
+	problems.invalid("DISPATCH_PPROF_PORT", err)
+	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
+	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar))
+	problems.invalid(bus.StreamMaxBytesEnvVar, err)
+	if problems.stop() {
+		return boot
 	}
-	boot.PprofAddr = pprofAddr
-	if boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.APIV1End, err = apiV1End(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
-		return bootConfig{}, err
-	}
+	boot.RoleHolderWindows = roleHolderWindows(env, problems)
+	boot.APIV1End, err = apiV1End(env)
+	problems.invalid("DISPATCH_API_V1_END", err)
+	boot.SearchFillOff, err = searchFillOff(env)
+	problems.invalid("DISPATCH_SEARCH_FILL", err)
+	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
+	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2176,60 +2207,58 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
+		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 	} {
-		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
+		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
+		problems.invalid("DISPATCH_TEST_COVERAGE_FILL_BACKOFF", fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff))
 	}
-	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
-		return bootConfig{}, err
-	}
+	problems.invalid("DISPATCH_TEST_COVERAGE_FILL_FAILURES", testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor)
+		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))
 	}
-	if read, statement := boot.SearchFillReadTimeout, searchFillBounds(boot.SearchFillLockTimeout).statement; read > 0 && read <= statement {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement)
+	if read, statement := boot.SearchFillReadTimeout, searchFillBounds(boot.SearchFillLockTimeout).statement; read > 0 && read <= statement && !problems.has("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT") {
+		problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement))
 	}
 	if boot.SearchFillStandbyRetry > textversions.StandbyRetryBound {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound)
+		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
+		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
 	}
 	if boot.RateReadingBeforeReset > githubrate.LastMinute {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
+		problems.invalid("DISPATCH_TEST_RATE_READING_BEFORE_RESET", fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute))
 	}
 	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
+		problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound))
 	}
-	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
-		return bootConfig{}, err
+	if problems.stop() {
+		return boot
 	}
-	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
+	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
+	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
+	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
+	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
+	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
+	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
-			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
+			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
+		} else {
+			boot.ClosePullRequests = true
 		}
-		boot.ClosePullRequests = true
 	}
 	for _, setting := range []struct {
 		name   string
@@ -2244,8 +2273,15 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 	} {
-		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
+		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
+	}
+	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
+		switch step {
+		case "off":
+		case "on":
+			boot.MigrateStep = true
+		default:
+			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
@@ -2253,66 +2289,34 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	case "on":
 		boot.ParentStatusRule = true
 	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
+		problems.invalid("DISPATCH_PARENT_STATUS_RULE", fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule))
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
-	if err := checkSignInSettings(boot, identityMode); err != nil {
-		return bootConfig{}, err
-	}
+	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool
 	switch flag := env.get("DISPATCH_DEV_SIGNIN"); flag {
 	case "":
 	case "1":
 		devSignIn = true
 	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag)
+		problems.invalid("DISPATCH_DEV_SIGNIN", fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag))
 	}
 	// The shared key only ever replaces dev sign-in's per-process key; a server without the flag
 	// would ignore it, and a value an operator sets expecting it to sign their deployment's cookies
 	// would sign nothing.
-	if !devSignIn && boot.DevSignInSharedKey != "" {
-		return bootConfig{}, errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
+	if !devSignIn && boot.DevSignInSharedKey != "" && !problems.has("DISPATCH_DEV_SIGNIN") {
+		problems.add("DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key"))
 	}
 
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
-	switch mode := identityMode; {
-	case mode == "" || mode == "cookie":
-		// Cookie identity takes no sign-in setting: with none set, and no DISPATCH_DEV_SIGNIN,
-		// Dispatch asks nobody to sign in, refuses every cookie an earlier sign-in minted (requestIdentityFor), and serves
-		// its agent-token API alone.
-	case mode == "iap":
-		if iapAudience == "" {
-			return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
-		}
-		if !iapAudienceShape.MatchString(iapAudience) {
-			return bootConfig{}, fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience)
-		}
-		boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
-	case strings.HasPrefix(mode, "header:"):
-		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
-		if boot.IdentityHeader == "" {
-			return bootConfig{}, errors.New("DISPATCH_IDENTITY header name required")
-		}
-		// The header is fixed (identity.UserHeader), so header identity never reads a credential
-		// header such as Authorization or Cookie as a person.
-		if http.CanonicalHeaderKey(boot.IdentityHeader) != identity.UserHeader {
-			return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader)
-		}
-		if env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
-			return bootConfig{}, errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")
-		}
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
-	}
-	if iapAudience != "" && boot.IAPAudience == "" {
-		return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
-	}
+	resolveIdentity(&boot, env, identityMode, problems)
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
 	}
-	if boot.EnvoyURL, err = httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
-		return bootConfig{}, err
+	if value, err := httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
+		problems.invalid("ENVOY_URL", err)
+	} else {
+		boot.EnvoyURL = value
 	}
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener
@@ -2321,18 +2325,27 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
 		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
-		return bootConfig{}, err
+		switch {
+		case strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER")) == "":
+			problems.add("DISPATCH_OIDC_ISSUER", "required", err)
+		case strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE")) == "":
+			problems.add("DISPATCH_OIDC_AUDIENCE", "required", err)
+			problems.invalid("DISPATCH_OIDC_ISSUER", oidc.IssuerRefusal("DISPATCH_OIDC_ISSUER", strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))))
+		default:
+			problems.invalid("DISPATCH_OIDC_ISSUER", err)
+		}
 	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {
 		if err := agentSecretsURLRefusal(agentSecretsURL); err != nil {
-			return bootConfig{}, err
-		}
-		boot.AgentSecretsURL = agentSecretsURL
-		boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
-		if boot.AgentSecretsTokenFile == "" {
-			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
+			problems.invalid("DISPATCH_AGENT_SECRETS_URL", err)
+		} else {
+			boot.AgentSecretsURL = agentSecretsURL
+			boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
+			if boot.AgentSecretsTokenFile == "" {
+				problems.add(dispatchcipher.TokenFileSetting, "required", errors.New(dispatchcipher.TokenFileSetting+" is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token"))
+			}
 		}
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
@@ -2342,40 +2355,66 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	case "on":
 		boot.LegionStatusScope = true
 	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
+		problems.invalid("DISPATCH_LEGION_STATUS_SCOPE", fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value))
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
-	if err != nil {
-		return bootConfig{}, err
-	}
+	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
-	if boot.ServedOrigins, boot.FormerOrigins, err = parseAddressLists(env); err != nil {
-		return bootConfig{}, err
+	boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS"))
+	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
+	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
+	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
+	boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES"))
+	problems.invalid("DISPATCH_TRUSTED_PROXY_RANGES", err)
+	if problems.stop() {
+		return boot
 	}
-	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
-		return bootConfig{}, err
-	}
-	boot.Embedder, err = resolveEmbedder(env)
-	if err != nil {
-		return bootConfig{}, err
-	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
-	if err != nil {
-		return bootConfig{}, err
-	}
+	boot.Embedder = resolveEmbedder(env, problems)
+	boot.Answerer = resolveAnswerer(env, boot.Embedder.Place, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
-	if !devSignIn && boot.Embedder.Place == embed.PlaceDev {
-		return bootConfig{}, errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service")
+	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
+		problems.add("DISPATCH_DEV_EMBEDDER", "conflict", errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service"))
 	}
-
-	if devSignIn {
-		if err := devSignInFence(boot, env); err != nil {
-			return bootConfig{}, err
-		}
+	if devSignIn && !problems.stop() {
+		devSignInFence(boot, env, problems)
 		boot.DevSignIn = true
 	}
-	return boot, nil
+	return boot
+}
+
+func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
+	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
+	switch {
+	case mode == "" || mode == "cookie":
+		// With no sign-in settings, cookie identity serves the agent-token API alone.
+	case mode == "iap":
+		switch {
+		case iapAudience == "":
+			problems.add("DISPATCH_IAP_AUDIENCE", "required", errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer"))
+		case !iapAudienceShape.MatchString(iapAudience):
+			problems.invalid("DISPATCH_IAP_AUDIENCE", fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience))
+		default:
+			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
+		}
+		return
+	case strings.HasPrefix(mode, "header:"):
+		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
+		switch {
+		case boot.IdentityHeader == "":
+			problems.invalid("DISPATCH_IDENTITY", errors.New("DISPATCH_IDENTITY header name required"))
+		case http.CanonicalHeaderKey(boot.IdentityHeader) != identity.UserHeader:
+			// Never read a credential header such as Authorization or Cookie as a person.
+			problems.invalid("DISPATCH_IDENTITY", fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader))
+		case env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1":
+			problems.add("DISPATCH_IDENTITY_HEADER_TRUSTED", "required", errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses"))
+		}
+	default:
+		problems.invalid("DISPATCH_IDENTITY", fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader))
+	}
+	if iapAudience != "" && !problems.has("DISPATCH_IDENTITY") {
+		problems.add("DISPATCH_IAP_AUDIENCE", "conflict", errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap"))
+	}
 }
 
 // specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
@@ -2391,37 +2430,40 @@ func specRootsSetting(env settingValues) string {
 // this machine alone, and sign its cookies with a key no production server holds: one of its own,
 // or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under a dev-only label (sessionSigningKey),
 // which the other processes of its harness derive too and a production server never signs with.
-func devSignInFence(boot bootConfig, env settingValues) error {
-	if boot.IdentityHeader != "" || boot.IAPAudience != "" {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie")
+func devSignInFence(boot bootConfig, env settingValues, problems *settingProblems) {
+	if (boot.IdentityHeader != "" || boot.IAPAudience != "") && !problems.has("DISPATCH_IDENTITY") {
+		problems.add("DISPATCH_IDENTITY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie"))
 	}
 	if boot.SignInIssuer != "" {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so DISPATCH_SIGNIN_* must be unset: a loopback server holds no sign-in client secret")
-	}
-	if !routes.LoopbackHostPort(boot.ListenAddr) {
-		if boot.ListenSocket != nil {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", boot.ListenSocket)
+		err := errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so DISPATCH_SIGNIN_* must be unset: a loopback server holds no sign-in client secret")
+		for _, setting := range signInSettings(boot) {
+			if setting.value != "" && !problems.has(setting.name) {
+				problems.add(setting.name, "conflict", err)
+			}
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", env.get("DISPATCH_LISTEN_HOST"), boot.ListenAddr)
 	}
-	if err := loopbackDatabase(boot.DatabaseURL); err != nil {
-		return err
+	if boot.ListenAddr != "" && !routes.LoopbackHostPort(boot.ListenAddr) {
+		if boot.ListenSocket != nil {
+			problems.invalid("DISPATCH_LISTEN_FD", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", boot.ListenSocket))
+		} else {
+			problems.invalid("DISPATCH_LISTEN_HOST", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", env.get("DISPATCH_LISTEN_HOST"), boot.ListenAddr))
+		}
+	}
+	if !problems.stop() && !problems.has("DATABASE_URL") {
+		problems.invalid("DATABASE_URL", loopbackDatabase(boot.DatabaseURL))
 	}
 	if !boot.SigningKey.Empty() {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY")
+		problems.add("DISPATCH_SIGNING_KEY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY"))
 	}
 	if !boot.NATSDisabled && env.get(bus.AllowRemoteEnvVar) == "1" {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar)
+		problems.add(bus.AllowRemoteEnvVar, "conflict", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar))
 	}
-	if boot.AgentSecretsURL != "" {
-		if !routes.LoopbackURL(boot.AgentSecretsURL) {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL))
-		}
+	if boot.AgentSecretsURL != "" && !routes.LoopbackURL(boot.AgentSecretsURL) {
+		problems.invalid("DISPATCH_AGENT_SECRETS_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL)))
 	}
-	if !routes.LoopbackURL(boot.EnvoyURL) {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL))
+	if boot.EnvoyURL != "" && !routes.LoopbackURL(boot.EnvoyURL) {
+		problems.invalid("ENVOY_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL)))
 	}
-	return nil
 }
 
 // devSignInLoadedFence is the dev sign-in fence over what main loads after the environment: the
@@ -2442,6 +2484,10 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	if _, err := routes.DevSignInOrigin(serverURL); err != nil {
 		return err
 	}
+	return devSignInAppFence(boot, app, source)
+}
+
+func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {
 	if app == nil || app.PEM == "" {
 		return nil
 	}
@@ -2586,148 +2632,21 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 // restart on a stored build writes nothing.
 const dashboardPublishTimeout = 60 * time.Second
 
-// publishDashboard stores the dashboard build at webDistDir in the database
-// (dashboard.Publish, stamped with buildCommit) and then prunes the builds no process needs any
-// more (dashboard.Prune), both within timeout, and returns what it published: the build's id
-// (routes.DashboardBuild's) and entry chunk among it. A dist with no index.html (the Go test
-// rigs serve an empty directory) publishes nothing, logs that it did not, and returns the zero
-// Published, whose empty build and entry say this process serves no dashboard. A failed publish
-// is the error returned, and refuses the boot; a failed prune is logged and the start goes on,
-// since it leaves only builds the next boot's prune deletes.
-func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, timeout time.Duration) (dashboard.Published, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	published, err := dashboard.Publish(ctx, pool, webDistDir, buildCommit)
-	switch {
-	case errors.Is(err, dashboard.ErrNoBuild):
-		slog.Info("dispatch: no dashboard build to publish: the web dist holds no index.html", "dir", webDistDir)
-	case err != nil:
-		return dashboard.Published{}, err
-	default:
-		slog.Info("dispatch: published dashboard assets", "build", published.Build, "entry", published.Entry,
-			"assets", published.Assets, "written", published.Written)
+// listenDispatch adopts the socket passed by the supervisor or binds the configured address.
+func listenDispatch(boot bootConfig) (net.Listener, error) {
+	if boot.ListenSocket != nil {
+		return listenfd.Adopt(*boot.ListenSocket)
 	}
-	// The prune keeps every build a live server process serves (processes.Live, read here at boot)
-	// beside the newest dashboard.KeepNewest. This process registers only once it listens, after
-	// this, so it is not among them yet; the publish above has just renewed its build's
-	// last_started_at, which puts it among the newest.
-	liveBuilds, err := api.LiveDashboardBuilds(ctx, pool)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	pruned, err := dashboard.Prune(ctx, pool, liveBuilds)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
-	return published, nil
+	return net.Listen("tcp", boot.ListenAddr)
 }
-
-// decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings. On the
-// 2026-10-11 production dump (3,739 asks, 82,153 events) the restoration and its marking of the
-// documents it leaves owed took 0.17-0.77 s.
-const decidedWordingRestoreTimeout = 30 * time.Second
 
 // repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
 // The read is of a table of tens of rows, so the bound is reached only when another session
 // holds a lock on that table, and a boot that waited for it would not serve.
 const repoRenamesReadTimeout = 30 * time.Second
 
-// restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,
-// where a task of an earlier release reworded it, and its marking owed of each such block ask's own
-// document and copies (docs.Service.RestoreDecidedWordings), bounded by timeout. Each ask it
-// restored has its own line; this logs their count and the copies' count. A restoration that fails
-// or runs out of time is logged and the start goes on, since each document's next settlement
-// restores its own asks.
-func restoreDecidedWordings(ctx context.Context, documents *docs.Service, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: restore decided asks' wordings", "dispatch: restored decided asks' wordings",
-		func(ctx context.Context) ([]any, error) {
-			restored, copies, err := documents.RestoreDecidedWordings(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return []any{"restored", restored, "copies", copies}, nil
-		})
-}
-
-const reviewContentHashFillTimeout = 30 * time.Second
-
-// fillReviewContentHashes pins reviews from before the hash columns were added.
-func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
-		func(ctx context.Context) ([]any, error) {
-			result, err := docs.FillReviewContentHashes(ctx, pool)
-			return []any{"filled", result.Filled, "unhashable", result.Unhashable}, err
-		})
-}
-
-// repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
-// flight and the lines after it, and the next boot writes what is left. The pass's count of the
-// rows left has a bound of its own after this one, so the summary says what the bound left.
-const repoRenamePassTimeout = 30 * time.Second
-
-// renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
-// timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
-// one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
-// name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
-// every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
-// otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
-// next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-		if readErr != nil {
-			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
-		}
-		return pass.LogArgs(), pass.Err()
-	})
-}
-
-// issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.
-// Each issue commits on its own, so a repair cut short keeps what it repaired, and the interval
-// pass (api.RunIssueAskRepair) repairs what it left.
-const issueAskRepairBootTimeout = 30 * time.Second
-
-// repairIssueAsks is the boot's repair of the asks a close or a reopen by a release older than
-// the withdrawal left (api.RepairIssueAsks), bounded by timeout: open asks on closed issues are
-// withdrawn, and withdrawn asks on open issues are restored. It sweeps only the closed issues'
-// documents marked owing a settlement within the last api.IssueAskRepairInterval, so a boot does
-// not read every closed issue's documents before it serves; the interval pass's first run sweeps
-// them all. Each issue it repairs has its own line; this logs the counts. A repair that fails or
-// runs out of time is logged and the start goes on, since api.RunIssueAskRepair repairs the rest
-// every api.IssueAskRepairInterval.
-func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: repair the asks of closed and reopened issues", "dispatch: repaired the asks of closed and reopened issues",
-		func(ctx context.Context) ([]any, error) {
-			markedSince := time.Now().Add(-api.IssueAskRepairInterval)
-			repair, err := api.RepairIssueAsks(ctx, deps, &markedSince)
-			return repair.LogArgs(), err
-		})
-}
-
-// bootTask runs task, a repair the boot makes before it serves, bounded by timeout on clk, and logs
-// what it reports: the counts task returns under done at INFO, or, when task fails or runs out of
-// time, those counts and the error under failed at ERROR. Either way the start goes on.
-func bootTask(ctx context.Context, clk bootClock, timeout time.Duration, failed, done string, task func(context.Context) ([]any, error)) {
-	taskCtx, cancel := clk.WithTimeout(ctx, timeout)
-	defer cancel()
-	counts, err := task(taskCtx)
-	if err != nil {
-		slog.Error(failed, append(counts, "error", err)...)
-		return
-	}
-	slog.Info(done, counts...)
-}
-
-// bootClock is the clock a boot task's bound runs on, and each read of the keyword fill's deferral
-// line (searchFillTableHoldsRow), a narrowing of clock.Clock: clock.Real in main, and a
-// clocktest.Fake in a test, which moves a bound or never moves it.
+// bootClock bounds a boot repair pass and each read of the keyword fill's deferral line
+// (searchFillTableHoldsRow). A test can move the bound on a fake clock.
 type bootClock interface {
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
@@ -2769,12 +2688,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 // under the XDG_CONFIG_HOME row, overridden by the DISPATCH_SERVER_URL and NATS_URLS rows of the
 // settings table. Each file config.Load found and did not read is logged at WARN once at start.
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	cfg, err := config.Load(env.lookup, options)
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
+}
+
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
+	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		slog.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
 	}
 	return cfg, nil
 }
@@ -2997,7 +2920,8 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
-	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /readyz", readyzHandler(database))
+	mux.HandleFunc("GET /livez", livez)
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
 	return refuseContentSniffing(mux)
@@ -3488,12 +3412,21 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 // route reached and marks the event published with nothing sent (forwardOf), while the
 // listener, carrying the raise, still calls that holder unresponsive and keeps its claim: the
 // event reaches it never (dispatch://INFRA-392).
-func roleHolderWindows(env settingValues) (roles.Windows, error) {
-	live, horizon, err := envconf.SessionWindows(slog.Default(), env.lookup)
-	if err != nil {
-		return roles.Windows{}, err
+func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+	lookup := env.lookup
+	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
+		const name = "ENVOY_SESSION_LIVE_WINDOW"
+		problems.invalid(name, err)
+		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+			if key == name {
+				return "", false
+			}
+			return lookup(key)
+		})
 	}
-	return roles.Windows{Live: live, Horizon: horizon}, nil
+	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
+	return roles.Windows{Live: live, Horizon: horizon}
 }
 
 // resolveListen says where the server serves. With DISPATCH_LISTEN_FD it is the inherited socket
@@ -3503,24 +3436,39 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 // ENVOY_LISTEN_HOST or PORT as unset too. Without DISPATCH_LISTEN_FD, it is the address
 // listenAddress builds, for main to bind. It only inspects the socket; main adopts it, so nothing a
 // caller of resolveBootConfig gets owns a descriptor.
-func resolveListen(env settingValues) (string, *listenfd.Socket, error) {
+func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
 	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
 	if !set {
 		address, err := listenAddress(env)
-		return address, nil, err
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
 	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
 	if err != nil {
-		return "", nil, err
+		problems.invalid("DISPATCH_LISTEN_FD", err)
+		return "", nil
 	}
 	setting := func(name string) listenfd.Setting {
 		value := strings.TrimSpace(env.get(name))
 		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
 	}
 	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
-		return "", nil, err
+		// Keep the joined error for serving boot, while reporting each mismatched setting.
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
+			return "", nil
+		}
+		for _, refusal := range joined.Unwrap() {
+			name := "DISPATCH_PORT"
+			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
+				name = "DISPATCH_LISTEN_HOST"
+			}
+			problems.add(name, "conflict", err)
+		}
+		return "", nil
 	}
-	return socket.Addr().String(), &socket, nil
+	return socket.Addr().String(), &socket
 }
 
 // listenAddress builds the listen address from DISPATCH_LISTEN_HOST and DISPATCH_PORT

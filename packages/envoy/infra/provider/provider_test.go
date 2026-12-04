@@ -366,6 +366,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	require.Equal(t, "boolean", dispatch.InputProperties["migrateStep"].Type)
+	require.True(t, dispatch.InputProperties["migrateStep"].Plain)
+	require.False(t, dispatch.InputProperties["migrateStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "migrateStep")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+    `gcp:Dispatch` no longer accepts `signInOutside`, `signInWorkspaceDomains`, `signInPasskey` or `outsideOrigin`. Remove these inputs from your Pulumi program before updating the component; the Dispatch server did not read the settings they supplied.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

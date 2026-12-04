@@ -472,38 +472,87 @@ func TestSummaryCarriesThePodsThrottlingOverTheWindow(t *testing.T) {
 // (bin/envoy-dispatch.json), not only the checkout's commit, so a step run with
 // LOADTEST_DISPATCH_COMMIT names the Dispatch it measured. A synthetic step records it too.
 func TestMetaRecordsTheDispatchBuildOfEveryStep(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("LOADTEST_ROOT", root)
-	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const build = `{"dispatch_commit":"35efd326","dispatch_binary_sha256":"ab12","go_version":"go1.27.1","newest_migration":134}`
-	if err := os.WriteFile(filepath.Join(root, "bin", "envoy-dispatch.json"), []byte(build), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	var logged bytes.Buffer
 	cfg := runConfig{buildCommit: "checkout99", boxBusyBefore: 0, ep: endpoints{pg: unreachablePG, pids: map[string]int{}}}
-	meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
-	if meta.BuildCommit != "checkout99" {
-		t.Fatalf("build_commit %q: want the checkout's commit", meta.BuildCommit)
-	}
-	if meta.DispatchCommit != "35efd326" || meta.DispatchBinarySHA256 != "ab12" {
-		t.Fatalf("dispatch_commit %q, dispatch_binary_sha256 %q: want the build record's", meta.DispatchCommit, meta.DispatchBinarySHA256)
-	}
-	b, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"dispatch_build":`) || !strings.Contains(string(b), `"go_version":"go1.27.1"`) {
-		t.Fatalf("meta.json lacks the whole build record:\n%s", b)
+	for _, name := range dispatchBuildFixtures {
+		t.Run(name, func(t *testing.T) {
+			root, build, want := installDispatchBuildFixture(t, name)
+			t.Setenv("LOADTEST_ROOT", root)
+			meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
+			if meta.BuildCommit != "checkout99" {
+				t.Fatalf("build_commit %q: want the checkout's commit", meta.BuildCommit)
+			}
+			if meta.DispatchCommit != want.Commit || meta.DispatchBinarySHA256 != want.BinarySHA256 {
+				t.Fatalf("dispatch_commit %q, dispatch_binary_sha256 %q: want %q and %q", meta.DispatchCommit, meta.DispatchBinarySHA256, want.Commit, want.BinarySHA256)
+			}
+			b, err := json.Marshal(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted struct {
+				Build json.RawMessage `json:"dispatch_build"`
+			}
+			if err := json.Unmarshal(b, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, build); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(persisted.Build, compact.Bytes()) {
+				t.Fatalf("meta.json did not preserve the whole dispatch_build:\n%s", b)
+			}
+		})
 	}
 	// No build record: the fields are empty and the log says so, and the step is not stopped.
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	logged.Reset()
-	meta = collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
+	meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
 	if meta.DispatchCommit != "" || meta.DispatchBuild != nil || !strings.Contains(logged.String(), "no Dispatch build record") {
 		t.Fatalf("without the record: dispatch_commit %q, log %q", meta.DispatchCommit, logged.String())
 	}
+}
+
+var dispatchBuildFixtures = [...]string{
+	"build-record-before-migrate-step",
+	"build-record-migrate-step",
+	"build-record-cluster-copy",
+}
+
+type dispatchBuildFixture struct {
+	Commit       string `json:"dispatch_commit"`
+	BinarySHA256 string `json:"dispatch_binary_sha256"`
+	MigrateStep  *bool  `json:"migrate_step"`
+}
+
+func installDispatchBuildFixture(t *testing.T, name string) (string, []byte, dispatchBuildFixture) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want dispatchBuildFixture
+	if err := json.Unmarshal(b, &want); err != nil {
+		t.Fatal(err)
+	}
+	if want.Commit == "" || (want.BinarySHA256 == "") != (name == "build-record-cluster-copy") {
+		t.Fatalf("%s: unexpected build identity: commit %q, binary sha256 %q", name, want.Commit, want.BinarySHA256)
+	}
+	if name == "build-record-migrate-step" {
+		if want.MigrateStep == nil || !*want.MigrateStep {
+			t.Fatal("head fixture does not record migrate_step: true")
+		}
+	} else if want.MigrateStep != nil {
+		t.Fatalf("%s unexpectedly records migrate_step", name)
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "envoy-dispatch.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root, b, want
 }
 
 // TestMetaRecordsTheGOMAXPROCSDispatchRunsWith: meta.json's gomaxprocs is read back from the

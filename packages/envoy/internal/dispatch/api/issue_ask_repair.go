@@ -10,28 +10,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueAskRepairInterval is how often RunIssueAskRepair repairs the asks of closed and reopened
-// issues after the boot's own pass. Old and new processes share one database during a roll, so a
-// process older than the withdrawal can close an issue after this one's boot pass, leaving its
-// asks open, or reopen one without restoring its withdrawn asks: each interval converges them.
+// issues after its first pass. An older process can still close or reopen an issue without
+// withdrawing or restoring its asks during a roll; each interval converges them.
 const IssueAskRepairInterval = 10 * time.Minute
 
 // issueAskRepairTimeout bounds one interval pass. Each issue commits on its own, so a pass cut
 // short keeps what it repaired, and the next one goes on from what is left.
 const issueAskRepairTimeout = 5 * time.Minute
 
-// issueAskRepairLease names the lease one interval pass runs under. Two passes running at once
-// are correct - they serialise on each issue's owner lock, and the second finds nothing left - but they
-// would read the same documents for the same result, which is reason enough for one process to
-// run it each interval.
-const issueAskRepairLease = "issue-ask-repair"
+// IssueAskRepairLease names the lease shared by the startup and interval passes. Concurrent
+// passes would serialise on each issue's owner lock and read the same documents for no gain.
+const IssueAskRepairLease = "issue-ask-repair"
 
-// IssueAskRepair counts what one RepairIssueAsks pass changed: the asks it withdrew on closed
+// IssueAskRepair counts what one repair pass changed: the asks it withdrew on closed
 // issues, the asks it restored on reopened ones, the approval requests it left resolved there for
 // the form of The Spec, and the readable ask blocks with no ask row its sweeps of closed issues'
 // documents marked resolved, which only a sweep while another build serves marks.
@@ -70,48 +68,11 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-// RepairIssueAsks brings every issue's asks to what its last close or reopen leaves them, for the
-// issues a process older than the withdrawal closed or reopened:
-//   - a closed issue holding open asks gets them withdrawn exactly as a close withdraws them,
-//     attributed to the actor of its latest issue.closed event, every field as the event stores
-//     it, and its documents the close's final sweep below;
-//   - an open issue holding withdrawn asks gets them restored exactly as a reopen restores them,
-//     attributed to the actor of the event that reopened it last: the first issue.updated after its
-//     latest issue.closed whose status is not done;
-//   - a closed issue one of whose documents owes a settlement marked after markedSince (any, when
-//     it is nil) - a write a room stored after the close's sweep, before its process heard of the
-//     close, or a room of a process of an older build, which never hears of it, leaves one - gets
-//     the close's final sweep: its resolved block asks' blocks and copies, and its answered block
-//     asks' copies, the answer left out, are written again from their rows, and every readable ask
-//     block with no ask row and no source is marked resolved, each one logged, attributed to its
-//     latest closer. The sweep's write arms the document's settlement, which saves what the sweep
-//     wrote whether or not the issue is closed.
-//
-// A closed issue's repair writes each of its documents once, the withdrawn asks' blocks beside
-// the sweep's, and counts every unindexed block it marks resolved as swept.
-//
-// An issue with no event naming the closer or the reopener is logged and left as it is: no actor
-// is invented. Every record is dated when the pass writes it. Each issue is repaired in a
-// transaction of its own that holds the issue's owner lock and reads its state and asks again
-// under it, so two passes running at once serialise on that lock and the second finds nothing
-// left; a pass that finds nothing writes nothing and appends no event. One issue's failure is
-// logged and the pass goes on to the next; the returned error names how many failed. A restore
-// judges an approval request's form as a reopen does (spec_form.go), so deps are the routes' own
-// (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
-// beside them.
-func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
-	s := &server{deps: deps}
-	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
-	return repair, err
-}
-
-// RunIssueAskRepair runs RepairIssueAsks every IssueAskRepairInterval until ctx ends, each pass
-// under issueAskRepairLease for one interval, so one process repairs per interval however many
-// serve the database; leases is required, as it is of every leased loop. The ticks are
-// duty.RunLeased's, a ticker's: the first one interval after the call, then one each interval;
-// the first tick a pass overran comes at once with the moment it was due, and only the ones after
-// it are dropped. A pass that fails or runs out of time is logged, and the next interval's pass
-// repairs what it left. The boot runs its own pass before this starts (cmd/dispatch).
+// RunIssueAskRepair tries a full leased pass at startup, without a period record: a process that
+// starts after a peer has already served this period still needs its first full sweep. A peer may
+// die holding the lease mid-pass, so a skipped startup attempt retries until it gets a turn or
+// ctx ends. Then duty.RunLeased runs one pass per IssueAskRepairInterval across the processes.
+// A failed or timed-out pass is logged, and the next pass repairs what it left.
 //
 // The sweeps are bounded the same way. A closed issue's document settles as an open one's does,
 // so it owes its settlement only until the resumption arms it
@@ -125,16 +86,24 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // issue that fails every pass costs each pass that issue alone rather than a sweep of every closed
 // issue owing a settlement; a pass that could not list them moves nothing and carries what the
 // pass before it carried. The window and the carried issues live in this call, in the one process
-// that runs it: when the lease moves, another process's pass starts from its own window and
-// carried issues (no window on its first interval pass, so it sweeps every closed issue whose
-// documents owe a settlement) and never sees these.
-func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
+// that runs it. Every process starts without either and runs its own full sweep before it joins
+// duty.RunLeased, so a replacement rediscovers older work a stopped process left behind.
+func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
 	s := &server{deps: deps}
 	var markedSince *time.Time
 	var unrepaired []string
-	duty.RunLeased(ctx, leases, issueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, func(ctx context.Context) {
+	pass := func(ctx context.Context) {
 		markedSince, unrepaired = s.repairIssueAsksOnTick(ctx, markedSince, unrepaired)
-	})
+	}
+	for ctx.Err() == nil {
+		if duty.Exclusive(ctx, nil, leases, IssueAskRepairLease, time.Time{}, 0, pass) {
+			duty.RunLeased(ctx, leases, IssueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, pass)
+			return
+		}
+		if clock.Real().Sleep(ctx, duty.Jittered(retry)) != nil {
+			return
+		}
+	}
 }
 
 // repairIssueAsksOnTick is one interval pass of RunIssueAskRepair, bounded by
@@ -147,7 +116,7 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	passCtx, cancel := context.WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()
 	repair, began, unrepaired, err := s.repairIssueAsks(passCtx, markedSince, retry)
-	if repair.Changed() {
+	if repair.Changed() || (markedSince == nil && err == nil) {
 		slog.Info("dispatch: repaired the asks of closed and reopened issues", repair.LogArgs()...)
 	}
 	if err != nil && ctx.Err() == nil {
@@ -193,11 +162,22 @@ const issueAskRepairCandidates = `
 	)
 `
 
-// repairIssueAsks is RepairIssueAsks, sweeping only the closed issues whose documents were marked
-// owing a settlement after markedSince, or every one when it is nil, and the closed issues of
-// retry whose documents owe one at all. It answers when it began, by the database's clock, zero
-// when it could not list its candidates, and the candidates it did not repair: each one whose
-// repair failed and each one it did not reach before ctx ended.
+// repairIssueAsks brings each issue's asks to the state its last close or reopen calls for.
+// A closed issue's open asks are withdrawn as its latest closer. An open issue's withdrawn asks
+// are restored as its latest reopener. An issue with no event naming that actor is logged and
+// left as it is. A restore checks the form of an approval request as a reopen does, using the
+// routes' own dependencies, including the roots of The Spec.
+//
+// It also sweeps closed issues whose documents were marked owing a settlement after markedSince
+// (all when nil), or whose keys are in retry and still owe a settlement. A late write by a room
+// can leave that mark even after the close's sweep. The sweep restates resolved asks' blocks and
+// copies and answered asks' copies from their rows, and marks readable ask blocks with no ask
+// row or source resolved. Each document is written once, and its settlement saves the changes.
+//
+// Each issue commits under its own owner lock, reading the issue and its asks again under that
+// lock. A pass that changes nothing appends no events. A failed issue is logged and does not stop
+// the pass. The pass returns when it began on the database's clock (zero if it could not list
+// its candidates), every candidate it could not repair or did not reach, and the error.
 func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (IssueAskRepair, time.Time, []string, error) {
 	var total IssueAskRepair
 	var began time.Time
@@ -232,7 +212,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	return total, began, nil, nil
 }
 
-// repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
+// repairIssueAsksOf repairs issueKey's asks and sweeps its documents in a transaction, which
 // it commits through the document ledger before publishing the events it appended.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair

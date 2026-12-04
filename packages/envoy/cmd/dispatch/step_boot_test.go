@@ -1,0 +1,395 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func removeMiddleMigration(t *testing.T, db *store.Store) string {
+	t.Helper()
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	middle := versions[len(versions)/2]
+	migrateSQL(t, db, `delete from schema_migrations where version = $1`, middle.Version)
+	return "migration " + strings.TrimSuffix(middle.Name, ".up.sql")
+}
+
+func holdServingRegistry(t *testing.T, db *store.Store) func() {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := processes.LockRegistry(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	row := undoneReleasePass[readiness.PassDecisionsPhase1]
+	migrateSQL(t, db, row.change)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, row.missing)
+	requireStartingRoutes(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Fatalf("processes registered before prerequisites: %d", n)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
+		t.Fatalf("processes registered after readiness: %d, want 1", n)
+	}
+}
+
+var releaseWriteTables = []string{
+	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
+	"parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+}
+
+// installDDLWitness counts attempted DDL, even if the statement or transaction rolls back:
+// PostgreSQL sequences are not transactional. The catalog witness also runs on non-superusers.
+func installDDLWitness(t *testing.T, db *store.Store) func() {
+	t.Helper()
+	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
+		t.Log("DDL event trigger omitted: test login is not a superuser; checking the public catalog and row counters")
+		return func() {}
+	}
+	migrateSQL(t, db, `
+		create sequence public.boot_ddl_witness;
+		create table public.boot_ddl_commands (tag text not null);
+		create function public.witness_boot_ddl() returns event_trigger language plpgsql as $$
+		begin
+			perform nextval('public.boot_ddl_witness');
+			insert into public.boot_ddl_commands values (tg_tag);
+		end $$;
+		create event trigger witness_boot_ddl on ddl_command_start execute function public.witness_boot_ddl();`)
+	t.Log("DDL event trigger installed")
+	return func() {
+		t.Helper()
+		if migrateRead[bool](t, db, `select is_called or exists (select from public.boot_ddl_commands) from public.boot_ddl_witness`) {
+			t.Error("the DDL event trigger recorded a command")
+		}
+	}
+}
+
+func publicCatalog(t *testing.T, db *store.Store) []string {
+	t.Helper()
+	return migrateRead[[]string](t, db, `
+		with rel as (select c.* from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'),
+		rows as (
+			select format('relation %s %s %s %s', relname, relkind, reltype, relfilenode) from rel
+			union all
+			select format('column %s %s %s %s %s %s %s %s', r.relname, a.attnum, a.attname, a.atttypid,
+			              a.atttypmod, a.attnotnull, a.attidentity, pg_get_expr(d.adbin, d.adrelid))
+			from pg_attribute a join rel r on r.oid = a.attrelid left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+			where a.attnum > 0
+			union all
+			select format('index %s', pg_get_indexdef(i.indexrelid)) from pg_index i join rel r on r.oid = i.indrelid
+			union all
+			select format('constraint %s %s %s', r.relname, c.conname, pg_get_constraintdef(c.oid)) from pg_constraint c join rel r on r.oid = c.conrelid
+			union all
+			select format('trigger %s %s', tg.tgenabled, pg_get_triggerdef(tg.oid)) from pg_trigger tg join rel r on r.oid = tg.tgrelid
+		)
+		select array_agg(format order by format) from rows`)
+}
+
+func postgresTableStats(t *testing.T, db *store.Store, expr string, tables []string) map[string]int64 {
+	t.Helper()
+	return migrateRead[map[string]int64](t, db, `select coalesce(jsonb_object_agg(relname, `+expr+`), '{}')
+		from pg_stat_user_tables where schemaname = 'public' and ($1::text[] is null or relname = any($1))`, tables)
+}
+
+func waitForPostgresStats(t *testing.T) {
+	t.Helper()
+	// The test's own connection cannot flush a different backend. Wait the idle flush window
+	// before reading cumulative counters, not a snapshot taken while the writes are pending.
+	testwait.Receive(t, "idle Postgres statistics to flush", time.After(10*time.Second))
+}
+
+func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
+	t.Helper()
+	for table, n := range before {
+		if got, ok := after[table]; !ok || got != n {
+			t.Errorf("%s counter: before %d, after %d (present=%t)", table, n, got, ok)
+		}
+	}
+	for table := range after {
+		if _, ok := before[table]; !ok {
+			t.Errorf("unexpected table in stats: %s", table)
+		}
+	}
+}
+
+type releaseWrites struct {
+	catalog    []string
+	tableStats map[string]int64
+	rows       map[string]string
+}
+
+func readReleaseWrites(t *testing.T, db *store.Store, allTables bool) releaseWrites {
+	t.Helper()
+	rows := make(map[string]string)
+	for _, table := range releaseWriteTables {
+		row := `to_jsonb(t)`
+		if !allTables && table == "dashboard_builds" {
+			// A process that reaches readiness may stamp these two fields when it registers.
+			row += ` - 'first_started_at' - 'last_started_at'`
+		}
+		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(`+row+` order by to_jsonb(t))::text, '[]') from `+table+` t`)
+	}
+	var tables []string
+	if !allTables {
+		tables = releaseWriteTables
+	}
+	return releaseWrites{publicCatalog(t, db), postgresTableStats(t, db, `n_tup_ins + n_tup_upd + n_tup_del`, tables), rows}
+}
+
+func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
+	t.Helper()
+	if !slices.Equal(before.catalog, after.catalog) {
+		t.Error("public database catalog changed")
+	}
+	assertTableStatsUnchanged(t, before.tableStats, after.tableStats)
+	for table, want := range before.rows {
+		if got := after.rows[table]; got != want {
+			t.Errorf("%s rows changed: before %s, after %s", table, want, got)
+		}
+	}
+}
+
+func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	releaseResult(t, env, 0, "", "migrate")
+	missing := removeMiddleMigration(t, db)
+	assertNoDDL := installDDLWitness(t, db)
+	migrateSQL(t, db, `select pg_stat_force_next_flush()`)
+	before := readReleaseWrites(t, db, true)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, missing)
+	testwait.Receive(t, "the missing migration to hold readiness for ten seconds", time.After(10*time.Second))
+	requireReadyz(t, p.url(""), time.Second, missing)
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0) // Exiting closes the backend and flushes its counters.
+	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, true))
+	assertNoDDL()
+	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
+		t.Errorf("server processes = %d, want none", got)
+	}
+}
+
+func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	releaseResult(t, env, 0, "", "migrate")
+	assertNoDDL := installDDLWitness(t, db)
+	before := readReleaseWrites(t, db, false)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
+	waitForPostgresStats(t)
+	requireReadyz(t, p.url(""), time.Second)
+	// Allow exactly one build-row update, the registration's serving start stamp.
+	before.tableStats["dashboard_builds"]++
+	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
+	assertNoDDL()
+	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
+		t.Errorf("server processes = %v, want only the registered instance %s", got, instance)
+	}
+}
+
+func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `
+		create sequence asset_write_attempts;
+		create function witness_asset_write() returns trigger language plpgsql as $$
+		begin
+			perform nextval('asset_write_attempts');
+			return null;
+		end $$;
+		create trigger witness_asset_write before insert or update or delete on dashboard_assets
+			for each statement execute function witness_asset_write();
+		create trigger witness_link_write before insert or update or delete on dashboard_build_assets
+			for each statement execute function witness_asset_write();`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+	if migrateRead[bool](t, db, `select is_called from asset_write_attempts`) {
+		t.Fatal("the serving process ran an asset or asset-link write statement")
+	}
+}
+
+func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
+	for _, mode := range []string{"unset", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			if mode == "unset" {
+				delete(env, "DISPATCH_MIGRATE_STEP")
+			} else {
+				env["DISPATCH_MIGRATE_STEP"] = mode
+			}
+			seedReleaseFill(t, db, 1)
+			migrateSQL(t, db, `drop table release_pass_receipts;
+				delete from schema_migrations where version = 20261203123505;`)
+			p := stepProcess(t, db, env)
+			p.WaitForOutput(t, p.listeningLine())
+			requireReadyz(t, p.url(""), time.Second)
+			requireServedAsset(t, p)
+			releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			migrateEmbeddedVersions(t, db)
+			output := p.Output.String()
+			listening := strings.Index(output, p.listeningLine())
+			for _, line := range []string{
+				`msg="dispatch: filled document_search for the documents stored before this release"`,
+				`msg="dispatch: filled session_titles for the events stored before this release"`,
+				`msg="dispatch: published dashboard assets"`,
+			} {
+				if at := strings.Index(output, line); at < 0 || at >= listening {
+					t.Errorf("%s did not precede listening:\n%s", line, output)
+				}
+			}
+		})
+	}
+}
+
+func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
+	binary := cmdtest.Build(t, "envoy-dispatch")
+	build, err := resolveReleaseBuild("", binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name     string
+		hold     bool
+		receipts []string
+	}{
+		{"normal", false, []string{build}}, {"held", true, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			if row.hold {
+				env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+			}
+			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
+				t.Fatalf("test database has %d asks", n)
+			}
+			releaseResult(t, env, 0, "", "migrate")
+			requireDecisionsReceipts(t, db, row.receipts...)
+		})
+	}
+}
+
+func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
+	t.Helper()
+	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build), '{}')
+		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
+	slices.Sort(builds)
+	if !slices.Equal(got, builds) {
+		t.Fatalf("decisions receipts = %v, want %v", got, builds)
+	}
+}
+
+func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	a := cmdtest.Build(t, "envoy-dispatch")
+	// A non-commit stamp changes the binary but leaves releaseBuild on the executable-hash path.
+	b := cmdtest.BuildStamped(t, "envoy-dispatch", "decisions-build-b")
+	aID, err := resolveReleaseBuild("", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID, err := resolveReleaseBuild("", b)
+	if err != nil || aID == bID {
+		t.Fatalf("build IDs: A %q, B %q (%v), want different executable hashes", aID, bID, err)
+	}
+	releaseResult(t, env, 0, aID, "migrate")
+	requireDecisionsReceipts(t, db, aID)
+
+	unlock := holdServingRegistry(t, db)
+	const waiterName = "decisions-build-b-waiter"
+	waitEnv := map[string]string{
+		"DATABASE_URL":      releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
+		"DISPATCH_WEB_DIST": env["DISPATCH_WEB_DIST"],
+	}
+	wait := startForReleaseBuild(t, b, waitEnv, "migrate", "wait", "--timeout", "45s")
+	testwait.Eventually(t, "build B's waiter to read its prerequisites", func() bool {
+		select {
+		case <-wait.Exited:
+			t.Fatalf("build B's waiter exited before its receipt:\n%s", wait.Output)
+		default:
+		}
+		return migrateRead[bool](t, db, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and application_name = $1 and query = 'rollback')`, waiterName)
+	})
+	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: b, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
+	waitReadyz(t, p, "pass decisions-phase-1")
+	select {
+	case <-wait.Exited:
+		t.Fatalf("build B's waiter exited using A's receipt:\n%s", wait.Output)
+	default:
+	}
+
+	// An older build can create an ask in the same instant B's receipt becomes visible.
+	// The held registry keeps B's catch-up tick from marking that row while both readers run.
+	migrateSQL(t, db, migrateProject+`
+		create function leave_old_ask() returns trigger language plpgsql as $$
+		begin
+			insert into asks (issue_key, author, question) values ('REL-1', '{"kind":"user","id":"operator@example.com"}', 'Still owed?');
+			return new;
+		end $$;
+		create trigger leave_old_ask after insert on release_pass_receipts for each row execute function leave_old_ask();`)
+	// Publication commits before prune tries to take the held registry lock. Check the receipt
+	// and readiness while prune waits, then wait for migrate to exit after releasing the lock.
+	step := startForReleaseBuild(t, b, env, "migrate")
+	releaseProcessExit(t, wait, 0)
+	requireDecisionsReceipts(t, db, aID, bID)
+	waitReadyz(t, p, "registry")
+	if n := migrateRead[int](t, db, `select count(*) from asks where node_kind is null`); n != 1 {
+		t.Fatalf("unmarked legacy asks before the gate opens = %d, want one", n)
+	}
+	unlock()
+	releaseProcessExit(t, step, 0)
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	requireReadyz(t, p.url(""), time.Second)
+}
+
+func startForReleaseBuild(t *testing.T, binary string, env map[string]string, args ...string) *cmdtest.Process {
+	t.Helper()
+	cmd := releaseCommand(t, env, args...)
+	cmd.Path, cmd.Args[0] = binary, binary
+	return cmdtest.Start(t, strings.Join(args, " "), cmd)
+}

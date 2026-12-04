@@ -412,7 +412,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 // bound, on a connection of a pool nothing else uses, and an error means the database did not
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
 // connection this pool already holds open - and it must stay tight, because the probers that
-// read a slow answer as a dead process are tighter still. The boot's one probe
+// read a slow answer as a dead process are tighter still. The boot's first probe
 // (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
 // (healthPool), so that read always pays a fresh dial, and two seconds bounds the query where it
 // has to bound the dial as well. A caller that is always cold names a bound that covers one.
@@ -426,6 +426,18 @@ func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, err
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	return readSchemaVersion(ctx, health)
+}
+
+// PingHealthWithin checks database reachability on the health pool without reading the schema.
+func (p *Pool) PingHealthWithin(ctx context.Context, bound time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	health, err := p.healthPool()
+	if err != nil {
+		return err
+	}
+	_, err = health.Exec(ctx, "select 1")
+	return err
 }
 
 // readSchemaVersion is the health probe's read on health, under the bound ctx carries: the highest
@@ -531,8 +543,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
-// R25's one-time fix of parents' statuses at boot
-// (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
+// R25's one-time fix of parents' statuses
+// (api.RunParentStatusFix, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every
@@ -571,12 +583,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (ConnectionsPerProcess), where it opened 112
-// without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots still
-// admit four app pods holding connections at once (496 of 497) and still refuse five (620), exactly
-// as they did at 112 (448 and 560), so none of them moves a replica boundary. A deployment on
-// another tier reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// window's evaluator one more and the search items fill one more. The four sequential boot
+// repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
+// starts them, and a step-on process does not run the fix. A serving process opens at most 124
+// (ConnectionsPerProcess), where it opened 112 without them. The default tier's 500 connections
+// less PostgreSQL's 3 reserved slots still admit four app pods holding connections at once (496
+// of 497) and still refuse five (620), as at 112 (448 and 560), so none of them moves a replica
+// boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
+// sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Set `migrateStep: true` on `gcp:Dispatch` to run the new image's `envoy-dispatch migrate` in a Kubernetes Job before updating the app Deployment. The app then uses a 60-second `/livez` startup probe and `/readyz` to decide when to take traffic. Allow for the Job's Postgres connections while the previous pods still serve.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,25 +38,6 @@ type dashboardBuilds struct {
 	Live    []string `json:"live"`
 }
 
-// LiveDashboardBuilds is the distinct dashboard builds (routes.DashboardBuild's ids) the live
-// server processes serve (processes.Live), in the order Live first names each, and never nil, so a
-// query given it binds an empty array rather than SQL null. A process that serves no dashboard
-// adds nothing. It lives here rather than in package dashboard, which imports this package through
-// routes, so this handler and the boot's prune in cmd/dispatch share it.
-func LiveDashboardBuilds(ctx context.Context, db processes.Querier) ([]string, error) {
-	live, err := processes.Live(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	builds := make([]string, 0, len(live))
-	for _, process := range live {
-		if process.DashboardBuild != "" && !slices.Contains(builds, process.DashboardBuild) {
-			builds = append(builds, process.DashboardBuild)
-		}
-	}
-	return builds, nil
-}
-
 // getDashboardBuilds answers which dashboard builds are being served (liveDashboardEntries).
 func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -73,12 +53,11 @@ func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 
 // liveDashboardEntries is the distinct entry chunks of the dashboard builds the live server
 // processes serve, sorted, which /api/v1 answers as `live` and /api/v2 as its items
-// (listDashboardBuildsV2). It joins the registry of live server processes (processes.Live,
-// heartbeats on the database's clock; LiveDashboardBuilds) to the builds those processes published
-// at boot (dashboard_builds, migration 0136) on the build id: a process whose build has no row, or
-// a row whose page names no entry chunk, adds nothing.
+// (listDashboardBuildsV2). It joins the live registry to published dashboard builds
+// (dashboard_builds, migration 0136) on the build id: a process whose build has no row, or a row
+// whose page names no entry chunk, adds nothing.
 func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
-	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
+	builds, err := processes.LiveDashboardBuilds(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return nil, err
 	}
@@ -97,14 +76,13 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 // retiredBuild reports whether a page of build, the entry chunk its live socket names
 // (contracts.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
 // live build when it does. A build is retired when the live server processes serve exactly one
-// dashboard build (LiveDashboardBuilds) whose entry chunk is another, that build first started
-// (dashboard_builds.first_started_at) more than buildRetiredAfter ago, and no other build has been
-// served within buildRetiredAfter, every time on the database's clock. A build was served at its
-// last start (last_started_at, which a process's boot writes before it serves), when a process of
-// it last left the registry (last_live_at, which a delete from server_processes stamps, migration
-// 20261130115613: a deregistration, or the prune of a process gone without one), and at the last
-// heartbeat of a row of it still in the registry but no longer live (a process gone that the prune
-// has not yet deleted). So the hour counts from when the fleet last served two builds: the end of a
+// dashboard build (processes.LiveDashboardBuilds) whose entry chunk is another, that build first
+// served (dashboard_builds.first_started_at) more than buildRetiredAfter ago, and no other build
+// has a recent start, departure or heartbeat, every time on the database's clock. The last start
+// (last_started_at) is renewed at publication as well as registration. A registry delete stamps
+// the departure (last_live_at, migration 20261130115613): the process deregistered, or the registry
+// pruned its row. A lapsed process whose row still exists is counted at its last heartbeat.
+// The hour counts from when the fleet last served two builds: the end of a
 // rollout however long it took, a rollback however long ago its build first served, and the undo of
 // a rollout stopped halfway, whose pages loaded the build it took back. A value that names no entry
 // chunk - none, an agent's, Vite's dev server's build id - or one longer than pageBuildMaxBytes is
@@ -114,7 +92,7 @@ func (s *server) retiredBuild(ctx context.Context, build string) (live string, r
 	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
 		return "", false, nil
 	}
-	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
+	builds, err := processes.LiveDashboardBuilds(ctx, s.deps.Store.Pool)
 	if err != nil || len(builds) != 1 {
 		return "", false, err
 	}
