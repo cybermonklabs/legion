@@ -618,15 +618,16 @@ type TargetName struct {
 // exist (visibility.go). A caller draws either as a reference whose target is gone. A file or an
 // image a delete took resolves, and has an entry, Gone with its name and its mark (TargetName). A
 // deleted document's block resolves to nothing here (loadBlockNodes); the reference-targets read
-// then checks DeletedDocumentBlockNames. A block of a deleted comment or message resolves to
-// nothing too, since the delete indexes the empty body, which takes every block out of its post
-// (api's planEditedItem, in clearDeletedPostBody), but it has an entry: Gone, with no name and its
-// post's marks, the delete's and, where its author edited the post before deleting it, the last
-// edit's time, as a block read of it is refused naming the deletion (api's itemBlockNotFound).
-// That entry is read for who too, so a block of a post who may not see has none. Each kind is read
-// in one statement whatever the number of targets, so a batch costs a statement per kind, not per
-// target; a block of a comment or a message that resolves to nothing, whose post targets does not
-// name too, costs one statement more per kind of post, which reads whether its post was deleted.
+// then checks DeletedDocumentBlockNames, which can also check pinned versions. A block of a deleted
+// comment or message resolves to nothing too, since the delete indexes the empty body, which takes
+// every block out of its post (api's planEditedItem, in clearDeletedPostBody), but it has an
+// entry: Gone, with no name and its post's marks, the delete's and, where its author edited the
+// post before deleting it, the last edit's time, as a block read of it is refused naming the
+// deletion (api's itemBlockNotFound). That entry is read for who too, so a block of a post who may
+// not see has none. Each kind is read in one statement whatever the number of targets, so a batch
+// costs a statement per kind, not per target; a block of a comment or a message that resolves to
+// nothing, whose post targets does not name too, costs one statement more per kind of post, which
+// reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
