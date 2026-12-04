@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
@@ -160,11 +161,19 @@ func TestWithApplicationName(t *testing.T) {
 		{"set", "", "worker", "?application_name=worker"},
 		{"replace", "?application_name=old&options=-c%20work_mem%3D7MB&application%5Fname=older&sslmode=disable",
 			"worker", "?options=-c%20work_mem%3D7MB&sslmode=disable&application_name=worker"},
-		{"escape", "?sslmode=disable", "worker/room +&", "?sslmode=disable&application_name=worker%2Froom+%2B%26"},
+		{"escape", "?sslmode=disable", "worker/room +&", "?sslmode=disable&application_name=worker%2Froom%20%2B%26"},
 	} {
 		t.Run(row.test, func(t *testing.T) {
-			if got, want := WithApplicationName(t, databaseURL+row.query, row.name), databaseURL+row.want; got != want {
+			got := WithApplicationName(t, databaseURL+row.query, row.name)
+			if want := databaseURL + row.want; got != want {
 				t.Errorf("WithApplicationName = %q, want %q", got, want)
+			}
+			config, err := pgconn.ParseConfig(got)
+			if err != nil {
+				t.Fatalf("pgconn.ParseConfig: %v", err)
+			}
+			if name := config.RuntimeParams["application_name"]; name != row.name {
+				t.Errorf("pgconn.ParseConfig application_name = %q, want %q", name, row.name)
 			}
 		})
 	}

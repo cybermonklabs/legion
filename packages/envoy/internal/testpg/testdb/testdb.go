@@ -193,6 +193,8 @@ func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, er
 
 // WithApplicationName replaces every application_name pair in databaseURL with name and keeps
 // every other query pair byte for byte. A URL that does not parse fails t without printing it.
+// It escapes the name so pgx reads it back unchanged. It writes spaces as %20 because pgx reads
+// a + as a plus.
 func WithApplicationName(t testing.TB, databaseURL, name string) string {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
@@ -200,7 +202,8 @@ func WithApplicationName(t testing.TB, databaseURL, name string) string {
 		// Even the error wrapped by url.Parse can quote the URL's password.
 		t.Fatal("the URL of the test database does not parse")
 	}
-	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+url.QueryEscape(name)), "&")
+	escapedName := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+escapedName), "&")
 	return parsed.String()
 }
 
