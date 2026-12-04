@@ -29,16 +29,9 @@ bun_test(
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
-        "//packages/contracts:daemon_api_fixtures",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/daemon/internal/capabilities:reads_scripts_e2e_lib",
-        "//packages/daemon/internal/controller:reads_scripts_e2e_lib",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
-        "//packages/daemon/internal/intake:reads_scripts_e2e_lib",
-        "//packages/daemon/internal/record:reads_scripts_e2e_lib",
-        "//packages/daemon/internal/runtime/sandbox:reads_scripts_e2e_lib",
-        "//packages/daemon/internal/supervise:reads_scripts_e2e_lib",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
@@ -148,27 +141,6 @@ filegroup(
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
-# What __tests__/ask-census.test.ts of //scripts/dispatch reads here: the jq runner it imports by
-# path, and the jq library of the stage 4b proof's approval requests, which it includes.
-filegroup(
-    name = "reads_scripts_dispatch",
-    srcs = [
-        "design-gate-approval-requests.jq",
-        "run-jq.ts",
-    ],
-    visibility = ["//scripts/dispatch:__pkg__"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-exports_files(
-    [
-        "github-apps.sh",
-    ],
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
@@ -195,7 +167,6 @@ filegroup(
 # keep
 exports_files(
     [
-        "bridge-tunnel.sh",
         "held-port.py",
         "kind-sandbox.sh",
         "nats-image.sh",

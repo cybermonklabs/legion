@@ -55,6 +55,7 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "refusal_test.go",
+        "seed_shapes_test.go",
         "seed_test.go",
         "write_deliveries_lock_steps_test.go",
         "write_docs_lock_steps_test.go",
@@ -81,5 +82,6 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
     ],
 )

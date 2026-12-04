@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -59,6 +60,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "filled_test.go",
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",

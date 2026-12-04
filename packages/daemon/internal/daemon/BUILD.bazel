@@ -359,6 +359,8 @@ go_test(
         "hook_prompt_test.go",
         "hook_prompt_undelivered_test.go",
         "identity_test.go",
+        "idle_pod_roles_test.go",
+        "idle_pod_wait_test.go",
         "idle_records_test.go",
         "idle_release_and_wake_test.go",
         "idle_release_backstop_test.go",
@@ -997,10 +999,8 @@ exports_files(
     ],
 )
 
-# The files the suites of //scripts/e2e/lib read: controller.go, outbox.go and parked_decision.go
-# as text (controller-liveness-verdict.test.ts, parked-decision-verdict.test.ts), and the
-# approved-version news drivers approved-version-news-runs.test.ts reads and copies into a scratch
-# checkout.
+# The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
+# and copies into a scratch checkout.
 # keep
 filegroup(
     name = "reads_scripts_e2e_lib",
@@ -1009,9 +1009,6 @@ filegroup(
         "approved_version_news_part_one_steps_live_test.go",
         "approved_version_news_seed_live_test.go",
         "approved_version_news_sessions_live_test.go",
-        "controller.go",
-        "outbox.go",
-        "parked_decision.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

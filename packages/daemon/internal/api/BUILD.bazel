@@ -218,7 +218,6 @@ go_test(
         "priority_test.go",
         "quiet_time_test.go",
         "reachstates_test.go",
-        "real_github_test.go",
         "recordfields_test.go",
         "recovery_refusals_test.go",
         "registration_test.go",
@@ -295,7 +294,6 @@ go_test(
         "//packages/daemon/internal/projection:project_test.go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
-        "//scripts/e2e/lib:github-apps.sh",  # keep
     ],
     embed = [":api"],
     deps = [
