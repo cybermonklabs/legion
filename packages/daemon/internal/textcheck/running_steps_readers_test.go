@@ -73,6 +73,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
+	{file: "internal/record/record.go", fn: "Issue.RunningTaskStep"}: {calls: 1, tests: []string{
+		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{

@@ -390,6 +390,9 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// ClaimsByTask reports that the run has more than one task, even if none is running.
+	// The record reads it with Running and PutIssue does not write it.
+	ClaimsByTask bool
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
@@ -1252,6 +1255,16 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 		}
 	}
 	return roles
+}
+
+// RunningTaskStep is the current running step of the named plan task, held or not.
+func (i Issue) RunningTaskStep(task string) (RunningStep, bool) {
+	for _, step := range i.Running {
+		if step.Task == task {
+			return step, true
+		}
+	}
+	return RunningStep{}, false
 }
 
 // WorkerAt is the role that works the issue at p: the role of its first running step there

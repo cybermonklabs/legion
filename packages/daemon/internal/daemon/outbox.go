@@ -3433,7 +3433,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
 		if payload.Entry > 0 && payload.Phase != "" {
-			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
+			if roleRow, err = r.startPhaseRow(ctx, issue, payload); err != nil {
 				return err
 			}
 			if payload.Entry < roleRow.Entry {
@@ -6168,21 +6168,34 @@ func (r *outbox) productionCheck(ctx context.Context, issue string) (*record.Pro
 // in its own transaction before the start it queues can run (workflow.Engine.enter), so a start
 // reading a number above its own is reading a later entry of the same phase.
 func (r *outbox) phaseEntry(ctx context.Context, issue string, role claim.Role) (int64, error) {
-	row, err := r.phaseRow(ctx, issue, role)
+	row, err := r.phaseRowAt(ctx, issue, role, "", 0)
 	return row.Entry, err
 }
 
-// phaseRow is role's phases row of issue (record.PhaseRowOf), read in a transaction of its own
-// just before the executor acts on a row: the row the executor fences a start's entry on, whose
-// move firstPhaseStart reads as well, and the row phaseEntry reads the entry of.
-func (r *outbox) phaseRow(ctx context.Context, issue string, role claim.Role) (record.PhaseRow, error) {
+// startPhaseRow reads the start's own step row on a plan of several tasks. A role-level or
+// single-task start reads the role's row now, as phaseEntry does.
+func (r *outbox) startPhaseRow(ctx context.Context, issue record.Issue, start record.SuperviseRequest) (record.PhaseRow, error) {
+	if issue.ClaimsByTask && start.PlanTask != "" {
+		if step, ok := issue.RunningTaskStep(start.PlanTask); ok {
+			return r.phaseRowAt(ctx, issue.Key, start.Role, step.Task, step.Place.Position)
+		}
+	}
+	return r.phaseRowAt(ctx, issue.Key, start.Role, "", 0)
+}
+
+// phaseRowAt reads the phases row at task's place, or the role's row now when task is empty.
+func (r *outbox) phaseRowAt(ctx context.Context, issue string, role claim.Role, task string, place int) (record.PhaseRow, error) {
 	var row record.PhaseRow
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := r.records.Phases(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		row = record.PhaseRowOf(rows, role)
+		if task != "" {
+			row, _ = record.StepRowOf(rows, role, task, place)
+		} else {
+			row = record.PhaseRowOf(rows, role)
+		}
 		return nil
 	}); err != nil {
 		return record.PhaseRow{}, fmt.Errorf("read the phase entry of %s's %s: %w", issue, role, err)

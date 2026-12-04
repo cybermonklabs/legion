@@ -301,6 +301,12 @@ func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
 
+// ClaimsByTaskSQL reports whether the plan has more than one task, including tasks with no running
+// step. key and generation are SQL expressions naming the issue and its generation.
+func ClaimsByTaskSQL(key, generation string) string {
+	return `exists (select 1 from plan_tasks pt where pt.issue = ` + key + ` and pt.generation = ` + generation + ` offset 1)`
+}
+
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
 func StoppedColumn(key, generation string) string {
@@ -321,8 +327,7 @@ func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0), 'by_task', exists (select 1 from plan_tasks pt where pt.issue = t.issue and pt.generation = t.generation and pt.task <> t.task)) order by ` +
-		order + `) ` +
+		`'at', coalesce(a.position, 0), 'by_task', ` + ClaimsByTaskSQL(key, generation) + `) order by ` + order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
