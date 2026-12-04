@@ -310,13 +310,45 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // does not fold, a variable that holds the whole statement for one, fails, since no call there
 // carries the text.
 //
-// Three forms of a lock are beyond the scan, each for its reason. A bare lock and a name, with no
-// mode, no table word and no semicolon (`lock issues`), reads the same as English such as `lock
-// owners`. "lock table " + name with no mode renders as `lock table` and a gap, which reads the
-// same as internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a
-// variable the scan cannot fold, such as one assigned from a call or a parameter, renders as a
-// gap, since its text is known only at run time. A statement of any of these forms goes through a
-// lock-wait helper all the same, though the inventory does not name it.
+// These forms of a lock are beyond the scan, each for its reason. A bare `lock` and a name, with
+// no mode, no `table` and no `;` (or after another statement, with no mode and no `table`), is
+// missed because `lock issues` reads the same as English such as `lock owners`. `"lock table " +
+// name` with no mode renders as `lock table` and a gap, which reads the same as
+// internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a variable the
+// scan cannot fold (such as one set from a call, a parameter, a range variable, or `+=`, or passed
+// to `fmt.Sprintf`), or split across calls such as `strings.Builder` or `strings.Join` rather than
+// `+`, renders as a gap or separate literals because its text is known only at run time. An
+// advisory or row lock written without `select` or `perform` (such as `values
+// (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
+// literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
+// missed because the Go scan requires `select` or `perform` beside those clauses, matches only
+// literal `owner_lock` modes, and does not strip SQL comments from Go strings. A lock-only
+// function in a schema other than `public` or none, or with a double-quoted name or a `$` in its
+// name, is missed because the migration scan reads only unquoted names in schema `public` or with
+// no schema. A lock-only function whose body is not dollar-quoted (such as a single-quoted body, a
+// `begin atomic` body, or a `return` body) or whose language is neither `plpgsql` nor `sql` is
+// missed because the scan reads only a dollar-quoted body in `plpgsql` or `sql`. A `plpgsql` or
+// `sql` lock-only body with anything beside `begin`, `end`, table locks, and bare `select` or
+// `perform` calls of waiting advisory locks or known lock functions (such as a `declare` section,
+// a trailing `return;`, control flow, a row lock, or an advisory lock with a `from` clause) is
+// missed because the body check admits only those statements and cannot prove that a `declare` or
+// other statement does no work. A lock-only function whose name a later migration defines again
+// with different argument types (such as lock-only `f(int)` followed by non-lock-only `f(text)`)
+// is missed because the scan keys functions by name alone and deletes the name on the later
+// definition. A lock-only function renamed or moved with `alter function` (such as `alter function
+// … rename to`) is missed because the scan reads only `create` or `create or replace function`
+// statements. A procedure (`create procedure` and `call`) is missed because the scan reads only
+// `create function` and `select` or `perform`. A lock-only function whose body calls another lock
+// function defined in a later statement or migration is missed because the scan reads migrations
+// in one forward pass in version order. A lock-only function defined anywhere outside
+// `internal/dispatch/store/migrations/*.up.sql` (or dynamically inside a `do` block) is missed
+// because the scan reads only top-level `create function` statements in those forward migrations.
+// A call to a lock function in any form other than one bare `select f(…)` or `perform f(…)` in
+// schema `public` or none (such as `select * from f()`, `select f(); select 1`, `select f(),
+// g()`, `select pg_catalog.f()`, a quoted name, or a call inside `with` or `do`) is missed because
+// the scan checks only a single bare `select` or `perform` of an unquoted name in schema `public`
+// or none. The server's code and migrations hold none of these forms; review, not this test, holds
+// a new one to the rule.
 //
 // An exemption's reason is checked as far as its statement shows it (lockWaitReason.problem): a
 // row lock whose answer its caller reads selects data, neither a constant, a bare advisory lock
@@ -441,6 +473,21 @@ begin
 end $planted$;
 `}},
 			names: []string{"internal/dispatch/api/planted_lock.go plantedLockFunctionCall takes a lock that waits", "select public.planted_lock()"},
+		},
+		{
+			name: "a call of a lock function after a nested comment and an E string in a migration, run through tx.Exec",
+			plant: func(t *testing.T) []moduleSource {
+				return withPlantedFile(t, sources, "plantedNestedCommentLockFunctionCall", `select public.planted_nested_lock()`)
+			},
+			migrations: []sqlMigration{{name: "99991231235959_planted_nested_lock.up.sql", text: `
+select E'it\'s; still a string';
+/* outer /* inner */ still a comment; */
+create or replace function public.planted_nested_lock() returns void language plpgsql as $$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('planted-nested'), 0);
+end $$;
+`}},
+			names: []string{"internal/dispatch/api/planted_lock.go plantedNestedCommentLockFunctionCall takes a lock that waits", "select public.planted_nested_lock()"},
 		},
 		{
 			name: "a table lock run through tx.Exec in an exempt function",

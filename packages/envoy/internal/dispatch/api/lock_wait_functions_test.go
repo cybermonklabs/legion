@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // sqlMigration is one forward migration of the server: its file's name and its text.
@@ -86,11 +88,12 @@ var (
 
 // lockFunctionsIn answers the lock functions migrations define, in the order given: each SQL
 // function in plpgsql or sql whose dollar-quoted body takes a lock that waits and does no other
-// work (lockOnlyBody). A later definition of a name replaces the earlier one.
+// work (lockOnlyBody), splitting each migration with pgmigrate.Statements. A later definition of a
+// name replaces the earlier one.
 func lockFunctionsIn(migrations []sqlMigration) map[string]bool {
 	functions := map[string]bool{}
 	for _, migration := range migrations {
-		for _, statement := range sqlStatementsOf(migration.text) {
+		for _, statement := range pgmigrate.Statements(migration.text) {
 			name, body, ok := functionDefinition(statement)
 			switch {
 			case !ok:
@@ -102,65 +105,6 @@ func lockFunctionsIn(migrations []sqlMigration) map[string]bool {
 		}
 	}
 	return functions
-}
-
-// sqlStatementsOf splits text, SQL, into its statements at each semicolon outside a quoted string,
-// a quoted name, a dollar-quoted string and a comment, with its comments left out, each statement
-// trimmed. It answers no empty statement.
-func sqlStatementsOf(text string) []string {
-	var statements []string
-	var statement strings.Builder
-	end := func() {
-		if trimmed := strings.TrimSpace(statement.String()); trimmed != "" {
-			statements = append(statements, trimmed)
-		}
-		statement.Reset()
-	}
-	for len(text) > 0 {
-		length := 1
-		switch {
-		case strings.HasPrefix(text, "--"), strings.HasPrefix(text, "/*"):
-			closer := "\n"
-			if text[0] == '/' {
-				closer = "*/"
-			}
-			length = len(text)
-			if at := strings.Index(text[2:], closer); at >= 0 {
-				length = 2 + at + len(closer)
-			}
-			statement.WriteByte(' ')
-			text = text[length:]
-			continue
-		case text[0] == ';':
-			end()
-			text = text[1:]
-			continue
-		case text[0] == '\'' || text[0] == '"':
-			length = len(text)
-			for at := 1; at < len(text); at++ {
-				if text[at] != text[0] {
-					continue
-				}
-				if at+1 < len(text) && text[at+1] == text[0] {
-					at++
-					continue
-				}
-				length = at + 1
-				break
-			}
-		case text[0] == '$':
-			if tag := dollarQuote.FindString(text); tag != "" {
-				length = len(text)
-				if at := strings.Index(text[len(tag):], tag); at >= 0 {
-					length = 2*len(tag) + at
-				}
-			}
-		}
-		statement.WriteString(text[:length])
-		text = text[length:]
-	}
-	end()
-	return statements
 }
 
 // functionDefinition answers the name, lowercased, and the body of statement where it defines a
@@ -195,7 +139,7 @@ func functionDefinition(statement string) (string, string, bool) {
 // (lockFunctionCall), or a table lock with no nowait (tableLockStatement).
 func lockOnlyBody(body string, known map[string]bool) bool {
 	locks := 0
-	for _, statement := range sqlStatementsOf(body) {
+	for _, statement := range pgmigrate.Statements(body) {
 		statement = strings.TrimPrefix(normalSQL(statement), "begin ")
 		if statement == "end" {
 			continue
