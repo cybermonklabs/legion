@@ -188,8 +188,9 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 }
 
 // TestWorkerMaintenanceKeepsWhatItFetched runs the worker with maintenance off, then on, then with
-// the origin gone: the pass deletes every loose object the comparisons wrote and leaves one pack,
-// and a worker with an empty cache still answers every question from what the pass kept.
+// the origin gone: the pass deletes every loose object the comparisons wrote and leaves only
+// promisor packs, and a worker with an empty cache still answers every question from what the
+// pass kept.
 //
 // Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
@@ -243,9 +244,6 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
 		t.Fatal("the comparisons wrote no loose object, so this test cannot see a pass delete them")
 	}
-	if n := count(t, objects, "pack/*.pack"); n < 2 {
-		t.Fatalf("the fetches left %d pack(s), so this test cannot see a pass join them", n)
-	}
 	// What a pass that stopped between moving loose objects aside and deleting them leaves.
 	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
 	leftover := filepath.Join(trashes, "loose-objects-left", "ab")
@@ -262,8 +260,8 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n != 0 {
 		t.Fatalf("%d loose objects after a maintenance pass, want 0", n)
 	}
-	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs != 1 || promisors != 1 {
-		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want one promisor pack", packs, promisors)
+	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs == 0 || promisors != packs {
+		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want only promisor packs", packs, promisors)
 	}
 	if _, err := os.Stat(filepath.Dir(leftover)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the trash an earlier pass left after the next pass: %v, want it gone", err)
@@ -684,8 +682,8 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	if p.TotalSeconds < p.HeldSeconds+blocked.Seconds() || p.HeldSeconds >= blocked.Seconds() {
 		t.Fatalf("pass held %gs and ran %gs, want the %gs stop in the time it ran and not in the time it held", p.HeldSeconds, p.TotalSeconds, blocked.Seconds())
 	}
-	if c := st.Git["repack"]; c.Calls != 1 || c.Seconds <= 0 {
-		t.Fatalf("git repack stats %+v, want the pass's one call", c)
+	if c := st.Git["pack-objects"]; c.Calls != 1 || c.Seconds <= 0 {
+		t.Fatalf("git pack-objects stats %+v, want the pass's one roll-up", c)
 	}
 	if c := st.Git["fetch"]; c.Calls < 2 || c.Seconds <= 0 {
 		t.Fatalf("git fetch stats %+v, want the two requests' fetches", c)
@@ -775,7 +773,8 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 // creates an empty objects/<xx> fanout directory before opening tmp_obj_XXXXXX inside it, so a
 // repack that runs prune-packed (rmdir) without holding the object store's write lock removes
 // that directory under the comparison and makes git merge-tree fail with
-// "unable to create temporary file: No such file or directory".
+// "unable to create temporary file: No such file or directory". A forward-merge answer on p14
+// before the pass fetches a second small pack, so the pass has packs to roll up.
 //
 // Not parallel: it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
@@ -800,6 +799,17 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 	}
 	if res.Answers[0].Verdict == conflicts.VerdictError {
 		t.Fatalf("setup question failed: %+v", res.Answers[0])
+	}
+	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo:  "o/r",
+		Base:  base,
+		Pairs: []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: o.SHA("p14")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetched.Answers[0].Error != "" {
+		t.Fatalf("forward-merge answer that fetches a second small pack: %+v", fetched.Answers[0])
 	}
 
 	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
@@ -837,12 +847,12 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 	}
 	releaseRepack()
 
-	testwait.Until(t, "lock-free repack finishing while a comparison holds the object-store read lock", func() (int64, bool) {
+	testwait.Until(t, "lock-free roll-up finishing while a comparison holds the object-store read lock", func() (int64, bool) {
 		st, ok := conflicts.Stats(h, "o/r")
 		if !ok {
 			return 0, false
 		}
-		calls := st.Git["repack"].Calls
+		calls := st.Git["pack-objects"].Calls
 		return calls, calls >= 1
 	})
 
@@ -860,10 +870,10 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 }
 
 // TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks checks that a maintenance pass on a
-// clone with several fetched packs writes new pack(s), deletes every old pack listed before the
-// repack, preserves a pack added by a fetch while the pass was paused in its repack, and still
-// answers every question from the maintained clone alone (origin moved away) identically to
-// NewUnchangedHandler.
+// clone with several fetched packs writes one new promisor pack, removes every pack it rolled up
+// of those listed before its roll-up and keeps the others' files, preserves a pack added by a
+// fetch while the pass was paused before its roll-up, and still answers every question from the
+// maintained clone alone (origin moved away) identically to NewUnchangedHandler.
 //
 // Not parallel: it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
@@ -883,18 +893,6 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 
 	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
 	packDir := filepath.Join(objectsDir, "pack")
-	packStems := func() map[string]bool {
-		t.Helper()
-		matches, err := filepath.Glob(filepath.Join(packDir, "pack-*.pack"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stems := make(map[string]bool, len(matches))
-		for _, m := range matches {
-			stems[strings.TrimSuffix(filepath.Base(m), ".pack")] = true
-		}
-		return stems
-	}
 
 	ask := func(client *conflicts.Client, qs ...conflicts.Question) []conflicts.Answer {
 		t.Helper()
@@ -919,12 +917,14 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	// Two separate fetches before maintenance so the clone holds several packs.
 	ask(changedClient, q1)
 	ask(changedClient, q2)
-	oldPacks := packStems()
-	if len(oldPacks) < 2 {
-		t.Fatalf("fetches before maintenance left %d pack(s), want at least 2", len(oldPacks))
+	oldPacks := clonePacks(t, packDir)
+	checkPromisors(t, packDir, oldPacks)
+	rolled := rolledPacks(oldPacks)
+	if len(rolled) < 2 {
+		t.Fatalf("the %d packs the fetches before maintenance left roll %d, so this test cannot see a pass roll them", len(oldPacks), len(rolled))
 	}
 
-	// Start a pass and stop it just before stage b's repack (after stage a listed oldPacks).
+	// Start a pass and stop it just before stage b's roll-up (after stage a listed oldPacks).
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -941,16 +941,11 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	}
 	testwait.Receive(t, "maintenance pass reaching its repack", reached)
 
-	// Fetch commits the clone lacks while the pass is paused in its repack.
+	// Fetch commits the clone lacks while the pass is paused before its roll-up.
 	ask(changedClient, q3, q4)
-	addedPacks := make(map[string]bool)
-	for stem := range packStems() {
-		if !oldPacks[stem] {
-			addedPacks[stem] = true
-		}
-	}
-	if len(addedPacks) == 0 {
-		t.Fatal("fetch while paused in repack added no new pack")
+	added := addedPacks(clonePacks(t, packDir), oldPacks)
+	if len(added) == 0 {
+		t.Fatal("fetch while paused before the roll-up added no new pack")
 	}
 
 	releaseRepack()
@@ -964,31 +959,29 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 		t.Fatalf("%d loose objects remain after maintenance pass, want 0", n)
 	}
 
-	afterPacks := packStems()
-	for stem := range oldPacks {
-		if afterPacks[stem] {
-			t.Fatalf("old pack %s still present after maintenance pass", stem)
-		}
-		for _, ext := range []string{".pack", ".idx", ".rev", ".promisor", ".bitmap", ".mtimes"} {
-			if _, err := os.Stat(filepath.Join(packDir, stem+ext)); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("old pack file %s%s still present after maintenance pass: %v", stem, ext, err)
-			}
+	afterPacks := clonePacks(t, packDir)
+	checkPromisors(t, packDir, afterPacks)
+	checkRemoved(t, packDir, rolled)
+	for stem, old := range oldPacks {
+		if p, ok := afterPacks[stem]; !rolled[stem] && (!ok || !os.SameFile(p.info, old.info)) {
+			t.Fatalf("old pack %s the pass did not roll after the pass: present %v, want the same file", stem, ok)
 		}
 	}
-	for stem := range addedPacks {
-		if !afterPacks[stem] {
-			t.Fatalf("pack %s added by fetch during repack was removed", stem)
+	for _, stem := range added {
+		if _, ok := afterPacks[stem]; !ok {
+			t.Fatalf("pack %s added by fetch during the pass was removed", stem)
 		}
 	}
-	var newPacks int
-	for stem := range afterPacks {
-		if !oldPacks[stem] && !addedPacks[stem] {
-			newPacks++
+	var newPacks []string
+	for _, stem := range addedPacks(afterPacks, oldPacks) {
+		if !slices.Contains(added, stem) {
+			newPacks = append(newPacks, stem)
 		}
 	}
-	if newPacks == 0 {
-		t.Fatalf("no new repacked pack found; after=%v added=%v", afterPacks, addedPacks)
+	if len(newPacks) != 1 {
+		t.Fatalf("the pass wrote packs %v, want one; fetched during the pass: %v", newPacks, added)
 	}
+	checkRollUp(t, afterPacks[newPacks[0]], oldPacks, rolled)
 
 	// Record NewUnchangedHandler's answers while the origin is still reachable, then move the
 	// origin away and verify a fresh handler on the maintained clone alone answers identically.

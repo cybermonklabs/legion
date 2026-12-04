@@ -64,6 +64,10 @@ func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
 	return release
 }
 
+// RollCount exposes rollCount: how many of the lightest packs, of object counts sorted ascending,
+// a maintenance pass rolls into one.
+func RollCount(weights []int64) int { return rollCount(weights) }
+
 // sumRepos adds count over every repository h holds.
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)

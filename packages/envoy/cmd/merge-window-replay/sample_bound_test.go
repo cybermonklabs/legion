@@ -494,8 +494,8 @@ func TestBoundMode(t *testing.T) {
 			if c := got.WarmTarget.Git["merge-tree"]; c.Calls <= 0 || c.Seconds <= 0 {
 				t.Errorf("warm_target.git[merge-tree] = %+v, want the phase's merge-tree calls", c)
 			}
-			if c := got.WarmTarget.Git["repack"]; c.Calls != 1 {
-				t.Errorf("warm_target.git[repack] = %+v, want the placed pass's one repack", c)
+			if c := got.WarmTarget.Git["pack-objects"]; c.Calls != 1 {
+				t.Errorf("warm_target.git[pack-objects] = %+v, want the placed pass's one roll-up", c)
 			}
 		})
 	}
