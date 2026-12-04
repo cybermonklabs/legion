@@ -305,11 +305,21 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 // and Layout.AgreeWithReadBack answers from the whole document, which a caller holding only the
 // blocks first to last does on a whole read of its own.
 //
+// first and last are the window in doc, the document the write made; l records before, the
+// document it was made from, whose blocks outside that window are doc's own blocks unchanged. So
+// the window's last index in before is its index in doc less what the write added to the
+// document's block count, which is the index the layout's own records are read by, and a write
+// that inserts where it changes nothing names an empty window there. The window is undecided
+// where before and the layout's records do not answer for one document.
+//
 // A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
 // copied into no new node and dropped by no half, as AgreeWithReadBack leaves one: the read-back
 // of such a block refuses, so the answer is doc as it was.
 func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
-	if l == nil || !l.measuredBlocks {
+	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) || len(l.blocks) != len(l.ends) {
+		return nil, false
+	}
+	if first < 0 || last >= len(doc.Children) || last < first {
 		return nil, false
 	}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
@@ -337,7 +347,11 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		out.Children = kept
 		last -= dropped
 	}
-	backs, ok := l.readBackWindow(out, first, last)
+	beforeLast := last - (len(out.Children) - len(before.Children))
+	if beforeLast < first-1 || beforeLast >= len(before.Children) {
+		return nil, false
+	}
+	backs, ok := l.readBackWindow(out, first, last, beforeLast)
 	if !ok {
 		return out, true
 	}
@@ -348,7 +362,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		}
 		return true
 	})
-	stale, known := l.staleSpreadsIn(before, first, last)
+	stale, known := l.staleSpreadsIn(before, first, beforeLast)
 	for index := first; index <= last; index++ {
 		window := &Node{Type: "doc", Children: []*Node{out.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
@@ -369,14 +383,18 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 // readBackWindow is the nodes each of doc's blocks first to last reads back as, and false where
 // one of them does not read back at all or the document would not read back whole: the base
 // leaves the tree as it is where ReadBack of the whole document fails (AgreeWithReadBack).
-func (l *Layout) readBackWindow(doc *Node, first, last int) ([][]*Node, bool) {
-	if first < 0 || last >= len(doc.Children) || last < first {
+//
+// first to beforeLast is that same window in the document l records, whose blocks the padding of
+// every block outside the window is read from; the two windows differ by what the write added to
+// the document's block count, and beforeLast is first-1 where the write changed no block of it.
+func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*Node, bool) {
+	if first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(l.blocks) {
 		return nil, false
 	}
 	labels := l.footnoteKeys()
 	padding := 0
 	for index, record := range l.blocks {
-		if index >= first && index <= last {
+		if index >= first && index <= beforeLast {
 			continue
 		}
 		if record.flags&blockReadsBack == 0 && l.measuredBlocks {
@@ -415,16 +433,19 @@ func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
 }
 
 // staleSpreadsIn is StaleSpreads over before's blocks first to last alone: a write reads the
-// spreads of the blocks it changed, which are the ids spreadDifferences visits there.
+// spreads of the blocks it changed, which are the ids spreadDifferences visits there. A window
+// holding no block of before, which a write that changed none of them leaves, answers no stale
+// spread and leaves none unknown.
 func (l *Layout) staleSpreadsIn(before *Node, first, last int) (map[string]bool, bool) {
-	backs, ok := l.readBackWindow(before, max(first, 0), min(last, len(before.Children)-1))
+	first, last = max(first, 0), min(last, len(before.Children)-1)
+	backs, ok := l.readBackWindow(before, first, last, last)
 	if !ok {
 		return nil, false
 	}
 	stale := map[string]bool{}
-	for index := max(first, 0); index <= min(last, len(before.Children)-1); index++ {
+	for index := first; index <= last; index++ {
 		window := &Node{Type: "doc", Children: []*Node{before.Children[index]}}
-		back := &Node{Type: "doc", Children: backs[index-max(first, 0)]}
+		back := &Node{Type: "doc", Children: backs[index-first]}
 		spreadDifferences(window, back, 0, 0, func(node, _ *Node) {
 			stale[blockIDOf(node)] = true
 		})
