@@ -89,8 +89,8 @@
     "micromark-extension-gfm-task-list-item": "2.1.0",
     "micromark-util-classify-character": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "react-router-dom": "^6",
     "remark-frontmatter": "^5.0.0",
     "tailwindcss": "^4.3.3"
