@@ -1,21 +1,42 @@
 /**
- * INFRA-6968's row A30 (check `c-acts`, Verification version 18): no view of the new issue page
+ * INFRA-6968's row A30 (check `c-acts`, Verification version 20): no view of the new issue page
  * draws its first screen, runs a longer task after the view row's first drawing, or answers Enter
  * or a view control's press, more slowly than the base's build does, read at 1440×900 with a mouse
  * and at 390×844 by touch with the processor slowed four times, on the views seed
  * (`issue-page-views-seed.ts`).
  *
- * **One Job, two builds.** Two Dispatch servers run on one database (two-process mode, `bun run
- * e2e:multiprocess`): process A serves this tree's web build, the head under test, and process B
- * serves the base's, the web dist `DISPATCH_E2E_WEB_DIST_B` names (a path from packages/envoy).
- * Both servers are built at the head, since the pull request changes no server code. A sample of a
- * build is a new browser context pinned to that build's process for every request
- * (`processPinCookie`, `e2e/harness-processes.ts`), set before the context's first navigation: `a`
- * for the head, `b` for the base. Each sample ends by reading the entry chunk the page loaded and
- * holding it to the one that process's `index.html` names (`entryChunkOf`), as
- * `cross-build.multiprocess.e2e.ts` does, so a pin that sent a sample to the other build is a
- * failure and not a comparison of one build with itself. Two builds served from one dist are an
- * A/A comparison, which passes every act.
+ * **One Job, two builds, one process.** Two Dispatch servers run on one database (two-process
+ * mode, `bun run e2e:multiprocess`), both built at the head, since the pull request changes no
+ * server code, and process A serves every request of every sample, of either build: the page, its
+ * assets, its API, its event stream and its live socket, so both builds meet one server's state
+ * and contention. A serves two web roots from its one dist (`webDistOf("a")`, this tree's
+ * `web/dist`): the Job merges the base's build into it before the harness starts, copying every
+ * file of the base's `assets/` (`DISPATCH_E2E_WEB_DIST_B`, a path from packages/envoy) that A's
+ * lacks, and the base's `index.html` to `index-b.html` (`baseDocumentFile`) beside A's own. Vite
+ * hashes every file under `assets/`, so the two builds' chunks merge without a clash. A sample of
+ * a build is a new browser context pinned to process A (`processPinCookie`,
+ * `e2e/harness-processes.ts`) and, for the base, carrying the document cookie
+ * (`pageDocumentCookie`) that makes the round-robin proxy ask A for `index-b.html` in place of
+ * the page a navigation names: both builds' documents
+ * come from A's `servePage`, both builds' chunks from its `serveAsset`, and the cookies are set
+ * before the context's first navigation (`sampleOf`, through `servingCookies`: the one place that
+ * decides how a build is served). Process B still runs, serving the base's own dist
+ * (`web/dist-b`) and no sample: while it does, the base's build stays live in Dispatch's
+ * `server_processes`, so the server neither closes the base's live sockets once only one build has
+ * been live for an hour nor lists one live build in its update banner, which a run of hours would
+ * meet. Before the first round the row checks that A's dist holds the merge whole (`unmergedBase`)
+ * and fails naming what is missing: a Job that did not merge serves the base from no root. Each
+ * sample ends by reading the entry chunk the page loaded and holding it to the one that its build's
+ * own `index.html` names (`entryChunkOf`), as `cross-build.multiprocess.e2e.ts` does, so a
+ * navigation that was not served the build's document is a failure and not a comparison of one
+ * build with itself.
+ *
+ * **The kind of run.** The Job names the commit of each build: `VIEWS_ACTS_BASE_COMMIT`, the
+ * base's, and `VIEWS_ACTS_HEAD_COMMIT`, the one built into the head's dist (`web/dist`): the
+ * head's in mode `ab`, the base's in mode `aa`, the control's in mode `ctl`. Each must be 40
+ * hexadecimal characters, or the row fails at once, naming the variable. The run is an A/A run
+ * where the two are the same commit, and an A/B run where they differ; the commits give the kind
+ * and no flag does (`runOf`, `e2e/acts-interval.ts`).
  *
  * **What one sample takes.** In its context, at one size, each of the size's 18 acts once
  * (`takeActs`, `e2e/issue-page-views.ts`): each of five views' cold load to its first screen
@@ -25,16 +46,17 @@
  * it, in a chain that starts from a fresh load of Dashboard. That is 36 acts in all. A run of one
  * part of them (below) takes the acts of that part alone, and only the steps those acts need.
  *
- * **How many samples.** A round takes a sample of each build at each size that holds one of the
+ * **How many rounds.** A round takes a sample of each build at each size that holds one of the
  * run's acts, the two builds in an order that alternates from round to round (`buildOrder`: base
- * then head, then head then base), so neither goes first every time, in one Chromium. At least 10
- * rounds are taken, and on, a round at a time, until every act with no timeout has a 95 % interval
- * within 5 % of the base's mean on either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`). Cold
+ * then head, then head then base), so neither goes first every time, in one Chromium. At least
+ * `MIN_ROUNDS` (10) rounds are taken, and on, a round at a time, until every act with no timeout
+ * has a 95 % interval at most 5 % on either side, up to `MAX_ROUNDS` (100) (`mayStop`,
+ * `e2e/acts-interval.ts`). The stopping rule is fixed before the run: no run samples past it. Cold
  * loads wait up to `ACTS_LOAD_BOUND_MS` (300 s); a sample that reaches a wait's bound is kept with
  * its round, set and build rather than dropped or throwing out the row.
  *
  * **Four parts, one Job each.** All 36 acts in one Job do not fit the 43,200 s that the cluster's
- * `build-jobs` policy allows the `build` class: 40 rounds and a second set take longer at the
+ * `build-jobs` policy allows the `build` class: the rounds and a second set take longer at the
  * paces measured. `VIEWS_ACTS_PART` splits a run (`e2e/acts-parts.ts`): `1440-loads` and
  * `390-loads`, the cold load and the longest task after the view row of each view at that size
  * (10 acts each), and `1440-keys` and `390-keys`, Enter in Spec and in Conversation and the press
@@ -45,37 +67,43 @@
  * run takes all 36 acts, as one Job. The rule above and below is the same for a part and for the
  * whole.
  *
- * **The interval and the verdict** (`e2e/acts-interval.ts`). An act's interval is the head's mean
- * change against the base's, from Welch's t-test on the two builds' means, as a share of the
- * base's mean. An act whose interval lies wholly above 0 % (its lower end above 0, with no margin)
- * is flagged. After the first set ends, each flagged act with no timeout is sampled again, alone,
- * taking only the steps that act needs, with a fresh set of samples of each build under the same
- * rule. An act fails only where that second interval also lies wholly above 0 %. An act whose
- * interval is still wider than 5 % at 40 samples, in either set, has no pass. An act with a
- * timed-out sample has no pass whatever its interval and goes to the architect in the failure.
+ * **The interval and the verdict** (`e2e/acts-interval.ts`). The head's change against the base is
+ * read as a paired measure: in each round, `ln(head / base)` of that round's two samples, and over
+ * the rounds the mean of those logs and its 95 % t-interval with one degree of freedom fewer than
+ * the pairs, both turned into percent by `exp(x) - 1`. A round is a pair only where both builds
+ * read a time in it, and the interval takes the pairs. An act whose interval lies wholly above
+ * 0 % (its lower end above 0, with no margin) is flagged, and in an A/A run an act whose interval
+ * lies wholly below 0 % is flagged too. After the first set ends, each flagged act with no
+ * timeout is sampled again, alone, taking only the steps that act needs, with a fresh set of
+ * rounds under the same rule. An act fails only where its second interval lies wholly on the same
+ * side of 0 % as its first: above 0 % in an A/B run, a faster head being no failure, and either
+ * side in an A/A run. An act whose interval is still wider than 5 % on either side at 100 rounds,
+ * in either set, has no pass. An act with a timed-out sample has no pass whatever its interval
+ * and goes to the architect in the failure.
  *
- * At the end the row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's
- * build was made from (`VIEWS_ACTS_BASE_COMMIT`), `part`, the part the run took (its name, or
- * `all`), and `acts`: for each act of the run at each size, each build's sample count, mean and
- * samples, the interval and its half-width, whether the first set flagged it, and a flagged act's
- * second set the same way, plus any timeouts its samples hit. It passes where no act fails, every
- * act has a pass, and no sample timed out; its failure names each failed act, each act without a
- * pass, and each act with a timeout, with its timeouts and its interval and half-width. After each
- * round it prints `VIEWS-ACTS-V18-ROUND <json>`: the part, the set, the round, and for each act
- * this round's own reading of each build (its time in ms or `{ timedOut }`) and the change and
- * half-width so far, so a Job stopped at its deadline before a set ends leaves every sample it
- * took.
+ * At the end the row prints one line, `VIEWS-ACTS-V20 <json>`: `baseCommit` and `headCommit`, the
+ * commits of the two builds, `kind`, `A/B` or `A/A`, `part`, the part the run took (its name, or
+ * `all`), and `acts`: for each act of the run at each size, its first set's rounds, pairs, change,
+ * low, high and half-width and every round's two readings, whether the first set flagged it and on
+ * which side, a flagged act's second set the same way, and any timeouts its samples hit. It passes
+ * where no act fails, every act has a pass, and no sample timed out; its failure names each failed
+ * act, each act without a pass, and each act with a timeout, with its timeouts and its interval
+ * and half-width. After each round it prints `VIEWS-ACTS-V20-ROUND <json>`: the part, the set, the
+ * round, and for each act this round's own reading of each build (its time in ms or `{ timedOut
+ * }`) and the change, low, high and half-width so far, so a Job stopped at its deadline before a
+ * set ends leaves every sample it took.
  *
  * **Where it runs.** Four Jobs (4 CPUs each) of the orchestrator's, one for each part, each make
  * the two builds; the row is no part of a run on one build. It skips, and a skip is no pass of
- * `c-acts`, unless `VIEWS_ACTS_BASE_COMMIT` names the base's commit, `DISPATCH_E2E_PROCESSES` is
- * `2` and the two processes serve two web dists (`webDistOf("a")` differs from `webDistOf("b")`),
- * each with an `index.html`. CI's two-process job serves two dists as well (`web/dist` and
- * `web/dist-b`, both built from this tree) but sets no commit, so the row skips there and writes
- * no seed.
+ * `c-acts`, unless the two commit variables name the builds' commits, `DISPATCH_E2E_PROCESSES` is
+ * `2` and the two processes' web dists differ (`webDistOf("a")` from `webDistOf("b")`), each with
+ * an `index.html`; and it fails, before it writes the seed, where A's dist lacks the Job's merge of
+ * the base's build. CI's two-process job serves two dists as well (`web/dist` and `web/dist-b`,
+ * both built from this tree) but sets neither commit variable, so the row skips there and writes
+ * no seed. Where only one variable is set, or one is no commit, the row fails instead of skipping.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 
@@ -84,24 +112,31 @@ import {
   type ActResult,
   type Build,
   buildOrder,
+  COMMIT_VARIABLES,
   compare,
-  flagged,
+  FIRST_SET,
+  flaggedSide,
+  hasTimeout,
   isTimeout,
-  MAX_SAMPLES,
+  MAX_ROUNDS,
   mayStop,
   narrow,
   problems,
+  type Round,
   report,
   reportJson,
-  type SetOutcome,
-  type TimeoutRecord,
+  runOf,
+  SECOND_SET,
+  type SetName,
 } from "./acts-interval";
 import { actsOfRun } from "./acts-parts";
 import { baseUrl } from "./api";
 import {
+  baseDocumentFile,
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
+  pageDocumentCookie,
   processPinCookie,
   webDistOf,
 } from "./harness-processes";
@@ -122,21 +157,38 @@ import { expectSeedRead, type ViewsSeed, viewsSeedOnce } from "./issue-page-view
 // its round, and the line the row prints holds every sample.
 test.use({ trace: "off" });
 
-/** The process each build is served by. */
-const PROCESS_OF: Record<Build, DispatchProcess> = { base: "b", head: "a" };
+/** The process that serves every sample, of either build. */
+const SERVED_BY: DispatchProcess = "a";
 
-/** The commit the Job built into the base's web dist (`web/dist-b`, `DISPATCH_E2E_WEB_DIST_B`),
- *  which the row prints, so a log names the base it measured against. CI's two-process job sets
- *  none. */
-const baseCommit = (process.env.VIEWS_ACTS_BASE_COMMIT ?? "").trim();
+/** The process whose web dist holds each build's own `index.html`: A's the head's, B's the base's.
+ *  B serves no sample, but its dist is where the base's build comes from, and its running keeps
+ *  the base's build live. */
+const DIST_PROCESS: Record<Build, DispatchProcess> = { base: "b", head: "a" };
 
-/** What the row's second process lacks, or undefined where both builds are there. */
+/** The cookies a sample of `build` carries from before its first navigation: every request of the
+ *  context goes to `SERVED_BY`, and the base's navigations are asked of it as `baseDocumentFile`,
+ *  the base's `index.html`, while the head's are asked of it as they are. The one place that decides
+ *  how a build is served. */
+function servingCookies(build: Build) {
+  return [
+    { name: processPinCookie, url: baseUrl, value: SERVED_BY },
+    ...(build === "base"
+      ? [{ name: pageDocumentCookie, url: baseUrl, value: baseDocumentFile }]
+      : []),
+  ];
+}
+
+/** What the row's builds lack, or undefined where both are there. A run that names one commit and
+ *  not the other, or a commit that is not 40 hexadecimal characters, fails here (`runOf`), naming
+ *  the variable; a run that names neither, as CI's two-process job does, lacks the Job's builds. */
 function missingBuild(): string | undefined {
-  if (baseCommit === "") {
-    return "VIEWS_ACTS_BASE_COMMIT is unset: the Job of check c-acts names the commit it built into the base's web dist, and CI's two-process job serves two builds of this tree's source";
+  const variables = Object.values(COMMIT_VARIABLES);
+  if (variables.every((name) => (process.env[name] ?? "").trim() === "")) {
+    return `neither ${variables.join(" nor ")} is set: the Job of check c-acts names the commit of each of its two builds, and CI's two-process job serves two builds of this tree's source`;
   }
+  runOf(process.env);
   if (harnessProcessCount !== 2) {
-    return "DISPATCH_E2E_PROCESSES is not 2, so one Dispatch server runs and there is one build";
+    return "DISPATCH_E2E_PROCESSES is not 2, so Dispatch B does not run, and with it the base's build is live in no process";
   }
   const head = webDistOf("a");
   const base = webDistOf("b");
@@ -149,6 +201,28 @@ function missingBuild(): string | undefined {
   return undefined;
 }
 
+/** What the Job's merge of the base's build into A's dist lacks, or no entry where it is whole:
+ *  `baseDocumentFile` holding the bytes of the base's `index.html`, and each file of the base's
+ *  `assets/`. A30 serves the base from A's dist, so a missing file is a base that no root serves. */
+function unmergedBase(): string[] {
+  const head = webDistOf("a");
+  const base = webDistOf("b");
+  const lacking: string[] = [];
+  const document = join(head, baseDocumentFile);
+  if (!existsSync(document)) {
+    lacking.push(`${document}, a copy of ${join(base, "index.html")}`);
+  } else if (!readFileSync(document).equals(readFileSync(join(base, "index.html")))) {
+    lacking.push(`${document}, whose bytes are not ${join(base, "index.html")}'s`);
+  }
+  for (const name of readdirSync(join(base, "assets"), { recursive: true })) {
+    const file = join("assets", String(name));
+    if (statSync(join(base, file)).isFile() && !existsSync(join(head, file))) {
+      lacking.push(join(head, file));
+    }
+  }
+  return lacking;
+}
+
 let written: ViewsSeed | undefined;
 
 test.beforeAll(async () => {
@@ -159,14 +233,20 @@ test.beforeAll(async () => {
   // A name of `VIEWS_ACTS_PART` that is no part's fails here, before the seed is written.
   actsOfRun(process.env.VIEWS_ACTS_PART);
   if (missingBuild() !== undefined) return;
+  const lacking = unmergedBase();
+  if (lacking.length > 0) {
+    throw new Error(
+      `A30 serves both builds from process A's web dist, ${webDistOf("a")}, and the Job's merge of the base's build into it is not whole: it lacks ${lacking.slice(0, 10).join("; ")}${lacking.length > 10 ? `; and ${lacking.length - 10} more` : ""}`
+    );
+  }
   written = await viewsSeedOnce();
 });
 
 /**
- * One sample of the acts `wanted` (keys from `actKeys`) at `size`, in a new context pinned to
- * `build`'s process, with the processor slowed four times. The pin is set before the context's
- * first navigation, so the page, its API, its event stream and its websockets all come from the
- * one process.
+ * One sample of the acts `wanted` (keys from `actKeys`) at `size`, in a new context served as
+ * `servingCookies` says for `build`, with the processor slowed four times. The cookies are set
+ * before the context's first navigation, so the page, its API, its event stream and its websockets
+ * all come from process A, and the page from the build's own `index.html`.
  */
 async function sampleOf(
   browser: Browser,
@@ -175,23 +255,22 @@ async function sampleOf(
   build: Build,
   wanted: readonly string[]
 ): Promise<Map<string, ActReading>> {
-  const served = PROCESS_OF[build];
+  const dist = webDistOf(DIST_PROCESS[build]);
   let readings = new Map<string, ActReading>();
   await withViews(browser, seed, size, async (page, context) => {
-    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: served }]);
+    await context.addCookies(servingCookies(build));
     await recordActs(page);
     await withSlowedProcessor(page, async () => {
       readings = await takeActs(page, seed, size, wanted);
     });
-    // The entry chunk the page loaded is the one that process's own `index.html` names. Nothing
+    // The entry chunk the page loaded is the one that the build's own `index.html` names. Nothing
     // else in a sample can tell the base's page from the head's.
     const loaded = await page
       .locator('head > script[type="module"][src^="/assets/"]')
       .getAttribute("src");
-    expect(
-      loaded,
-      `the ${build}'s sample was served by process ${served}'s page: ${webDistOf(served)}`
-    ).toBe(entryChunkOf(webDistOf(served)));
+    expect(loaded, `the ${build}'s sample was served the ${build}'s page: ${dist}`).toBe(
+      entryChunkOf(dist)
+    );
   });
   const unread = wanted.filter((key) => !readings.has(key));
   if (unread.length > 0) {
@@ -201,91 +280,72 @@ async function sampleOf(
 }
 
 /**
- * A set of samples of the acts `wanted`, round-robin between the builds, until `mayStop` says it
+ * A set of rounds of the acts `wanted`, round-robin between the builds, until `mayStop` says it
  * may: one round takes a sample of each build at each size that holds a wanted act, in the order
  * `buildOrder` gives it, and a sample takes only the steps its size's wanted acts need. `label`
  * names the set in a failure and in the round's progress line, and `part` names the part of the
- * acts the run takes (`acts-parts.ts`), which both carry too. A sample's timeout is kept on its act
- * with the round, set and build rather than thrown, and `VIEWS-ACTS-V18-ROUND` carries each act's
- * own reading for that round.
+ * acts the run takes (`acts-parts.ts`), which both carry too. Each act keeps every round as the
+ * two builds' readings, so a sample's timeout stays on its round, and `VIEWS-ACTS-V20-ROUND`
+ * carries each act's own readings for that round.
  */
 async function sampleSet(
   browser: Browser,
   seed: ViewsSeed,
   wanted: readonly string[],
-  label: string,
+  label: SetName,
   part: string
-): Promise<Map<string, SetOutcome>> {
-  const samples = new Map(
-    wanted.map((key) => [
-      key,
-      { base: [] as number[], head: [] as number[], timeouts: [] as TimeoutRecord[] },
-    ])
-  );
-  for (let round = 0; round < MAX_SAMPLES; round += 1) {
+): Promise<Map<string, Round[]>> {
+  const samples = new Map<string, Round[]>(wanted.map((key) => [key, []]));
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const started = Date.now();
-    const roundReadings = new Map<string, Partial<Record<Build, ActReading>>>(
-      wanted.map((key) => [key, {}])
-    );
     let roundTimeouts = 0;
     for (const size of ACTS_SIZES) {
       const wantedHere = actKeys(size).filter((key) => wanted.includes(key));
       if (wantedHere.length === 0) continue;
+      const readings: Partial<Record<Build, Map<string, ActReading>>> = {};
       for (const build of buildOrder(round)) {
-        let readings: Map<string, ActReading>;
         try {
-          readings = await sampleOf(browser, seed, size, build, wantedHere);
+          readings[build] = await sampleOf(browser, seed, size, build, wantedHere);
         } catch (error) {
           throw new Error(
             `A30, part ${part}, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error }
           );
         }
-        for (const [key, reading] of readings) {
-          const current = roundReadings.get(key);
-          if (current !== undefined) current[build] = reading;
-          const entry = samples.get(key);
-          if (entry === undefined) continue;
-          if (isTimeout(reading)) {
-            roundTimeouts += 1;
-            entry.timeouts.push({
-              build,
-              round: round + 1,
-              set: label,
-              words: reading.timedOut,
-            });
-          } else {
-            entry[build].push(reading);
-          }
+      }
+      for (const key of wantedHere) {
+        const base = readings.base?.get(key);
+        const head = readings.head?.get(key);
+        if (base === undefined || head === undefined) {
+          throw new Error(
+            `A30, part ${part}, ${label}, round ${round + 1}: the two builds' samples at ${sizeName(size)} do not both read ${key}`
+          );
         }
+        if (isTimeout(base)) roundTimeouts += 1;
+        if (isTimeout(head)) roundTimeouts += 1;
+        samples.get(key)?.push({ base, head });
       }
     }
     const wider =
       round === 0
         ? "n/a"
         : [...samples.values()].filter(
-            (one) =>
-              one.timeouts.length === 0 &&
-              one.head.length >= 2 &&
-              one.base.length >= 2 &&
-              !narrow(compare(one.head, one.base))
+            (rounds) => !rounds.some(hasTimeout) && !narrow(compare(rounds))
           ).length;
     console.log(
-      `A30 part ${part}, ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}, timed out: ${roundTimeouts}`
+      `A30 part ${part}, ${label}, round ${round + 1} of at most ${MAX_ROUNDS}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}, timed out: ${roundTimeouts}`
     );
-    // The round's own samples, and each act's change and half-width so far, on one line: a Job
-    // stopped at its deadline before the set ends still leaves every sample it took in its log,
-    // and a reader sees how far each act is from the rule while the set runs. It changes no
-    // sample and no decision: the rule below reads the same samples whether or not this prints.
+    // The round's own readings, and each act's paired change, interval and half-width so far, on
+    // one line: a Job stopped at its deadline before the set ends still leaves every sample it
+    // took in its log, and a reader sees how far each act is from the rule while the set runs. It
+    // changes no sample and no decision: the rule below reads the same rounds whether or not this
+    // prints.
     console.log(
-      `VIEWS-ACTS-V18-ROUND ${reportJson({
+      `VIEWS-ACTS-V20-ROUND ${reportJson({
         acts: Object.fromEntries(
-          [...samples].map(([key, one]) => {
-            const current = roundReadings.get(key);
-            const interval =
-              one.head.length >= 2 && one.base.length >= 2
-                ? compare(one.head, one.base).interval
-                : undefined;
+          [...samples].map(([key, rounds]) => {
+            const interval = compare(rounds)?.interval;
+            const current = rounds.at(-1);
             return [
               key,
               {
@@ -293,6 +353,8 @@ async function sampleSet(
                 change: interval?.change,
                 halfWidth: interval?.halfWidth,
                 head: current?.head,
+                high: interval?.high,
+                low: interval?.low,
               },
             ];
           })
@@ -304,21 +366,12 @@ async function sampleSet(
     );
     if (mayStop([...samples.values()])) break;
   }
-  return new Map(
-    [...samples].map(([key, one]) => [
-      key,
-      {
-        comparison:
-          one.head.length >= 2 && one.base.length >= 2 ? compare(one.head, one.base) : undefined,
-        timeouts: one.timeouts,
-      },
-    ])
-  );
+  return samples;
 }
 
 // SLOW(>=2s): the views seed, then rounds of two builds at two sizes, each a new context taking
 // the run's acts at its size (18 of them in a run of all the acts) with the processor slowed four
-// times, from at least 10 rounds to at most 40, and the flagged acts again.
+// times, from at least 10 rounds to at most 100, and the flagged acts again.
 test("A30 each view's first screen at a cold load, its longest task after the view row, Enter into the 12,000-word statement's editor and each view control's press are no slower than at the base, sampled round-robin from both builds @views", async ({
   browser,
 }) => {
@@ -332,49 +385,44 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
   );
   test.setTimeout(43_200_000);
   const seed = expectSeedRead(written);
+  const commits = runOf(process.env);
 
-  const first = await sampleSet(browser, seed, run.acts, "first set", run.part);
+  const first = await sampleSet(browser, seed, run.acts, FIRST_SET, run.part);
   const flaggedActs = [...first]
     .filter(
-      ([, outcome]) =>
-        outcome.timeouts.length === 0 &&
-        outcome.comparison !== undefined &&
-        flagged(outcome.comparison)
+      ([, rounds]) =>
+        !rounds.some(hasTimeout) && flaggedSide(compare(rounds), commits.kind) !== undefined
     )
     .map(([act]) => act);
   const second =
     flaggedActs.length === 0
-      ? new Map<string, SetOutcome>()
-      : await sampleSet(browser, seed, flaggedActs, "second set", run.part);
+      ? new Map<string, Round[]>()
+      : await sampleSet(browser, seed, flaggedActs, SECOND_SET, run.part);
 
   const results = new Map<string, ActResult>(
-    [...first].map(([act, outcome]) => {
+    [...first].map(([act, rounds]) => {
       const again = second.get(act);
-      const timeouts = [...outcome.timeouts, ...(again?.timeouts ?? [])];
-      return [
-        act,
-        {
-          ...(outcome.comparison === undefined ? {} : { first: outcome.comparison }),
-          ...(again?.comparison === undefined ? {} : { second: again.comparison }),
-          timeouts,
-        },
-      ];
+      return [act, { first: rounds, ...(again === undefined ? {} : { second: again }) }];
     })
   );
   console.log(
-    `VIEWS-ACTS-V18 ${reportJson({
-      acts: Object.fromEntries([...results].map(([act, result]) => [act, report(result)])),
-      baseCommit,
+    `VIEWS-ACTS-V20 ${reportJson({
+      acts: Object.fromEntries(
+        [...results].map(([act, result]) => [act, report(result, commits.kind)])
+      ),
+      baseCommit: commits.base,
+      headCommit: commits.head,
+      kind: commits.kind,
       part: run.part,
     })}`
   );
-  const { failed, timedOut, withoutPass } = problems(results);
+  const { failed, timedOut, withoutPass } = problems(results, commits.kind);
   expect(
     [
       ...failed.map((line) => `failed: ${line}`),
       ...withoutPass.map((line) => `no pass: ${line}`),
       ...timedOut.map((line) => `timed out: ${line}`),
     ],
-    "acts the head is measurably slower at than the base (failed: the interval of its mean change lies wholly above 0 % in each of two sets), acts whose interval is still wider than 5 % of the base's mean at 40 samples (no pass), and acts with a sample that reached a wait's bound (timed out), with the processor slowed four times"
+    "acts the head is measurably slower at than the base (failed: the interval of its paired change lies wholly above 0 % in each of two sets; in an A/A run, wholly on one side of 0 % in each), acts whose interval is still wider than 5 % on either side at 100 rounds (no pass), and acts with a sample that reached a wait's bound (timed out), with the processor slowed four times"
   ).toEqual([]);
 });

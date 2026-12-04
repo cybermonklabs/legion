@@ -1,34 +1,44 @@
 /**
  * The arithmetic of row A30's comparison with the base (`e2e/issue-page-acts.multiprocess.e2e.ts`,
- * check `c-acts`), kept apart from the browser so a unit test reads each rule alone
- * (`e2e/__tests__/acts-interval.test.ts`).
+ * check `c-acts`, Verification version 20), kept apart from the browser so a unit test reads each
+ * rule alone (`e2e/__tests__/acts-interval.test.ts`).
  *
- * Each act is sampled round-robin from two builds, the head's and the base's. The head's change
- * against the base is the head's mean over the base's, less one, and its 95 % interval comes from
- * Welch's t-test on the two builds' means: the difference of the means, its standard error
- * `sqrt(s_h² / n_h + s_b² / n_b)`, the Welch-Satterthwaite degrees of freedom, and the two-sided
- * 95 % quantile of the t distribution at those degrees. The interval and its half-width are then
- * divided by the base's mean, so both read as a share of the base. A set of samples may stop once
- * every act has at least `MIN_SAMPLES` of each build and either every act's half-width is at most
- * `NARROW` or the set holds `MAX_SAMPLES`.
+ * A round takes one sample of each build, the head's and the base's, in an order that alternates
+ * from round to round (`buildOrder`). The head's change against the base is read as a paired
+ * measure: in each round, `ln(head / base)` of that round's two samples; over the rounds, the mean
+ * `m` of those logs and its 95 % t-interval `m ± r`, with `r = t(0.975, n - 1) · sd / sqrt(n)`,
+ * `n` the rounds that are pairs and `sd` the logs' sample standard deviation. Both ends are turned
+ * into a share of the base by `exp(x) - 1`: the interval is `[exp(m - r) - 1, exp(m + r) - 1]`
+ * around the change `exp(m) - 1`, so every run computes it alike. Its upper side, `high - change`,
+ * is the larger of its two sides, so it is the interval's half-width (`Interval.halfWidth`): the
+ * interval is within `NARROW` of the change on either side where that is.
+ *
+ * A set of rounds may stop once it has `MIN_ROUNDS` rounds and either every act's half-width is at
+ * most `NARROW` or the set holds `MAX_ROUNDS`; the stopping rule is fixed before the run.
  *
  * A sample that reaches a wait's bound is kept with its round, set and build rather than dropped,
- * since dropping one side of a pair biases the comparison. Intervals take the timed samples alone;
- * an act with a timeout has no pass whatever its interval, so `mayStop` decides over the acts with
- * no timeout once `MIN_SAMPLES` rounds have run, and `problems` lists every act with a timeout.
+ * since dropping one side of a pair biases the comparison. A round is a pair only where both builds
+ * read a time in it; the interval takes the rounds that are pairs. An act with a timeout has no
+ * pass whatever its interval, so `mayStop` decides over the acts with no timeout once `MIN_ROUNDS`
+ * rounds have run, and `problems` lists every act with a timeout.
  *
- * Times are never negative. A base that averages 0 ms has no share to divide by: a change of
- * 0 ms reads as 0, and any other as an infinite share, which is never within `NARROW`.
+ * An A/A run, whose two builds are the same commit (`runOf`), is read two-sided: an act is flagged
+ * where its interval lies wholly above 0 % or wholly below it, and fails where its second set lies
+ * wholly on the same side as its first. An A/B run is read one-sided: a faster head is no failure.
+ *
+ * Times are never negative. A sample of 0 ms (a longest task after the row where the page ran no
+ * long task) has no logarithm against one above 0: such a pair reads an infinite log, so its
+ * interval is never within `NARROW`. Two samples of 0 ms read no change.
  */
 
-/** The fewest samples of each build a set takes before it may stop. */
-export const MIN_SAMPLES = 10;
+/** The fewest rounds a set takes before it may stop. */
+export const MIN_ROUNDS = 10;
 
-/** The most samples of each build a set takes. */
-export const MAX_SAMPLES = 40;
+/** The most rounds a set takes: no run samples past it. */
+export const MAX_ROUNDS = 100;
 
-/** The half-width of an interval, as a share of the base's mean, at or under which an act has
- *  been sampled enough: 5 % of the base's mean on either side. */
+/** The half-width of an interval, as a share of the change, at or under which an act has been
+ *  sampled enough: 5 % on either side. */
 export const NARROW = 0.05;
 
 /** The interval's confidence. */
@@ -36,6 +46,8 @@ export const CONFIDENCE = 0.95;
 
 /** The two builds A30 samples: the base, served by the base's web build, and the head. */
 export type Build = "base" | "head";
+
+const BUILDS: readonly Build[] = ["base", "head"];
 
 /** The order the builds are sampled in during round `round`: base then head, then head then
  *  base, so neither build always goes first. */
@@ -56,19 +68,85 @@ export function isTimeout(reading: ActReading): reading is ActTimeout {
   return typeof reading !== "number";
 }
 
+/** The names of the two sets of a run: the first, and the second that a flagged act is sampled in
+ *  again. */
+export const FIRST_SET = "first set";
+export const SECOND_SET = "second set";
+export type SetName = typeof FIRST_SET | typeof SECOND_SET;
+
 /** One sample's timeout of an act, kept with the round, set and build it happened in. */
 export interface TimeoutRecord {
   readonly build: Build;
   readonly round: number;
-  readonly set: string;
+  readonly set: SetName;
   readonly words: string;
 }
 
-/** One set's outcome for an act: its comparison (undefined where fewer than two timed samples of
- *  either build remain after timeouts) and every timeout the act hit in the set. */
-export interface SetOutcome {
-  readonly comparison?: Comparison;
-  readonly timeouts: readonly TimeoutRecord[];
+/** One round of an act: each build's reading of it, a time in ms or the timeout it hit. */
+export interface Round {
+  readonly base: ActReading;
+  readonly head: ActReading;
+}
+
+/** A round in which both builds read a time. */
+export interface Pair {
+  readonly base: number;
+  readonly head: number;
+}
+
+/** The rounds that are pairs: those where neither build timed out. */
+export function pairsOf(rounds: readonly Round[]): Pair[] {
+  return rounds.flatMap(({ base, head }) =>
+    isTimeout(base) || isTimeout(head) ? [] : [{ base, head }]
+  );
+}
+
+/** The side of 0 % an interval lies wholly on. */
+export type Side = "above" | "below";
+
+/** The two kinds of run: an A/B run compares the head's build with the base's; an A/A run's two
+ *  builds are the same commit. */
+export type RunKind = "A/B" | "A/A";
+
+/** The variables that name the commit of each build: `base` the commit of the base's build,
+ *  `head` the commit built into the head's dist (`web/dist`), as the Job of check `c-acts` sets
+ *  them. */
+export const COMMIT_VARIABLES = {
+  base: "VIEWS_ACTS_BASE_COMMIT",
+  head: "VIEWS_ACTS_HEAD_COMMIT",
+} as const;
+
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/** The commit that variable `name` names, in lower case; refuses a value that is missing or is not
+ *  40 hexadecimal characters, naming the variable. */
+function commitOf(name: string, value: string | undefined): string {
+  const commit = (value ?? "").trim().toLowerCase();
+  if (commit === "") {
+    throw new Error(
+      `${name} is unset or empty: the Job of check c-acts names the commit of each build, the base's in ${COMMIT_VARIABLES.base} and the one built into the head's dist in ${COMMIT_VARIABLES.head}`
+    );
+  }
+  if (!COMMIT.test(commit)) {
+    throw new Error(`${name} is "${value}", which is not 40 hexadecimal characters`);
+  }
+  return commit;
+}
+
+/** The two commits of a run and its kind. */
+export interface RunCommits {
+  readonly base: string;
+  readonly head: string;
+  readonly kind: RunKind;
+}
+
+/** The run's commits from `environment` and its kind, which the commits give and no flag does: an
+ *  A/A run is one whose head is the base. Refuses a commit that is missing or malformed, naming its
+ *  variable. */
+export function runOf(environment: Readonly<Record<string, string | undefined>>): RunCommits {
+  const base = commitOf(COMMIT_VARIABLES.base, environment[COMMIT_VARIABLES.base]);
+  const head = commitOf(COMMIT_VARIABLES.head, environment[COMMIT_VARIABLES.head]);
+  return { base, head, kind: head === base ? "A/A" : "A/B" };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -152,8 +230,7 @@ function regularisedBeta(x: number, a: number, b: number): number {
 
 /**
  * The quantile of Student's t distribution at `degrees` degrees of freedom: the `t` below which
- * a share `probability` of the distribution lies. `degrees` need not be whole, as Welch's are
- * not.
+ * a share `probability` of the distribution lies. `degrees` need not be whole.
  *
  * The share of the distribution within `±t` is `I_y(1/2, degrees / 2)` at `y = t² / (degrees +
  * t²)`, which grows with `y`, so the `y` that holds the share `2 * probability - 1` is found by
@@ -181,7 +258,7 @@ export function tQuantile(probability: number, degrees: number): number {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The interval of the head's change against the base.
+// The paired interval of the head's change against the base.
 
 export function mean(samples: readonly number[]): number {
   return samples.reduce((sum, sample) => sum + sample, 0) / samples.length;
@@ -193,183 +270,199 @@ function sampleVariance(samples: readonly number[]): number {
   return samples.reduce((sum, sample) => sum + (sample - centre) ** 2, 0) / (samples.length - 1);
 }
 
-/** `amount` as a share of the base's mean `baseMean`. */
-function shareOf(amount: number, baseMean: number): number {
-  if (baseMean === 0) {
-    if (amount === 0) return 0;
-    return amount > 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
-  }
-  return amount / baseMean;
+/** The natural logarithm of the head's sample over the base's. Two equal samples read 0, two of
+ *  0 ms included. A sample of 0 ms (a longest task after the row, where the page ran no long task)
+ *  against one above 0 has no finite logarithm: -Infinity where the head's is the 0, Infinity where
+ *  the base's is. */
+function logRatio(pair: Pair): number {
+  if (pair.head === pair.base) return 0;
+  return Math.log(pair.head / pair.base);
 }
 
-/** The 95 % interval of the head's mean change against the base's, each as a share of the base's
- *  mean (0.1 is 10 % slower). */
+/** The 95 % interval of the head's change against the base's, each as a share of the base's
+ *  sample (0.1 is 10 % slower), from the pairs' logs. */
 export interface Interval {
-  /** The head's mean change: its mean less the base's, over the base's. */
+  /** The head's change: `exp(m) - 1`, `m` the mean of the pairs' logs. */
   readonly change: number;
-  /** The Welch-Satterthwaite degrees of freedom; null where neither build's samples differ from
-   *  one another, so the standard error is 0 and no quantile is read. */
-  readonly degrees: number | null;
-  /** The head's mean less the base's, in the samples' own unit. */
-  readonly difference: number;
-  /** Half the interval's width. */
+  /** The t distribution's degrees of freedom: the pairs less one. */
+  readonly degrees: number;
+  /** The interval's upper side, `high - change`. Of its two sides it is the larger, since `exp`
+   *  grows faster above `m` than below it, so an interval is within `NARROW` of the change on
+   *  either side where this is. */
   readonly halfWidth: number;
-  /** The interval's upper end. */
+  /** The interval's upper end: `exp(m + r) - 1`. */
   readonly high: number;
-  /** The interval's lower end. */
+  /** The interval's lower end: `exp(m - r) - 1`. */
   readonly low: number;
-  /** The standard error of the difference, in the samples' own unit. */
+  /** The mean `m` of the pairs' logs. */
+  readonly mean: number;
+  /** The standard error of that mean, `sd / sqrt(n)`, in logs; `r` is the t quantile times it. */
   readonly standardError: number;
 }
 
-/** Welch's interval of the head's change against the base's, from each build's samples. Each
- *  needs at least two. */
-export function welchInterval(head: readonly number[], base: readonly number[]): Interval {
-  if (head.length < 2 || base.length < 2) {
-    throw new RangeError(
-      `Welch's interval needs two samples of each build, not ${head.length} and ${base.length}`
-    );
+/** The paired interval of the head's change against the base's: the mean `m` of `ln(head / base)`
+ *  over the pairs, and its 95 % t-interval `m ± r` with `r = t(0.975, n - 1) · sd / sqrt(n)`, each
+ *  end turned into a share by `exp(x) - 1`. Needs at least two pairs. */
+export function pairedInterval(pairs: readonly Pair[]): Interval {
+  if (pairs.length < 2) {
+    throw new RangeError(`the paired interval needs two pairs, not ${pairs.length}`);
   }
-  const baseMean = mean(base);
-  const difference = mean(head) - baseMean;
-  const headTerm = sampleVariance(head) / head.length;
-  const baseTerm = sampleVariance(base) / base.length;
-  const standardError = Math.sqrt(headTerm + baseTerm);
-  let degrees: number | null = null;
-  let reach = 0;
-  if (standardError > 0) {
-    degrees =
-      (headTerm + baseTerm) ** 2 /
-      (headTerm ** 2 / (head.length - 1) + baseTerm ** 2 / (base.length - 1));
-    reach = tQuantile(1 - (1 - CONFIDENCE) / 2, degrees) * standardError;
-  }
+  const logs = pairs.map(logRatio);
+  const centre = mean(logs);
+  const standardError = Math.sqrt(sampleVariance(logs) / logs.length);
+  const degrees = logs.length - 1;
+  const reach = tQuantile(1 - (1 - CONFIDENCE) / 2, degrees) * standardError;
+  const change = Math.exp(centre) - 1;
+  const high = Math.exp(centre + reach) - 1;
   return {
-    change: shareOf(difference, baseMean),
+    change,
     degrees,
-    difference,
-    halfWidth: shareOf(reach, baseMean),
-    high: shareOf(difference + reach, baseMean),
-    low: shareOf(difference - reach, baseMean),
+    halfWidth: high - change,
+    high,
+    low: Math.exp(centre - reach) - 1,
+    mean: centre,
     standardError,
   };
 }
 
-/** One build's samples of an act, as the row prints them. */
-export interface Summary {
-  readonly count: number;
-  readonly mean: number;
-  readonly samples: readonly number[];
-}
-
-/** The head's samples of an act against the base's, with the interval of the head's change. */
+/** A set's rounds of an act as the interval reads them: the paired interval over the rounds that
+ *  are pairs, and how many rounds and pairs it stands on. */
 export interface Comparison {
-  readonly base: Summary;
-  readonly head: Summary;
   readonly interval: Interval;
+  readonly pairs: number;
+  readonly rounds: number;
 }
 
-export function compare(head: readonly number[], base: readonly number[]): Comparison {
-  return {
-    base: { count: base.length, mean: mean(base), samples: [...base] },
-    head: { count: head.length, mean: mean(head), samples: [...head] },
-    interval: welchInterval(head, base),
-  };
+/** The comparison of `rounds`, or undefined where fewer than two of them are pairs. */
+export function compare(rounds: readonly Round[]): Comparison | undefined {
+  const pairs = pairsOf(rounds);
+  if (pairs.length < 2) return undefined;
+  return { interval: pairedInterval(pairs), pairs: pairs.length, rounds: rounds.length };
 }
 
-/** Whether the interval lies wholly above 0 %: its lower end is above 0, with no margin. */
-export function flagged(comparison: Comparison): boolean {
-  return comparison.interval.low > 0;
+/** The side of 0 % that an interval lies wholly on, or undefined where it holds 0: its lower end
+ *  above 0, or its upper end below 0, with no margin. */
+export function sideOf(interval: Interval): Side | undefined {
+  if (interval.low > 0) return "above";
+  if (interval.high < 0) return "below";
+  return undefined;
 }
 
-/** Whether the interval is within `NARROW` of the base's mean on either side. */
-export function narrow(comparison: Comparison): boolean {
-  return comparison.interval.halfWidth <= NARROW;
+/** The side on which the comparison flags the act in a run of `kind`: wholly above 0 % in either
+ *  kind, and in an A/A run wholly below 0 % too. In an A/B run a head that is faster flags
+ *  nothing. Undefined too where fewer than two rounds are pairs. */
+export function flaggedSide(comparison: Comparison | undefined, kind: RunKind): Side | undefined {
+  if (comparison === undefined) return undefined;
+  const side = sideOf(comparison.interval);
+  return side === "above" || kind === "A/A" ? side : undefined;
+}
+
+/** Whether the interval is within `NARROW` of the change on either side, as its upper side, the
+ *  larger, is. A set with fewer than two pairs has no interval, so it is not narrow. */
+export function narrow(comparison: Comparison | undefined): boolean {
+  return comparison !== undefined && comparison.interval.halfWidth <= NARROW;
 }
 
 // ---------------------------------------------------------------------------------------------
-// When a set of samples may stop.
+// When a set of rounds may stop.
 
-/** The samples of each build for one act. */
-export interface ActSamples {
-  readonly base: readonly number[];
-  readonly head: readonly number[];
-  readonly timeouts?: readonly TimeoutRecord[];
+/** Whether a round has a timeout in either build's reading. */
+export function hasTimeout(round: Round): boolean {
+  return isTimeout(round.base) || isTimeout(round.head);
 }
 
-/** How many rounds of `build` the act has completed: its timed samples plus its timeouts. */
-function buildRounds(act: ActSamples, build: Build): number {
-  const timedOut = (act.timeouts ?? []).filter((entry) => entry.build === build).length;
-  return act[build].length + timedOut;
-}
-
-/** Whether a set may stop: every act has completed at least `MIN_SAMPLES` rounds of each build,
- *  and among the acts with no timeout either every act's interval is within `NARROW` or every act
- *  has completed `MAX_SAMPLES` rounds of each build. An act with a timeout has no pass whatever its
- *  interval, so it does not hold the set open past `MIN_SAMPLES`. */
-export function mayStop(acts: readonly ActSamples[]): boolean {
-  const counts = acts.map((act) => Math.min(buildRounds(act, "head"), buildRounds(act, "base")));
-  if (counts.some((count) => count < MIN_SAMPLES)) return false;
-  const clean = acts.filter((act) => (act.timeouts?.length ?? 0) === 0);
-  if (clean.length === 0) return true;
-  const cleanCounts = clean.map((act) => Math.min(act.head.length, act.base.length));
-  if (cleanCounts.every((count) => count >= MAX_SAMPLES)) return true;
-  return clean.every((act) => narrow(compare(act.head, act.base)));
+/** Whether a set may stop, from each act's rounds so far: every act has at least `MIN_ROUNDS`
+ *  rounds, and either every act has `MAX_ROUNDS` or every act with no timeout has an interval
+ *  within `NARROW`. An act with a timeout has no pass whatever its interval, so it does not hold the
+ *  set open past `MIN_ROUNDS`. */
+export function mayStop(acts: readonly (readonly Round[])[]): boolean {
+  if (acts.some((rounds) => rounds.length < MIN_ROUNDS)) return false;
+  if (acts.every((rounds) => rounds.length >= MAX_ROUNDS)) return true;
+  return acts
+    .filter((rounds) => !rounds.some(hasTimeout))
+    .every((rounds) => narrow(compare(rounds)));
 }
 
 // ---------------------------------------------------------------------------------------------
 // What the row decides.
 
-/** An act's first set, its second where the first flagged it with no timeout, and any timeouts its
- *  samples hit. A set is undefined where fewer than two timed samples of either build remain after
- *  timeouts. */
+/** An act's rounds of the first set and, where the first flagged it with no timeout, of the
+ *  second. Its comparisons and its timeouts are read from them. */
 export interface ActResult {
-  readonly first?: Comparison;
-  readonly second?: Comparison;
-  readonly timeouts?: readonly TimeoutRecord[];
+  readonly first: readonly Round[];
+  readonly second?: readonly Round[];
 }
 
-/** Whether the act fails: its interval lies wholly above 0 % in the first set and again in the
- *  second. */
-export function failed(result: ActResult): boolean {
-  return (
-    result.first !== undefined &&
-    flagged(result.first) &&
-    result.second !== undefined &&
-    flagged(result.second)
+/** The timeouts of `rounds`, each kept with its round (from 1), `set` and build. */
+function timeoutsInSet(rounds: readonly Round[], set: SetName): TimeoutRecord[] {
+  return rounds.flatMap((round, at) =>
+    BUILDS.flatMap((build) => {
+      const reading = round[build];
+      return isTimeout(reading) ? [{ build, round: at + 1, set, words: reading.timedOut }] : [];
+    })
   );
+}
+
+/** Every timeout the act hit, in the first set and in the second. */
+export function timeoutsOf(result: ActResult): TimeoutRecord[] {
+  return [
+    ...timeoutsInSet(result.first, FIRST_SET),
+    ...timeoutsInSet(result.second ?? [], SECOND_SET),
+  ];
 }
 
 /** Whether any sample of the act timed out in either set. */
 export function timedOut(result: ActResult): boolean {
-  return (result.timeouts?.length ?? 0) > 0;
+  return [...result.first, ...(result.second ?? [])].some(hasTimeout);
+}
+
+/** The side on which the second set confirms the first: both flag the act, on the same side of
+ *  0 %. An A/A act whose second set lies on the other side of 0 % is not confirmed. */
+function confirmedSide(result: ActResult, kind: RunKind): Side | undefined {
+  const side = flaggedSide(compare(result.first), kind);
+  if (side === undefined || result.second === undefined) return undefined;
+  return flaggedSide(compare(result.second), kind) === side ? side : undefined;
+}
+
+/** Whether the act fails: its interval lies wholly on one side of 0 % in the first set and again
+ *  on that side in the second, the side being above 0 % in an A/B run and either in an A/A run. */
+export function failed(result: ActResult, kind: RunKind): boolean {
+  return confirmedSide(result, kind) !== undefined;
 }
 
 /** Whether the act has no pass: an interval wider than `NARROW` in a set that the rule ran, at
- *  `MAX_SAMPLES` of each build, or a flagged first set with no second one. */
-export function withoutPass(result: ActResult): boolean {
-  if (result.first === undefined) return false;
-  if (!narrow(result.first)) return true;
-  if (!flagged(result.first)) return false;
-  if (result.second === undefined) return !timedOut(result);
-  return !narrow(result.second);
+ *  `MAX_ROUNDS`, or a flagged first set with no second one. An act with a timeout is listed apart
+ *  (`problems`), so a flagged first set that a timeout kept from a second does not stand here. */
+export function withoutPass(result: ActResult, kind: RunKind): boolean {
+  const first = compare(result.first);
+  if (first === undefined) return false;
+  if (!narrow(first)) return true;
+  if (flaggedSide(first, kind) === undefined) return false;
+  const second = result.second === undefined ? undefined : compare(result.second);
+  if (second === undefined) return !timedOut(result);
+  return !narrow(second);
 }
 
 /** A share of the base as a percentage with its sign, `+12.3%`. */
 function percent(share: number): string {
+  if (Number.isNaN(share)) return "undefined";
   if (!Number.isFinite(share)) return `${share > 0 ? "+" : "-"}infinite %`;
   return `${share >= 0 ? "+" : ""}${(share * 100).toFixed(1)}%`;
 }
 
-/** A set as a failure names it: the means, the change, its interval and its half-width. */
-function describe(comparison: Comparison): string {
-  const { base, head, interval } = comparison;
-  return `head mean ${head.mean.toFixed(1)} ms of ${head.count} samples, base mean ${base.mean.toFixed(1)} ms of ${base.count}, change ${percent(interval.change)}, interval ${percent(interval.low)} to ${percent(interval.high)}, half-width ${percent(interval.halfWidth).replace("+", "")}`;
+/** A set as a failure names it: its rounds and pairs, the change, its interval and its
+ *  half-width. */
+function describe(set: string, rounds: readonly Round[]): string {
+  const comparison = compare(rounds);
+  const counts = `${pairsOf(rounds).length} pairs of ${rounds.length} rounds`;
+  if (comparison === undefined) return `${set} ${counts}, too few for an interval`;
+  const { interval } = comparison;
+  return `${set} ${counts}, change ${percent(interval.change)}, interval ${percent(interval.low)} to ${percent(interval.high)}, half-width ${percent(interval.halfWidth).replace("+", "")}`;
 }
 
 function describeSets(result: ActResult): string {
-  const parts: string[] = [];
-  if (result.first !== undefined) parts.push(`first set ${describe(result.first)}`);
-  if (result.second !== undefined) parts.push(`second set ${describe(result.second)}`);
+  const parts = [describe(FIRST_SET, result.first)];
+  if (result.second !== undefined) parts.push(describe(SECOND_SET, result.second));
   return parts.join("; ");
 }
 
@@ -379,49 +472,87 @@ function describeTimeouts(timeouts: readonly TimeoutRecord[]): string {
     .join("; ");
 }
 
-/** The failure's lines: each failed act, each act with no pass, and each act with a timeout, each
- *  with its timeouts (where any) and its interval and half-width in each set it was sampled in. An
- *  act may stand in more than one list. */
-export function problems(results: ReadonlyMap<string, ActResult>): {
+/** The failure's lines: each failed act with the side of 0 % it lies on, each act with no pass,
+ *  and each act with a timeout, each with its timeouts (where any) and its interval and half-width
+ *  in each set it was sampled in. An act may stand in more than one list. */
+export function problems(
+  results: ReadonlyMap<string, ActResult>,
+  kind: RunKind
+): {
   readonly failed: string[];
   readonly timedOut: string[];
   readonly withoutPass: string[];
 } {
-  const lines = (which: (result: ActResult) => boolean) =>
-    [...results]
-      .filter(([, result]) => which(result))
-      .map(([act, result]) => `${act}: ${describeSets(result)}`);
-  const timedOutLines = [...results]
-    .filter(([, result]) => timedOut(result))
-    .map(([act, result]) => {
-      const sets = describeSets(result);
-      const entries = describeTimeouts(result.timeouts ?? []);
-      return sets === "" ? `${act}: ${entries}` : `${act}: ${entries}; ${sets}`;
-    });
-  return { failed: lines(failed), timedOut: timedOutLines, withoutPass: lines(withoutPass) };
-}
-
-/** An act as the row prints it: each build's samples, the interval and its half-width, whether
- *  the first set flagged it, the second set where it did, and any timeouts its samples hit. */
-export interface ActReport {
-  readonly base?: Summary;
-  readonly flagged: boolean;
-  readonly head?: Summary;
-  readonly interval?: Interval;
-  readonly second?: Comparison;
-  readonly timeouts: readonly TimeoutRecord[];
-}
-
-export function report(result: ActResult): ActReport {
+  const acts = [...results];
   return {
-    ...(result.first ?? {}),
-    flagged: result.first !== undefined && flagged(result.first),
-    ...(result.second === undefined ? {} : { second: result.second }),
-    timeouts: [...(result.timeouts ?? [])],
+    failed: acts.flatMap(([act, result]) => {
+      const side = confirmedSide(result, kind);
+      return side === undefined
+        ? []
+        : [`${act}: wholly ${side} 0 % in both sets; ${describeSets(result)}`];
+    }),
+    timedOut: acts
+      .filter(([, result]) => timedOut(result))
+      .map(
+        ([act, result]) =>
+          `${act}: ${describeTimeouts(timeoutsOf(result))}; ${describeSets(result)}`
+      ),
+    withoutPass: acts
+      .filter(([, result]) => withoutPass(result, kind))
+      .map(([act, result]) => `${act}: ${describeSets(result)}`),
   };
 }
 
-/** `JSON.stringify` for a report: a number that is not finite (a share of a base of 0 ms) is
+/** One set of an act as the row prints it: its rounds and pairs, the change, interval and
+ *  half-width where two rounds are pairs, and every round's readings. */
+export interface SetReport {
+  readonly change?: number;
+  readonly halfWidth?: number;
+  readonly high?: number;
+  readonly low?: number;
+  readonly pairs: number;
+  readonly rounds: number;
+  readonly samples: readonly Round[];
+}
+
+function reportSet(rounds: readonly Round[]): SetReport {
+  const comparison = compare(rounds);
+  return {
+    ...(comparison === undefined
+      ? {}
+      : {
+          change: comparison.interval.change,
+          halfWidth: comparison.interval.halfWidth,
+          high: comparison.interval.high,
+          low: comparison.interval.low,
+        }),
+    pairs: pairsOf(rounds).length,
+    rounds: rounds.length,
+    samples: [...rounds],
+  };
+}
+
+/** An act as the row prints it: its first set, whether that flagged it and on which side (in a run
+ *  of `kind`), the second set where it ran, and any timeouts its samples hit. */
+export interface ActReport extends SetReport {
+  readonly flagged: boolean;
+  readonly second?: SetReport;
+  readonly side?: Side;
+  readonly timeouts: readonly TimeoutRecord[];
+}
+
+export function report(result: ActResult, kind: RunKind): ActReport {
+  const side = flaggedSide(compare(result.first), kind);
+  return {
+    ...reportSet(result.first),
+    flagged: side !== undefined,
+    ...(result.second === undefined ? {} : { second: reportSet(result.second) }),
+    ...(side === undefined ? {} : { side }),
+    timeouts: timeoutsOf(result),
+  };
+}
+
+/** `JSON.stringify` for a report: a number that is not finite (a share of a sample of 0 ms) is
  *  written as its word, where JSON would write null. */
 export function reportJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) =>

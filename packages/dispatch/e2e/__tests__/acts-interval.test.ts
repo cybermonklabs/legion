@@ -1,28 +1,36 @@
 import { expect, test } from "bun:test";
 
 import {
+  type ActReading,
   type ActResult,
   buildOrder,
+  COMMIT_VARIABLES,
   compare,
   failed,
-  flagged,
-  MAX_SAMPLES,
-  MIN_SAMPLES,
+  flaggedSide,
+  MAX_ROUNDS,
+  MIN_ROUNDS,
   mayStop,
   narrow,
+  type Pair,
+  pairedInterval,
+  pairsOf,
   problems,
+  type Round,
   report,
   reportJson,
-  type TimeoutRecord,
-  timedOut,
+  runOf,
+  sideOf,
+  timeoutsOf,
   tQuantile,
-  welchInterval,
   withoutPass,
 } from "../acts-interval";
 
 // Row A30 (check `c-acts`) fails a head that is measurably slower than the base and passes one that
-// is not, on the interval these functions compute: a quantile that is off, or a stopping rule that
-// stops early, changes which heads pass, so each is held against numbers worked by hand here.
+// is not, on the paired interval these functions compute: a quantile that is off, a half-width read
+// from the wrong side, a timed-out round counted as a pair, a stopping rule that stops early, or an
+// A/A run read one-sided changes which heads pass, so each is held against numbers worked by hand
+// here.
 
 /** The 97.5 % quantile of Student's t, the one a 95 % two-sided interval reads. */
 const upper = (degrees: number) => tQuantile(0.975, degrees);
@@ -60,238 +68,241 @@ test("a quantile asked for a probability outside 0 and 1, or degrees of 0, is re
   expect(() => tQuantile(0.975, 0)).toThrow(RangeError);
 });
 
-test("the quantile is the table's at 9 and 78 degrees, the least and the most Welch's reads for 10 and for 40 samples of each build", () => {
-  // 9 is n - 1 for 10 samples; 78 is 2 * (40 - 1) for 40 samples of each build.
+test("the quantile is the table's at 9 and 99 degrees, the least and the most the paired interval reads for 10 and for 100 rounds", () => {
+  // 9 is n - 1 for 10 pairs; 99 is n - 1 for 100.
   expect(upper(9)).toBeCloseTo(2.262, 3);
-  expect(upper(18)).toBeCloseTo(2.101, 3);
-  expect(upper(78)).toBeCloseTo(1.991, 3);
+  expect(upper(99)).toBeCloseTo(1.984, 3);
 });
 
-test("ten samples of one build against ten that do not vary read 9 degrees, and forty against forty of equal spread read 78", () => {
-  // The base swings 90, 110, ...: ten deviations of 10 about a mean of 100, so its variance is
-  // 1,000 / 9 and its term s^2 / n is 100 / 9. The head is 120 every time, with no variance.
-  // The degrees are (100 / 9)^2 / ((100 / 9)^2 / 9 + 0) = 9, the standard error sqrt(100 / 9) =
-  // 10 / 3, and the interval reaches 2.262157 * 10 / 3 = 7.5405 either side of 20.
-  const base = Array.from({ length: 10 }, (_, at) => (at % 2 === 0 ? 90 : 110));
-  const nine = welchInterval(
-    Array.from({ length: 10 }, () => 120),
-    base
-  );
-  expect(nine.degrees).toBeCloseTo(9, 9);
-  expect(nine.standardError).toBeCloseTo(10 / 3, 12);
-  expect(nine.halfWidth).toBeCloseTo((2.262157 * (10 / 3)) / 100, 6);
-  expect(nine.low).toBeCloseTo((20 - 2.262157 * (10 / 3)) / 100, 6);
+/** A reading that is a timeout. */
+const hit = (words = "the load did not end"): ActReading => ({ timedOut: words });
 
-  // Forty each, every one 10 from its build's mean of 100: variance 4,000 / 39 in each, a term of
-  // 4,000 / (39 * 40) in each, so the degrees are 2 * 39 = 78 and the standard error is
-  // sqrt(2 * 4,000 / 1,560). The table's 97.5 % quantile at 78 is 1.990847.
-  const swing = (centre: number) =>
-    Array.from({ length: 40 }, (_, at) => (at % 2 === 0 ? centre - 10 : centre + 10));
-  const seventyEight = welchInterval(swing(100), swing(100));
-  expect(seventyEight.degrees).toBeCloseTo(78, 9);
-  expect(seventyEight.standardError).toBeCloseTo(Math.sqrt((2 * 4000) / 1560), 12);
-  expect(seventyEight.halfWidth).toBeCloseTo((1.990847 * Math.sqrt((2 * 4000) / 1560)) / 100, 6);
-});
+/** Rounds from each round's `[base, head]` readings. */
+const roundsOf = (readings: readonly (readonly [ActReading, ActReading])[]): Round[] =>
+  readings.map(([base, head]) => ({ base, head }));
 
-test("the interval on two known samples is the one worked by hand", () => {
-  // Head: 9, 11, 13, 15, 17, 19. Its mean is 84 / 6 = 14, its deviations are -5, -3, -1, 1, 3, 5,
-  // their squares add to 25 + 9 + 1 + 1 + 9 + 25 = 70, and its variance is 70 / (6 - 1) = 14.
-  // Base: 5, 7, 9, 11, 13, 15. The same deviations about a mean of 60 / 6 = 10: variance 14.
-  const head = [9, 11, 13, 15, 17, 19];
-  const base = [5, 7, 9, 11, 13, 15];
-  // The difference of the means is 14 - 10 = 4. The standard error is sqrt(14 / 6 + 14 / 6) =
-  // sqrt(28 / 6). The degrees: (28 / 6)^2 / ((14 / 6)^2 / 5 + (14 / 6)^2 / 5) = 10, which is
-  // 2 * (6 - 1) for equal variances and sizes. The table's 97.5 % quantile at 10 degrees is
-  // 2.228139, so the interval of the difference reaches 2.228139 * sqrt(28 / 6) = 4.8134 either
-  // side of 4, and as a share of the base's mean of 10 it is 0.4 -/+ 0.48134.
-  const error = Math.sqrt(28 / 6);
-  const reach = 2.228139 * error;
-  const interval = welchInterval(head, base);
-  expect(interval.difference).toBe(4);
-  expect(interval.standardError).toBeCloseTo(error, 12);
-  expect(interval.degrees).toBeCloseTo(10, 9);
-  expect(interval.change).toBeCloseTo(0.4, 12);
-  expect(interval.halfWidth).toBeCloseTo(reach / 10, 6);
-  expect(interval.low).toBeCloseTo((4 - reach) / 10, 6);
-  expect(interval.high).toBeCloseTo((4 + reach) / 10, 6);
-  expect(interval.low).toBeCloseTo(-0.08134, 4);
-  expect(interval.high).toBeCloseTo(0.88134, 4);
-});
-
-test("the degrees of freedom of samples of different sizes and spreads are Welch-Satterthwaite's", () => {
-  // Head: 20, 22, 24, mean 22, variance (4 + 0 + 4) / 2 = 4, so s_h^2 / n_h = 4 / 3.
-  // Base: nine 10s and one 20, mean 11, variance (9 * 1 + 81) / 9 = 10, so s_b^2 / n_b = 1.
-  // Degrees: (4 / 3 + 1)^2 / ((4 / 3)^2 / 2 + 1^2 / 9) = (49 / 9) / (8 / 9 + 1 / 9) = 49 / 9.
-  const head = [20, 22, 24];
-  const base = [10, 10, 10, 10, 10, 10, 10, 10, 10, 20];
-  const interval = welchInterval(head, base);
-  expect(interval.degrees).toBeCloseTo(49 / 9, 9);
-  expect(interval.difference).toBe(11);
-  // The quantile at 49 / 9 = 5.44 degrees lies between the table's at 6 and 5: 2.447 and 2.571.
-  const quantile = (interval.halfWidth * 11) / interval.standardError;
-  expect(quantile).toBeLessThan(2.5706);
-  expect(quantile).toBeGreaterThan(2.4469);
-});
-
-test("an interval whose lower end is above 0 flags the act, and one that reaches 0 does not", () => {
-  const base = [5, 7, 9, 11, 13, 15];
-  // The hand-worked samples: the interval is -8.1 % to +88.1 %, which holds 0.
-  expect(flagged(compare([9, 11, 13, 15, 17, 19], base))).toBe(false);
-  // Twenty more in every sample: 24 - 10 = 14 less 4.8134, over 10, is +91.9 %.
-  expect(flagged(compare([29, 31, 33, 35, 37, 39], base))).toBe(true);
-  // A head that is faster is never flagged.
-  expect(flagged(compare([1, 3, 5, 7, 9, 11], base))).toBe(false);
-});
-
-test("equal samples on both sides give no change, an interval of 0 and no flag", () => {
-  const same = Array.from({ length: 10 }, () => 250);
-  const comparison = compare(same, [...same]);
-  expect(comparison.interval).toEqual({
-    change: 0,
-    degrees: null,
-    difference: 0,
-    halfWidth: 0,
-    high: 0,
-    low: 0,
-    standardError: 0,
-  });
-  expect(flagged(comparison)).toBe(false);
-  expect(narrow(comparison)).toBe(true);
-  expect(mayStop([{ base: same, head: same }])).toBe(true);
-});
-
-test("equal samples that are no exact binary fractions are narrow and unflagged as well", () => {
-  // 0.1 is no exact binary fraction, so the mean of ten of them may differ from 0.1 by a rounding;
-  // both builds hold the same numbers, so the means are the same and the spread is a rounding at
-  // most, nowhere near the 5 % of the base's mean.
-  const same = Array.from({ length: 10 }, () => 0.1);
-  const comparison = compare(same, [...same]);
-  expect(comparison.interval.difference).toBe(0);
-  expect(comparison.interval.change).toBe(0);
-  expect(narrow(comparison)).toBe(true);
-  expect(flagged(comparison)).toBe(false);
-});
-
-test("samples that are each constant but differ between the builds give the change as the whole interval", () => {
-  const comparison = compare(
-    Array.from({ length: 10 }, () => 300),
-    Array.from({ length: 10 }, () => 200)
-  );
-  expect(comparison.interval.change).toBe(0.5);
-  expect(comparison.interval.low).toBe(0.5);
-  expect(comparison.interval.high).toBe(0.5);
-  expect(comparison.interval.halfWidth).toBe(0);
-  expect(flagged(comparison)).toBe(true);
-});
-
-test("a base that averages 0 ms has no share: no change reads as 0 and any other as infinite", () => {
-  const nothing = Array.from({ length: 10 }, () => 0);
-  expect(welchInterval(nothing, nothing).halfWidth).toBe(0);
-  const slower = Array.from({ length: 10 }, (_, at) => (at % 2 === 0 ? 0 : 100));
-  const interval = welchInterval(slower, nothing);
-  expect(interval.halfWidth).toBe(Number.POSITIVE_INFINITY);
-  expect(interval.change).toBe(Number.POSITIVE_INFINITY);
-  // Infinity is no JSON number, so the report writes its word.
-  expect(reportJson({ halfWidth: interval.halfWidth })).toBe('{"halfWidth":"Infinity"}');
-});
-
-/** `count` samples about 100 ms that differ by 1 ms: an interval a share of a percent wide. */
-function tight(count: number): number[] {
-  return Array.from({ length: count }, (_, at) => 100 + (at % 2));
+/** `count` rounds of a base of 100 ms whose head is `exp(centre ± spread)` times it, by turns: the
+ *  rounds' logs are `centre - spread` and `centre + spread` alternately, so for an even count their
+ *  mean is `centre` and their sample standard deviation is `spread * sqrt(count / (count - 1))`. */
+function swing(count: number, centre: number, spread: number): Round[] {
+  return Array.from({ length: count }, (_, at) => ({
+    base: 100,
+    head: 100 * Math.exp(centre + (at % 2 === 0 ? -spread : spread)),
+  }));
 }
 
-/** `count` samples that swing from 10 ms to 190 ms: an interval wider than 5 % at 40 samples. */
-function wide(count: number): number[] {
-  return Array.from({ length: count }, (_, at) => (at % 2 === 0 ? 10 : 190));
+/** `count` rounds whose paired interval is under 1 % on either side. */
+const tight = (count: number) => swing(count, 0, 0.01);
+
+/** `count` rounds whose logs swing by 0.5 either way: at 100 rounds the interval's upper side is
+ *  still about 10 %, over `NARROW`. */
+const wide = (count: number) => swing(count, 0, 0.5);
+
+/** `count` rounds in which the head is 30 % slower, with a spread of 0.02 in its log. */
+const slower = (count: number) => swing(count, Math.log(1.3), 0.02);
+
+/** `count` rounds in which the head is 30 % faster. */
+const faster = (count: number) => swing(count, Math.log(0.7), 0.02);
+
+/** `count` rounds that hold 0 %: the head's change swings by 0.3 either way about none. */
+const same = (count: number) => swing(count, 0, 0.3);
+
+/** A comparison that must exist: the rounds hold at least two pairs. */
+function compared(rounds: readonly Round[]) {
+  const comparison = compare(rounds);
+  if (comparison === undefined) throw new Error("the rounds hold fewer than two pairs");
+  return comparison;
 }
 
-test("a set may not stop at 9 samples of each build, however narrow its intervals", () => {
-  expect(compare(tight(9), tight(9)).interval.halfWidth).toBeLessThan(0.05);
-  expect(mayStop([{ base: tight(9), head: tight(9) }])).toBe(false);
+test("the paired interval on three rounds of known logs is the one worked by hand", () => {
+  // Three rounds, each a base and a head: 50 and 50, 100 and 200, 80 and 320. The head over the
+  // base is 1, 2 and 4, so the logs are 0, ln 2 and 2 ln 2 (0, 0.693147, 1.386294).
+  // Their mean is m = ln 2, so the change is exp(m) - 1 = 2 - 1 = 100 %. (The head's mean over the
+  // base's, 570 / 230 - 1 = 147.8 %, is what unpaired means would read.)
+  // The deviations are -ln 2, 0 and ln 2: their squares add to 2 (ln 2)^2, the variance is
+  // 2 (ln 2)^2 / (3 - 1) = (ln 2)^2, so sd = ln 2, and the standard error is ln 2 / sqrt(3) =
+  // 0.400189. The degrees are 3 - 1 = 2, and the table's 97.5 % quantile at 2 degrees is 4.302653,
+  // so r = 4.302653 * 0.400189 = 1.721873.
+  // Low is exp(m - r) - 1 = exp(-1.028726) - 1 = 0.357462 - 1 = -0.642538, and high is
+  // exp(m + r) - 1 = exp(2.415020) - 1 = 11.190000 - 1 = 10.190000. The interval's upper side,
+  // high - change, is 9.190000; its lower side, change - low, is 1.642538.
+  const pairs: Pair[] = [
+    { base: 50, head: 50 },
+    { base: 100, head: 200 },
+    { base: 80, head: 320 },
+  ];
+  const interval = pairedInterval(pairs);
+  expect(interval.degrees).toBe(2);
+  expect(interval.mean).toBeCloseTo(Math.LN2, 12);
+  expect(interval.standardError).toBeCloseTo(Math.LN2 / Math.sqrt(3), 12);
+  expect(interval.change).toBeCloseTo(1, 12);
+  expect(interval.low).toBeCloseTo(-0.642538, 5);
+  expect(interval.high).toBeCloseTo(10.19, 4);
+  expect(interval.halfWidth).toBeCloseTo(9.19, 4);
+  expect(interval.change - interval.low).toBeCloseTo(1.642538, 5);
+  // The same three rounds as `compare` reads them.
+  const comparison = compared(roundsOf(pairs.map(({ base, head }) => [base, head])));
+  expect(comparison.pairs).toBe(3);
+  expect(comparison.rounds).toBe(3);
+  expect(comparison.interval).toEqual(interval);
+});
+
+test("a drift the two builds share in a round does not widen the paired interval", () => {
+  // Ten rounds whose base runs 100, 200, 400, ... 51,200 ms, the head 10 % slower every time: every
+  // log is ln 1.1, so the standard error is 0 and the interval is the change alone, +10 %. Means
+  // taken over the builds' samples would span the drift and read an interval of thousands of
+  // percent.
+  const rounds = Array.from({ length: 10 }, (_, at) => ({
+    base: 100 * 2 ** at,
+    head: 110 * 2 ** at,
+  }));
+  const { interval } = compared(rounds);
+  expect(interval.change).toBeCloseTo(0.1, 12);
+  expect(interval.halfWidth).toBeCloseTo(0, 12);
+  expect(interval.low).toBeCloseTo(0.1, 12);
+  expect(interval.high).toBeCloseTo(0.1, 12);
+  expect(narrow(compare(rounds))).toBe(true);
+  expect(flaggedSide(compare(rounds), "A/B")).toBe("above");
+});
+
+test("the half-width is the interval's upper side, the larger one, and it is what the 5 % holds", () => {
+  // Ten rounds with logs of 0.0663 either side of 0: sd = 0.0663 * sqrt(10 / 9) = 0.069886, the
+  // standard error 0.069886 / sqrt(10) = 0.022100, and r = 2.262157 * 0.022100 = 0.049994, so the
+  // interval is exp(-0.049994) - 1 = -4.876 % to exp(0.049994) - 1 = +5.126 % around 0 %: its lower
+  // side is within 5 % and its upper side is not. The interval is not within 5 % on either side.
+  const comparison = compared(swing(10, 0, 0.0663));
+  const { change, halfWidth, high, low } = comparison.interval;
+  expect(change).toBeCloseTo(0, 12);
+  expect(high - change).toBe(halfWidth);
+  expect(halfWidth).toBeCloseTo(0.051264, 5);
+  expect(change - low).toBeCloseTo(0.048765, 5);
+  expect(change - low).toBeLessThan(0.05);
+  expect(halfWidth).toBeGreaterThan(0.05);
+  expect(narrow(comparison)).toBe(false);
+  // A little narrower, both sides are within 5 %, and the interval is narrow.
+  expect(narrow(compare(swing(10, 0, 0.06)))).toBe(true);
+});
+
+test("a round where either build timed out is no pair, and the interval takes the pairs", () => {
+  // Five rounds (base, head): 100 and 100, 100 and 200, a head that timed out, 100 and 400, a base
+  // that timed out. The three that are pairs are the three of the hand-worked test, with the head
+  // over the base 1, 2 and 4: change +100 %, low -64.25 %, high +1,019 %, on 2 degrees.
+  const rounds = roundsOf([
+    [100, 100],
+    [100, 200],
+    [100, hit()],
+    [100, 400],
+    [hit(), 150],
+  ]);
+  expect(pairsOf(rounds)).toEqual([
+    { base: 100, head: 100 },
+    { base: 100, head: 200 },
+    { base: 100, head: 400 },
+  ]);
+  const comparison = compared(rounds);
+  expect(comparison.rounds).toBe(5);
+  expect(comparison.pairs).toBe(3);
+  expect(comparison.interval.degrees).toBe(2);
+  expect(comparison.interval.change).toBeCloseTo(1, 12);
+  expect(comparison.interval.low).toBeCloseTo(-0.642538, 5);
+  expect(comparison.interval.high).toBeCloseTo(10.19, 4);
+});
+
+test("fewer than two pairs have no interval: no comparison, no flag, and not narrow", () => {
+  const one = roundsOf([
+    [100, 100],
+    [hit(), 100],
+    [100, hit()],
+  ]);
+  expect(compare(one)).toBeUndefined();
+  expect(compare([])).toBeUndefined();
+  expect(flaggedSide(compare(one), "A/A")).toBeUndefined();
+  expect(narrow(compare(one))).toBe(false);
+  expect(() => pairedInterval(pairsOf(one))).toThrow(RangeError);
+});
+
+test("an interval that lies wholly above 0 % flags the act on the above side, in either kind of run", () => {
+  const comparison = compared(slower(10));
+  expect(comparison.interval.low).toBeGreaterThan(0);
+  expect(sideOf(comparison.interval)).toBe("above");
+  expect(flaggedSide(comparison, "A/B")).toBe("above");
+  expect(flaggedSide(comparison, "A/A")).toBe("above");
+});
+
+test("an interval that lies wholly below 0 % flags the act in an A/A run and not in an A/B run", () => {
+  const comparison = compared(faster(10));
+  expect(comparison.interval.high).toBeLessThan(0);
+  expect(sideOf(comparison.interval)).toBe("below");
+  expect(flaggedSide(comparison, "A/A")).toBe("below");
+  expect(flaggedSide(comparison, "A/B")).toBeUndefined();
+});
+
+test("an interval that holds 0 % flags no act, in either kind of run", () => {
+  const comparison = compared(same(10));
+  expect(comparison.interval.low).toBeLessThan(0);
+  expect(comparison.interval.high).toBeGreaterThan(0);
+  expect(sideOf(comparison.interval)).toBeUndefined();
+  expect(flaggedSide(comparison, "A/B")).toBeUndefined();
+  expect(flaggedSide(comparison, "A/A")).toBeUndefined();
+});
+
+test("two builds that read 0 ms every round read no change; one that reads 0 ms against a time has no finite interval", () => {
+  const nothing = Array.from({ length: 10 }, () => ({ base: 0, head: 0 }));
+  const quiet = compared(nothing).interval;
+  expect(quiet.change).toBe(0);
+  expect(quiet.halfWidth).toBe(0);
+  expect(narrow(compare(nothing))).toBe(true);
+  // A head that ran no long task where the base ran one: the log is -Infinity every round, so the
+  // change is -100 % and the interval is no number, never within 5 % and never flagged.
+  const noTask = Array.from({ length: 10 }, () => ({ base: 100, head: 0 }));
+  expect(compared(noTask).interval.change).toBe(-1);
+  expect(narrow(compare(noTask))).toBe(false);
+  expect(flaggedSide(compare(noTask), "A/A")).toBeUndefined();
+  // A base that ran none where the head ran one: the change is infinite, and so is its report.
+  const slowerThanNone = Array.from({ length: 10 }, () => ({ base: 0, head: 100 }));
+  expect(compared(slowerThanNone).interval.change).toBe(Number.POSITIVE_INFINITY);
+  expect(narrow(compare(slowerThanNone))).toBe(false);
+  expect(reportJson(report({ first: slowerThanNone }, "A/B"))).toContain('"change":"Infinity"');
+});
+
+test("a set may not stop at 9 rounds, however narrow its intervals", () => {
+  expect(compared(tight(9)).interval.halfWidth).toBeLessThan(0.05);
+  expect(mayStop([tight(9)])).toBe(false);
   // One act short of the minimum holds the whole set back, narrow acts included.
-  expect(
-    mayStop([
-      { base: tight(MIN_SAMPLES), head: tight(MIN_SAMPLES) },
-      { base: tight(9), head: tight(9) },
-    ])
-  ).toBe(false);
-  // The build with fewer samples is the act's count.
-  expect(mayStop([{ base: tight(9), head: tight(12) }])).toBe(false);
+  expect(mayStop([tight(MIN_ROUNDS), tight(9)])).toBe(false);
 });
 
-test("a set may stop at 10 samples of each build where every interval is within 5 %, and not where one is wider", () => {
-  expect(MIN_SAMPLES).toBe(10);
-  expect(mayStop([{ base: tight(10), head: tight(10) }])).toBe(true);
-  expect(
-    mayStop([
-      { base: tight(10), head: tight(10) },
-      { base: wide(10), head: wide(10) },
-    ])
-  ).toBe(false);
-  expect(compare(wide(10), wide(10)).interval.halfWidth).toBeGreaterThan(0.05);
+test("a set may stop at 10 rounds where every interval is within 5 %, and not where one is wider", () => {
+  expect(MIN_ROUNDS).toBe(10);
+  expect(mayStop([tight(10)])).toBe(true);
+  expect(compared(wide(10)).interval.halfWidth).toBeGreaterThan(0.05);
+  expect(mayStop([tight(10), wide(10)])).toBe(false);
 });
 
-test("a set stops at 40 samples of each build whatever its intervals, and not at 39", () => {
-  expect(MAX_SAMPLES).toBe(40);
-  expect(compare(wide(39), wide(39)).interval.halfWidth).toBeGreaterThan(0.05);
-  expect(mayStop([{ base: wide(39), head: wide(39) }])).toBe(false);
-  expect(compare(wide(40), wide(40)).interval.halfWidth).toBeGreaterThan(0.05);
-  expect(mayStop([{ base: wide(40), head: wide(40) }])).toBe(true);
-  // One act at 40 does not end a set whose other act holds fewer and is wide.
-  expect(
-    mayStop([
-      { base: wide(40), head: wide(40) },
-      { base: wide(30), head: wide(30) },
-    ])
-  ).toBe(false);
+test("a set stops at 100 rounds whatever its intervals, and not at 99", () => {
+  expect(MAX_ROUNDS).toBe(100);
+  expect(compared(wide(99)).interval.halfWidth).toBeGreaterThan(0.05);
+  expect(mayStop([wide(99)])).toBe(false);
+  expect(compared(wide(100)).interval.halfWidth).toBeGreaterThan(0.05);
+  expect(mayStop([wide(100)])).toBe(true);
+  // One act short of the cap, with a wide interval, holds the set open.
+  expect(mayStop([wide(100), wide(99)])).toBe(false);
 });
 
-test("mayStop ignores a wide act with a timeout, and still waits for MIN_SAMPLES rounds when every act has a timeout", () => {
-  const hit: TimeoutRecord = {
-    build: "base",
-    round: 10,
-    set: "first set",
-    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
-  };
-  // With no timeout, the wide act holds the set open at MIN_SAMPLES.
-  expect(
-    mayStop([
-      { base: tight(MIN_SAMPLES), head: tight(MIN_SAMPLES) },
-      { base: wide(MIN_SAMPLES), head: wide(MIN_SAMPLES) },
-    ])
-  ).toBe(false);
-  // Once the wide act has a timeout (9 base times + 1 base timeout = 10 rounds), it no longer holds
-  // the set open: mayStop decides over the clean acts alone.
-  expect(
-    mayStop([
-      { base: tight(MIN_SAMPLES), head: tight(MIN_SAMPLES) },
-      { base: wide(MIN_SAMPLES - 1), head: wide(MIN_SAMPLES), timeouts: [hit] },
-    ])
-  ).toBe(true);
-  // Even when every act has a timeout, the set does not stop before MIN_SAMPLES rounds.
-  const earlyHit: TimeoutRecord = { ...hit, round: 9 };
-  expect(
-    mayStop([{ base: tight(MIN_SAMPLES - 2), head: tight(MIN_SAMPLES - 1), timeouts: [earlyHit] }])
-  ).toBe(false);
-  // At MIN_SAMPLES rounds, when every act has a timeout, the set may stop.
-  expect(
-    mayStop([{ base: tight(MIN_SAMPLES - 1), head: tight(MIN_SAMPLES), timeouts: [hit] }])
-  ).toBe(true);
-  // Also when an act timed out on every single round (zero timed samples).
-  const nineEach = (build: "base" | "head"): TimeoutRecord[] =>
-    Array.from({ length: MIN_SAMPLES - 1 }, (_, at) => ({ ...hit, build, round: at + 1 }));
-  expect(
-    mayStop([{ base: [], head: [], timeouts: [...nineEach("base"), ...nineEach("head")] }])
-  ).toBe(false);
-  expect(
-    mayStop([
-      {
-        base: [],
-        head: [],
-        timeouts: [...nineEach("base"), hit, ...nineEach("head"), { ...hit, build: "head" }],
-      },
-    ])
-  ).toBe(true);
+test("mayStop ignores a wide act with a timeout, and still waits for MIN_ROUNDS rounds when every act has a timeout", () => {
+  // With no timeout, the wide act holds the set open at MIN_ROUNDS.
+  expect(mayStop([tight(MIN_ROUNDS), wide(MIN_ROUNDS)])).toBe(false);
+  // Once the wide act has a timeout (9 pairs and a round of a timed-out base = 10 rounds), it no
+  // longer holds the set open, since it has no pass whatever its interval.
+  const timedOutWide = [...wide(MIN_ROUNDS - 1), { base: hit(), head: 100 }];
+  expect(timedOutWide).toHaveLength(MIN_ROUNDS);
+  expect(mayStop([tight(MIN_ROUNDS), timedOutWide])).toBe(true);
+  // The minimum still holds back a set whose every act has a timeout: 9 rounds are too few ...
+  const allTimedOut = (count: number) =>
+    Array.from({ length: count }, () => ({ base: hit(), head: hit() }));
+  expect(mayStop([allTimedOut(MIN_ROUNDS - 1)])).toBe(false);
+  // ... and 10 rounds of no pair at all stop it.
+  expect(mayStop([allTimedOut(MIN_ROUNDS)])).toBe(true);
 });
 
 test("the builds are sampled base first and head first by turns", () => {
@@ -303,125 +314,184 @@ test("the builds are sampled base first and head first by turns", () => {
   ]);
 });
 
-/** An act's result from the samples of its first set and, where it has one, its second. */
-function result(
-  first: [number[], number[]],
-  second?: [number[], number[]],
-  timeouts?: readonly TimeoutRecord[]
-): ActResult {
-  return {
-    first: compare(first[0], first[1]),
-    ...(second === undefined ? {} : { second: compare(second[0], second[1]) }),
-    ...(timeouts === undefined ? {} : { timeouts }),
-  };
-}
+test("an act fails in an A/B run only where its interval lies wholly above 0 % in the second set as well as the first", () => {
+  expect(failed({ first: slower(10), second: slower(10) }, "A/B")).toBe(true);
+  expect(failed({ first: slower(10), second: same(10) }, "A/B")).toBe(false);
+  expect(failed({ first: same(10) }, "A/B")).toBe(false);
+  // A flagged first set with no second one has not failed: it has no pass.
+  expect(failed({ first: slower(10) }, "A/B")).toBe(false);
+});
 
-/** Samples of 100 ms with a spread of 4 ms, in the head 30 ms slower, as `n` apiece. */
-const slower = (count: number): [number[], number[]] => [
-  tight(count).map((sample) => sample + 30),
-  tight(count),
-];
-const same = (count: number): [number[], number[]] => [tight(count), tight(count)];
+test("a faster head is no failure in an A/B run, however often it is confirmed", () => {
+  expect(failed({ first: faster(10), second: faster(10) }, "A/B")).toBe(false);
+  expect(failed({ first: faster(10) }, "A/B")).toBe(false);
+  expect(withoutPass({ first: faster(10) }, "A/B")).toBe(false);
+});
 
-test("an act fails only where its interval lies wholly above 0 % in the second set as well as the first", () => {
-  const results = new Map<string, ActResult>([
-    ["slow both times", result(slower(10), slower(10))],
-    ["slow once", result(slower(10), same(10))],
-    ["not slow", result(same(10))],
-  ]);
-  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results);
-  expect(failures).toHaveLength(1);
-  expect(failures[0]).toStartWith(
-    "slow both times: first set head mean 130.5 ms of 10 samples, base mean 100.5 ms of 10"
+test("an act fails in an A/A run where its two sets lie wholly on the same side of 0 %, either side", () => {
+  expect(failed({ first: faster(10), second: faster(10) }, "A/A")).toBe(true);
+  expect(failed({ first: slower(10), second: slower(10) }, "A/A")).toBe(true);
+});
+
+test("a second set on the other side of 0 % does not fail an A/A act, nor does one that holds 0 %", () => {
+  expect(failed({ first: faster(10), second: slower(10) }, "A/A")).toBe(false);
+  expect(failed({ first: slower(10), second: faster(10) }, "A/A")).toBe(false);
+  expect(failed({ first: faster(10), second: same(10) }, "A/A")).toBe(false);
+  expect(failed({ first: same(10) }, "A/A")).toBe(false);
+});
+
+test("the A/A kind comes from the two commits, and an A/B run from commits that differ", () => {
+  const base = "f3f6e061f920ef824361ed5f8a89dcd0a8d0f435";
+  const head = "0123456789abcdef0123456789abcdef01234567";
+  const environment = (baseCommit?: string, headCommit?: string) => ({
+    [COMMIT_VARIABLES.base]: baseCommit,
+    [COMMIT_VARIABLES.head]: headCommit,
+  });
+  expect(runOf(environment(base, base))).toEqual({ base, head: base, kind: "A/A" });
+  expect(runOf(environment(base, head))).toEqual({ base, head, kind: "A/B" });
+  // The same commit written in capitals, or with a newline after it, is the same commit.
+  expect(runOf(environment(base, `${base.toUpperCase()}\n`)).kind).toBe("A/A");
+});
+
+test("a commit variable that is missing or is not 40 hexadecimal characters is refused, naming the variable", () => {
+  const base = "f3f6e061f920ef824361ed5f8a89dcd0a8d0f435";
+  const environment = (baseCommit?: string, headCommit?: string) => ({
+    [COMMIT_VARIABLES.base]: baseCommit,
+    [COMMIT_VARIABLES.head]: headCommit,
+  });
+  expect(() => runOf(environment(undefined, base))).toThrow(/^VIEWS_ACTS_BASE_COMMIT is unset/);
+  expect(() => runOf(environment(base, undefined))).toThrow(/^VIEWS_ACTS_HEAD_COMMIT is unset/);
+  expect(() => runOf(environment(base, "  "))).toThrow(/^VIEWS_ACTS_HEAD_COMMIT is unset/);
+  expect(() => runOf(environment(base.slice(1), base))).toThrow(
+    /^VIEWS_ACTS_BASE_COMMIT is "[0-9a-f]{39}", which is not 40 hexadecimal characters/
   );
-  expect(failures[0]).toContain("second set");
-  expect(failures[0]).toContain("half-width");
-  expect(passless).toEqual([]);
-  expect(timeouts).toEqual([]);
-  expect(failed(result(slower(10), slower(10)))).toBe(true);
-  expect(failed(result(slower(10), same(10)))).toBe(false);
-  expect(failed(result(same(10)))).toBe(false);
+  expect(() => runOf(environment(base, `${base}0`))).toThrow(
+    /^VIEWS_ACTS_HEAD_COMMIT is "[0-9a-f]{41}", which is not 40 hexadecimal characters/
+  );
+  expect(() => runOf(environment(`${base.slice(1)}g`, base))).toThrow(
+    /^VIEWS_ACTS_BASE_COMMIT is ".*g", which is not 40 hexadecimal characters/
+  );
+  expect(() => runOf(environment("main", base))).toThrow(/^VIEWS_ACTS_BASE_COMMIT is "main"/);
 });
 
 test("an act whose interval is wider than 5 % at the cap, in either set, has no pass, and is named with its interval", () => {
-  const wideBoth: [number[], number[]] = [wide(MAX_SAMPLES), wide(MAX_SAMPLES)];
   const results = new Map<string, ActResult>([
-    ["wide in the first set", result(wideBoth)],
-    [
-      "wide in the second set",
-      result(slower(10), [wide(MAX_SAMPLES).map((x) => x + 1000), wide(MAX_SAMPLES)]),
-    ],
-    ["flagged with no second set", result(slower(10))],
-    ["narrow", result(same(10))],
+    ["wide in both", { first: wide(MAX_ROUNDS), second: wide(MAX_ROUNDS) }],
+    ["wide in the first", { first: wide(MAX_ROUNDS) }],
+    ["wide in the second", { first: slower(10), second: wide(MAX_ROUNDS) }],
+    ["flagged with no second set", { first: slower(10) }],
+    ["narrow and slower both times", { first: slower(10), second: slower(10) }],
+    ["narrow and not slower", { first: tight(10) }],
   ]);
-  const { withoutPass: passless } = problems(results);
+  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results, "A/B");
   expect(passless.map((line) => line.split(":")[0])).toEqual([
-    "wide in the first set",
-    "wide in the second set",
+    "wide in both",
+    "wide in the first",
+    "wide in the second",
     "flagged with no second set",
   ]);
-  expect(passless[0]).toMatch(/interval .*% to .*%, half-width \d+\.\d%/);
-  expect(withoutPass(result(same(10)))).toBe(false);
+  expect(passless[0]).toContain("first set 100 pairs of 100 rounds");
+  expect(passless[0]).toContain("second set 100 pairs of 100 rounds");
+  expect(passless[0]).toContain("half-width");
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toStartWith("narrow and slower both times: wholly above 0 % in both sets; ");
+  expect(timeouts).toEqual([]);
 });
 
-test("problems lists an act with a timeout even where its interval is narrow and unflagged, naming round, set, build and words", () => {
-  const hit: TimeoutRecord = {
-    build: "head",
-    round: 13,
-    set: "first set",
-    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
-  };
-  const noIntervalHit: TimeoutRecord = {
-    build: "base",
-    round: 1,
-    set: "first set",
-    words: "locator.focus: Timeout 120000ms exceeded.",
-  };
-  const narrowTimedOut = result(same(10), undefined, [hit]);
+test("an A/A act that is confirmed below 0 % is named with the side it lies on, an A/B act that is faster is not named", () => {
   const results = new Map<string, ActResult>([
-    ["narrow with timeout", narrowTimedOut],
-    ["too few samples after timeouts", { timeouts: [noIntervalHit] }],
-    ["clean", result(same(10))],
+    ["faster", { first: faster(10), second: faster(10) }],
   ]);
-  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results);
+  const aa = problems(results, "A/A");
+  expect(aa.failed).toHaveLength(1);
+  expect(aa.failed[0]).toStartWith(
+    "faster: wholly below 0 % in both sets; first set 10 pairs of 10 rounds"
+  );
+  expect(aa.failed[0]).toContain("change -30.0%");
+  expect(problems(results, "A/B")).toEqual({ failed: [], timedOut: [], withoutPass: [] });
+});
+
+test("an act's timeouts are kept with the set, round and build they happened in, and an act with one is listed as timed out", () => {
+  // Round 4's base and round 7's head timed out in the first set, round 2's base in the second.
+  const first = tight(10).map((round, at) =>
+    at === 3
+      ? { ...round, base: hit("base stuck") }
+      : at === 6
+        ? { ...round, head: hit("head stuck") }
+        : round
+  );
+  const second = slower(10).map((round, at) =>
+    at === 1 ? { ...round, base: hit("again") } : round
+  );
+  expect(timeoutsOf({ first, second })).toEqual([
+    { build: "base", round: 4, set: "first set", words: "base stuck" },
+    { build: "head", round: 7, set: "first set", words: "head stuck" },
+    { build: "base", round: 2, set: "second set", words: "again" },
+  ]);
+  const results = new Map<string, ActResult>([
+    ["stuck", { first }],
+    ["steady", { first: tight(10) }],
+  ]);
+  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results, "A/B");
+  // Its interval is narrow and holds 0 %, so it fails nothing and has a pass of its own: it is
+  // listed as timed out, with its timeouts and the pairs its interval took.
   expect(failures).toEqual([]);
   expect(passless).toEqual([]);
-  expect(timeouts).toHaveLength(2);
-  expect(timeouts[0]).toContain("narrow with timeout:");
-  expect(timeouts[0]).toContain(
-    "first set round 13 head: /issues/VIEWS-1/conversation never ended its load within 300000 ms"
+  expect(timeouts).toHaveLength(1);
+  expect(timeouts[0]).toStartWith(
+    "stuck: first set round 4 base: base stuck; first set round 7 head: head stuck; first set 8 pairs of 10 rounds, change "
   );
-  expect(timeouts[0]).toContain(
-    "first set head mean 100.5 ms of 10 samples, base mean 100.5 ms of 10"
-  );
-  expect(timeouts[1]).toBe(
-    "too few samples after timeouts: first set round 1 base: locator.focus: Timeout 120000ms exceeded."
-  );
-  expect(timedOut(narrowTimedOut)).toBe(true);
-  expect(timedOut(result(same(10)))).toBe(false);
 });
 
-test("the report of an act holds each build's count, mean and samples, the interval, the flag, a flagged act's second set and its timeouts", () => {
-  const flaggedAct = report(result(slower(10), slower(10)));
-  expect(flaggedAct.flagged).toBe(true);
-  expect(flaggedAct.head).toEqual({ count: 10, mean: 130.5, samples: slower(10)[0] ?? [] });
-  expect(flaggedAct.base?.count).toBe(10);
-  expect(typeof flaggedAct.interval?.halfWidth).toBe("number");
-  expect(flaggedAct.second?.head.count).toBe(10);
-  expect(flaggedAct.timeouts).toEqual([]);
-  const quiet = report(result(same(10)));
+test("an act with fewer than two pairs is listed as timed out and named with its pairs, and an act with a timeout that a second set would have confirmed has not 'no pass' on top", () => {
+  const timedOutAll = Array.from({ length: 10 }, () => ({ base: hit(), head: 100 }));
+  const results = new Map<string, ActResult>([
+    ["no pair", { first: timedOutAll }],
+    ["flagged with a timeout", { first: [...slower(9), { base: hit(), head: 100 }] }],
+  ]);
+  const { failed: failures, timedOut: timeouts, withoutPass: passless } = problems(results, "A/B");
+  expect(failures).toEqual([]);
+  expect(passless).toEqual([]);
+  expect(timeouts.map((line) => line.split(":")[0])).toEqual(["no pair", "flagged with a timeout"]);
+  expect(timeouts[0]).toContain("first set 0 pairs of 10 rounds, too few for an interval");
+});
+
+test("the report of an act holds its rounds, pairs, change, interval and half-width, the flag and its side, the second set and its timeouts", () => {
+  const flagged = report({ first: slower(10), second: slower(12) }, "A/B");
+  expect(flagged.rounds).toBe(10);
+  expect(flagged.pairs).toBe(10);
+  expect(flagged.change).toBeCloseTo(0.3, 9);
+  expect(flagged.halfWidth).toBeGreaterThan(0);
+  expect(flagged.low).toBeGreaterThan(0);
+  expect(flagged.high).toBeGreaterThan(flagged.change ?? 0);
+  expect(flagged.samples).toHaveLength(10);
+  expect(flagged.flagged).toBe(true);
+  expect(flagged.side).toBe("above");
+  expect(flagged.second?.rounds).toBe(12);
+  expect(flagged.second?.pairs).toBe(12);
+  expect(flagged.second?.change).toBeCloseTo(0.3, 9);
+  expect(flagged.timeouts).toEqual([]);
+
+  // A faster head is flagged in an A/A run, on the below side, and in an A/B run is not.
+  expect(report({ first: faster(10) }, "A/A")).toMatchObject({ flagged: true, side: "below" });
+  const quiet = report({ first: faster(10) }, "A/B");
   expect(quiet.flagged).toBe(false);
-  expect("second" in quiet).toBe(false);
-  expect(quiet.timeouts).toEqual([]);
-  const hit: TimeoutRecord = {
-    build: "head",
-    round: 13,
-    set: "first set",
-    words: "/issues/VIEWS-1/conversation never ended its load within 300000 ms",
-  };
-  const withTimeout = report(result(same(10), undefined, [hit]));
-  expect(withTimeout.timeouts).toEqual([hit]);
-  const onlyTimeouts = report({ timeouts: [hit] });
-  expect(onlyTimeouts.flagged).toBe(false);
-  expect(onlyTimeouts.timeouts).toEqual([hit]);
+  expect(quiet.side).toBeUndefined();
+  expect(quiet.second).toBeUndefined();
+
+  // Rounds that leave fewer than two pairs carry their counts and timeouts and no interval.
+  const stuck = report(
+    {
+      first: roundsOf([
+        [100, 100],
+        [hit("stuck"), 100],
+      ]),
+    },
+    "A/B"
+  );
+  expect(stuck.rounds).toBe(2);
+  expect(stuck.pairs).toBe(1);
+  expect(stuck.change).toBeUndefined();
+  expect(stuck.flagged).toBe(false);
+  expect(stuck.timeouts).toEqual([{ build: "base", round: 2, set: "first set", words: "stuck" }]);
 });

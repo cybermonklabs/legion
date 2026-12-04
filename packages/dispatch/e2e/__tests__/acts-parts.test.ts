@@ -12,7 +12,7 @@ import {
 } from "../issue-page-views";
 
 /**
- * A30's acts split across four Jobs (`acts-parts.ts`, check `c-acts`, Verification version 19): the
+ * A30's acts split across four Jobs (`acts-parts.ts`, check `c-acts`, Verification version 20): the
  * four parts hold the 36 acts of `ACTS_SIZES.flatMap(actKeys)` once each, a cold load's two acts
  * stay together, the presses stay one chain, and a name that is no part's is refused. It reads
  * the names and the sizes the row reads, and starts no browser.

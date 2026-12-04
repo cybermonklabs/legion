@@ -385,11 +385,20 @@ global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` s
 context, its page from one build and its API, sockets and `/auth` from the other.
 
 `e2e/issue-page-acts.multiprocess.e2e.ts` (the new issue page's row A30) compares the head's web
-build with the base's: process A serves this tree's `web/dist`, B serves the base's build that
-`DISPATCH_E2E_WEB_DIST_B` names, and each sample's browser context is pinned to one of them with the
-`dispatch-e2e-process` cookie. It runs only where `VIEWS_ACTS_BASE_COMMIT` names the commit that
-B's build was made from, which it prints with its readings. CI's two-process job sets none, so the
-row skips there and writes no seed: the comparison takes hours, in a Job of 4 CPUs of its own.
+build with the base's from one Dispatch process: A serves every request of every sample, and its
+`web/dist` holds both builds, since the Job copies the base's `assets/` and its `index.html`
+(as `index-b.html`) into it. A sample's browser context is pinned to A with the
+`dispatch-e2e-process` cookie, and the base's carries the `dispatch-e2e-document` cookie too, which
+makes the round-robin proxy ask A for `index-b.html` in place of the page a navigation names (a
+value that is no bare `index*.html` file name is refused with 400). B runs, serving the base's own
+`DISPATCH_E2E_WEB_DIST_B`, and no sample: it keeps the base's build live, so Dispatch does not
+retire it. The row fails, before it writes the seed, where A's dist lacks the merge. It runs only
+where `VIEWS_ACTS_BASE_COMMIT` and `VIEWS_ACTS_HEAD_COMMIT` name the commits that the two builds
+were made from (each 40 hexadecimal characters, or the row fails naming the variable; the same
+commit is an A/A run, read two-sided, and two commits an A/B run), which it prints with its
+readings. CI's two-process job sets neither, so the row skips there and writes no seed: the
+comparison takes hours, in a Job of 4 CPUs of its own. It takes rounds of one sample of each build,
+at least 10 and until each act's 95 % paired interval is at most 5 % on either side, up to 100.
 `VIEWS_ACTS_PART` splits the row across four Jobs, each taking both builds for its own acts:
 `1440-loads`, `390-loads`, `1440-keys` or `390-keys` (unset takes all 36 acts, and any other name
 fails the row).

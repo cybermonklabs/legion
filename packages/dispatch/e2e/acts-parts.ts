@@ -1,12 +1,11 @@
 /**
  * A30's acts split across four Jobs (`issue-page-acts.multiprocess.e2e.ts`, check `c-acts`,
- * Verification version 19). One Job sampling all 36 acts takes longer than the 43,200 s the
- * cluster's `build-jobs` policy allows the `build` class: at the paces measured, 40 rounds and a
+ * Verification version 20). One Job sampling all 36 acts takes longer than the 43,200 s the
+ * cluster's `build-jobs` policy allows the `build` class: at the paces measured, the rounds and a
  * second set do not fit. The acts are split into four parts that start together, each Job taking
  * both builds round-robin for its own acts, so each act's comparison stays inside one Job and one
- * node. The rule itself (`acts-interval.ts`: at least 10 samples of each build, on until each
- * act's 95 % interval is within 5 % of the base's mean, up to 40; the second set; the verdict)
- * does not change.
+ * node. The rule itself (`acts-interval.ts`: at least 10 rounds, on until each act's paired 95 %
+ * interval is within 5 % on either side, up to 100; the second set; the verdict) does not change.
  *
  * The four parts are by size and by kind, and each act is in exactly one:
  *
