@@ -12,6 +12,7 @@ import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamReplay,
@@ -791,6 +792,232 @@ test("Claude renders native context and one compaction summary in live and repla
     )
     const wire = JSON.stringify(live.frames(SESSION))
     for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects public attachment text once in live and replay order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const rendered = (...bodies: readonly unknown[]) => bodies.map((content) => ({ content }))
+  const native = (
+    id: string,
+    type: string,
+    payload: Record<string, unknown>,
+    words?: readonly { content: unknown }[],
+  ) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment: { ...payload, type },
+      rendered: words,
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const raw = "private-raw-attachment-sentinel"
+  const memoryPath = "/private/nested-memory/CLAUDE.md"
+  const planPath = "/private/plans/plan.md"
+  const workDir = "/private/workdir"
+  const extraDir = `${workDir}/private-extra`
+  const oldDir = "/private/previous-workdir"
+  const hookName = "/private/blocking-hook-name"
+  const hookCommand = "/private/blocking-hook-command --quiet"
+  const local = "[local path]"
+  const hook = "[hook metadata]"
+  const { partChars } = AGENT_STREAM_LIMITS
+  const marker = AGENT_STREAM_TRUNCATION_SUFFIX
+  const exact = `${"x".repeat(partChars - 2)}🚀`
+  const beforePair = "z".repeat(partChars - marker.length - 1)
+  const overflow = `${beforePair}🚀${"y".repeat(marker.length)}`
+  await writeFile(path, native("initial", "model", { text: "Legacy model" }))
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:initial"),
+      "the initial attachment",
+    )
+    await appendFile(
+      path,
+      [
+        native("new", "future_context", { text: raw }, rendered("New context.")),
+        native(
+          "mcp",
+          "mcp_resource",
+          { content: { contents: [{ blob: raw }] } },
+          rendered([
+            { type: "text", text: "Full contents of resource:" },
+            { type: "text", text: "Read the public guide." },
+          ]),
+        ),
+        native(
+          "env",
+          "environment",
+          {
+            changes: [{ field: "workingDirectory", from: oldDir }],
+            snapshot: { additionalWorkingDirectories: [extraDir], workingDirectory: workDir },
+          },
+          rendered(`Working directory: ${workDir} (was ${oldDir})\nAdditional: ${extraDir}`),
+        ),
+        native(
+          "memory",
+          "nested_memory",
+          { content: { content: raw, path: memoryPath } },
+          rendered(`Contents of ${memoryPath}:\n\nKeep the public instruction.`),
+        ),
+        native(
+          "plan",
+          "plan_mode",
+          { planFilePath: planPath },
+          rendered(`A plan exists at ${planPath}. Read it before making edits.`),
+        ),
+        native(
+          "blocked",
+          "hook_blocking_error",
+          { blockingError: { blockingError: raw, command: hookCommand }, hookName },
+          rendered(
+            `${hookName} hook blocking error from command: "${hookCommand}": [${hookCommand}]\nThe hook declined.`,
+          ),
+        ),
+        native(
+          "success",
+          "hook_success",
+          { content: "Use the following context.", hookEvent: "UserPromptExpansion", hookName },
+          rendered(`${hookName} hook success: Use the following context.`),
+        ),
+        native("reminder", "batching_reminder_sent", {
+          clearAt: "next_user_message",
+          text: "Send a batching reminder.",
+        }),
+        native("clear", "batching_reminder_sent", { clearAt: "next_user_message", text: "" }),
+        native("wrong-clear", "secondary_reminder_sent", { clearAt: "later", text: raw }),
+        native("status", "hook_success", { hookEvent: "PostToolUse" }, rendered(raw)),
+        native("raw", "raw_only", { content: [{ type: "text", text: raw }], text: raw }),
+        native("prefix", "prefix_delta", {}, rendered(raw)),
+        native("image-paths", "inlined_image_paths", {}, rendered(raw)),
+        native("tool-snapshot", "file", { content: { text: raw } }, rendered(raw)),
+        native("poll", "poll_events", { events: [{ text: raw }] }),
+        native("image", "unknown_kind", {}, rendered([{ type: "image", source: { data: raw } }])),
+        native("invalid", "unknown_kind", {}, rendered([{ type: "tool_result", text: raw }])),
+        native("unsafe", "/private/unsafe-kind", {}, rendered(raw)),
+        journalLine(SESSION, "system", 1_000, {
+          attachment: { type: "future_context" },
+          rendered: rendered(raw),
+          subtype: "system_prompt",
+          type: "system",
+        }),
+        native("exact", "exact_context", {}, rendered(exact)),
+        native("overflow", "large_context", {}, rendered(overflow)),
+        native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
+      ].join(""),
+    )
+    const notice = (
+      id: string,
+      name: string,
+      type: "attachment" | "system",
+      text: string,
+    ): Extract<ModEvent, { kind: "append" }> => ({
+      ...prompt(id, text),
+      at: 1_001,
+      door: "delivery",
+      message: { content: [{ text, type: "text" }], name, type },
+      origin: { kind: "engine" },
+    })
+    live.mod.push(
+      notice("mcp", "mcp_resource", "attachment", raw),
+      notice("private-mod", "prefix_delta", "attachment", raw),
+      {
+        ...prompt("queued", "My queued input."),
+        at: 1_001,
+        door: "delivery",
+        message: {
+          content: [{ text: "My queued input.", type: "text" }],
+          name: "queued_command",
+          role: "user",
+          type: "attachment",
+        },
+        origin: { kind: "composer" },
+      },
+      notice("note", "prefix_delta", "system", "Unrelated note."),
+    )
+    const liveMessages = () => conversation(live.frames(SESSION))
+    await waitFor(
+      async () =>
+        liveMessages().some(({ id }) => id === "e:overflow") &&
+        liveMessages().some(({ id }) => id === "e:note"),
+      "the last journal row and the unrelated mod notice",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.attachments")
+    const replay = conversation(live.answered("_INBOX.attachments")?.frames ?? [])
+    expect(liveMessages()).toEqual(replay)
+    expect(
+      replay.map(({ at, id, parts }) => [
+        at,
+        id,
+        ...parts.map((part) => part.type === "text" && part.text),
+      ]),
+    ).toEqual([
+      [1_000, "e:initial", "Claude Code model identity:", "Legacy model"],
+      [1_000, "e:new", "Claude Code future_context:", "New context."],
+      [
+        1_000,
+        "e:mcp",
+        "Claude Code mcp_resource:",
+        "Full contents of resource:\nRead the public guide.",
+      ],
+      [
+        1_000,
+        "e:env",
+        "Claude Code environment context:",
+        `Working directory: ${local} (was ${local})\nAdditional: ${local}`,
+      ],
+      [
+        1_000,
+        "e:memory",
+        "Claude Code nested_memory:",
+        `Contents of ${local}:\n\nKeep the public instruction.`,
+      ],
+      [
+        1_000,
+        "e:plan",
+        "Claude Code plan_mode:",
+        `A plan exists at ${local}. Read it before making edits.`,
+      ],
+      [
+        1_000,
+        "e:blocked",
+        "Claude Code hook_blocking_error:",
+        `${hook} hook blocking error from command: "${hook}": [${hook}]\nThe hook declined.`,
+      ],
+      [
+        1_000,
+        "e:success",
+        "Claude Code hook_success:",
+        `${hook} hook success: Use the following context.`,
+      ],
+      [1_000, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
+      [1_000, "e:exact", "Claude Code exact_context:", exact],
+      [1_000, "e:overflow", "Claude Code large_context:", beforePair + marker],
+      [1_001, "u:claude:queued", "My queued input."],
+      [1_001, "e:note", "Claude Code:", "Unrelated note."],
+    ])
+    const wire = JSON.stringify(live.frames(SESSION))
+    for (const secret of [
+      raw,
+      memoryPath,
+      planPath,
+      workDir,
+      extraDir,
+      oldDir,
+      hookName,
+      hookCommand,
+    ]) {
+      expect(wire).not.toContain(secret)
+    }
   } finally {
     live.runner.stop()
     live.mod.close()

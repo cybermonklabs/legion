@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
-    The Dispatch live view shows the words and sources of Claude Code background notifications,
-    plugin notes, tool context, and compaction summaries. It keeps their order on replay and does
-    not include the system prompt, raw attachment data, or task bookkeeping.
+    The Dispatch live view shows Claude Code's rendered conversation attachments, including new
+    kinds, alongside background notifications, plugin notes, tool context, and compaction
+    summaries. Replay keeps their order. The view leaves out system prompts, private paths and
+    hook commands, raw attachment data, and task bookkeeping. It marks attachment text that
+    exceeds the stream's text limit.
     The mod keeps the original input and step times when it sends them in a batch. Clearing a
     conversation under a fixed Envoy ID replaces the history in both the live view and replay.
     Envoy cards in Legion panes show the sender and their words once, live and on replay,

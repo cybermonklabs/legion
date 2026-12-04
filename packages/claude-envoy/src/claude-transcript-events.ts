@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts"
+import { AGENT_STREAM_LIMITS, AGENT_STREAM_TRUNCATION_SUFFIX } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
   AgentStreamEvent,
@@ -11,6 +11,72 @@ import { waitForTranscript } from "./legion-claim"
 
 // Only Claude's own runtime UUID can name a file, not a fixed Envoy identity or a path.
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Native kinds are short identifiers, not paths, display names, or markup.
+const ATTACHMENT_KIND = /^[a-z][a-z0-9_]{0,63}$/
+
+// Claude Code 2.1.311's non-conversation and retired records, protected snapshots,
+// and synthetic tool or image-path companions. poll_events has no saved public rendering.
+const PRIVATE_ATTACHMENTS: Readonly<Record<string, true>> = {
+  advisor_stripped: true,
+  already_read_file: true,
+  async_hook_response_batch: true,
+  attention_budget: true,
+  audio_transcript: true,
+  autocheckpointing: true,
+  background_task_status: true,
+  command_permissions: true,
+  compaction_reminder: true,
+  companion_intro: true,
+  context_efficiency: true,
+  context_tip: true,
+  credential_org: true,
+  current_session_memory: true,
+  deferred_tools_record: true,
+  directory: true,
+  echo_activities: true,
+  edited_image_file: true,
+  file: true,
+  fold_nudge: true,
+  goal_status: true,
+  goals: true,
+  hook_cancelled: true,
+  hook_deferred_tool: true,
+  hook_error_during_execution: true,
+  hook_non_blocking_error: true,
+  hook_permission_decision: true,
+  hook_plugin_listing: true,
+  hook_system_message: true,
+  inlined_image_paths: true,
+  max_turns_reached: true,
+  pen_mode_enter: true,
+  pen_mode_exit: true,
+  poll_events: true,
+  prefix_delta: true,
+  project_doc_reads: true,
+  projects_thread_ask: true,
+  prompt_render_point: true,
+  prompt_snapshot: true,
+  session_cron_carry: true,
+  session_settings: true,
+  structured_output: true,
+  system_prompt: true,
+  task_progress: true,
+  teammate_shutdown_batch: true,
+  thinking_drop: true,
+  thinking_reminder: true,
+  thinking_stripped: true,
+  todo: true,
+  tool_host_result_lines: true,
+  ultramemory: true,
+  ultrawork_request: true,
+  verify_plan_reminder: true,
+  withheld_memory: true,
+}
+
+export function isPrivateAttachment(name: string | undefined): boolean {
+  return name !== undefined && Object.hasOwn(PRIVATE_ATTACHMENTS, name)
+}
 
 const ATTACHMENT_NAMES: Readonly<Record<string, string>> = {
   agent_listing_delta: "agent list change",
@@ -41,17 +107,142 @@ function fields(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/** The outer journal row keeps the words Claude rendered separately from attachment metadata. */
+/** Claude's recorded rendering is an array of string or text-only message bodies (qbs / Xbs). */
 function renderedText(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined
   let content = ""
   for (const block of value as readonly unknown[]) {
-    const text = fields(block)?.["content"]
-    if (typeof text !== "string" || text === "") continue
-    if (content !== "") content += "\n"
-    content += text
+    const body = fields(block)?.["content"]
+    if (typeof body === "string" && body !== "") {
+      content = content === "" ? body : `${content}\n${body}`
+    } else if (Array.isArray(body) && body.length > 0) {
+      for (const rawPart of body as readonly unknown[]) {
+        const part = fields(rawPart)
+        const text = part?.["text"]
+        if (part?.["type"] !== "text" || typeof text !== "string" || text === "") return undefined
+        content = content === "" ? text : `${content}\n${text}`
+      }
+    } else return undefined
   }
   return content === "" ? undefined : content
+}
+
+function items(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function redactFields(
+  text: string,
+  values: readonly unknown[],
+  replacement = "[local path]",
+): string {
+  const strings = values.filter(
+    (value): value is string => typeof value === "string" && value !== "",
+  )
+  // A working directory can also prefix an extra directory. Remove the whole path first.
+  strings.sort((left, right) => right.length - left.length)
+  let sanitized = text
+  for (const value of strings) sanitized = sanitized.replaceAll(value, replacement)
+  return sanitized
+}
+
+/** Remove only metadata that these native renderers interpolate into their public text. */
+function publicText(type: string, attachment: Record<string, unknown>, text: string): string {
+  switch (type) {
+    case "environment": {
+      const snapshot = fields(attachment["snapshot"])
+      const paths = [
+        snapshot?.["workingDirectory"],
+        snapshot?.["scratchpadDirectory"],
+        ...items(snapshot?.["additionalWorkingDirectories"]),
+      ]
+      for (const value of items(attachment["changes"])) {
+        const change = fields(value)
+        if (change?.["field"] === "workingDirectory") paths.push(change["from"])
+        if (change?.["field"] === "additionalWorkingDirectories") {
+          for (const path of items(change["added"])) paths.push(path)
+          for (const path of items(change["removed"])) paths.push(path)
+        }
+      }
+      return redactFields(text, paths)
+    }
+    case "nested_memory":
+      return redactFields(text, [fields(attachment["content"])?.["path"]])
+    case "plan_mode":
+      return redactFields(text, [
+        attachment["planFilePath"],
+        attachment["workshopActiveDocPath"],
+        attachment["workshopOfferDocPath"],
+      ])
+    case "plan_file_reference":
+    case "plan_mode_exit":
+    case "plan_mode_reentry":
+      return redactFields(text, [attachment["planFilePath"]])
+    case "hook_blocking_error":
+      return redactFields(
+        text,
+        [attachment["hookName"], fields(attachment["blockingError"])?.["command"]],
+        "[hook metadata]",
+      )
+    case "hook_additional_context":
+    case "hook_stopped_continuation":
+    case "hook_success":
+      return redactFields(text, [attachment["hookName"]], "[hook metadata]")
+    case "invoked_skills":
+      return redactFields(
+        text,
+        items(attachment["skills"]).map((skill) => fields(skill)?.["path"]),
+      )
+    case "instructions":
+      return redactFields(text, [
+        ...items(attachment["files"]).map((file) => fields(file)?.["path"]),
+        ...items(attachment["removed"]),
+      ])
+    case "relevant_memories":
+      return redactFields(
+        text,
+        items(attachment["memories"]).map((memory) => fields(memory)?.["path"]),
+      )
+    case "memory_update":
+      return redactFields(text, [
+        ...items(attachment["paths"]),
+        ...items(attachment["inContextPaths"]),
+      ])
+    case "team_context":
+      return redactFields(text, [attachment["teamConfigPath"], attachment["taskListPath"]])
+    case "task_status":
+      return redactFields(text, [attachment["outputFilePath"]])
+    case "mcp_resource": {
+      const uri = attachment["uri"]
+      return typeof uri === "string" && /^file:/i.test(uri) ? redactFields(text, [uri]) : text
+    }
+    case "at_mention_reference": {
+      const paths = items(attachment["mentions"]).filter(
+        (mention) => typeof mention === "string" && /^(?:file:|[~/\\]|[a-z]:[\\/])/i.test(mention),
+      )
+      return redactFields(text, paths)
+    }
+    case "selected_lines_in_diff":
+      return redactFields(text, [attachment["filePath"]])
+    case "compact_file_reference":
+    case "edited_text_file":
+    case "opened_file_in_ide":
+    case "pdf_reference":
+    case "selected_lines_in_ide":
+      return redactFields(text, [attachment["filename"]])
+    default:
+      return text
+  }
+}
+
+function capAttachmentBody(text: string): string {
+  const limit = AGENT_STREAM_LIMITS.partChars
+  if (text.length <= limit) return text
+  let end = limit - AGENT_STREAM_TRUNCATION_SUFFIX.length
+  // A JavaScript character bound counts UTF-16 units. Don't bisect a surrogate pair.
+  const code = text.codePointAt(end - 1)
+  if (code !== undefined && code > 0xffff) end--
+  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
@@ -87,7 +278,30 @@ function readEvent(
   if (row["type"] !== "attachment") return undefined
   const attachment = fields(row["attachment"])
   const type = attachment?.["type"]
-  if (attachment === undefined || typeof type !== "string") return undefined
+  if (attachment === undefined || typeof type !== "string" || !ATTACHMENT_KIND.test(type)) {
+    return undefined
+  }
+  // The admitted queue delivery is already projected by the mod, with the person's attribution.
+  if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (type === "hook_success") {
+    const event = attachment["hookEvent"]
+    if (
+      event !== "SessionStart" &&
+      event !== "UserPromptSubmit" &&
+      event !== "UserPromptExpansion"
+    ) {
+      return undefined
+    }
+    if (attachment["content"] === "") return undefined
+  }
+  if (type === "batching_reminder_sent" || type === "secondary_reminder_sent") {
+    // The request builder restores these words from its fence record, not a rendered attachment.
+    const text = attachment["text"]
+    return attachment["clearAt"] === "next_user_message" && typeof text === "string" && text !== ""
+      ? { ...base, origin: `Claude Code ${type}`, content: capAttachmentBody(text) }
+      : undefined
+  }
+  const name = Object.hasOwn(ATTACHMENT_NAMES, type) ? ATTACHMENT_NAMES[type] : undefined
   let origin: string
   if (type === "hook_additional_context") {
     // hookName can contain a path or command. Only the host's hook event name goes on the wire.
@@ -96,18 +310,19 @@ function readEvent(
       typeof event === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(event) ? ` ${event}` : ""
     origin = `Claude Code${hook} hook context`
   } else {
-    const name = Object.hasOwn(ATTACHMENT_NAMES, type) ? ATTACHMENT_NAMES[type] : undefined
-    if (name === undefined) return undefined
-    origin = `Claude Code ${name}`
+    origin = `Claude Code ${name ?? type}`
   }
   const rendered = renderedText(row["rendered"])
-  if (rendered !== undefined) return { ...base, origin, content: rendered }
+  if (rendered !== undefined) {
+    return { ...base, origin, content: capAttachmentBody(publicText(type, attachment, rendered)) }
+  }
+  if (name === undefined && type !== "hook_additional_context") return undefined
   // Older model and token records can keep the words themselves in the attachment.
   const text = type === "model" || type === "total_tokens_reminder" ? attachment["text"] : undefined
   return {
     ...base,
     origin,
-    ...(typeof text === "string" && { content: text }),
+    ...(typeof text === "string" && { content: capAttachmentBody(text) }),
   }
 }
 

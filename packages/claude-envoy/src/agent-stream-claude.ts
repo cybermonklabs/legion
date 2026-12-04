@@ -39,7 +39,7 @@ import {
   isCommandBookkeeping,
   isPictureAttachmentRow,
 } from "./claude-rows"
-import { isSupplementalAttachment } from "./claude-transcript-events"
+import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -515,6 +515,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       message.name === "deferred_tools_record" ||
       message.name === "compact_boundary" ||
       message.name === "microcompact_boundary" ||
+      (message.type === "attachment" && isPrivateAttachment(message.name)) ||
       isSupplementalAttachment(message.name)
     ) {
       return
