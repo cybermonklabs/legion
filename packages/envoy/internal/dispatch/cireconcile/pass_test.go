@@ -339,7 +339,7 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA,
@@ -398,7 +398,7 @@ func requireActionsSuiteOnly(t *testing.T, h *harness, actions, other string) {
 func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	reads := &readRecorder{}
 	h.reconciler.GitHubReads = reads.record
@@ -485,7 +485,7 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
@@ -541,7 +541,7 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
@@ -582,7 +582,7 @@ func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T)
 func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "test", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"))
@@ -613,14 +613,14 @@ func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	h.putOlderListenerRecord(cistore.State{
 		Checks: map[string]cistore.Check{
 			"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
 		Suites:      map[string]cistore.Suite{},
-		LastEventAt: time.Now().UnixMilli(),
+		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	rerun := checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun)
@@ -667,7 +667,7 @@ const githubActionsApp = 15368
 func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
 	waiting := checkSuite(900, "completed", "action_required", githubActionsApp, "2026-11-30T05:32:05Z")
@@ -745,7 +745,7 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	// Job names at the envelope text cap, in a character that costs six bytes in the record: 60 of
 	// them pass the record's 384 KiB bound.
@@ -864,7 +864,7 @@ func (h *harness) projects() int {
 func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.projectDefault("acme/widgets")
 	h.projectDefault("acme/gone")
@@ -897,7 +897,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.github.suspendInstallation(2, "Frozen")
 	h.projectDefault("acme/widgets")
