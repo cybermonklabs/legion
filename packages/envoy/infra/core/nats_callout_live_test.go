@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
@@ -113,20 +114,17 @@ func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Durat
 	return uri
 }
 
-// connectWhenUp connects to server as the nkey user whose seed is seed, with options, retrying for
-// 30 s while the server comes up behind its published port or a proxy, and closes the connection
-// when the test ends. testnats.ConnectSeed sets NoReconnect, so a connection the server closes
-// stays closed.
+// connectWhenUp waits for server to accept the nkey user whose seed is seed, with options, and
+// closes the connection when the test ends. testnats.ConnectSeed sets NoReconnect, so a connection
+// the server closes stays closed.
 func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	var conn *natsgo.Conn
-	var err error
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if conn, err = testnats.ConnectSeed(t, server, seed, options...); err == nil {
-			break
-		}
-		require.True(t, time.Now().Before(deadline), "could not connect to %s within 30 s: %v", server, err)
-	}
+	testwait.Until(t, fmt.Sprintf("the NATS server at %s to accept the seed's user", server), func() (error, bool) {
+		var err error
+		conn, err = testnats.ConnectSeed(t, server, seed, options...)
+		return err, err == nil
+	})
 	t.Cleanup(conn.Close)
 	return conn
 }
@@ -138,6 +136,7 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 	t.Helper()
 	conn := connectWhenUp(t, uri, r.serviceSeed)
 	_, err := conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
+		// A span of time that is the test's subject: the auth service's late answer against nats-server's own auth timeout.
 		time.Sleep(answerDelay)
 		r.answer(m, t.Errorf)
 	})
@@ -197,22 +196,22 @@ func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...an
 	r.requests.Add(1)
 }
 
-// awaitAnswers waits up to 10 s for the auth service to have answered want requests in all, and
-// returns the count it read last. answer counts a request only after its answer is sent, and the
-// server can finish the client's connection before that, so one read could come too early; a
-// count already at want returns at once.
-func (r *calloutRig) awaitAnswers(want int64) int64 {
-	for deadline := time.Now().Add(10 * time.Second); r.requests.Load() < want && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	return r.requests.Load()
+// awaitAnswers waits for the auth service to have answered at least want requests and returns
+// that count. answer counts a request only after its answer is sent, and the server can finish
+// the client's connection before that, so one read could come too early.
+func (r *calloutRig) awaitAnswers(t testing.TB, want int64) int64 {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the auth service to answer at least %d requests", want), func() (int64, bool) {
+		count := r.requests.Load()
+		return count, count >= want
+	})
 }
 
 // requireRequests requires that the auth service has answered want requests in all
 // (awaitAnswers).
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
-	require.Equal(t, want, r.awaitAnswers(want), why)
+	require.Equal(t, want, r.awaitAnswers(t, want), why)
 }
 
 // TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer, the handler of the rig's auth
@@ -225,8 +224,10 @@ func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 // Control: count the request before m.Respond; each row fails with "the rig counted a request it
 // did not answer".
 func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
+	t.Parallel()
 	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newCalloutRig(t, false)
 			curveKey, err := rig.curve.PublicKey()
 			require.NoError(t, err)
@@ -249,10 +250,12 @@ func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
 // callout on needs no move, and the server sends to the auth service exactly the clients that are
 // not its static users.
 func TestAuthCalloutOnTheHubServer(t *testing.T) {
+	t.Parallel()
 	// The callout is turned on over the same JetStream store: the first container is stopped and a
 	// fresh one starts on the store with the callout configured, on a fresh address, as an
 	// operator's rollout replaces the hub's task (testnats.ImageStore).
 	t.Run("a stream written before the callout reads whole after it", func(t *testing.T) {
+		t.Parallel()
 		rig := newCalloutRig(t, false)
 		store := testnats.ImageStore(t)
 		ctr, uri := testnats.StartImageReady(t, testnats.HubImage, rig.render(t, false), hubArgs, store...)
@@ -290,6 +293,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	})
 
 	t.Run("with the callout", func(t *testing.T) {
+		t.Parallel()
 		rig := newCalloutRig(t, false)
 		uri := rig.startOn(t, rig.render(t, true), 0)
 
@@ -338,6 +342,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	// key edited out of auth_users sends that user to the callout although its nkey signature is
 	// valid, and the auth service, which knows no such client, refuses it.
 	t.Run("a keyed user left out of auth_users is sent to the callout and refused", func(t *testing.T) {
+		t.Parallel()
 		rig := newCalloutRig(t, false)
 		staticKey := rig.authorization.Users[0].NKey
 		text := rig.render(t, true)
@@ -350,6 +355,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	})
 
 	t.Run("with a noAuthUser, a client with no credential becomes it with no callout request", func(t *testing.T) {
+		t.Parallel()
 		rig := newCalloutRig(t, true)
 		uri := rig.startOn(t, rig.render(t, true), 0)
 		client, errs := connect(t, uri, "")

@@ -104,6 +104,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	hung := time.Now()
 	outcome := hangOutcome{stillConnected: true}
 	for outcome.stillConnected && time.Since(hung) < hungReplicaDeadline {
+		// A wait for an outside server: nats-server's own ping timer in its container, whose 81 s bound is the test's subject.
 		time.Sleep(250 * time.Millisecond)
 		_, outcome.stillConnected = connection(t, monitor, "open", replicaA)
 	}
@@ -126,7 +127,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 		admitted++
 		conn.Close()
 	}
-	require.GreaterOrEqual(t, rig.awaitAnswers(before+admitted), before+admitted, "replica B answered each client the server admitted")
+	require.GreaterOrEqual(t, rig.awaitAnswers(t, before+admitted), before+admitted, "replica B answered each client the server admitted")
 	return outcome
 }
 
@@ -152,6 +153,7 @@ func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	require.True(t, listed, "the server does not list the client before the stall")
 
 	proxy.Freeze()
+	// A span of time that is the test's subject: the 15 s stall against the rendered ping tolerance.
 	time.Sleep(clientStall)
 	proxy.Restore()
 	err = conn.FlushTimeout(5 * time.Second)
