@@ -11,13 +11,13 @@
 //     bun scripts/e2e/completion-head.ts <phase> <role>
 //
 // Its one line of standard output is the completion that call would send, as JSON: `commit`,
-// `handoffId` and `handoffVersion`, each written only where the report carries it. So a phase
-// whose newest record names a `head` prints that commit, and one whose record names none prints
-// no `commit` at all, which is the step's negative control.
+// `handoffId` and `handoffVersion`, each written only where the report carries it. A record naming
+// a `head` reports it as `commit`. With no head in the record, the planner and reviewer report no
+// commit, as does the tester after the issue has left testing.
 //
 // A missing argument or variable exits 2 naming it, before Dispatch is asked anything; a report
-// the function refuses (no record of that phase, a Dispatch that does not answer, an
-// implementer's head its branch does not carry) exits 1 with its message on standard error.
+// the function refuses exits 1 with its message on standard error. While the issue stands in
+// testing, the tester's record naming no head is refused with TESTED_HEAD_REQUIRED.
 
 import type { LegionPhase } from "../../packages/contracts/src/legion-api";
 import type { LegionRole } from "../../packages/contracts/src/legion-roles";

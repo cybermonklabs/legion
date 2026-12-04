@@ -1037,16 +1037,18 @@ close_unpassed_run_pull_requests() {
 # completion the daemon accepted — for a file-backed phase (planning, implementing, testing,
 # reviewing) the Dispatch handoff record the role wrote with `dispatch handoff-write` under its own
 # session, its id and version, which the daemon read back from Dispatch and held to the claim's
-# session, and the head that record's body names, which the `legion` tool holds to be the commit
-# the workspace stands on, pushed to `legion/<issue>@origin`, for the implementer's implementing
-# round and which a planner's, a tester's or a reviewer's record naming none leaves out; for retro
-# and the merger the commit the workspace stands on — emptied when the role's next phase starts,
-# and, on the implementer's row, the review round (its returns to implementing). The issue moves
-# out of every phase but merging on that phase's completion, and out of merging on the daemon's
-# read of the merged pull request, so a checker reads the row right after the transition it
-# follows, before the role's next phase can empty it. A production check's look is no phase: its
-# report moves no phase and writes no handoff (a verdict and a summary, no commit, no record), so
-# it is read from the daemon's state's `check`, below, never from this record.
+# session, and the head that record's body names. In implementing the `legion` tool holds it to
+# the commit the workspace stands on, pushed to `legion/<issue>@origin`. In testing the tested
+# head is required (TESTED_HEAD_REQUIRED); a planner's or reviewer's record naming no head leaves
+# it out, as does a tester's after the issue has left testing. Retro and the merger report the
+# commit the workspace stands on. The next phase for a role clears its handoff fields; the
+# implementer's row also tracks the review round (its returns to implementing). The issue moves
+# out of every phase but testing and merging on that phase's completion, out of testing on the
+# check states at the tested head once the tester has completed, and out of merging on the
+# daemon's read of the merged pull request, so a checker reads the row right after the
+# transition it follows, before the role's next phase can empty it. A production check's look is
+# no phase: its report moves no phase and writes no handoff (a verdict and a summary, no commit,
+# no record), so it is read from the daemon's state's `check`, below, never from this record.
 
 # role_handoff ISSUE ROLE [PHASE...] prints the commit ROLE's `handoff_complete` reported at the
 # completion the daemon accepted (the head a file-backed role's record names, the commit retro and

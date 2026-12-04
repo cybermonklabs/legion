@@ -209,6 +209,49 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	})
 }
 
+// A tester's row naming no head, which the route never writes in testing, neither moves the
+// issue nor sends a wait notice, even when every check passes at the pull request's head.
+func TestATesterRowNamingNoHeadMovesNothing(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
+
+	apply := func(completion intake.HandoffComplete) {
+		t.Helper()
+		if result, err := intake.ApplyFact(t.Context(), r.pool, "api", completion.HandoffRecord, completion, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("apply the tester's completion naming head %q: %+v, %v", completion.Commit, result.Refusal, err)
+		}
+	}
+	staysInTesting := func(after string) {
+		t.Helper()
+		assertPhase(t, r.pool, phase.Testing)
+		if finishedNotices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(finishedNotices) != 0 {
+			t.Fatalf("after %s, phase-finished notices = %+v, want none", after, finishedNotices)
+		}
+		if starts := len(superviseRowsOf(t, r.pool, "LEGION-208", "start")); starts != 0 {
+			t.Fatalf("after %s, %d workers started, want none", after, starts)
+		}
+		lines := r.lines("workflow: the testing move has no tested head; the completion route refuses such a completion")
+		if len(lines) != 1 || lines[0]["level"] != "WARN" {
+			t.Fatalf("after %s, log lines for the missing tested head = %+v, want one warning", after, lines)
+		}
+	}
+
+	completion := intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Commit: "", HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 2,
+	}
+	apply(completion)
+	staysInTesting("the completion naming no head")
+
+	r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
+	staysInTesting("the later state event")
+
+	completion.Commit, completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = headOne, "test-2", 2, 3
+	apply(completion)
+	assertPhase(t, r.pool, phase.Reviewing)
+}
+
 // The architect's one phase-finished notice of either testing move is the tester's, of testing,
 // carrying the summary the tester's completion gave, which the testing move's notice of a move back
 // carries beside the head and the failing checks (testingMove.notice). A pass starts the reviewer

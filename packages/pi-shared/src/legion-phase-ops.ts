@@ -398,8 +398,9 @@ export function legionToolDescription(host: {
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
     "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
-    "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
-    "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
+    "refuses, posting nothing, a phase you work with no record or a Dispatch that does not answer. " +
+    "In implementing it refuses an implement record naming no head, an implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`. " +
+    "While the issue stands in testing it refuses a `test` record naming no head (TESTED_HEAD_REQUIRED). Each refusal names the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -483,10 +484,11 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
+   * that left phase has none or the implementer's left record names no head. Throws naming the
+   * remedy when the phase the role works has no handoff record or Dispatch does not answer.
+   * In implementing it throws if the implementer's record names no head or its workspace's
+   * commit is not pushed or does not match the record. In testing it throws if the tester's
+   * `test` record names no head (TESTED_HEAD_REQUIRED). */
   readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A

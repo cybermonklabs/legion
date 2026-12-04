@@ -533,10 +533,9 @@ func (r *handoffRecordsLive) notNew() {
 // each naming a head of its own, so a report that read another phase's record would carry another
 // commit.
 //
-// The control is those same three against records naming no head - the body every other step of
-// this proof writes, and the body every role wrote before the head moved into the record: the
-// completion carries no commit at all, and the daemon refuses such a completion
-// HANDOFF_STALE_ENTRY when it is of an earlier phase entry, since it says nothing about a head.
+// The control reads records naming no head. The planner and reviewer report their records with
+// no commit, as does the tester after the issue has left testing. In testing, the tester's
+// record naming no head is refused: the script exits 1 with TESTED_HEAD_REQUIRED on standard error.
 func (r *handoffRecordsLive) completionHead() {
 	t := r.t
 	roles := []struct{ phase, word, role, session string }{
@@ -560,8 +559,18 @@ func (r *handoffRecordsLive) completionHead() {
 	for _, each := range roles {
 		written := r.write(each.session, r.headNone, each.word, r.smallBody(r.headNone, each.word, "a record naming no head"))
 		r.note("control: handoff-write as %s: %s, its body naming no head", each.session, written.line)
-		line, report := r.completionReport(each.session, r.headNone, each.phase, each.role)
-		r.note("control: the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNone, each.phase, line)
+		at := each.phase
+		if each.role == "tester" {
+			out, code := r.runCompletionHead(each.session, r.headNone, at, each.role)
+			if code != 1 || len(out.stdout) != 0 || !bytes.HasPrefix(out.stderr, []byte("completion-head: TESTED_HEAD_REQUIRED:")) {
+				t.Fatalf("completion-head.ts %s %s on %s exited %d with stdout %q and stderr %q, want exit 1 and only TESTED_HEAD_REQUIRED on stderr",
+					at, each.role, r.headNone, code, out.stdout, out.stderr)
+			}
+			r.note("completion-head.ts %s %s on %s exited %d: %s", at, each.role, r.headNone, code, strings.TrimSpace(string(out.stderr)))
+			at = "reviewing"
+		}
+		line, report := r.completionReport(each.session, r.headNone, at, each.role)
+		r.note("control: the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNone, at, line)
 		if report.Commit != nil || strings.Contains(line, "commit") {
 			t.Fatalf("the %s's completion of %s, whose %s record names no head, is %s, want no commit in it at all", each.role, r.headNone, each.word, line)
 		}
@@ -847,8 +856,7 @@ type completionHeadReport struct {
 // read from this run's own Dispatch.
 func (r *handoffRecordsLive) completionReport(session, issue, phase, role string) (string, completionHeadReport) {
 	r.t.Helper()
-	out, code := r.bun(session, []string{"LEGION_ISSUE=" + issue},
-		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), phase, role)
+	out, code := r.runCompletionHead(session, issue, phase, role)
 	line := strings.TrimSpace(string(out.stdout))
 	if code != 0 || line == "" {
 		r.t.Fatalf("completion-head.ts %s %s on %s exited %d: %s%s", phase, role, issue, code, out.stdout, out.stderr)
@@ -858,6 +866,13 @@ func (r *handoffRecordsLive) completionReport(session, issue, phase, role string
 		r.t.Fatalf("decode the completion %q that completion-head.ts printed: %v", line, err)
 	}
 	return line, report
+}
+
+// runCompletionHead answers both streams and the exit code from the completion-head script.
+func (r *handoffRecordsLive) runCompletionHead(session, issue, phase, role string) (cliOutput, int) {
+	r.t.Helper()
+	return r.bun(session, []string{"LEGION_ISSUE=" + issue},
+		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), phase, role)
 }
 
 // bigBody is a handoff of at least 40 KB for issue, distinct per n: a JSON object with today's

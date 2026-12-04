@@ -112,12 +112,12 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // completedTestAt is the head at which the issue's testing move waits on Dispatch's check states
 // alone for role, and "" where it does not: role is the tester, the issue stands in testing, and
 // the tester completed at the head it tested (testedHead). Each later state event decides the
-// move (checkState) and nothing more of the tester is owed. The route only takes a tester's
-// completion in testing if it names its head, so a tester with no completion still works the
-// phase. This is the rule for both readers of a tester's claim that ended: the failure that holds
-// nothing (claimFailed's holdsNothingFor) and the report of the claims nothing will wake
-// (Stranded). It reads the tester's row only where role is the tester of an issue in testing, so
-// a reader that asks it of many claims reads a row for those alone.
+// move (checkState) and nothing more of the tester is owed. Every completion the route takes in
+// testing names its head, so an empty head here means no completion stands and the tester still
+// works the phase. This is the rule for both readers of a tester's claim that ended: the failure
+// that holds nothing (claimFailed's holdsNothingFor) and the report of the claims nothing will
+// wake (Stranded). It reads the tester's row only where role is the tester of an issue in testing,
+// so a reader that asks it of many claims reads a row for those alone.
 func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, role claim.Role) (string, error) {
 	if role != claim.RoleTester || issue.Phase != phase.Testing {
 		return "", nil
@@ -143,23 +143,22 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 // held may be the ones from before those results. At the fence it decides only once every check
 // it reads holds a conclusive state there (judgeStates with Config.TestingLeavesCI: every check,
 // those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
-// where it is on): a head with no
-// set held, or a check the judgement waits for, a check with no state among them, moves nothing,
-// whatever the other checks read, since a later state of the waiting check changes what the task
-// must name. The move reads only the tested head, even when the pull request records a different
-// head; a CI check that would otherwise wait there does not pass and names the new head. Then
-// every check it reads passing moves the issue on to the task's next step, and the
-// step the completion named for its task to return to (row.ReturnTo) is not used, which the log
-// says once, when the pass moves the issue out of testing. Otherwise the work goes back, the task
-// naming each check it reads that does not pass with its state and its reason: to the step the
-// completion named (namedReturn), or, where it named none, by the walk's default, the first
-// implementation step before the tester (transition's returnOf), implementing for a run with no
-// plan rows. Each wait and each move back is one testingMove, which writes the words of the task
-// of the step the work goes back to and the architect's notice and the notice's fields from the
-// same values. atCompletion is whether the tester's completion is the fact deciding: only that one
-// tells the architect of a wait, in one phase-finished notice that names what the move waits for,
-// so each later check state or pull request head change that leaves the move waiting tells
-// nothing more.
+// where it is on): a head with no set held, or a check the judgement waits for, a check with no
+// state among them, moves nothing, whatever the other checks read, since a later state of the
+// waiting check changes what the task must name. The move reads only the tested head, even when
+// the pull request records a different head; a CI check that would otherwise wait there does not
+// pass and names the new head. Then every check it reads passing moves the issue on to the
+// task's next step, and the step the completion named for its task to return to (row.ReturnTo)
+// is not used, which the log says once, when the pass moves the issue out of testing. Otherwise
+// the work goes back, the task naming each check it reads that does not pass with its state and
+// its reason: to the step the completion named (namedReturn), or, where it named none, by the
+// walk's default, the first implementation step before the tester (transition's returnOf),
+// implementing for a run with no plan rows. Each wait and each move back is one testingMove,
+// which writes the words of the task of the step the work goes back to and the architect's
+// notice and the notice's fields from the same values. atCompletion is whether the tester's
+// completion is the fact deciding: only that one tells the architect of a wait, in one
+// phase-finished notice that names what the move waits for, so each later check state or pull
+// request head change that leaves the move waiting tells nothing more.
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
 	repo, head := testedHead(issue, row, pr)
 	if head == "" {
