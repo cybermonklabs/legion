@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -664,6 +665,12 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// blockIndexWake carries each request that this service's block-index loop run its next tick
+	// now (RunBlockIndexPassNow), which the loop takes only between two of its ticks
+	// (RunBlockIndexReconciliation); blockIndexLoops counts the loops running, so a request no
+	// loop would take is refused at once rather than left waiting.
+	blockIndexWake  chan duty.PassNow
+	blockIndexLoops atomic.Int32
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
 	// notes its room there; noteStoredUpdates names them.
@@ -1142,6 +1149,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		blockIndexWake:    make(chan duty.PassNow),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

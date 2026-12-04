@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -168,25 +169,91 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
 // One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
+// BlockIndexReconcileInterval once none is, until ctx ends, and one more at once on each request
+// RunBlockIndexPassNow makes.
 //
 // The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
 // that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
 // is full and the full interval once none is, so a tick inside it is one some process already
 // made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
+// waits the full interval: that process is doing this work. A tick a request starts serves no
+// period (duty.RunLeasedAfterEachPassWokenOn).
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
+	s.blockIndexLoops.Add(1)
+	defer s.blockIndexLoops.Add(-1)
 	var cursors BlockIndexCursors
 	// logged is the last tick this loop logged: a tick that indexed nothing and leaves the same
 	// counts (a document whose live text stays ahead, skipped every tick) logs nothing.
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassWokenOn(ctx, clock.Real(), s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, s.blockIndexWake, func(ctx context.Context, _ time.Duration) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
 	})
+}
+
+// blockIndexPassRetry is how long RunBlockIndexPassNow waits before it asks again for a pass that
+// another session's lease kept from running: the test hooks' own poll (the api package's
+// testHookPoll), so the pass is asked for again soon after that session's pass ends, at the cost
+// of one lease take and one skip line each time.
+const blockIndexPassRetry = 100 * time.Millisecond
+
+// ErrNoBlockIndexLoop refuses RunBlockIndexPassNow on a service that runs no block-index loop
+// (RunBlockIndexReconciliation), where nothing would take its request.
+var ErrNoBlockIndexLoop = errors.New("this process runs no block-index loop")
+
+// RunBlockIndexPassNow makes this process's block-index loop (RunBlockIndexReconciliation) run its
+// next tick now, and returns once a pass of that loop has run that began after the call. It is the
+// local action of the api package's test hook POST /api/v1/artifacts/_test/block-index-pass, which
+// runs it on every process, so a browser seed that wrote what the index owes
+// (packages/dispatch/e2e/scale-seed.ts) waits for a pass rather than for the loop's next tick, up
+// to BlockIndexReconcileInterval away.
+//
+// It wakes the loop rather than running blockIndexTick itself, for two reasons. The loop's ticks
+// are the one writer of the state they carry from tick to tick - the keyset cursors each starts
+// from, the documents earlier ticks found live ahead and the counts last logged - so a pass of the
+// caller's own would either start every read from the beginning, walking the same first batch on
+// every call while the loop's cursor moves on, or share that state with the loop under a lock of
+// its own. And the loop takes a request only between two of its ticks
+// (duty.RunLeasedAfterEachPassWokenOn), so the pass it starts never runs beside a pass of this
+// process's loop, without a lock: it waits for a pass already running to return. Beside another
+// process's pass the lease (BlockIndexLease) keeps it, as it keeps every tick. The woken tick serves
+// no period and records none, since a period the last tick served would refuse a pass asked for
+// within it.
+//
+// A woken tick whose lease another session held - another process's pass, or the memory harness's
+// hold of the lease - did not run, and the pass that held it may have read before what the caller
+// wrote, so the request is made again every blockIndexPassRetry until a pass of this loop runs. ctx
+// bounds the whole wait, a pass already under way when the request came included. It answers
+// ErrNoBlockIndexLoop where this service runs no block-index loop, and ctx's error where ctx ended
+// first.
+func (s *Service) RunBlockIndexPassNow(ctx context.Context) error {
+	for {
+		if s.blockIndexLoops.Load() == 0 {
+			return ErrNoBlockIndexLoop
+		}
+		answer := make(chan bool, 1)
+		select {
+		case s.blockIndexWake <- answer:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case ran := <-answer:
+			if ran {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-time.After(blockIndexPassRetry):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // blockIndexTick runs one tick from cursors, logs what it did unless it indexed nothing and left

@@ -206,15 +206,56 @@ func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases L
 // Cancellation stops the timer if waiting, or ends the loop once the Exclusive call in
 // progress returns. A pass cut short by cancellation still returns a wait, which goes unused.
 func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
-	c = orReal(c)
+	RunLeasedAfterEachPassWokenOn(ctx, c, logger, leases, name, interval, nil, pass)
+}
+
+// PassNow is one request that a pass-paced loop run its next tick at once rather than at the end
+// of the wait it is in (RunLeasedAfterEachPassWokenOn). The loop answers it once, with whether
+// that tick's pass ran, and never waits to: the asker gives the channel room for that one value,
+// or the answer is dropped when the asker is not receiving at that moment.
+type PassNow chan<- bool
+
+// RunLeasedAfterEachPassWokenOn is RunLeasedAfterEachPassOn with wake, the channel each PassNow
+// arrives on. A nil wake never delivers one, and the loop is RunLeasedAfterEachPassOn's.
+//
+// The loop takes a request only while it waits between two ticks, never while a pass runs, so a
+// tick a request starts begins after the request was sent and after the pass that was running
+// then has returned: one loop's passes never overlap, whoever asked for them. That tick runs at
+// once, through Exclusive like every other, with no due time and no period, as RunWoken's passes
+// run: the lease still keeps it from running beside another process's pass of the same name, and
+// no period another tick served refuses it, which would refuse every request made within a
+// period of the last pass. It records no period either, and pass receives a period of zero. The
+// loop then answers the request with whether the pass ran: false where another session held the
+// lease, the lease could not be taken, or shutdown cut the pass short. The wait after that tick is
+// any tick's: the wait pass returned, or interval if it did not run, and that wait is the next
+// tick's period. A due time the timer then delivers is later than the woken tick by that wait, and
+// so later than the tick before it by more than its period, which keeps the woken loop's own
+// previous pass from refusing it, as it does for every other tick (periodBoundary).
+func RunLeasedAfterEachPassWokenOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, wake <-chan PassNow, pass func(context.Context, time.Duration) time.Duration) {
+	runLeasedAfterEachPass(ctx, orReal(c), logger, leases, name, interval, wake, Exclusive, pass)
+}
+
+// runLeasedAfterEachPass is RunLeasedAfterEachPassWokenOn's loop on c with the gate each tick runs
+// through supplied, as runLeased's is: a schedule test supplies its own and runs without Postgres,
+// inside a synctest bubble with clock.Real().
+func runLeasedAfterEachPass(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, wake <-chan PassNow, exclusive ExclusiveFunc, pass func(context.Context, time.Duration) time.Duration) {
 	period := interval
 	due := c.Now()
+	// asked is the request the tick about to run answers, nil for a tick the timer delivered.
+	var asked PassNow
 	var timer clock.Timer
 	for ctx.Err() == nil {
 		wait := interval
-		Exclusive(ctx, logger, leases, name, due, period, func(ctx context.Context) {
+		ran := exclusive(ctx, logger, leases, name, due, period, func(ctx context.Context) {
 			wait = pass(ctx, period)
 		})
+		if asked != nil {
+			select {
+			case asked <- ran:
+			default:
+			}
+			asked = nil
+		}
 		period = wait
 		if ctx.Err() != nil {
 			return
@@ -229,6 +270,9 @@ func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.L
 			timer.Stop()
 			return
 		case due = <-timer.C():
+		case asked = <-wake:
+			timer.Stop()
+			due, period = time.Time{}, 0
 		}
 	}
 }

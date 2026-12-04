@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/artifacts/_test/block-index-pass` (and
+  `POST /api/v2/_test/artifacts/block-index-pass`) makes the block-index loop of every process run
+  its next tick now, under the block index's lease and outside any period, and answers once each
+  process has run a pass that began after the call, or `504 TEST_HOOK_TIMEOUT` after 10 s. A
+  process whose tick the lease refused asks again every 100 ms until a pass of its own runs, and a
+  process that runs no block-index loop answers `500 TEST_HOOK_FAILED`. The browser suite's scale
+  seed calls it before each read of the block index's backlog instead of waiting for the loop's
+  own tick, up to 30 s away. Without the flag the route is not mounted.
+time: 2026-12-04T15:47:33Z
+custom:
+    Issue: INFRA-7833

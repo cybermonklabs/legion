@@ -664,6 +664,47 @@
         "x-write-scope": "session"
       }
     },
+    "/api/v1/artifacts/_test/block-index-pass": {
+      "post": {
+        "description": "Test hook: run one block-index reconciliation pass on every process now, answering once each has run one.",
+        "operationId": "postApiV1ArtifactsTestBlockIndexPass",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/artifacts/_test/quiesce": {
       "post": {
         "description": "Test hook: close every live document on every process and finish the settlements in flight.",

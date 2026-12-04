@@ -47,5 +47,12 @@ func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration
 	runLeased(ctx, clock.Real(), nil, nil, name, interval, first, exclusive, pass)
 }
 
+// RunLeasedAfterEachPassUnderGate runs the pass-paced schedule, woken by wake, on clock.Real(),
+// with a test's gate and no lease pool. Inside a synctest bubble, its timers run on the bubble's
+// clock.
+func RunLeasedAfterEachPassUnderGate(ctx context.Context, name string, interval time.Duration, wake <-chan PassNow, exclusive ExclusiveFunc, pass func(context.Context, time.Duration) time.Duration) {
+	runLeasedAfterEachPass(ctx, clock.Real(), nil, nil, name, interval, wake, exclusive, pass)
+}
+
 // Run is WokenLoop.run, the loop with an Exclusive of the test's own in place of the real one.
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }

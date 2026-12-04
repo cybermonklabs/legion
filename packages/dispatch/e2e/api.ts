@@ -1403,6 +1403,29 @@ export function quiesceDocuments(options: ApiOptions = {}) {
 }
 
 /**
+ * Makes the block index run one reconciliation pass now on every process, as its own next tick,
+ * and answers once each has run one that began after the call: `true`. Answers `false` where the
+ * hook's own bound, 10 s, ran out first (`504 TEST_HOOK_TIMEOUT`), which a pass already under way
+ * or another process's hold of the block index's lease can take; the loop goes on ticking all the
+ * same. Any other refusal throws. It sends its own fetch, as `postFile` does, because `request`
+ * throws on every answer but a 2xx and a timeout is an answer here. Test-only endpoint (mounted
+ * when DISPATCH_TEST_HOOKS=1, see run-server.sh) that `e2e/scale-seed.ts` calls before each read
+ * of the block index's backlog, so the seed waits for a pass rather than for the loop's next
+ * tick, up to 30 s away.
+ */
+export async function runBlockIndexPass(): Promise<boolean> {
+  const path = routeUrl("/api/v1/artifacts/_test/block-index-pass" satisfies PathsOf<"post">, {});
+  const response = await fetch(new URL(path, baseUrl), {
+    headers: { Authorization: `Bearer ${e2eAgentToken}` },
+    method: "POST",
+  });
+  if (response.ok) return true;
+  const text = await response.text();
+  if (response.status === 504 && text.includes("TEST_HOOK_TIMEOUT")) return false;
+  throw new Error(`POST ${path} failed: ${response.status} ${text}`);
+}
+
+/**
  * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
  * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
  * context before the handler runs, so a write Dispatch is slow to finish is slow server-side

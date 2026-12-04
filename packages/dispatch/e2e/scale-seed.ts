@@ -32,10 +32,11 @@
  *
  * Which writes go by SQL, and why: the comments and their events, and nothing else. Every other
  * record is written through the API (`e2e/api.ts`), as a person or a session writes it, ten at a
- * time where they are many. The copies' 9,465 comments written through the API at about 0.29 s
- * each would take 45 minutes (`attention.e2e.ts` writes 205 in under 60 s), and the API's comment
- * path is the one other source of these rows (`api/comment_create.go`'s `queueIssueComment`). The
- * SQL writes them as the release before the block index does in
+ * time where they are many, and records that share no input beside each other (`writeCopy`). The
+ * copies' 9,465 comments written through the API at about 0.29 s each would take 45 minutes
+ * (`attention.e2e.ts` writes 205 in under 60 s), and the API's comment path is the one other
+ * source of these rows (`api/comment_create.go`'s `queueIssueComment`). The SQL writes them as the
+ * release before the block index does in
  * `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
  * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes its
  * transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
@@ -51,9 +52,13 @@
  * cursor would start past the events, and each transaction moves `events_id_seq` past the cursor
  * before it inserts, as the release before lands its events after the index's cursor: a row's
  * reset (`resetDatabase`, `e2e/seed.ts`) empties the events and restarts their ids, but keeps the
- * cursor where the last row left it, so the ids a row after the first draws are behind it. After
- * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
- * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
+ * cursor where the last row left it, so the ids a row after the first draws are behind it. Both
+ * waits ask the server for a block-index pass before each of their reads (`runBlockIndexPass`, a
+ * `DISPATCH_TEST_HOOKS` route that runs one on every process and answers once each has), so a wait
+ * lasts as long as the passes it needs take, not until the loop's next tick, up to 30 s away
+ * (`BlockIndexReconcileInterval`). After each transaction the seed reads back through the API what
+ * it wrote, and it stops where a count, a `seq` or an event's comment differs, rather than let the
+ * row read a copy it did not write.
  *
  * Who calls it: `seedLargestScaleCopy` has one caller, the header row of
  * `issue-page-n-header.e2e.ts`, which runs once on each of its two projects. Each project runs in a
@@ -74,6 +79,7 @@ import {
   listComments,
   listIssueAsks,
   listIssueMessages,
+  runBlockIndexPass,
   uploadIssueFile,
 } from "./api";
 import { authorLiteral } from "./inbox-threads";
@@ -121,20 +127,30 @@ const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
 /** The most events one page of an issue's event log holds (`maxEventPage`, `api/events.go`). */
 const EVENT_PAGE = 200;
 
-/** How often the seed reads whether the block index has taken in the copies: the block index's own
- *  step while a batch is full (`blockIndexStep`, `docs/block_index.go`). */
-const DRAIN_POLL_MS = 2_000;
+/** How long the seed pauses between two reads of the block index's progress. Before each read it
+ *  asks the server for a block-index pass (`runBlockIndexPass`), which answers once every process
+ *  has run one, so each read reads what a pass left rather than what the loop's own ticks left,
+ *  30 s apart once no batch is full (`BlockIndexReconcileInterval`, `docs/block_index.go`). The
+ *  pause only keeps a wait that one pass does not end - a backlog larger than a pass's batches, or
+ *  events the index's horizon has yet to prove - from asking for pass after pass with no break.
+ *  The pass is asked for before every read, the first included, rather than once before the wait
+ *  and again after each read that still finds work owed: the calls are the same, and this way no
+ *  pause falls between a pass and the read of what it did. */
+const DRAIN_POLL_MS = 200;
 
-/** How long the seed waits for it. The reconciliation's first tick can wait its whole interval,
- *  30 s (`BlockIndexReconcileInterval`), and each tick after takes 200 comments' blocks
- *  (`blockIndexItemBatch`) and 1,000 events (`blockIndexEventPage`, `docs/block_index_roll.go`)
- *  every 2 s while a batch is full: the copies' 9,465 comments are 48 ticks, 96 s, so about 126 s
- *  in all. The bound is more than twice that, for a loaded Job. */
+/** How long the seed waits for the block index to take in the copies (`awaitBlockIndexDrained`).
+ *  The bound was set when the seed waited for the loop's own ticks: the reconciliation's first
+ *  tick can wait its whole interval, 30 s (`BlockIndexReconcileInterval`), and each tick after
+ *  takes 200 comments' blocks (`blockIndexItemBatch`) and 1,000 events (`blockIndexEventPage`,
+ *  `docs/block_index_roll.go`) every 2 s while a batch is full: the copies' 9,465 comments are 48
+ *  ticks, 96 s, so about 126 s in all. It is more than twice that, for a loaded Job, and stays so
+ *  now that the seed asks for each pass, which only takes the waits between the ticks away. */
 const DRAIN_BOUND_MS = 300_000;
 
 /** How long the seed waits for the block index's event cursor: the block index writes it on its
- *  first tick whose horizon has proven an event, and an idle server ticks every 30 s
- *  (`BlockIndexReconcileInterval`). The bound is two such ticks. */
+ *  first tick whose horizon has proven an event, which the seed asks for before each read
+ *  (`runBlockIndexPass`), and which an idle server otherwise makes every 30 s
+ *  (`BlockIndexReconcileInterval`). The bound is two such ticks, as it was before the seed asked. */
 const CURSOR_BOUND_MS = 60_000;
 
 /** The census keys of the three copies (`COPIES`), in the order R21's rows read them. */
@@ -428,39 +444,38 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   }
 }
 
-/** Writes one copy: the issue and its spec, then through the API its children, its Verification
- *  document and its plan, its other documents, its files, its questions, six of them asked of the
- *  reader, and its messages, then its comments by SQL (`writeComments`). */
-async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
+/** The copy's records on its own issue, which `writeCopy` writes beside its children: its
+ *  Verification document and its plan together, then its other documents, whose sizes are read off
+ *  those two and the spec, then its files, its questions, six of them asked of the reader, and its
+ *  messages together, each kind ten at a time. The server takes one issue's writes one at a time
+ *  (each takes the issue's owner lock first, `events/broker.go`'s `lockEventOwner`), so writing
+ *  kinds together saves only what each request spends outside that lock. Each record is written
+ *  once, with the name and the words it had, so the copy holds what it held and every count and
+ *  check reads the same; only records of two kinds now interleave, by their events' `seq`s and
+ *  their times, which nothing the seed or its row reads in order. The documents stay before the
+ *  files: the issue lists its documents and files together, which this keeps in the order they
+ *  were written in before. */
+async function writeRecords(
+  key: string,
+  spec: string,
+  shape: CopyShape
+): Promise<Pick<WrittenCopy, "asks" | "census" | "messages">> {
   const copyOf = `the copy of ${shape.label}`;
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    spec: specDocument({ openQuestion: false, requirements: REQUIREMENTS, summary: true }),
-    title: `A copy of the size of ${shape.label}`,
-  });
-  const key = issue.key;
-  const children = await tenAtATime(FLOORS.children, (index) =>
-    createIssue({
-      force: true,
-      parent: key,
-      project: PROJECT,
-      title: `Child ${index + 1} of ${copyOf}`,
-    })
-  );
-  const verification = await createIssueArtifact(key, {
-    content: verificationDocument({
-      checks: REQUIREMENTS,
-      issueKey: key,
-      requirements: REQUIREMENTS,
+  const [verification, plan] = await Promise.all([
+    createIssueArtifact(key, {
+      content: verificationDocument({
+        checks: REQUIREMENTS,
+        issueKey: key,
+        requirements: REQUIREMENTS,
+      }),
+      name: "verification.md",
     }),
-    name: "verification.md",
-  });
-  const plan = await createIssueArtifact(key, {
-    content: planDocument({ issueKey: key, planTasks: REQUIREMENTS, requirements: REQUIREMENTS }),
-    name: "plan.md",
-  });
-  const roles = [issue.primary_artifact_id ?? "", verification.artifact.id, plan.artifact.id];
+    createIssueArtifact(key, {
+      content: planDocument({ issueKey: key, planTasks: REQUIREMENTS, requirements: REQUIREMENTS }),
+      name: "plan.md",
+    }),
+  ]);
+  const roles = [spec, verification.artifact.id, plan.artifact.id];
   // Each role document is far under the 2,000 blocks a write indexes in its own request
   // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`), so its blocks are read here at once.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
@@ -476,46 +491,81 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
       name: `record-${String(index + 1).padStart(2, "0")}.md`,
     })
   );
-  await tenAtATime(shape.files, (index) =>
-    uploadIssueFile(key, {
-      bytes: FIGURE_BYTES,
-      contentType: "image/png",
-      name: `figure-${String(index + 1).padStart(2, "0")}.png`,
-    })
-  );
-  const asks = await tenAtATime(shape.asks, async (index) => {
-    const ask = await createAsk(
-      key,
-      { question: `Which way does part ${index + 1} of ${copyOf} go?` },
-      asPlanner
-    );
-    if (index < FLOORS.waiting) await handAskOn(ask.id, SCALE_READER);
-    return ask.id;
-  });
-  const messages = await tenAtATime(shape.messages + FLOORS.threads, (index) =>
-    createMessage(key, { body: `Thread ${index + 1} a session opens on ${copyOf}.` }, asPlanner)
-  );
-  const comments = await writeComments(key, shape);
+  const [, asks, messages] = await Promise.all([
+    tenAtATime(shape.files, (index) =>
+      uploadIssueFile(key, {
+        bytes: FIGURE_BYTES,
+        contentType: "image/png",
+        name: `figure-${String(index + 1).padStart(2, "0")}.png`,
+      })
+    ),
+    tenAtATime(shape.asks, async (index) => {
+      const ask = await createAsk(
+        key,
+        { question: `Which way does part ${index + 1} of ${copyOf} go?` },
+        asPlanner
+      );
+      if (index < FLOORS.waiting) await handAskOn(ask.id, SCALE_READER);
+      return ask.id;
+    }),
+    tenAtATime(shape.messages + FLOORS.threads, (index) =>
+      createMessage(key, { body: `Thread ${index + 1} a session opens on ${copyOf}.` }, asPlanner)
+    ),
+  ]);
   return {
     asks,
     census: [
       ...roles,
       ...documents.slice(0, shape.documents.beyondRoles).map(({ artifact }) => artifact.id),
     ],
+    messages: messages.map((message) => message.id),
+  };
+}
+
+/** Writes one copy: the issue and its spec, then through the API its children and, beside them,
+ *  its own records (`writeRecords`), then its comments by SQL (`writeComments`). The children are
+ *  issues of their own, whose creates take no lock of the copy's issue (`api/issue_create.go`), so
+ *  the server writes them while it takes the issue's own writes one at a time. The comments come
+ *  last, once every other write has answered, so their `comment.created` events stay the issue's
+ *  newest, as the file's head and `expectCommentsWritten` have them. */
+async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
+  const copyOf = `the copy of ${shape.label}`;
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: specDocument({ openQuestion: false, requirements: REQUIREMENTS, summary: true }),
+    title: `A copy of the size of ${shape.label}`,
+  });
+  const key = issue.key;
+  const [children, records] = await Promise.all([
+    tenAtATime(FLOORS.children, (index) =>
+      createIssue({
+        force: true,
+        parent: key,
+        project: PROJECT,
+        title: `Child ${index + 1} of ${copyOf}`,
+      })
+    ),
+    writeRecords(key, issue.primary_artifact_id ?? "", shape),
+  ]);
+  const comments = await writeComments(key, shape);
+  return {
+    ...records,
     children: children.map((child) => child.key),
     comments,
     key,
-    messages: messages.map((message) => message.id),
     shape,
   };
 }
 
-/** Waits, reading every `DRAIN_POLL_MS` within `CURSOR_BOUND_MS`, until the server's block index
- *  has written its event cursor (`block_index_event_cursors`), and answers how long it took: the
- *  events a copy's comments write before it would start behind it (the file's head says why). */
+/** Waits, asking for a block-index pass (`runBlockIndexPass`) before each read and reading every
+ *  `DRAIN_POLL_MS` within `CURSOR_BOUND_MS`, until the server's block index has written its event
+ *  cursor (`block_index_event_cursors`), and answers how long it took: the events a copy's
+ *  comments write before it would start behind it (the file's head says why). */
 async function awaitBlockIndexCursor(): Promise<number> {
   const started = Date.now();
   for (;;) {
+    await runBlockIndexPass();
     const read = (await sql("select count(*) from block_index_event_cursors")).trim();
     if (!/^\d+$/u.test(read)) {
       throw new Error(`the block index's cursors read ${JSON.stringify(read)}, not a count`);
@@ -530,14 +580,16 @@ async function awaitBlockIndexCursor(): Promise<number> {
   }
 }
 
-/** Waits, reading every `DRAIN_POLL_MS` within `DRAIN_BOUND_MS`, until the server's block index
- *  has taken in what the copies wrote: no document version owes its blocks, no comment of the
- *  copies owes its own (`comment_block_state.owed_at`), and every one of them names its node.
- *  Answers how long it took. */
+/** Waits, asking for a block-index pass (`runBlockIndexPass`) before each read and reading every
+ *  `DRAIN_POLL_MS` within `DRAIN_BOUND_MS`, until the server's block index has taken in what the
+ *  copies wrote: no document version owes its blocks, no comment of the copies owes its own
+ *  (`comment_block_state.owed_at`), and every one of them names its node. Answers how long it
+ *  took. */
 async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
   const issues = `array[${keys.map(sqlLiteral).join(", ")}]`;
   const started = Date.now();
   for (;;) {
+    await runBlockIndexPass();
     const read = await sql(`
       select (select count(*) from document_block_versions where version is null)
         || '|' || (select count(*) from comment_block_state s join comments c on c.id = s.comment_id
