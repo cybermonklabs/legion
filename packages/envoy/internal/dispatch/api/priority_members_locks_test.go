@@ -423,11 +423,9 @@ func checkPriorityMembersWriteModes(t *testing.T, earlier bool, mode, marker str
 	check("create with parent", func(t *testing.T) priorityMembersWrite {
 		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{"parent": root})
 	})
-	if !earlier {
-		check("create without parent stating advances", func(t *testing.T) priorityMembersWrite {
-			return priorityMembersCreate(t, rig, "ALPHA", map[string]any{"advances": []string{priority}})
-		})
-	}
+	check("create without parent stating advances", func(t *testing.T) priorityMembersWrite {
+		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{"advances": []string{priority}})
+	})
 	requirePriorityMembersCensus(t, rig)
 }
 
@@ -454,7 +452,7 @@ func startPriorityMembersRaceBesideEarlier(t *testing.T, rig *dependencyRaceRig)
 	return race, patch, create, priority
 }
 
-func TestBesideAnEarlierBuildTheReviewsRaceLeavesThePriorityMembersEqualToTheWalk(t *testing.T) {
+func TestBesideAnEarlierBuildAnAncestorMovedUnderAnAdvancesPatchLeavesThePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"patch first", "create first"} {
 		t.Run(order, func(t *testing.T) {

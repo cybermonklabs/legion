@@ -185,8 +185,7 @@ const (
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 	// PriorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261204022000), as every writer of priority_members takes it; this statement
-	// carries no dependency-lock marker, so it takes the key exclusively.
+	// (migration 20261204022000), as every writer of priority_members takes it.
 	PriorityMembersSQL = `select public.priority_members_lock()`
 )
 

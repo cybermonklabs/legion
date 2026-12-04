@@ -121,7 +121,7 @@ func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, ca
 // every tree its priority_members recompute reads, so priority_members_lock takes its key shared.
 // Beside a live or arriving earlier build it records nothing: that build's writes take no tree
 // lock and can move an ancestor out of a tree this write holds, so the recompute takes the key
-// exclusively, as at the base.
+// exclusively and reads every row committed before it.
 func (s *server) markDependencyLocks(ctx context.Context, tx pgx.Tx, earlier bool) error {
 	if earlier && s.dependencyFault != faultMarkBesideEarlier {
 		return nil

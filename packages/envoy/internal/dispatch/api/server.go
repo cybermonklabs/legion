@@ -630,8 +630,8 @@ type server struct {
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
 	adviceQueryHook  func(context.Context, pgx.Tx, string) error
-	// dependencyFault plants a fault in the tree lock table for the invariant rig.
-	// Zero uses the normal lock modes, as every production server does; only the test
+	// dependencyFault plants a fault in the dependency locks or the priority members marker for
+	// the rigs that prove them. Zero plants none, as every production server does; only the test
 	// server built with testServerOptions sets a fault.
 	dependencyFault dependencyFault
 	// recordDependencyStatement records root reads, lock waits and tries, and

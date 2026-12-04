@@ -147,7 +147,7 @@ An unlink in a status change is a parent write; a plain status change, including
    The gate stays outside the rounds' savepoints.
 2. If a fleet read finds an earlier build or the gate try fails, take the earlier protocol's exclusive project locks in lock-id order and then its exclusive deployment dependency lock.
    Take them before reading any root so an earlier writer, which takes no tree lock, cannot change an edge between a walk and commit.
-   The earlier protocol locks no `advances` write, so an `advances`-only PATCH takes neither; it records no marker (step 5), so its recompute takes the priority members' key exclusively and is ordered against the earlier build's writes as at the base (`dispatch-store`).
+   The earlier protocol locks no `advances` write, so an `advances`-only PATCH takes neither; it records no marker (step 5), so its recompute takes the priority members' key exclusively, reads every row committed before it, and is ordered against the earlier build's writes (`dispatch-store`).
 3. In a savepoint, read the roots of the named issues and any issues learned in prior rounds, then wait for their tree locks in increasing lock-id order.
    A tree is the set of issues under one parent-chain root.
    A blocker, priority, `advances` or acceptance PATCH locks the subject's tree exclusively; a reparent also locks the proposed parent's tree exclusively.
@@ -161,7 +161,7 @@ An unlink in a status change is a parent write; a plain status change, including
    More than 256 distinct tree lock ids returns `409 DEPENDENCY_CYCLE` on `/api/v1` or `409 ISSUE_CYCLE` on `/api/v2`: `the dependency graph reads more than 256 issue trees`.
 5. Only a round that holds all its locks yields a cycle verdict.
    Once the round's savepoint is released, a write whose fleet read of step 1 found no earlier build sets `dispatch.dependency_locks` to `tree` for its transaction (`set_config(..., true)`, `markDependencyLocks`), so the deferred recompute of `priority_members` at its commit takes the priority members' key shared (`dispatch-store`); a create with no parent that states `advances` makes the same fleet read and sets it on the same terms, since its recompute reads only the new issue.
-   Beside an earlier build no write sets it: that build's writes take no tree lock and can move an ancestor out of a tree this write holds, so every recompute then takes the key exclusively, as at the base.
+   Beside an earlier build no write sets it: that build's writes take no tree lock and can move an ancestor out of a tree this write holds, so every recompute then takes the key exclusively and reads every row committed before it.
    Its walk counts new edges and skips removed ones; a create under a parent checks whether a blocker's done node reaches the parent's done node, without allocating the new issue's key.
    Later graph reads use the locks the round kept through commit and take no new dependency lock.
 6. A PATCH then takes its rank lock if needed, before its owner locks.

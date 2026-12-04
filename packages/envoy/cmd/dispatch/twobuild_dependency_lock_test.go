@@ -356,7 +356,7 @@ func pausePreviousPriorityMembersRecompute(t *testing.T, database *store.Store) 
 func TestTwoBuildsOrderPriorityMembersRecomputes(t *testing.T) {
 	forEachDependencyBuild(t, func(t *testing.T, builds *twoBuilds) {
 		if !previousHasPriorityMembersTriggers(t, builds.build) {
-			t.Skipf("the %s at %s lacks the priority members trigger migrations; TestBesideAnEarlierBuildTheReviewsRaceLeavesThePriorityMembersEqualToTheWalk covers the exclusive pairing",
+			t.Skipf("the %s at %s lacks the priority members trigger migrations; TestBesideAnEarlierBuildAnAncestorMovedUnderAnAdvancesPatchLeavesThePriorityMembersEqualToTheWalk covers the exclusive pairing",
 				builds.previousName(), builds.build.commit)
 		}
 		pairing := startDependencyRace(t, builds)
