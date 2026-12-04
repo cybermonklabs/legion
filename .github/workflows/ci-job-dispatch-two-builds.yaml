@@ -283,13 +283,11 @@ jobs:
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#dispatch-ownership-and-squawk-for-added-migrations
-      - name: Two-build tests against each migration contract release
-        id: contract-tests
+      - name: Read migration contract releases
+        id: contract-releases
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
-          DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: |
           base=$(../../.github/scripts/edited-migrations-base.sh)
           files="$RUNNER_TEMP/dispatch-lint-added-files"
@@ -299,12 +297,22 @@ jobs:
             admission=(--admit-pr "$pr" --admit-files "$files")
           fi
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-          tags=$("$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}")
-          if [[ -z "$tags" ]]; then
+          "$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}" > "$RUNNER_TEMP/dispatch-contract-tags"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#dispatch-ownership-and-squawk-for-added-migrations
+      - name: Two-build tests against each migration contract release
+        id: contract-tests
+        env:
+          MIGRATION_BASE: ${{ steps.contract-releases.outputs.base }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/dispatch-contract-tags" ]]; then
             echo "No added Dispatch contract migration."
             exit 0
           fi
-          mapfile -t requested <<< "$tags"
+          mapfile -t requested < "$RUNNER_TEMP/dispatch-contract-tags"
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
           mkdir -p "$RUNNER_TEMP/go-test-events"
           declare -A passed=()
@@ -318,8 +326,8 @@ jobs:
               echo "::error::Contract release $tag differs between origin and the checkout."
               continue
             fi
-            if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$base"; then
-              echo "::error::Contract release $tag is not an ancestor of $base."
+            if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$MIGRATION_BASE"; then
+              echo "::error::Contract release $tag is not an ancestor of $MIGRATION_BASE."
               continue
             fi
             if [[ "$commit" == "$PREVIOUS_COMMIT" ]]; then

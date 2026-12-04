@@ -1,5 +1,5 @@
-CONTRACT_STEP = "Two-build tests against each migration contract release"
-CONTRACT_SCRIPT = r"""
+CONTRACT_RELEASES_STEP = "Read migration contract releases"
+CONTRACT_RELEASES_SCRIPT = r"""
 base=$(../../.github/scripts/edited-migrations-base.sh)
 files="$RUNNER_TEMP/dispatch-lint-added-files"
 pr=$(../../.github/scripts/dispatch-lint-admission.sh added "$files")
@@ -8,12 +8,17 @@ if [[ -n "$pr" ]]; then
   admission=(--admit-pr "$pr" --admit-files "$files")
 fi
 go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-tags=$("$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}")
-if [[ -z "$tags" ]]; then
+"$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}" > "$RUNNER_TEMP/dispatch-contract-tags"
+echo "base=$base" >> "$GITHUB_OUTPUT"
+""".strip()
+
+CONTRACT_STEP = "Two-build tests against each migration contract release"
+CONTRACT_SCRIPT = r"""
+if [[ ! -s "$RUNNER_TEMP/dispatch-contract-tags" ]]; then
   echo "No added Dispatch contract migration."
   exit 0
 fi
-mapfile -t requested <<< "$tags"
+mapfile -t requested < "$RUNNER_TEMP/dispatch-contract-tags"
 pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
 mkdir -p "$RUNNER_TEMP/go-test-events"
 declare -A passed=()
@@ -27,8 +32,8 @@ for tag in "${requested[@]}"; do
     echo "::error::Contract release $tag differs between origin and the checkout."
     continue
   fi
-  if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$base"; then
-    echo "::error::Contract release $tag is not an ancestor of $base."
+  if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$MIGRATION_BASE"; then
+    echo "::error::Contract release $tag is not an ancestor of $MIGRATION_BASE."
     continue
   fi
   if [[ "$commit" == "$PREVIOUS_COMMIT" ]]; then
@@ -76,9 +81,11 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),
-    pinned_step(TWO_BUILDS_JOB, CONTRACT_STEP, ENVOY, CONTRACT_SCRIPT, [
+    pinned_step(TWO_BUILDS_JOB, CONTRACT_RELEASES_STEP, ENVOY, CONTRACT_RELEASES_SCRIPT, [
         (ENVOY, ["./internal/pgmigrate/cmd/edited-migrations"],
          "go build of edited-migrations, which checks new migrations and prints their contract tags", {"mode": "build"}),
+    ]),
+    pinned_step(TWO_BUILDS_JOB, CONTRACT_STEP, ENVOY, CONTRACT_SCRIPT, [
         (ENVOY, ["./cmd/dispatch"], "go test -tags twobuild ./cmd/dispatch against each release", {"tags": "twobuild"}),
     ]),
     pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
@@ -92,10 +99,10 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
          {"mode": "build"}),
     ]),
 ], reads=reads(
-    (EDITED_MIGRATIONS_BASE, f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} runs it for the base it compares with"),
-    (".github/scripts/fetch-depth-if-shallow.sh", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} fetches the base through it"),
-    (DISPATCH_LINT_ADMISSION, f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} reads admission for older pull requests"),
-    (f"{ENVOY}/internal/pgmigrate/cmd/edited-migrations/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} builds the checker"),
+    (EDITED_MIGRATIONS_BASE, f"{at(TWO_BUILDS_JOB, CONTRACT_RELEASES_STEP)} runs it for the base it compares with"),
+    (".github/scripts/fetch-depth-if-shallow.sh", f"{at(TWO_BUILDS_JOB, CONTRACT_RELEASES_STEP)} fetches the base through it"),
+    (DISPATCH_LINT_ADMISSION, f"{at(TWO_BUILDS_JOB, CONTRACT_RELEASES_STEP)} reads admission for older pull requests"),
+    (f"{ENVOY}/internal/pgmigrate/cmd/edited-migrations/**", f"{at(TWO_BUILDS_JOB, CONTRACT_RELEASES_STEP)} builds the checker"),
     ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
      + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
      + " runs them, in packages/dispatch"),

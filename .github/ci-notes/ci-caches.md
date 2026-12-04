@@ -573,8 +573,11 @@ Two more went with the jobs that read them.
 
 The `custom-gcl` job builds the binary on main, on the lint job's `ubuntu-24.04-arm` runner.
 The local `custom-gcl` action defines the key and build for both the cache fill and lint.
-The key includes the runner platform, Go version, `.custom-gcl.yml`, Envoy's module files, and the plugin's compiled Go source and embedded files.
-Test files, baseline files, module notes and `lint-packages.txt` do not enter the key.
+The key includes the runner platform, Go version, `.custom-gcl.yml`, and Envoy's module files.
+The action uses `go list -deps ./sqlcheck` to find the plugin's local Go sources and embedded files, then hashes their contents and repository-relative paths in sorted order.
+That includes the records and owners YAML files, which `tables.Load` reads from the binary's embedded filesystem.
+The analyzer reads the baseline and `.dispatch/architecture/` notes from the checkout at lint time, so neither belongs in the binary's key.
+Test files and `lint-packages.txt`, which selects packages at lint time, do not enter the key either.
 An exact hit skips the build, but never the version-pin check or the lint run.
 The `ci-caches.yaml` job saves the binary; pull requests and merge groups only restore it.
 

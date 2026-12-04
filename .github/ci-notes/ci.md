@@ -2759,6 +2759,7 @@ Each logs the cutoff and the creation time it reads, and grants no allowance whe
 An added migration may not change another owner's index, sequence, function or policy, or grant or revoke privileges on another owner's object.
 Table records, the census and contract tests for named releases still apply.
 `envoy-go-build` installs and runs Squawk only if that file list is nonempty.
+`dispatch-two-builds` reads admission with the job token in a separate step; the two-build test step takes the resulting base commit and tags without receiving the token.
 `dispatch-two-builds` verifies the remote and local tag objects match and uses the peeled commit for the ancestry check and build.
 The build script checks the release floor, and the job reuses the previous release's build when its commit matches.
 

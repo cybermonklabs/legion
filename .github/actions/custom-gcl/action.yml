@@ -26,21 +26,39 @@ runs:
         [ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
+    # why: .github/ci-notes/ci-caches.md#the-custom-dispatch-linter
+    - name: Hash the plugin's local build inputs
+      id: plugin-inputs
+      shell: bash
+      working-directory: packages/envoy
+      run: |
+        root=$(cd ../.. && pwd -P)
+        hash=$(
+          go list -deps -f '{{if not .Standard -}}
+          {{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+          {{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+          {{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+          {{end}}' ./sqlcheck |
+            while IFS= read -r file; do
+              if [[ "$file" == "$root/"* ]]; then
+                printf '%s\0' "${file#"$root"/}"
+              fi
+            done |
+            LC_ALL=C sort -zu |
+            (cd "$root" && xargs -0 sha256sum --) |
+            sha256sum
+        )
+        echo "hash=${hash%% *}" >> "$GITHUB_OUTPUT"
+
     - name: Restore the custom Dispatch linter
       id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/custom-gcl
-        # Keep this list to the plugin's local Go packages and their embedded files.
         key: >-
           custom-gcl-${{ runner.arch }}-${{ runner.os }}-go${{ inputs.go-version }}-${{
-            hashFiles('.custom-gcl.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum',
-              'packages/envoy/sqlcheck/*.go', 'packages/envoy/internal/dispatch/tables/*.go',
-              'packages/envoy/internal/dispatch/tables/sqltree/*.go', 'packages/envoy/internal/dispatch/tables/sqltree/builtins.txt',
-              'packages/envoy/internal/dispatch/tables/records/*.yaml', 'packages/envoy/internal/dispatch/tables/owners/*.yaml',
-              'packages/envoy/internal/dispatch/architecture/notes/*.go',
-              'packages/envoy/internal/dispatch/text/*.go', 'packages/envoy/internal/dispatch/text/dashboard-pages.json',
-              'packages/envoy/internal/fold/*.go', 'packages/envoy/internal/weborigin/*.go', '!packages/envoy/**/*_test.go') }}
+            hashFiles('.custom-gcl.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}-${{
+            steps.plugin-inputs.outputs.hash }}
         lookup-only: ${{ inputs.lookup-only }}
 
     - name: Build the custom Dispatch linter
