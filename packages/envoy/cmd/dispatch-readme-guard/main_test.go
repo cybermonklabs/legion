@@ -246,11 +246,11 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func scratchRepository(t *testing.T) (root, base string) {
+func scratchRepository(t *testing.T) string {
 	t.Helper()
-	base = gitForTest(t, "", "rev-parse", "HEAD")
+	base := gitForTest(t, "", "rev-parse", "HEAD")
 	objects := gitForTest(t, "", "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	root = t.TempDir()
+	root := t.TempDir()
 	gitForTest(t, root, "init", "--quiet")
 	// Reuse the existing commit without copying its objects or relying on a
 	// branch or on history beyond the shallow checkout CI provides.
@@ -264,7 +264,7 @@ func scratchRepository(t *testing.T) (root, base string) {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Join(root, "packages/envoy"))
-	return root, base
+	return base
 }
 
 func gitWithFixtures(f *guardFixture) commandRunner {
@@ -279,7 +279,7 @@ func gitWithFixtures(f *guardFixture) commandRunner {
 func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
-	_, base := scratchRepository(t)
+	base := scratchRepository(t)
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 

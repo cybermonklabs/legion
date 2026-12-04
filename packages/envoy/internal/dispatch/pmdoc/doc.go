@@ -22,7 +22,7 @@
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
 // pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
-// its server. Its imports are what `go list` prints for it.
+// its server.
 //
 // The Dispatch server uses pmdoc.
 //
