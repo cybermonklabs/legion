@@ -36,7 +36,7 @@ Start only after all three reviews are complete. Apply the worthwhile findings; 
 - An interface or data shape that existed only in an earlier iteration of this unshipped scope is not protected once you verify it has no deployed, persisted, public, external, dependent-branch or in-repo caller outside the scope. Remove it only when every caller update fits the scope.
 - A plan the caller passed as context is not scope: keep each decision it marks `session-settled:`, including a duplication or a separation made on purpose.
 
-**A defect you see is reported, never dropped.** A problem this pass may not change (a wrong procedure in a document, a workflow step that cannot work, a check that cannot fail) goes in the summary with its file, its line and what is wrong, never as out of scope. The caller fixes it outside the pass.
+**A defect you see is reported, never dropped.** A problem this pass may not change (a wrong procedure in a document, a workflow step that cannot work, a check that cannot fail) goes in the summary with its file, line and fault. The caller fixes it outside the pass, in this pull request or a separate one.
 
 ## Step 4: Verify
 

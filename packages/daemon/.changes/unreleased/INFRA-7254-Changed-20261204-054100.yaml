@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The role prompts ask for the work a request needs and no more. The planner names one test for each
+  behaviour that the change adds or changes, and an inventory, captured fixtures, a state table or
+  the readers and writers of a shape only where a requirement names it, for the members the change
+  touches; it answers "not needed" to a reader's finding that the request does not need. The tester
+  writes a red test only where no existing test can show the defect, and a check passes on the test
+  or run that drives its behaviour. A defect the change makes, or that the request needs fixed, is
+  fixed in its pull request, and a fix the request does not need goes to a separate pull request
+  from `main`, also in a file the change touches. The reviewer requests changes for a defect the
+  change makes and for a part the request does not need, takes a finding that asks for more as a
+  note, asks for a new test only where no existing test covers the path, and names the sentence of
+  a prose finding. The implementer rewrites only prose its change makes false.
+time: 2026-12-04T05:41:00Z
+custom:
+  Issue: INFRA-7254

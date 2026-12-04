@@ -23,7 +23,7 @@ Part | Content
 `Summary` | The change in the reader's terms, at most 100 words
 `Problem` | What goes wrong, for whom, with counts
 `Goals and non-goals` | What is in and out of scope
-`Requirements` | a `:::requirement` block each, `**R1.**` on, its source (`From:`)
+`Requirements` | `:::requirement` blocks, `**R1.**` on, `From:` the person's words or a code fact they need
 `Verification` | the issue's `verification.md`, a `:::check` block each: `serves`, `surface`, `run` (where it names tests, specific ones), `when`, `negative_control`. For a whole test suite, name its CI job in `ci_check`: a check carrying `ci_check` is CI's and takes no `run`
 `Design` | How it meets them; a value and its reason for each limit, size and time
 `Decisions` | The choices the spec rests on (Decisions below)
@@ -53,7 +53,7 @@ For each spec, ask, comment and message:
 ## Each version
 
 1. After a person's answer, comment or edit, reread the problem and rewrite what the answer touches, deleting what it contradicts. Answer each comment in its thread. Never narrate an edit.
-2. Where a spec is large, or changed in a way you cannot check alone, give the whole spec to a fresh subagent to find its gaps or check its facts.
+2. Have a fresh reader check a large spec, or one you cannot check alone; answer "not needed" to a finding the request does not need.
 3. Name each version with `dispatch doc-edit --summary`.
 
 ## Decisions

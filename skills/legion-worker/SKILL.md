@@ -75,8 +75,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.
-  A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
-  So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
+  A defect this change makes, or that the request needs fixed, is fixed in this pull request.
+  Use separate pull requests from `main` for fixes the request does not need, also in a file it touches (`skill://legion-worker/references/findings.md`).
   `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then retro and the merger.

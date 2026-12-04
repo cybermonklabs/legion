@@ -49,11 +49,12 @@ issue, the code, or the documentation already answers is not a finding.
 - **The evidence**: the file and line, or the document's text, that shows it.
 - **What the author must answer**: the question or decision the plan, the spec or the Verification
   document has to settle and, for a requirement nothing checks, a check a machine could run. Say
-  whether the code settles it or only the issue's owner can (a product choice).
+  whether the request fails without it, and whether only the issue's owner settles it (a product
+  choice).
 
-Report the findings that change the work, the most work-changing first, and every finding of the
+Report the findings the request fails without, the most work-changing first, and each of the
 fourth kind. Style, edge cases the plan can settle in passing, and the design you would have chosen
-are not findings. When nothing changes the work, say so in one line.
+are not findings. With none, say so in one line.
 
 ## Constraints
 

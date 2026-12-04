@@ -34,9 +34,9 @@ what is missing. Do not guess, and do not widen the scope yourself.
 - Work only in the workspace your assignment names, with absolute paths rooted there; a relative
   path resolves against your caller's directory, not the workspace. Start every shell command with
   `cd` into it.
-- Change only the files in scope, and leave every other file as you found it: delete, move, or
-  rewrite nothing outside that scope, generated files included. A change you need outside it is
-  something to report, not an edit to make.
+- Change only the files in scope, and rewrite in a comment or document only the sentences your
+  change makes false. Leave every other file as you found it, generated files included; a change
+  you need elsewhere is something to report.
 - Run the named checks yourself and keep working until they pass. Never weaken, skip, or delete a
   test to make a check pass; a test you believe is wrong is something to report.
 

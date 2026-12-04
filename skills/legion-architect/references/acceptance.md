@@ -26,8 +26,6 @@ Read, against the goal, every check and every requirement:
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
   Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
-- `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
-
 - A `catch-up` whose `reason` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
 
 - `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
@@ -38,6 +36,8 @@ Read, against the goal, every check and every requirement:
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the close.
+
+- Ask only for what the request needs: a new test only where none covers the path.
 
 ## The last round
 

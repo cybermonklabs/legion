@@ -8,9 +8,9 @@ Read this before you write a root spec, before any edit to an approved one, and 
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
-- Upload `verification.md` beside it (`--force` from its second version). Each clause of a check's
-  `negative_control` names the test row or run that drives it. A requirement over every member of
-  a class iterates the class's list, never a sample.
+- Upload `verification.md` beside it (`--force` from its second version). Each behaviour the change
+  adds or changes gets one test, and a check's `negative_control` names one case that fails when the
+  property breaks.
 - Your `Production check` line says whether this project checks production after a merge. When it
   names a role, write one `after_merge` check for the production check in the Verification
   document, with the spec and while the issue is open, because a closed issue refuses every new
@@ -66,8 +66,8 @@ For each gated step, once every child is filed:
 2. Settle every decision block (`skill://dispatch-writing-specs`, "Approval").
 3. Where the spec is large, or changed in a way you cannot check alone,
    `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
-   document is a spec, can check its factual claims; each runs as a job of its own, so `wait` for
-   its result.
+   document is a spec, can check its factual claims; `wait` for each. If the request does not need a
+   finding, answer "not needed" without adding a requirement.
 4. Request approval only once the person has agreed to every point; a new point gets its own
    decision block first. `--include-verification` covers `spec` and `criteria` in one request:
 
