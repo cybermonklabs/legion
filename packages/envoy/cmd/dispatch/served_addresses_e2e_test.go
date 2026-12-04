@@ -51,7 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1013,7 +1013,7 @@ func TestServedAddressesLive(t *testing.T) {
 				header.Set("Authorization", authorization)
 			}
 			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?" + schemapage.Query()
-			peer, err := docstest.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
+			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
 			}

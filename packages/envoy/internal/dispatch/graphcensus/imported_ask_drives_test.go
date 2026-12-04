@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -270,10 +271,10 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
 	// roomHolds reports whether the state one answer of the room carries, its frames applied in
-	// order as a browser applies them (docstest.AnswerDoc), holds everything the browser's document
+	// order as a browser applies them (docspeer.AnswerDoc), holds everything the browser's document
 	// does: applying the browser's document over it changes nothing.
 	roomHolds := func(answer [][]byte) bool {
-		room, err := docstest.AnswerDoc(answer)
+		room, err := docspeer.AnswerDoc(answer)
 		if err != nil {
 			t.Fatalf("decode the room's answer: %v", err)
 		}
