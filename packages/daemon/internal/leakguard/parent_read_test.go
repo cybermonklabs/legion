@@ -575,6 +575,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 		tip := h.publishParentMain(t)
 		work := filepath.Join(t.TempDir(), "parent-work")
 		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.parent, work)
+		noAutoMaintenance(h.fixture, h.git, work)
 		if err := os.WriteFile(filepath.Join(work, "tagged-blob"), []byte("a blob outside the commit history\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}

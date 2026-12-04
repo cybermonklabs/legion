@@ -852,12 +852,15 @@ exec `+git+` "$@"
 // noAutoMaintenance turns git's automatic maintenance off in each of repos, a fixture's
 // repositories, by its own configuration: gc.auto=0 and maintenance.auto=false, the pair
 // internal/workspace's isolation_test.go (TestProvisionStartsNoGitMaintenance) pins for a
-// provision's gits. A fixture pins a repository before the first commit, merge or fetch in it and
-// the first push into it: under git 2.47 each of those starts `git maintenance run --auto
-// --detach`, which outlives the command and makes and removes objects/maintenance.lock behind it,
-// so a test that walks the repository's objects (cloneState) can list the lock and then find it
-// gone, and the removal of the test's TempDir can meet it. A clone, a commit-tree, a hash-object,
-// an update-ref or a push out of the repository starts none.
+// provision's gits. Every git repository a fixture of this package makes, by init or clone, is
+// pinned right after it is made, before anything runs in it or is pushed into it: under git 2.47 a
+// commit, a merge or a fetch in a repository, and a push into one, each start `git maintenance run
+// --auto --detach`, which outlives the command and makes and removes objects/maintenance.lock
+// behind it, so a test that walks the repository's objects (cloneState) can list the lock and then
+// find it gone, and the removal of the test's TempDir can meet it. A jj repository's own store is
+// not pinned: jj writes its commits without git, and a push out of a repository starts no
+// maintenance in it (measured with git 2.47.3 and jj 0.46.0); the bare remote a jj push lands in is
+// pinned like any other.
 func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
 	fixture.TB.Helper()
 	for _, repo := range repos {
