@@ -11565,7 +11565,7 @@ A release moves no issue and ends no phase.
 A wake brings the pod back and resumes, in its own session, each role the wake is for.
 The wakes are these:
 
-- a phase start, task, backward move, notice, merge-forward message, hook prompt, review round cap's prompt, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
+- a phase start, task, backward move, notice, merge-forward message, hook prompt, phase-ended message, review round cap's prompt, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
@@ -11618,7 +11618,7 @@ The wakes are these:
   - The review round cap's prompt, which asks an agent of a task's implementation, testing or review step for one list of the open findings, is published with keep and names no source session as a hook prompt is, to the claim of the worker on that agent's step, so the listener that refuses such a keep answers it `404` too.
     Its row waits the same way, for the same hour and under the same pod-hold rule, and reaches a session that holds the role inside it.
     At its end it finishes with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no message on the issue, since the cap's message there names each agent the prompt was for.
-    A listener of an earlier release kept the prompt on the role's kept lane for the role's next holder, and the row ended there.
+    A listener of an earlier release keeps the prompt on the role's kept lane for the role's next holder, and the row ends there.
 
 - a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.

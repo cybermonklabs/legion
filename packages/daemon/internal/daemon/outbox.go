@@ -374,9 +374,9 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // claim the daemon supervises (heldTopic) is made only while that claim holds the session it
 // records (supervise.Machine.HoldsItsSession, plan E's t-e-54): a claim the boot could not suspend
 // keeps its process, and that process keeps the Envoy role its session claimed, so a notice, a
-// role message, a hook's prompt, an update ask, a merge-queue removal, a merge forward's message
-// or a controller notice would reach a process working under another claim's session, or one no
-// claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
+// role message, a kept role message, an update ask, a merge-queue removal, a merge forward's
+// message or a controller notice would reach a process working under another claim's session, or
+// one no claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
 // notify.ErrNoHolder, which every executor already answers its own way: a notice is held for its
 // architect; a merge-queue removal, a merge forward's message, a controller notice, a kept role
 // message inside its hour (publishKeptToRole) and a role message a project's pause still owes its
@@ -2809,13 +2809,13 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // that refuses to keep it — the Envoy listener keeps nothing for a publish naming no source
 // session, since no notice of an expired copy could reach its sender — answers notify.ErrNoHolder,
 // and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
-// still come within keptRoleMessageHoldBound of the row's making, or while a wake of the role is
-// coming. Its end, a claim that failed or was retired or an hour that passed with no wake coming
-// (keptRoleMessageEnded), is a failure no retry repairs, which finishes the row undelivered with a
-// message on the issue (permanentRefusal, finishRefused, tellHookPromptUndelivered). A released
-// role's woken session is the next holder either way: the row's first attempt wakes the pod and
-// waits, and the attempts after the resume has launched publish, the first of them before the
-// woken session has claimed the role.
+// still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
+// ready (keptRoleMessageEnded), or while a wake of the role is coming. Its end, a claim that failed
+// or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), is a failure no
+// retry repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
+// finishRefused, tellHookPromptUndelivered). A released role's woken session is the next holder
+// either way: the row's first attempt wakes the pod and waits, and the attempts after the resume
+// has launched publish, the first of them before the woken session has claimed the role.
 //
 // The hook wrote its words for this round, and nothing repeats them: the move back they were
 // written for has been made, and no later task of the daemon's carries them, so the kept copy or
@@ -2855,12 +2855,12 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // to nothing else. The prompt asks that agent for work — one list, agreed with the task's other
 // agents, of every finding still open, and one final patch that closes it — so it must reach the
 // agent: it publishes with keep and names no source session, through the flow every kept role
-// message takes (publishKeptToRole, which says what each answer does to the row). A
-// role whose pod an idle release took is woken, and the attempts after the resume has launched
-// publish to its woken session; a role no session holds yet makes the row its keeper for up to an
-// hour after the row was made (keptRoleMessageHoldBound). It rides the role-message lane
-// (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
-// nothing it reaches.
+// message takes (publishKeptToRole, which says what each answer does to the row). A role whose pod
+// an idle release took is woken, and the attempts after the resume has launched publish to its
+// woken session; a role no session holds yet makes the row its keeper for up to an hour after the
+// later of the row's making and the role's last ready (keptRoleMessageHoldBound,
+// keptRoleMessageEnded). It rides the role-message lane (record.LaneRoleMessage), so it waits
+// behind no architect notice of its issue, and it stops nothing it reaches.
 //
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
 // (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:

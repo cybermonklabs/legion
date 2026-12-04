@@ -37,7 +37,7 @@ import (
 // here: one left out lets the daemon release the issue's pod out from under the row that was just
 // written for one of its roles, and that role never reads it. An update ask holds the pod only
 // while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. A kept role message's row waits up to an hour for a session to hold its role (the
+// holder. A kept role message's row waits for a session to hold its role until its hour ends (the
 // daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait
 // only while its claim is one this pod answers (idleWaitingRow). A start that waits for its pod is
 // excepted from the supervise rows (pods.StartWaitsForPodSQL, in idleWaitingRow).
@@ -72,10 +72,10 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
-// A kept role message, a row that waits for a session to hold its role, whose claim — the claim
-// that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
-// have, or whose claim failed, was retired or was suspended for any cause but an idle
-// release (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
+// A kept role message, a row the daemon publishes with keep and no source session, whose claim —
+// the claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does
+// not have, or whose claim failed, was retired or was suspended for any cause but an idle release
+// (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
 // resume, the operator's or the controller's, and either brings a pod of its own, so a release
 // under the row loses it nothing: the row waits on and ends undelivered once its hour has passed,
 // as its executor ends it (the daemon's keptRoleMessageEnded). A claim that runs or is starting
