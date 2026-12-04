@@ -36,11 +36,11 @@
 # base, which a priority pull request P based elsewhere never merges: its work reaches P's base
 # only through a pull request into P's base, which is checked against P on its pull request and in
 # its merge group, so every change still meets P before it lands where P lands. Checked against
-# such a P, a stacked pull request whose base is behind main was charged, through step 3 below,
-# with main's own changes since its base forked, which neither it nor P made and no merge of its
-# base could clear: at 73433eee, #6539, based on legion/INFRA-4062, was charged with six files
-# against #6312, based on main, which touches none of them (INFRA-7415). A pull request based on
-# the default branch, and every merge group, is checked against every one, whatever its base.
+# such a P, a stacked pull request whose base is behind main would be charged, through step 3
+# below, with main's own changes since its base forked, which neither it nor P made and no merge
+# of its base could clear; the ci.md section named at the top gives the case that showed it. A
+# pull request based on the default branch, and every merge group, is checked against every one,
+# whatever its base.
 #
 # What counts as the change's conflict with one of them, P, in up to four git merge-tree runs,
 # between refs named `change`, `priority` and `landed`, so git labels the conflicts of any two of
@@ -231,14 +231,15 @@ if [ "$event_name" = pull_request ] && is_priority "$number"; then
   exit 0
 fi
 
-# The approved or queued priority pull requests, but the one this run's event names, as `<number>
-# <head>`: on a stacked pull request, only those based on its base or on its head branch, and each
-# other one is named as passed over (the header says why).
+# The approved or queued priority pull requests, but the one this run's event names, a `<number>
+# <head> <base>` line each, kept in candidates as `<number> <head>`: on a stacked pull request,
+# only those based on its base or on its head branch, and each other one is named as passed over
+# (the header says why).
 list=$(jq -r --argjson number "$number" \
   '.[] | select(.landing and .number != $number) | "\(.number) \(.head) \(.base)"' <<<"$pulls") ||
   fail "jq could not read the priority pull requests GitHub listed, $unread"
 candidates=()
-while read -r pull pull_head pull_base && [ -n "$pull" ]; do
+[ -z "$list" ] || while read -r pull pull_head pull_base; do
   if [[ $stacked = yes && $pull_base != "$target" && $pull_base != "$branch" ]]; then
     echo "#$pull lands on $pull_base, not on $target where $change lands, and is not stacked on its branch $branch: passed over, since only a pull request into $pull_base can carry $change there, and that one is checked against #$pull."
     continue

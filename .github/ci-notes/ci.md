@@ -1936,8 +1936,8 @@ will get. The merge group is the gate: a pull request that passed before a prior
 request was approved is checked again when it is queued, against the priority pull requests
 approved or queued then, and the ci-ok-report step posts the failing ci-ok as soon as the job
 fails at the front of the queue. A failure names the priority pull request, its title and the
-files, and the remedy: wait for it to merge, then merge the pull request's base branch and resolve
-the conflict.
+files, and the remedy: wait for it to merge, then merge the failing pull request's base branch
+into its branch and resolve the conflict.
 
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
 is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
