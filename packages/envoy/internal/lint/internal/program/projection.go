@@ -170,7 +170,7 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 			continue
 		}
 		table := "an argument the call does not pass"
-		if 1+argument < len(call.Args) {
+		if argument >= 0 && 1+argument < len(call.Args) {
 			table = types.ExprString(call.Args[1+argument])
 		}
 		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})

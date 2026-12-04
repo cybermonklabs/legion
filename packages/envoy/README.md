@@ -118,7 +118,7 @@ go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 tool=$(mktemp -d)/code-rules && go build -o "$tool" ./cmd/code-rules
-GOCACHE=$(mktemp -d) go vet -vettool="$tool" ./...
+cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool="$tool" ./...; rm -rf -- "$cache"
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a

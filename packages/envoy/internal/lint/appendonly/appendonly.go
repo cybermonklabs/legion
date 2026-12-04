@@ -1,4 +1,4 @@
-// Package appendonly holds the store to append-only (R1 of internal/dispatch/graphstore): no
+// Package appendonly holds the store, internal/dispatch/graphstore, to append-only: no
 // string a non-test Go file of the module holds or builds takes a row out of graph_nodes or
 // graph_tuples. Since the erase left, nothing takes a row out of either: a relation that ends is
 // a second tuple with Asserted false, appended after the one that stated it, so every fact the

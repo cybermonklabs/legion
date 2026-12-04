@@ -1,4 +1,4 @@
-// Package decisionblock holds R2 of the decision block's refusal: a body a person reads is refused
+// Package decisionblock holds the decision block's refusal: a body a person reads is refused
 // when it holds a decision block, the rule written once, in the shared check itemblocks.Check and
 // the one helper that words its answer, api's blockBoundError (internal/dispatch/api/server.go), so
 // DECISION_BLOCK_IN_BODY is one refusal with one wording and a writer added later gets it.
@@ -147,7 +147,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	program.ReportUnread(pass, result.Routes, "whether %s is keyed, what serves it or what it takes", unreadFields...)
+	program.ReportUnread(pass, result.Routes, "whether the route is keyed, what serves it or what it takes", unreadFields...)
 	gone := false
 	for _, check := range []struct{ name, path string }{{program.DecisionBlockCheck, itemblocksPackage}, {program.DecisionBlockRefusal, apiPackage}} {
 		if len(p.Named(check.name)) > 0 {

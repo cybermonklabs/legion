@@ -41,9 +41,9 @@ func TestAWriterThatWritesNothingOrSkipsTheGuardIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
 }
 
-// Each shape of refuseIssueWritePlan that does not open with R26's guard is reported: the guard as
-// a statement with no if, its refusal dropped, another error returned, another function called
-// first, an empty body, and the guard first in another function.
+// Each shape of refuseIssueWritePlan that does not open with the Legion status guard is reported:
+// the guard as a statement with no if, its refusal dropped, another error returned, another
+// function called first, an empty body, and the guard first in another function.
 func TestACheckThatDoesNotOpenWithTheGuardIsReported(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []string{"noif", "dropped", "othererror", "otherfunction", "empty", "elsewhere"} {

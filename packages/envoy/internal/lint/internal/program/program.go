@@ -35,7 +35,6 @@
 package program
 
 import (
-	"fmt"
 	"go/token"
 	"reflect"
 	"strings"
@@ -92,16 +91,16 @@ func Report(pass *analysis.Pass, site report.Site, format string, args ...any) {
 // ReportUnread reports, in a root pass, each declaration of the route table the route reader
 // could not read at all and each field it could not read of one that is one of fields
 // (routes.Table.Unread), at its site: a rule that reads those fields from the table cannot judge
-// such a route, and never passes it over. cannot is what the rule cannot tell then, with a %s
-// where the route is named ("whether %s is keyed or what serves it"): "its route" for a
-// declaration, "the route" for a field.
+// such a route, and never passes it over. cannot is what the rule cannot tell then, as plain
+// text that names the route as "the route" ("whether the route is keyed or what serves it"),
+// which ends both messages.
 func ReportUnread(pass *analysis.Pass, table *routes.Table, cannot string, fields ...string) {
 	for unread := range table.Unread(fields...) {
 		if unread.Field == "" {
-			Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell %s", unread.Why, fmt.Sprintf(cannot, "its route"))
+			Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell %s", unread.Why, cannot)
 			continue
 		}
-		Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell %s", unread.Field, unread.Why, fmt.Sprintf(cannot, "the route"))
+		Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell %s", unread.Field, unread.Why, cannot)
 	}
 }
 

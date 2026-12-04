@@ -10,7 +10,7 @@
 // the site runs the site's real code and holds each step in another transaction to read where the
 // write waits. A site the register does not list has had nobody prove its steps; a listed site that
 // names no writer any more keeps the register from naming the writers there are; a site whose
-// driver names no test is one c-lock-order's run drives no test of. graphstore is the one place
+// driver names no test is one whose lock steps no test drives. graphstore is the one place
 // that writes those tables, so a statement elsewhere that writes them moves behind its writers.
 //
 // The rule reads the source as it is written. A writer is named through the name a file imports
@@ -38,7 +38,7 @@
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
 // file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
 //
-//	GOCACHE=$(mktemp -d) go vet -vettool=<dir>/code-rules ./...
+//	cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool=<dir>/code-rules ./...; rm -rf -- "$cache"
 package storewriters
 
 import (

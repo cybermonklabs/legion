@@ -1,12 +1,13 @@
-// Package issuecolumns holds R26, the guard of a Legion issue's status, labels and parent, to
-// every write it judges: only the writers Writers names write an issue's status, labels or parent.
+// Package issuecolumns holds the Legion status guard, the guard of a Legion issue's status, labels
+// and parent, to every write it judges: only the writers Writers names write an issue's status,
+// labels or parent.
 //
-// R26 refuses a write of a Legion issue's status, the removal of the legion label and a move of a
-// Legion issue out from under every labelled issue, from a credential that holds neither the
-// person scope nor the legion-status scope (internal/dispatch/api/legion_status_scope.go). The
-// rule holds only while every write of an issue's status, labels or parent goes through its
-// guard: a route or a job that writes one of the three columns past the guard writes a Legion
-// issue's status for any caller.
+// The guard refuses a write of a Legion issue's status, the removal of the legion label and a
+// move of a Legion issue out from under every labelled issue, from a credential that holds
+// neither the person scope nor the legion-status scope
+// (internal/dispatch/api/legion_status_scope.go). The rule holds only while every write of an
+// issue's status, labels or parent goes through its guard: a route or a job that writes one of
+// the three columns past the guard writes a Legion issue's status for any caller.
 //
 // The rule reads every non-test file of the module, in three shapes: a statement as package
 // sqltext folds it that writes one of the three columns (an update that sets one, an insert or a
@@ -20,12 +21,12 @@
 //     nothing;
 //   - the judged writer, internal/dispatch/api/issue_patch.go, not calling refuseIssueWritePlan;
 //   - the first statement of refuseIssueWritePlan (internal/dispatch/api/parent_status_rule.go)
-//     not being R26's guard, refuseLegionStatusWrite, with its refusal returned.
+//     not being the guard, refuseLegionStatusWrite, with its refusal returned.
 //
 // A test writes rows directly on purpose, so test files are outside it. The migrations are SQL,
 // and a migration runs once, at the boot of the release that brings it, and no caller's request
-// runs it, so it makes no call for R26 to judge. A new writer belongs behind the guard: make it
-// call refuseIssueWritePlan before its first write, then name it in Writers.
+// runs it, so it makes no call for the guard to judge. A new writer belongs behind the guard:
+// make it call refuseIssueWritePlan before its first write, then name it in Writers.
 package issuecolumns
 
 import (
@@ -46,7 +47,7 @@ import (
 )
 
 // Analyzer reports each write of an issue's status, labels or parent outside Writers, each writer
-// of Writers in which it finds none, and a judged writer whose writes R26's guard does not judge
+// of Writers in which it finds none, and a judged writer whose writes the guard does not judge
 // first.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
@@ -55,20 +56,21 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent R26
-// judges: the PATCH's write core (writeIssue). It calls issueWritePlanCheck before its first
+// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent the
+// guard judges: the PATCH's write core (writeIssue). It calls issueWritePlanCheck before its first
 // write.
 const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 // issueWritePlanCheck is the one check of a write's plan, which a judged writer calls before its
-// first write. Its first statement is legionStatusGuard, and R24's checks come after it.
+// first write. Its first statement is legionStatusGuard, and the parent status rule's checks
+// (parent_status_rule.go) come after it.
 const issueWritePlanCheck = "refuseIssueWritePlan"
 
 // issueWritePlanCheckSource is the source file that declares issueWritePlanCheck.
 const issueWritePlanCheckSource = "internal/dispatch/api/parent_status_rule.go"
 
-// legionStatusGuard is the function that judges a write of an issue's status, labels or parent
-// for R26 (legion_status_scope.go).
+// legionStatusGuard is the guard, the function that judges a write of an issue's status, labels or
+// parent (legion_status_scope.go).
 const legionStatusGuard = "refuseLegionStatusWrite"
 
 // Writer is a place of the module that may write an issue's status, labels or parent: a file by
@@ -93,8 +95,8 @@ var Writers = []Writer{
 	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
 
-// judgedIssueColumns is the three columns of Dispatch's issues table whose write R26 judges, as
-// the alternation of a regular expression.
+// judgedIssueColumns is the three columns of Dispatch's issues table whose write the guard
+// judges, as the alternation of a regular expression.
 const judgedIssueColumns = "status|labels|parent_key"
 
 // statusLabelsOrParentWrite matches a statement, lower-cased with its whitespace collapsed, that
@@ -232,7 +234,7 @@ func writesIn(file sqltext.File) []write {
 	return found
 }
 
-// judgedIssueColumn says whether column is one of the three columns whose write R26 judges.
+// judgedIssueColumn says whether column is one of the three columns whose write the guard judges.
 func judgedIssueColumn(column string) bool {
 	return slices.Contains(strings.Split(judgedIssueColumns, "|"), column)
 }
@@ -292,7 +294,7 @@ func callsFunction(file *ast.File, name string) bool {
 }
 
 // legionStatusGuardMissing says what is missing, and where, when the function check, which file
-// declares, does not open with R26's guard in the shape that refuseIssueWritePlan writes:
+// declares, does not open with the guard in the shape that refuseIssueWritePlan writes:
 //
 //	if err := refuseLegionStatusWrite(...); err != nil {
 //		return ..., err

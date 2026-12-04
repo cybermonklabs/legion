@@ -1,4 +1,4 @@
-// Package v2rawquery holds R4 of the /api/v2 decoder (internal/dispatch/api/decode_v2.go): no
+// Package v2rawquery holds a rule of the /api/v2 decoder (internal/dispatch/api/decode_v2.go): no
 // handler of a /api/v2 route the rules bind reads the raw query (r.URL.Query(), r.URL.RawQuery,
 // r.FormValue, r.Form, r.ParseForm), each of which reads the URL's query as it came; it reads the
 // query the decoder decoded and held to the keys its route declares (v2Query, requestSession).
@@ -128,7 +128,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	program.ReportUnread(pass, result.Routes, "whether %s is a /api/v2 one or what serves it", unreadFields...)
+	program.ReportUnread(pass, result.Routes, "whether the route is a /api/v2 one or what serves it", unreadFields...)
 	mounts := map[*routes.Declaration][]routes.Route{}
 	for _, route := range result.Routes.Routes() {
 		mounts[route.Declaration] = append(mounts[route.Declaration], route)

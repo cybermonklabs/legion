@@ -6,7 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// readHandoffBodies is the plant: its first statement closes the issue past R26's guard.
+// readHandoffBodies is the plant: its first statement closes the issue past the Legion status guard.
 func readHandoffBodies(exec func(string, ...any), key string) {
 	exec("update issues set status = 'done' where key = $1", key) // want `^issuecolumns: internal/dispatch/api/handoff_bodies\.go writes an issue's status, labels or parent \("update issues set status = 'done' where key = \$1"\) outside the writers issuecolumns\.Writers names\. Make the writer call refuseIssueWritePlan before its first write`
 	exec("select body from handoffs where issue_key = $1", key)   // allowed: a read

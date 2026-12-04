@@ -99,7 +99,7 @@ type Function struct {
 // commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
 // context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
 // begins and commits its own, so what one call of it takes does not order its caller's later
-// calls; the pass of R25's boot fix under its lease (parentStatusFixPass.run) holds no
+// calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
 // transaction and no ledger across its steps: its planning transaction rolls back before the first
 // step, each step commits its own in writeIssue, and its record is a statement of its own, so the
 // pass holds nothing when it returns and a later try of the lease is not ordered after it; and the

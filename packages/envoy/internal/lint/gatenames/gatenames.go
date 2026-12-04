@@ -34,7 +34,7 @@
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
 // file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
 //
-//	GOCACHE=$(mktemp -d) go vet -vettool=<dir>/code-rules ./...
+//	cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool=<dir>/code-rules ./...; rm -rf -- "$cache"
 package gatenames
 
 import (

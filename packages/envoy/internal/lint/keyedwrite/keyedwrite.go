@@ -254,7 +254,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if p.Package(apiPackage) == nil {
 		return nil, nil
 	}
-	program.ReportUnread(pass, result.Routes, "whether %s is keyed or what serves it", unreadFields...)
+	program.ReportUnread(pass, result.Routes, "whether the route is keyed or what serves it", unreadFields...)
 	g := &guard{
 		program:  p,
 		stops:    resolve(p, Stops),

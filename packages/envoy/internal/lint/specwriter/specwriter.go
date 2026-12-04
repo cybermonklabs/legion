@@ -1,4 +1,4 @@
-// Package specwriter holds R1 of the spec writer's check: on a Legion-run issue, a version of the
+// Package specwriter holds the spec writer's check: on a Legion-run issue, a version of the
 // spec or the Verification document from a writer who is no person and no architect is refused on
 // every route that writes one, by api's refuseSpecWriter (internal/dispatch/api/spec_writer.go).
 //
@@ -65,10 +65,9 @@ type Exemption struct {
 }
 
 // Sinks are the writes of the document service that make or change a version of a document, by
-// method name: the nine the spec's Design names, with KeepAskBlockInStep, the answer, resolve and
-// decline routes' write of an ask's state into the ask's block, among them; and the accept and
-// the reject of a suggestion, which change a document's text too (plan, "Where the plan departs
-// from the spec's words"). A call names one through the interface the handlers hold (docs.API) or
+// method name, KeepAskBlockInStep, the answer, resolve and decline routes' write of an ask's state
+// into the ask's block, among them, and the accept and the reject of a suggestion, which change a
+// document's text too. A call names one through the interface the handlers hold (docs.API) or
 // through the service itself (docs.Service), and either is a call of the sink.
 var Sinks = []string{
 	"AcceptSuggestion", "ApplyOps", "KeepAskBlockInStep", "NamedVersion", "RebuildDocument",
@@ -76,8 +75,7 @@ var Sinks = []string{
 	"WriteIssueAskStates",
 }
 
-// anchoredWriteExemption is why Exempt leaves the four anchored comment and ask routes unchecked:
-// R1 leaves those two writes as they are.
+// anchoredWriteExemption is why Exempt leaves the four anchored comment and ask routes unchecked.
 const anchoredWriteExemption = "an anchored comment, ask or suggestion writes a version (MarkQuote and SnapshotVersion, anchors.go) " +
 	"that adds only its writer's mark around words others wrote, and a comment or a suggestion is how a worker " +
 	"proposes a change to the architect; dispatch suggest posts on the two comment routes " +
@@ -122,7 +120,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	program.ReportUnread(pass, result.Routes, "what %s serves or what scope it needs", unreadFields...)
+	program.ReportUnread(pass, result.Routes, "what the route serves or what scope it needs", unreadFields...)
 	if len(p.Named(program.SpecWriterCheck)) == 0 {
 		program.Report(pass, program.Stale(nil, api), "%s, the check every route that writes a checked document calls, is not declared: write it (spec_writer.go), or point the rule at its replacement", program.SpecWriterCheck)
 	}

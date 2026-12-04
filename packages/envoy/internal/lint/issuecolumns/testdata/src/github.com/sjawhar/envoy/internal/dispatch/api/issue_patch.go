@@ -1,5 +1,5 @@
-// Package api holds the PATCH's write core, which R26 judges, and the writers of an issue's
-// status, labels or parent beside it.
+// Package api holds the PATCH's write core, which the Legion status guard judges, and the writers
+// of an issue's status, labels or parent beside it.
 package api
 
 type server struct{}
