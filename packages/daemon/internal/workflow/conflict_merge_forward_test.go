@@ -200,7 +200,7 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 			pr := record.PullRequest{Repo: "acme/widgets", Number: 42, HeadSHA: "head1", Base: "main",
 				MergeForward: &record.MergeForward{Head: "head1", Base: "main", Role: claim.RoleImplementer}}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.tellRole(ctx, tx, issue, &pr, claim.RoleImplementer, record.MergeForwardAsk, record.ConflictMergeNext, nil)
+				return engine.tellRole(ctx, tx, issue, &pr, claim.RoleImplementer, "", record.MergeForwardAsk, record.ConflictMergeNext, nil)
 			})
 			rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindMergeForward))
 			if len(rows) != 1 {
