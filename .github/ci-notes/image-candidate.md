@@ -54,10 +54,10 @@ names that workflow and holds the same terms, the dispatch-only one among them.
 ## Which leg may find no archive
 
 Only the loadtest row of the matrix carries `optional: true`. A branch's run builds the loadtest
-image only once the branch carries the loadtest stage of pull request #6800, and 96 of the 100
-dispatches counted in the first section were from branches, so most runs this job admits hold no
-loadtest archive, and a loadtest leg that downloaded and counted its archives as the other legs do
-would fail on each of them. Before its download, the marked leg reads the names of the run's
+image only once the branch carries the loadtest stage of pull request #6800, and until that pull
+request merges no other branch carries it, so most runs this job admits, each a branch's dispatch,
+hold no loadtest archive, and a loadtest leg that downloaded and counted its archives as the other
+legs do would fail on each of them. Before its download, the marked leg reads the names of the run's
 artifacts through the API, with the job's `actions: read`. When no name starts with the row's
 artifact and a hyphen, the pattern its download reads, the leg writes to the run summary that the
 run held no archive of that artifact, skips the download, the login and the push, and ends
