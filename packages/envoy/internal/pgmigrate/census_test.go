@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -716,11 +715,11 @@ func TestCensusRefusesWritesUnderAnOverlengthPendingRename(t *testing.T) {
 			if !ok || len(statements) != 1 {
 				t.Fatalf("libpg_query could not parse %q", rename)
 			}
-			var parsed renameStmt
-			if err := json.Unmarshal(statements[0].body, &parsed); err != nil || parsed.NewName != row.catalogName {
-				t.Fatalf("libpg_query gave NewName %q, want %q (decode error %v)", parsed.NewName, row.catalogName, err)
+			parsed := statements[0].tree.GetRenameStmt()
+			if parsed == nil || parsed.GetNewname() != row.catalogName {
+				t.Fatalf("libpg_query gave NewName %q, want %q", parsed.GetNewname(), row.catalogName)
 			}
-			t.Logf("libpg_query NewName = %q (%d bytes)", parsed.NewName, len(parsed.NewName))
+			t.Logf("libpg_query NewName = %q (%d bytes)", parsed.GetNewname(), len(parsed.GetNewname()))
 			deleteSQL := "delete from " + row.spelling
 			if _, err := conn.Exec(ctx, "begin; "+rename+"; "+deleteSQL+"; rollback;"); err != nil {
 				t.Fatalf("Postgres did not resolve the two statements to the same table: %v", err)
