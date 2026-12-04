@@ -952,10 +952,9 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 // and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
 // every such row go would fail the rows that hold, and the predicate before the term, which held
 // the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
-// it carries (review round 13 of cybermonklabs/legion#6688, finding 56): a predicate that read that
-// row's claim from its role, as it reads a hook prompt's, finds no claim under the implementer's
-// own token (`legion-legion-legion-208-implementer`), holds the pod in none of them, and fails the
-// two that hold.
+// it carries: a predicate that read that row's claim from its role, as it reads a hook prompt's,
+// finds no claim under the implementer's own token (`legion-legion-legion-208-implementer`), holds
+// the pod in none of them, and fails the two that hold.
 func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1031,11 +1030,10 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 // role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
 // planner, the worker the prompt was written for on the implementer's step, so its row holds the
 // pod, and cancels a release, exactly while the planner's claim is idle: in the first, the second
-// and the fourth case. The control of that rule (review round 13 of cybermonklabs/legion#6688,
-// finding 56) is the predicate that read the row's claim from its role, as it reads a hook
-// prompt's: it fails the first two, where no phases row runs the step and the role's own failed
-// claim decides, the second being a new generation that cleared the row the prompt was written
-// under, and the third, where the role's own claim is idle.
+// and the fourth case. The control of that rule is the predicate that read the row's claim from
+// its role, as it reads a hook prompt's: it fails the first two, where no phases row runs the step
+// and the role's own failed claim decides, the second being a new generation that cleared the row
+// the prompt was written under, and the third, where the role's own claim is idle.
 func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1211,8 +1209,7 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 // is another token than the one the row carries, so no predicate that reads the carried claim
 // matches it, with the project's term or without it: the cap's prompt's rows are the control of
 // the carried claim alone. A predicate that read that row's claim from its role finds no claim
-// under the implementer's own token and fails the third case (review round 13 of
-// cybermonklabs/legion#6688, finding 56).
+// under the implementer's own token and fails the third case.
 func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
