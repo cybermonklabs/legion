@@ -3,7 +3,22 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-soft-breaks.ts
 +++ b/src/dispatch-soft-breaks.ts
-@@ -77,3 +77,31 @@ export function remarkSoftBreakAsSpace() {
+@@ -28,9 +28,11 @@ type MdastNode = {
+   children?: MdastNode[];
+ };
+ 
+-/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset, so it runs before
+- *  this transform) has already split each soft break out of its text node into a
+- *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. */
++/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset), where a parse runs it
++ *  before this transform, has already split each soft break out of its text node into a
++ *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. This
++ *  package's parses run the one list of `./remark-plugins`, which holds no `remarkLineBreak`, so
++ *  there a soft break is the "\n" inside a text node that `visit` reads. */
+ function isSoftBreak(node: MdastNode): boolean {
+   return node.type === "break" && node.data?.isInline === true;
+ }
+@@ -77,3 +79,31 @@ export function remarkSoftBreakAsSpace() {
      visit(tree);
    };
  }

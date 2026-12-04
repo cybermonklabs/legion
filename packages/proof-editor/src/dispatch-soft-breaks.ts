@@ -28,9 +28,11 @@ type MdastNode = {
   children?: MdastNode[];
 };
 
-/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset, so it runs before
- *  this transform) has already split each soft break out of its text node into a
- *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. */
+/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset), where a parse runs it
+ *  before this transform, has already split each soft break out of its text node into a
+ *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. This
+ *  package's parses run the one list of `./remark-plugins`, which holds no `remarkLineBreak`, so
+ *  there a soft break is the "\n" inside a text node that `visit` reads. */
 function isSoftBreak(node: MdastNode): boolean {
   return node.type === "break" && node.data?.isInline === true;
 }

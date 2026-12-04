@@ -46,8 +46,17 @@ import {
 import { cursor } from "@milkdown/plugin-cursor";
 import { history } from "@milkdown/plugin-history";
 import { listener } from "@milkdown/plugin-listener";
-import { commonmark, linkSchema } from "@milkdown/preset-commonmark";
-import { gfm } from "@milkdown/preset-gfm";
+import {
+  commonmark,
+  linkSchema,
+  remarkAddOrderInListPlugin,
+  remarkHtmlTransformer,
+  remarkInlineLinkPlugin,
+  remarkLineBreak,
+  remarkMarker,
+  remarkPreserveEmptyLinePlugin,
+} from "@milkdown/preset-commonmark";
+import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
 import { ParserState } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
@@ -82,8 +91,9 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { remarkProofMarksPlugin } from "proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
@@ -103,13 +113,8 @@ import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispat
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import {
-  dispatchMarkHandler,
-  dispatchMarkPlugins,
-  remarkDispatchMarksPlugin,
-} from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
-import { remarkSoftBreakAsSpace } from "./dispatch-soft-breaks";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -125,12 +130,8 @@ import {
   pulseHighlight,
   setActiveHighlights,
 } from "./editor-highlights";
-import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from "./html-blocks";
-import { libraryRemarkDirectivePlugin } from "./lib-remark-directive-plugin";
-import { libraryRemarkFrontmatterPlugin } from "./lib-remark-frontmatter-plugin";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
-import { libraryRemarkNestedLinksPlugin } from "./nested-links";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -138,7 +139,6 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
-import { liveTypedBlocksRemarkPlugin } from "./read-only-directives";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -157,10 +157,11 @@ import {
   setReferencePicker as applyReferencePicker,
   referencePickerPlugin,
 } from "./reference-picker";
+import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
-import { libraryRemarkKeepAddressesWholePlugin } from "./whole-addresses";
 
 export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
 export type {
@@ -650,6 +651,38 @@ function show(root: HTMLElement): void {
   root.style.removeProperty("display");
 }
 
+/**
+ * The remark plugins the commonmark and gfm presets register, which the editor's own list
+ * (./remark-plugins.ts) replaces: the headless engine registers none of them, so an editor that
+ * kept them would read a body otherwise than the engine. A `$remark` is a pair, its options'
+ * context and its plugin, and both go. The paragraph's writer writes an empty paragraph as
+ * `<br />` while `remarkPreserveEmptyLinePlugin`'s context stands (`shouldPreserveEmptyLine` in
+ * the preset), which every reader of the document, this editor's parse among them, reads as that
+ * text; without it the editor writes an empty paragraph and an empty cell as the engine writes
+ * them.
+ */
+const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
+  [
+    remarkAddOrderInListPlugin,
+    remarkInlineLinkPlugin,
+    remarkLineBreak,
+    remarkHtmlTransformer,
+    remarkMarker,
+    remarkPreserveEmptyLinePlugin,
+    remarkGFMPlugin,
+  ].flat()
+);
+
+/** The commonmark preset: every schema, input and paste rule, command, keymap and ProseMirror
+ *  plugin of it, and none of its remark plugins. */
+const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+
+/** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
+ *  (./table-editing.ts). */
+const gfmPreset = gfm
+  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
+  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
+
 /** The whole of a construction, under the root `constructProofEditor` has hidden and holds for
  *  it as `claim`. */
 async function theConstruction(
@@ -677,18 +710,25 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
-    .use(commonmark)
+    .use(commonmarkPreset)
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
-    .use(gfm)
-    // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
-    // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
-    // address whole (./whole-addresses.ts), as the headless engine and Go's reader keep it.
-    .use(libraryRemarkKeepAddressesWholePlugin)
-    // Frontmatter and typed directives register before their node schemas claim their AST nodes.
-    .use(libraryRemarkFrontmatterPlugin)
-    .use(libraryRemarkDirectivePlugin)
-    .use(libraryRemarkHtmlFlowPlugin)
+    .use(gfmPreset)
+    // The remark plugins of the editor's parse: the one list the headless engine registers too
+    // (./remark-plugins.ts), in its order, so a paste and a suggestion's accept read a body as the
+    // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
+    // serializer, holds them, and `stringify` runs none of their transforms. A soft break stays
+    // the line ending remark keeps in its text, which a text/plain paste makes a hard break
+    // (./clipboard-paste.ts).
+    .use(
+      milkdownRemarkPlugins({
+        rawHtml: "refuse",
+        softBreaks: "none",
+        typedBlocks: opts.blockSchema
+          ? { mode: "live", blockSchema: opts.blockSchema }
+          : { mode: "none" },
+      })
+    )
     .use(frontmatterSchema)
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
@@ -712,21 +752,6 @@ async function theConstruction(
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
-    // Register remark plugins for proof marks and dispatchAsk parsing
-    .use(remarkProofMarksPlugin)
-    .use(remarkDispatchMarksPlugin)
-    // After the mark plugins, whose own block-level span is a pair of HTML blocks until they have
-    // read it: a block of HTML becomes a paragraph holding the same text, which the schema has a
-    // node for. Before the fit check below, which reads that paragraph as the block's content.
-    .use(libraryRemarkHtmlBlockPlugin)
-    // Last of the remark plugins that shape inline content, so the links it splits are every link
-    // the tree holds: a link inside a link label (an autolink, the only nesting CommonMark allows)
-    // is hoisted beside the runs around it (./nested-links.ts). `$remark` puts it in `remarkCtx`,
-    // which is the processor behind both the shared `parserCtx` and the `ParserState`
-    // `setMarkdown` builds, and `stringify` runs no transformer, so the editor's output is as it was.
-    .use(libraryRemarkNestedLinksPlugin)
-    // After the mark plugins, so a block-level mark span is a mark node when the fit check reads it.
-    .use(opts.blockSchema ? liveTypedBlocksRemarkPlugin(opts.blockSchema) : [])
     // Register contexts
     .use(heatmapCtx)
     .use(agentCursorCtx)
@@ -858,15 +883,25 @@ async function theConstruction(
     },
     setMarkdown(markdown: string): void {
       if (view.isDestroyed) return;
-      // Markdown import only: soft line breaks become spaces here and in the headless parser,
-      // never in the shared parserCtx, which the clipboard plugin also runs text/plain pastes
-      // through - a pasted "alpha\nbeta" must keep its line break.
-      // remarkCtx holds a frozen processor; calling it yields an unfrozen copy to extend.
-      // The commonmark preset's own remark-inline-links resolves reference-style links here
-      // already, as it does in the headless parser for the display surfaces.
+      // Markdown import, through a processor of its own over the parse list
+      // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
+      // spaces here and in the headless parser, never in the shared parserCtx, which the
+      // clipboard plugin also runs text/plain pastes through - a pasted "alpha\nbeta" must keep
+      // its line break. A parser is built for each import, so a refused parse leaves no broken
+      // one behind.
       const importParser = ParserState.create(
         editor.ctx.get(schemaCtx),
-        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace)
+        applyParseRemarkPlugins(unified().use(remarkParse), {
+          rawHtml: "refuse",
+          softBreaks: "space",
+          typedBlocks: opts.blockSchema
+            ? {
+                mode: "live",
+                blockSchema: opts.blockSchema,
+                getSchema: () => editor.ctx.get(schemaCtx),
+              }
+            : { mode: "none" },
+        }) as never
       );
       // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
@@ -874,7 +909,13 @@ async function theConstruction(
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
+      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
+      // (./table-editing.ts).
+      view.dispatch(
+        state.tr
+          .replaceWith(0, state.doc.content.size, parsed.content)
+          .setMeta(DOCUMENT_LOAD_META, true)
+      );
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -883,7 +924,12 @@ async function theConstruction(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content));
+      // A load too, which repairs no table (./table-editing.ts).
+      view.dispatch(
+        state.tr
+          .replaceWith(0, state.doc.content.size, document.content)
+          .setMeta(DOCUMENT_LOAD_META, true)
+      );
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();

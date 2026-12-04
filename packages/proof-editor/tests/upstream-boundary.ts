@@ -60,7 +60,6 @@ import type {
 } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import type { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import type { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import type { remarkProofMarksPlugin } from "proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin";
 import type { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
 import type {
   proofMarkHandler,
@@ -113,7 +112,6 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof codeBlockSchemaExt>>,
   Assert<NotAny<typeof frontmatterSchema>>,
   Assert<NotAny<typeof proofMarkPlugins>>,
-  Assert<NotAny<typeof remarkProofMarksPlugin>>,
   Assert<NotAny<typeof generateMarkId>>,
   Assert<NotAny<typeof proofMarkHandler>>,
   Assert<NotAny<typeof remarkProofMarks>>,
