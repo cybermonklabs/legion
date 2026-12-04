@@ -56,23 +56,19 @@ func deploymentRolesWayBackFor(t *testing.T, project string) string {
 }
 
 // The release this rollback goes back to is a release before deployment roles, whose claim of an
-// issue is on one of Legion's six alone; the lines cited below are those of main at cafc84bebac1,
-// one such release. It decodes and runs each row the way back leaves as main at 1917c68c619e and
-// 167c7d3ed6e7, legion-v26.24.1 and main at 41524d0dd5a8 do, but for the conflict notices it tells
-// (record.RoleMessage.Conflict), which those four do not know: a probe ran each other such row of
-// the fixture through those four releases' own decoder and outbox executor. Of a conflict
-// notice it refuses one addressed to a claim whose token ends in no role of Legion's six
-// (validateOutboxPayload, record/outbox.go:3542-3546, through claim.Token.Role:
+// issue is on one of Legion's six alone. It decodes and runs each row the way back leaves. Of a
+// conflict notice (record.RoleMessage.Conflict) it refuses one addressed to a claim whose token
+// ends in no role of Legion's six (its validateOutboxPayload, through its claim.Token.Role:
 // tokenRoleBeforeTheRoles), and its outbox retries a row it cannot decode at every attempt (its
-// run, daemon/outbox.go:1077-1081, and permanentRefusal, :970-1017, which ends no role message).
-// Its types are not in the tree, so what it reads of a row is written here from its code: the two
-// shapes below, which it decodes strictly (record.DecodeOutboxPayload, DisallowUnknownFields), and
-// the checks refusedBeforeTheRoles makes. Every other payload of the rows below is this release's
-// shape and that release's alike.
+// run, and its permanentRefusal, which ends no role message). Its types are not in the tree, so
+// what it reads of a row is written here from its code: the two shapes below, which it decodes
+// strictly (record.DecodeOutboxPayload, DisallowUnknownFields), and the checks
+// refusedBeforeTheRoles makes. Every other payload of the rows below is this release's shape and
+// that release's alike.
 
-// tokenRoleBeforeTheRoles is the release before's claim.Token.Role (claim/token.go:102-130): a
-// token names a role where it ends in one of Legion's six after a hyphen (its Token.Cut), or where
-// it is a project controller's, `legion-<project>-controller`.
+// tokenRoleBeforeTheRoles is the release before's claim.Token.Role: a token names a role where it
+// ends in one of Legion's six after a hyphen (its Token.Cut), or where it is a project
+// controller's, `legion-<project>-controller`.
 func tokenRoleBeforeTheRoles(token string) bool {
 	for _, role := range claim.Roles {
 		if strings.HasSuffix(token, "-"+string(role)) {
@@ -198,24 +194,21 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 		if named.Op == "pause_stop" && !claim.IsBuiltin(named.Role) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names role %q", named.Role)
 		}
-		// main at cafc84bebac1, daemon/outbox.go:3346-3349 (outbox.supervise) and :4199-4202
-		// (reservedTreeClose): the release before's executor of these ops derives the claim of
-		// the row's role, and its claim.NewToken (claim/token.go:96-98) refuses a role outside
-		// the six. Its permanentRefusal (:970-1017) ends no supervise row, so the row is retried
-		// on its backoff for ever, with its failure logged at each attempt.
+		// The release before's executor of these ops (its outbox.supervise and reservedTreeClose)
+		// derives the claim of the row's role, and its claim.NewToken refuses a role outside the
+		// six. Its permanentRefusal ends no supervise row, so the row is retried on its backoff for
+		// ever, with its failure logged at each attempt.
 		switch named.Op {
 		case "step_stop", "suspend", "release", "tree_close":
 			if !claim.IsBuiltin(named.Role) {
 				return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 			}
 		}
-		// main at cafc84bebac1, daemon/outbox.go:3238-3349 (outbox.supervise) and :2549-2553
-		// (retireStoppedTask): every other op reaches the same derivation once the generation
-		// fence (:3297-3301) passes, an issue's close and a start that names no phase at
-		// :3346-3349, since the phase fence (:3311-3315) holds only a row that names a phase, and
-		// a stopped task's retirement at :2550-2553 (through :3308-3310), and claim.NewToken
-		// (claim/token.go:96-98) refuses a role outside the six. A start that names a phase
-		// finishes at that fence once the issue has left the phase.
+		// Every other op of the release before's outbox.supervise reaches the same derivation once
+		// its generation fence passes: an issue's close and a start that names no phase, since its
+		// phase fence holds only a row that names a phase, and a stopped task's retirement (its
+		// retireStoppedTask), and its claim.NewToken refuses a role outside the six. A start that
+		// names a phase finishes at that fence once the issue has left the phase.
 		if !claim.IsBuiltin(named.Role) && (named.Op != "start" || named.Phase == "") {
 			return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 		}

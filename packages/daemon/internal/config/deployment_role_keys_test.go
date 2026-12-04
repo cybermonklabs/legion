@@ -196,9 +196,9 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 
 	for _, tc := range []struct{ name, path, want string }{
 		{"a hook of the role without roles", rolesFile(t, hook),
-			`hooks[0].roles names "checker", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger)`},
+			`hooks[0].roles names "checker", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`},
 		{"a hook of a name no role holds", rolesFile(t, checkerRole+strings.Replace(hook, "[checker]", "[ghost]", 1)),
-			`hooks[0].roles names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, checker)`},
+			`hooks[0].roles names "ghost", which is not a role a hook takes (planner, implementer, tester, reviewer, merger, checker)`},
 		{"a hook of a name outside the grammar", rolesFile(t, checkerRole+strings.Replace(hook, "[checker]", "[Checker]", 1)),
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
 		{"default_steps of the role without roles", writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")),

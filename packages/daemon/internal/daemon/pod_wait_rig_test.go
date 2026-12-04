@@ -238,9 +238,9 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 //     keeps its uid, no release is marked, the served issue names the checker in
 //     startWaitsForPod, and no claim of the checker exists.
 //  2. After the idle period, that release takes the pod, and the checker starts in a new pod.
-//     That release has the pod's launcher read the disk first (R6 of #5285), so the pod is made
-//     quiet only once its launcher is connected to the restarted daemon: a read made before then
-//     fails, and a failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
+//     That release has the pod's launcher read the disk first, so the pod is made quiet only once
+//     its launcher is connected to the restarted daemon: a read made before then fails, and a
+//     failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
 //  3. An operator's suspension keeps the pod past the idle period and is told once.
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()

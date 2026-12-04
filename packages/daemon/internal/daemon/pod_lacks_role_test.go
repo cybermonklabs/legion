@@ -1,12 +1,11 @@
 package daemon
 
-// The whole-daemon test of v-pod-lacks-role (dispatch://INFRA-4333/artifact/verification-md@v8):
-// one daemon booted through run on the pause rig (pause_rig_test.go), whose settings define the
-// role checker (deploymentRoles), over an issue whose pod was built before the deployment defined
-// it (lacksRoleRuntime). A start of the checker comes into that pod by each path: a start row, an
-// operator's spawn, a resume and a retry, each through the daemon's own routes or its outbox;
-// across a pause and its end; after an idle release; and into a pod whose workspace holds work
-// that origin does not hold.
+// The whole-daemon test of v-pod-lacks-role: one daemon booted through run on the pause rig
+// (pause_rig_test.go), whose settings define the role checker (deploymentRoles), over an issue
+// whose pod was built before the deployment defined it (lacksRoleRuntime). A start of the checker
+// comes into that pod by each path: a start row, an operator's spawn, a resume and a retry, each
+// through the daemon's own routes or its outbox; across a pause and its end; after an idle
+// release; and into a pod whose workspace holds work that origin does not hold.
 
 import (
 	"context"

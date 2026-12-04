@@ -259,9 +259,8 @@ const rigProductionCheck = claim.RoleTester
 // nested key of its key table's entry `projects` (config.ConfigReference), as definesRoles reads
 // `roles`. Where it has the key, every architect is told the production check last in its
 // addressing (productionCheckLine). The key table holds no sign of that sentence itself, so a
-// checkout whose daemon has the key and tells no such sentence, one from the key table
-// (7ed02373162) to the sentence (b537812fb53, #3995), is composed here with the sentence all the
-// same.
+// checkout whose daemon has the key but tells no such sentence yet is composed here with the
+// sentence all the same.
 func checksProduction() bool {
 	for _, key := range config.ConfigReference() {
 		if key.Name != "projects" {

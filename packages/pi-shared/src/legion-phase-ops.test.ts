@@ -801,11 +801,10 @@ test("request_backward_move sends return_to as returnTo", async () => {
 });
 
 // A daemon from before the roles of a deployment refuses a move to `step` and a move that names
-// `returnTo` with a 400, and moves nothing. The bodies below are what such a daemon answered,
-// measured at main `c83e17bb1512`, a daemon from before the deployment roles' contract entry, by
-// api's own workflow harness: `INVALID_PHASE` for `to: step`, and readBody's refusal of an unknown
-// field, with no code, for `returnTo`. The move is sent as asked, and the refusal reaches the
-// caller whole.
+// `returnTo` with a 400, and moves nothing. The bodies below are what such a daemon, one from
+// before the deployment roles' contract entry, answered in api's own workflow harness:
+// `INVALID_PHASE` for `to: step`, and readBody's refusal of an unknown field, with no code, for
+// `returnTo`. The move is sent as asked, and the refusal reaches the caller whole.
 test("request_backward_move reports an older daemon's refusal of step and return_to", async () => {
   const posted: Record<string, unknown>[] = [];
   const older = (async (input, init) => {

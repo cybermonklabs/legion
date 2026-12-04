@@ -16,23 +16,20 @@ body: |-
   reviewer, merger, or a role of this deployment`. The controller's agent actions (stop, retry,
   suspend, resume, a fresh session and a compact) take a claim of such a role. The daemon API
   contract gains the entry `deployment-role-steps` for this change, above the entry
-  `deployment-roles`. The state and an issue's record name the roles whose start waits for the
-  issue's pod (`startWaitsForPod`), and a move back takes the target `step` and may name
-  `returnTo`, the place of the step it returns to. A caller whose contract lacks the entry reads no
-  `startWaitsForPod`.
+  `deployment-roles`: a move back takes the target `step` and may name `returnTo`, the place of
+  the step it returns to.
 
   Roll this release's worker image out before the first `roles` entry. Each workflow role's launch
   carries `LEGION_ROLE_IDENTITIES`, the table of each role's git identity, and once the deployment
-  defines a role the table holds that role beside Legion's six. The `legion` of a release before
-  cybermonklabs/legion#6423 refuses the whole table when it holds a key outside Legion's six roles:
-  its `legion jj` prints `LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the
-  push runs with no author step`, and its push step re-authors no commit, for any role. The
-  `legion` of a release from #6423 on reads the table and re-authors the commits of Legion's six
-  roles alone, so a commit of a role of the deployment keeps the author its agent gave it. An issue
-  pod keeps the worker image
-  it was built on until its update round replaces it. So pin this release's worker image first,
-  and add the first `roles` entry once the daemon's log names no issue pod that runs another image
-  than the configured one (`runs image <image>, the configured image is <image>`).
+  defines a role the table holds that role beside Legion's six. A `legion` that takes no role but
+  Legion's six refuses the whole table when it holds a key outside them: its `legion jj` prints
+  `LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the push runs with no author
+  step`, and its push step re-authors no commit, for any role. This release's `legion` reads the
+  table and re-authors the commits of each role of it, a role of the deployment among them, as
+  that role's App. An issue pod keeps the worker image it was built on until its update round
+  replaces it. So pin this release's worker image first, and add the first `roles` entry once the
+  daemon's log names no issue pod that runs another image than the configured one (`runs image
+  <image>, the configured image is <image>`).
 
   Before a rollback past this release, clear the project's queued outbox rows an earlier release
   cannot decode, besides the way back of the migration `20261130141605_deployment_roles`:

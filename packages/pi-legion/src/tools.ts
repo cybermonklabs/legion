@@ -4,6 +4,7 @@ import {
   isStepRole,
   LEGION_ROLES,
   type LegionStepRole,
+  STEP_ROLE_PATTERN,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
@@ -644,10 +645,7 @@ function toolSchema(pi: PiApi): unknown {
     // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
     // contract entry): the role grammar of Dispatch's step record. The operation's own check
     // (`isStepRole`) also refuses the controller, whose claim holds no issue.
-    role: z
-      .string()
-      .regex(/^[a-z][a-z0-9-]{0,31}$/)
-      .optional(),
+    role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
     // (`giveUpSelection`), as `version` is.

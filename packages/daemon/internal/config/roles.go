@@ -305,10 +305,12 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles()); err != nil {
 		return err
 	}
+	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
+	hookRoles := slices.DeleteFunc(issueRoles, func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {
-			if !slices.Contains(issueRoles, role) {
-				return fmt.Errorf("%s[%d].roles names %q, which is not a Legion role (%s)", hooksKey, index, role, runtime.JoinRoles(issueRoles))
+			if !slices.Contains(hookRoles, role) {
+				return fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
 			}
 		}
 	}

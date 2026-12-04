@@ -231,8 +231,13 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
-// task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
+// them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+
+// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
+// check reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
 	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
 	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},

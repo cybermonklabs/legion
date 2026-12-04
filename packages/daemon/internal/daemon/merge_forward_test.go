@@ -295,7 +295,7 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 				t.Fatalf("seed the pull request: %v", err)
 			}
 			// The claim's row is in the store the runner reads, since a delivery wake takes nothing
-			// for a claim the record holds no row of (store.Store.TakeDeliveryWake, main's #4194).
+			// for a claim the record holds no row of (store.Store.TakeDeliveryWake).
 			machine := recordedReleasedClaim(t, runner, deploymentChecker)
 			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))
 

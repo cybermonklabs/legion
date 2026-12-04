@@ -941,16 +941,16 @@ func ProductionCheckFragment(check claim.Role) string {
 }
 
 // DeploymentRolesFragment is the sentence every architect is told after its addressing: the roles
-// a step of its plan may name, each with the type of its step — Legion's five (BuiltinRoles,
-// whose types it reads), then each role the deployment defines (roles, config.Config.Roles) in the
-// file's order, `<name> (<type>)`, with ` with the model <model>` where the role's settings give
+// a step of its plan may name, each with the type of its step — Legion's five in the order of the
+// line (BuiltinRolesInOrder), then each role the deployment defines (roles, config.Config.Roles) in
+// the file's order, `<name> (<type>)`, with ` with the model <model>` where the role's settings give
 // one, the model its agent starts with. It is exported for the rigs under packages/pi-legion,
 // which restate it, as AddressingFragment is.
 func DeploymentRolesFragment(roles []config.Role) string {
-	builtin := stepplan.BuiltinRoles()
-	entries := make([]string, 0, len(stepRoleOrder)+len(roles))
-	for _, name := range stepRoleOrder {
-		entries = append(entries, fmt.Sprintf("%s (%s)", name, builtin[name].Type))
+	builtin := stepplan.BuiltinRolesInOrder()
+	entries := make([]string, 0, len(builtin)+len(roles))
+	for _, role := range builtin {
+		entries = append(entries, fmt.Sprintf("%s (%s)", role.Name, role.Type))
 	}
 	for _, role := range roles {
 		entry := fmt.Sprintf("%s (%s)", role.Name, role.Type)
@@ -961,9 +961,6 @@ func DeploymentRolesFragment(roles []config.Role) string {
 	}
 	return "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") + "."
 }
-
-// stepRoleOrder is the order the owner is told Legion's five roles of a step in: the line's own.
-var stepRoleOrder = []string{"planner", "implementer", "tester", "reviewer", "acceptance"}
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
 // mentions from: its plugin subscribes to each one's mention topic itself, while the session holds

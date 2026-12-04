@@ -17,16 +17,17 @@ package api
 // Roll this release's worker image out before the deployment's first `roles` entry. The table of
 // each role's git identity that every workflow role's launch carries (LEGION_ROLE_IDENTITIES, the
 // entry 20261125161436 role-identities) holds each role the deployment defines beside Legion's
-// six (the daemon's specs.roleIdentities). runtime.ReadRoleIdentities in a `legion` before this
-// release refuses the whole table when it holds a key outside claim.Roles, which is Legion's six
-// there (claim.IsRole). That release's `legion jj` then prints `legion jj: LEGION_ROLE_IDENTITIES
-// is a table with "<role>", which is no role; the push runs with no author step`, and its push
-// step re-authors no commit the push sends, for any role. A pod is built whole from the worker
-// image pinned when it was launched, and only its update round replaces a live issue pod that
-// runs another image. So once the deployment defines a role, a role launched into a pod built on
-// an earlier image pushes with no author step until that round replaces the pod. Pin this
-// release's worker image first, and add the first entry once the daemon's log names no issue pod
-// still on another image (warnPodDrift: `runs image <image>, the configured image is <image>`).
+// six (the daemon's specs.roleIdentities). runtime.ReadRoleIdentities refuses the whole table when
+// it holds a key claim.IsRole refuses, which in a `legion` whose claim.IsRole takes Legion's six
+// alone is the key of each role the deployment defines. Such a `legion jj` then prints `legion jj:
+// LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the push runs with no author
+// step`, and its push step re-authors no commit the push sends, for any role. A pod is built whole
+// from the worker image pinned when it was launched, and only its update round replaces a live
+// issue pod that runs another image. So once the deployment defines a role, a role launched into a
+// pod built on an image of such a `legion` pushes with no author step until that round replaces the
+// pod. Pin this release's worker image first, and add the first entry once the daemon's log names
+// no issue pod still on another image (warnPodDrift: `runs image <image>, the configured image is
+// <image>`).
 //
 // The entry adds no band and no enumerated row. `returnTo` is a field of a request a plugin sends,
 // which this entry's fixture records under its `routes` and no table of the daemon holds a row for.
