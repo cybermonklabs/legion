@@ -20,8 +20,11 @@ import {
   resolveAsk,
   uploadIssueFile,
 } from "./api";
+import { seededCorpus } from "./corpus-snapshot";
 import { blockId } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { harnessProcessCount } from "./harness-processes";
 import {
   asPlanner,
   awaitBlockAsk,
@@ -32,6 +35,7 @@ import {
   REVIEWER,
   seedIssueWithDocuments,
   seedSessions,
+  WHOLE_ISSUE_SUBSCRIBERS,
   WHOLE_REPO,
 } from "./issue-layout-seed-support";
 import {
@@ -98,10 +102,11 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   at another commit when its commit is not a stored pull-request head and the check's issue
  *   resolves to a repository Dispatch can read, and is not known only when it cannot read one
  *   (`packages/envoy/internal/dispatch/api/results_comparison.go`'s `commitStands`, read
- *   2026-11-12). So `seedWholeIssue` records its results while the fake GitHub serves the
+ *   2026-11-12). So `writeWholeIssue` records its results while the fake GitHub serves the
  *   repository and the pull request and then seeds the fake with no repository: the head results
- *   go on standing at that head, the reworded check's result speaks for words that have moved
- *   and reads `older`, and the one at a commit no pull request names is not known, so no pass of
+ *   go on standing at that head, the after-merge pass stands on the restored `branch_commits` yes
+ *   row, the reworded check's result speaks for words that have moved and reads `older`, and the
+ *   one at a commit no pull request names is not known, so no pass of
  *   its check stands and the page draws the `unmarked` state of `NODE_STATE_WORDS.check` as
  *   `Cannot tell`.
  *   `seedRequestBaseline` keeps the repository installed, because its three GitHub reads are
@@ -166,8 +171,40 @@ export interface WholeIssueSeed {
   readonly verificationArtifactId: string;
 }
 
-/** The whole issue the page's verification document describes, in one call. */
-export async function seedWholeIssue(): Promise<WholeIssueSeed> {
+/** The snapshot key `seedWholeIssue` stores the whole-issue corpus under
+ *  (`e2e/corpus-snapshot.ts`). `seedWholeIssue` takes no arguments, so every caller shares the one
+ *  key. */
+export const WHOLE_ISSUE_CORPUS_KEY = "seedWholeIssue()";
+
+/** The longest after its seed began that a snapshot of the whole-issue corpus may still be
+ *  restored: ten minutes. No caller reads a shorter clock window against restored Postgres
+ *  timestamps: `branch_commits` holds only a permanent `on_branch = true` row for `HEAD_SHA` on
+ *  `main` (which never expires; `delivery/branch.go:389`), the seeded pull request is merged
+ *  (never re-offered as a stale open head), the `delivery.Branches` 5-minute window is process
+ *  memory rather than a restored timestamp (and none of the six check states turns on it), the
+ *  fake Envoy sessions are replayed afresh on each restore, `seedConversationState`'s three bob
+ *  uploads sit in one minute of each other and share no author with `shot.png` (alice), and no
+ *  caller opens `/agents`. Ten minutes keeps rendered relative timestamps in the minute-scale
+ *  range across a shard leg, and `seededCorpus` also refuses a snapshot from another UTC day
+ *  (keeping history's "Today" band on the seed's day). */
+const WHOLE_ISSUE_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
+/** How long a restored whole-issue corpus's `awaitSeededCheckStates` guard polls before giving up
+ *  and falling back to the API seed. Unlike `writeWholeIssue`, whose document settlements are
+ *  still indexing asynchronously, a restore commits every row atomically from a quiet snapshot, so
+ *  healthy check states answer on the first poll and 2 s leaves room for a brief transient without
+ *  spending 20 s on a deterministically wrong state. */
+const RESTORE_CHECK_STATES_BOUND_MS = 2_000;
+
+/** Writes the whole issue the page's verification document describes through the API, without
+ *  taking or reading a snapshot; the caller resets first. Playwright worker rows call
+ *  `seedWholeIssue`.
+ *
+ *  The uploaded image (`shot.png`) survives later resets and restores without re-upload: when
+ *  `DISPATCH_E2E_FILE_STORE_ENDPOINT` is set, `files.Store` stores bytes under their SHA-256 with
+ *  no delete operation and `resetDatabase` never empties the bucket; when unset, the bytes live in
+ *  `artifact_versions`, which the snapshot copies and restores. */
+export async function writeWholeIssue(): Promise<WholeIssueSeed> {
   const seeded = await seedIssueWithDocuments({
     checks: 6,
     children: 7,
@@ -271,6 +308,40 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     summaryBlockId: SUMMARY_BLOCK_ID,
     verificationArtifactId: seeded.verificationArtifactId,
   };
+}
+
+/** The whole issue the page's verification document describes, in one call: put back from this
+ *  stack's snapshot where this worker holds a current one (`seededCorpus`,
+ *  `e2e/corpus-snapshot.ts`), else seeded through the API (`writeWholeIssue`) and snapshotted.
+ *  In two-process mode (`DISPATCH_E2E_PROCESSES=2`, which no whole-issue spec runs in), falls back
+ *  to seeding directly through the API so neither process serves a check from unverified state. */
+export function seedWholeIssue(): Promise<WholeIssueSeed> {
+  if (harnessProcessCount === 2) {
+    return writeWholeIssue();
+  }
+  return seededCorpus({
+    boundMs: expectTimeout,
+    // Guard (dispatch://INFRA-7833/comment/10a64989-ef1f-4633-808d-fad47c864798): confirm all six
+    // check states stand after restore + replay, else drop the snapshot, reset and API-seed.
+    holds: (seed) =>
+      awaitSeededCheckStates(seed.key, 6, false, undefined, RESTORE_CHECK_STATES_BOUND_MS),
+    key: WHOLE_ISSUE_CORPUS_KEY,
+    maxAgeMs: WHOLE_ISSUE_SNAPSHOT_MAX_AGE_MS,
+    // Replay only what lives outside Postgres (the fake Envoy sessions and issue interests) and
+    // keep the fake GitHub empty (`{}`). We deliberately omit an installed-App `getIssueResults`
+    // read here: the restored corpus already holds c5's result at `STRAY_SHA`, so a results read
+    // with the App installed would compare `STRAY_SHA` against `main` (`api/results_comparison.go`
+    // `onNamedBranch` -> `delivery/branch.go:292-305` `CommitOnBranch`) and write `on_branch =
+    // false` into `branch_commits` (believed for 5 min, `delivery/branch.go:389`), turning c5 from
+    // `unmarked` into `older` (`web/src/features/issue-page/statement-rules.ts:140`) and failing
+    // the guard on every row. The six states stand on the restored `pull_request_heads`,
+    // `branch_commits` and `check_results` rows alone (`api/results_head_bases.go:29-32`).
+    replay: async (seed) => {
+      await seedSessions(seed.key, WHOLE_ISSUE_SUBSCRIBERS);
+      await seedFakeGithub({});
+    },
+    seed: writeWholeIssue,
+  });
 }
 
 export interface AdvancingIssueSeed extends WholeIssueSeed {

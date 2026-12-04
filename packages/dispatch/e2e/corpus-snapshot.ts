@@ -5,13 +5,15 @@
  *  e2e/seed.ts, which e2e/test.ts runs before each row), so a row reads nothing the row before it
  *  wrote. A few helpers then write a corpus that many rows read whole, through the API, for
  *  seconds a row: `seedReviewRoutes` (e2e/review-seed.ts), `seedThreads`
- *  (e2e/issue-page-threads.ts) and `seedAskToday` (e2e/dashboard-seed.ts) go through here.
+ *  (e2e/issue-page-threads.ts), `seedAskToday` (e2e/dashboard-seed.ts) and `seedWholeIssue`
+ *  (e2e/issue-layout-seed.ts) go through here.
  *  Such a helper calls `seededCorpus`. The first row of a worker that asks for the corpus seeds it
  *  as before and then copies it into its stack's database (`snapshotCorpus`); each later row of
  *  that worker that asks for it, right after its own reset, puts the copy back (`restoreCorpus`),
  *  makes every server process forget the list answers it kept (`forgetListAnswers`, e2e/api.ts),
- *  and replays what the corpus holds outside Postgres - its fakes' state, which nothing copies -
- *  through the helper's own `replay`.
+ *  replays what the corpus holds outside Postgres - its fakes' state, which nothing copies -
+ *  through the helper's own `replay`, and runs any `holds` guard the helper names, dropping the
+ *  snapshot, resetting again and seeding through the API where that guard fails.
  *
  *  WHAT A SNAPSHOT HOLDS. Every table of the reset's closure (`closureOf`) that holds rows, and the
  *  rows of the node and tuple store the reset takes (`storeDeletes`: not the schema's own
@@ -69,6 +71,7 @@ import { sql } from "./psql";
 import {
   closureOf,
   lockEveryTable,
+  resetDatabase,
   resetTables,
   signedInRows,
   sqlLiteral,
@@ -278,6 +281,21 @@ export async function heldCorpus(
   return { current: held.current, seededAt: Number(held.seededAt), value: held.value };
 }
 
+/** The schema-qualified copy table `e2e_snapshots.<copy>` holding `table`'s rows for snapshot
+ *  `key`, or undefined where no snapshot of `key` copied `table`. */
+export async function snapshotCopyOf(key: string, table: string): Promise<string | undefined> {
+  if ((await sql(`SELECT to_regclass(${sqlLiteral(corporaTable)}) IS NOT NULL`)) !== "t") {
+    return undefined;
+  }
+  const copy = await sql(
+    `SELECT format('${snapshotSchema}.%I', entry ->> 'copy')
+       FROM ${corporaTable} c, jsonb_array_elements(c.copies) entry
+      WHERE c.key = ${sqlLiteral(key)}
+        AND (entry ->> 'table')::regclass = ${sqlLiteral(table)}::regclass`
+  );
+  return copy === "" ? undefined : copy;
+}
+
 /** Drops the snapshot of `key` and every copy it made, where this database holds one. */
 export async function dropCorpus(key: string): Promise<void> {
   await sql(`DO $$
@@ -296,6 +314,7 @@ export async function dropCorpus(key: string): Promise<void> {
       DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
     END
   $$`);
+  takenHere.delete(key);
 }
 
 /**
@@ -453,19 +472,29 @@ export interface Corpus<Seed> {
    *  state the seed wrote - and any step the server must take again, given what the seed
    *  answered. */
   readonly replay: (seed: Seed) => Promise<void>;
+  /** Optional guard run after `replay` on a restored corpus: where it throws, the restored state
+   *  is not usable on this process, so `seededCorpus` drops the snapshot, resets the database
+   *  again and falls back to `seed`, snapshotting the fresh API seed in its place. */
+  readonly holds?: (seed: Seed) => Promise<void>;
 }
+
+/** How a `seededCorpus` call came by its corpus: `seeded` where no current snapshot stood and it
+ *  wrote one, `restored` where it put a snapshot back, or `reseeded` where a restore's `holds`
+ *  guard failed and it dropped the snapshot, reset and seeded through the API instead. */
+export type CorpusOutcome = "seeded" | "restored" | "reseeded";
 
 /** The keys this worker process snapshotted itself, which alone it restores (the head of this
  *  file says why). */
 const takenHere = new Set<string>();
 
 /** How each key's last `seededCorpus` call came by its corpus, in this process. */
-const outcomes = new Map<string, "seeded" | "restored">();
+const outcomes = new Map<string, CorpusOutcome>();
 
 /** How the last `seededCorpus` call for `key` in this worker came by its corpus: `seeded` where it
- *  wrote it, `restored` where it put a snapshot back, or undefined where none ran. A row that
- *  tests the restore itself reads it (e2e/corpus-snapshot.e2e.ts). */
-export function lastCorpusOutcome(key: string): "seeded" | "restored" | undefined {
+ *  wrote it, `restored` where it put a snapshot back, `reseeded` where a restore failed its
+ *  `holds` guard and fell back to the API seed, or undefined where none ran. A row that tests the
+ *  restore itself reads it (e2e/corpus-snapshot.e2e.ts). */
+export function lastCorpusOutcome(key: string): CorpusOutcome | undefined {
   return outcomes.get(key);
 }
 
@@ -484,6 +513,7 @@ function utcDay(at: number): string {
 export async function seededCorpus<Seed>(corpus: Corpus<Seed>): Promise<Seed> {
   const held = takenHere.has(corpus.key) ? await heldCorpus(harnessSchema, corpus.key) : undefined;
   const now = Date.now();
+  let fallback = false;
   if (
     held?.current &&
     now - held.seededAt < corpus.maxAgeMs &&
@@ -496,16 +526,32 @@ export async function seededCorpus<Seed>(corpus: Corpus<Seed>): Promise<Seed> {
     await forgetListAnswers();
     const value = held.value as Seed;
     await corpus.replay(value);
-    outcomes.set(corpus.key, "restored");
-    return value;
+    if (corpus.holds === undefined) {
+      outcomes.set(corpus.key, "restored");
+      return value;
+    }
+    try {
+      await corpus.holds(value);
+      outcomes.set(corpus.key, "restored");
+      return value;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `corpus-snapshot: ${corpus.key} restore failed its check and falls back to the API seed: ${detail}`
+      );
+      fallback = true;
+    }
   }
   takenHere.delete(corpus.key);
   await dropCorpus(corpus.key);
+  if (fallback) {
+    await resetDatabase();
+  }
   const seededAt = Date.now();
   const value = await corpus.seed();
   await awaitQuiet(corpus.key, corpus.boundMs);
   await snapshotCorpus(harnessSchema, corpus.key, value, seededAt, quietReading);
   takenHere.add(corpus.key);
-  outcomes.set(corpus.key, "seeded");
+  outcomes.set(corpus.key, fallback ? "reseeded" : "seeded");
   return value;
 }

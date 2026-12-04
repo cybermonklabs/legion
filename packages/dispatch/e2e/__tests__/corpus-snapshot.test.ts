@@ -20,6 +20,7 @@ import {
   heldCorpus,
   replicationRoleRefusal,
   restoreCorpus,
+  snapshotCopyOf,
   snapshotCorpus,
 } from "../corpus-snapshot";
 import {
@@ -385,11 +386,12 @@ describe.skipIf(!liveRestore)("restore SQL on a superuser stack Postgres", () =>
   test("restoreCorpus puts back every closure table, sequence and graph row, reconciles logins and suppresses triggers", async () => {
     const seededAt = Date.now();
     const expectedTables = await readEveryCoveredTable();
-    // Reconciliation puts bob's generation-0 session row back because the seed omitted it.
-    expectedTables.user_sessions = [
-      ...expectedTables.user_sessions,
-      JSON.stringify({ login: "bob", generation: 0 }),
-    ].sort();
+    // Reconciliation puts bob's generation-0 session row back where the snapshot lacks it: the
+    // seed omitted it, though a row of this file that ran first may have restored it already.
+    const bobSession = JSON.stringify({ login: "bob", generation: 0 });
+    if (!expectedTables.user_sessions.includes(bobSession)) {
+      expectedTables.user_sessions = [...expectedTables.user_sessions, bobSession].sort();
+    }
     const expectedSequences = await readOwnedSequences();
 
     await snapshotCorpus(miniSchema, "mini-full", { issue: "CORE-1" }, seededAt);
@@ -455,5 +457,28 @@ describe.skipIf(!liveRestore)("restore SQL on a superuser stack Postgres", () =>
       await sql("ALTER TABLE issue_notes DROP COLUMN extra");
       await dropCorpus("mini-schema-refusal");
     }
+  });
+
+  test("snapshotCopyOf names a copied table's snapshot relation and undefined for an uncopied or dropped one", async () => {
+    await snapshotCorpus(miniSchema, "mini-copy-lookup", { ok: true }, Date.now());
+    try {
+      const notesCopy = await snapshotCopyOf("mini-copy-lookup", "issue_notes");
+      expect(notesCopy).toMatch(/^e2e_snapshots\.c[0-9a-f]{10}_issue_notes$/);
+      expect(await snapshotCopyOf("mini-copy-lookup", "empty_notes")).toBeUndefined();
+      const changed = await sql(
+        `WITH updated AS (
+           UPDATE ${notesCopy} SET body = 'tampered' WHERE id = 'note-1' RETURNING 1
+         ) SELECT count(*) FROM updated`
+      );
+      expect(changed).toBe("1");
+      await restoreCorpus(miniSchema, "mini-copy-lookup");
+      expect(await sql("SELECT body FROM issue_notes WHERE id = 'note-1'")).toBe("tampered");
+    } finally {
+      await sql(
+        "UPDATE issue_notes SET body = 'Reached through the closure alone' WHERE id = 'note-1'"
+      );
+      await dropCorpus("mini-copy-lookup");
+    }
+    expect(await snapshotCopyOf("mini-copy-lookup", "issue_notes")).toBeUndefined();
   });
 });

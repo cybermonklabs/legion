@@ -57,6 +57,9 @@ const PULL_NUMBER = 11;
 export const PLANNER = "issue-layout-planner";
 export const REVIEWER = "issue-layout-reviewer";
 export const TESTER = "issue-layout-tester";
+/** The sessions `seedIssueWithDocuments` subscribes to the seeded issue in the fake Envoy, reused
+ *  when `seedWholeIssue` replays fake state after a SQL restore. */
+export const WHOLE_ISSUE_SUBSCRIBERS = [PLANNER, REVIEWER, TESTER] as const;
 /** The title the planner's session stamps on what it writes, and the one the fake Envoy lists it
  *  under, so the page names it the same whichever it reads. */
 export const PLANNER_TITLE = "Planner (issue layout)";
@@ -108,7 +111,8 @@ export async function awaitSeededCheckStates(
   issueKey: string,
   checks: number,
   repositoryInstalled: boolean,
-  only?: SeededCheckState
+  only?: SeededCheckState,
+  boundMs = 20_000
 ): Promise<void> {
   const wanted = new Map<string, string>();
   for (let index = 1; index <= checks; index += 1) {
@@ -116,7 +120,7 @@ export async function awaitSeededCheckStates(
     if (only !== undefined && state !== only) continue;
     wanted.set(checkBlockId(index), wantedState(state, repositoryInstalled));
   }
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + boundMs;
   for (;;) {
     const read = await getIssueResults(issueKey);
     const seen = new Map(
@@ -125,7 +129,7 @@ export async function awaitSeededCheckStates(
     if ([...wanted].every(([block, state]) => seen.get(block) === state)) return;
     if (Date.now() > deadline) {
       throw new Error(
-        `${issueKey}'s checks read ${JSON.stringify([...seen])}, want ${JSON.stringify([...wanted])}`
+        `${issueKey}'s checks read ${JSON.stringify([...seen])}, want ${JSON.stringify([...wanted])} within ${boundMs} ms`
       );
     }
     await pause(100);
@@ -312,10 +316,12 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
   // The server keeps what it last read of a repository - its default branch, or that the App
   // cannot read it - for five minutes, across rows, and the after-merge checks stand on that
   // answer once the App is gone. A repository of this seed's own is read afresh here, while the
-  // App is installed, so no answer an earlier row left behind decides them.
+  // App is installed, so no answer an earlier API-seeded row left behind decides them. A restored
+  // `seedWholeIssue` corpus repeats its snapshot's repository with the App uninstalled and stands
+  // on the restored `pull_request_heads` and `branch_commits` rows (`e2e/issue-layout-seed.ts`).
   const repository = `${shape.repository}-${crypto.randomUUID().slice(0, 8)}`;
   await seedProjectSurroundings(issue.key, repository);
-  await seedSessions(issue.key, [PLANNER, REVIEWER, TESTER]);
+  await seedSessions(issue.key, WHOLE_ISSUE_SUBSCRIBERS);
   await patchIssue(issue.key, {
     assignee: "alice",
     components: { ids: COMPONENT_IDS, mode: "explicit" },
