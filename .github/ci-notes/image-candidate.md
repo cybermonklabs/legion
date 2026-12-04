@@ -53,17 +53,21 @@ names that workflow and holds the same terms, the dispatch-only one among them.
 
 ## Which leg may find no archive
 
-Only the loadtest row of the matrix carries `optional: true`. A branch's run builds the loadtest
-image only once the branch carries the loadtest stage of pull request #6800, and until that pull
-request merges no other branch carries it, so most runs this job admits, each a branch's dispatch,
-hold no loadtest archive, and a loadtest leg that downloaded and counted its archives as the other
-legs do would fail on each of them. Before its download, the marked leg reads the names of the run's
-artifacts through the API, with the job's `actions: read`. When no name starts with the row's
-artifact and a hyphen, the pattern its download reads, the leg writes to the run summary that the
-run held no archive of that artifact, skips the download, the login and the push, and ends
-`success`. A run that holds some of the row's archives but not `legs` of them is downloaded as
-before and still fails at the push's count. No listener row carries the mark: skipping any leg that
-finds no archive would hide a run that lost its envoy archive.
+Only the loadtest row of the matrix carries `optional: true`. A run holds the loadtest archives only
+when its branch holds the Dockerfile's loadtest stage and the loadtest legs of
+release-envoy-listener.yaml (pull request #6800, dispatch://INFRA-7159). A branch that does not
+hold them, such as one made from main before they reached it, builds no loadtest image, so its
+runs hold no loadtest archive, and a loadtest leg that downloaded and counted its archives as the
+other legs do would fail on each of them. Before its download, the marked leg reads the names of
+the run's artifacts through the API, with the job's `actions: read`. When no name starts with the
+row's artifact and a hyphen, the pattern its download reads, the leg writes to the run summary that
+the run held no archive of that artifact, skips the download, the login and the push, and ends
+`success`. The skip hides no lost loadtest archive of a branch that holds the legs: they run on
+every run, with no `if:`, and the upload of each leg's archive sets `if-no-files-found: error`, so
+a run of such a branch that ended `success` holds both archives. A run that holds some of the row's
+archives but not `legs` of them is downloaded as before and still fails at the push's count. No
+listener row carries the mark: skipping any leg that finds no archive would hide a run that lost
+its envoy archive.
 
 ## What the push checks
 
