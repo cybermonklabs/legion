@@ -1706,6 +1706,26 @@ legion-envoy-v30.11.0, and prints the release tags at it. The previous build's c
 one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
 dispatch-two-builds-same admits no dispatch, so the run skips it.
 
+## A dispatch that updates visual baselines
+
+`gh workflow run ci.yaml --ref <branch> -f visual-update=true` runs the visual review with
+`--update-snapshots` and uploads the baselines it writes in the `dispatch-browser-visual-<attempt>`
+artifact. The dispatch-browser job forwards `visual-update: ${{ inputs.visual-update == true }}`
+to .github/workflows/dispatch-browser.yaml, whose visual job passes `--update-snapshots` as the
+second argument of .github/scripts/dispatch-browser-visual-suite.sh, which forwards it through
+packages/dispatch/e2e/visual-run.sh to Playwright.
+
+Only a run started by hand (`workflow_dispatch`) can set `visual-update`. A merge group, a pull
+request, a scheduled run and .github/workflows/dispatch-browser-nightly.yaml pass no such input:
+on every event of ci.yaml other than workflow_dispatch the expression `inputs.visual-update == true`
+evaluates to false, and dispatch-browser-pr, dispatch-references and the nightly omit the input so
+the called workflow's default of false holds. None of them can update a baseline.
+
+A run with `visual-update` set is no comparison and proves nothing about the head: Playwright
+writes missing baselines and overwrites failing ones rather than failing on a difference. A
+comparison run passes no input (`visual-update` unset or false), and is what proves the committed
+baselines match the head.
+
 ## The commit a change is measured against
 
 The changes job hands the filter generation the commit the run's change lands onto
