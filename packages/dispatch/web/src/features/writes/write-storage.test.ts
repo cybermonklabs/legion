@@ -283,6 +283,13 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
   const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, "PUT", READ_BACK_AT);
   expect(refusal).toBeInstanceOf(SendStoppedError);
   expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+  expect(refusal).not.toBeInstanceOf(SendExpiredError);
+  expect(refusal.message).toBe(
+    "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+  );
+  expect(refusal.message).not.toContain("24 hours");
+  expect(refusal.message).not.toContain("only once");
+  expect(refusal.message).not.toContain("Not sent");
   const words = notConfirmedRowNote(
     { keyed: false, label: "Ask handed to bob", made: "made" },
     refusal as SendStoppedError
@@ -341,12 +348,16 @@ test("a kept refusal of a write that sends no key never comes back expired", () 
   const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
   const unkeyed: (WriteMethod | null)[] = ["PUT", "DELETE", null];
   for (const carried of unkeyed) {
-    expect(refusalFrom(keptRefusal(new SendStoppedError()), KEY, carried, spent).name).toBe(
-      "SendStoppedError"
-    );
-    expect(refusalFrom(keptRefusal(new SendInterruptedError()), KEY, carried, spent).name).toBe(
-      carried === null ? "SendInterruptedError" : "SendStoppedError"
-    );
+    const stopped = refusalFrom(keptRefusal(new SendStoppedError()), KEY, carried, spent);
+    expect(stopped.name).toBe("SendStoppedError");
+    const interrupted = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, carried, spent);
+    expect(interrupted.name).toBe(carried === null ? "SendInterruptedError" : "SendStoppedError");
+    if (carried !== null) {
+      expect(stopped.message).toBe(
+        "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+      );
+      expect(interrupted.message).toBe(stopped.message);
+    }
   }
 });
 

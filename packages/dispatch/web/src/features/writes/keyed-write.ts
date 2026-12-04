@@ -196,6 +196,11 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
   return error;
 }
 
+/** What a Retry of an unkeyed write (`PUT` or `DELETE`) does, in the reader's words: it sends no
+ *  key, so Dispatch keeps nothing under one for it and making it again is the same change. */
+export const UNKEYED_RETRY_NOTE =
+  "A Retry sends the same change again, which is the same however often it is made.";
+
 /**
  * What a Retry of a write `refusal` ended does, in the reader's words: the one account of it a
  * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator and of the sign-in
@@ -208,7 +213,7 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {
-    return "A Retry sends the same change again, which is the same however often it is made.";
+    return UNKEYED_RETRY_NOTE;
   }
   return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : expiredRetryNote(made);
 }

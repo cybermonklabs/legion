@@ -1074,3 +1074,213 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
     realClock();
   }
 });
+
+// When a surface calls `kept.retry()` for subject A and `drawnFor` switches to subject B while
+// A's retry is still in flight, subject B must not show A's late state or receive A's
+// `onKeptSuccess` / `onKeptError` callbacks when A settles.
+test("switching drawnFor while a kept retry is in flight hides the earlier subject's late state and drops its callbacks", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const seedClient = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  seedClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const seedWrites = writesOf(seedClient);
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+
+  try {
+    // Seed two kept writes (for ask-1 and ask-3) that went out before a reload and aged past
+    // KEPT_SEND_RESUME_MS so they resume as refused `SendStoppedError` writes.
+    for (const askId of ["ask-1", "ask-3"]) {
+      void seedWrites
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: `Answer to ${askId}`,
+          made: "saved",
+          presentation: "indicator",
+          request: answerAskRequest(askId, { expected_edited_at: null, selected: ["Ship"] }),
+          subject: `answer:${askId}`,
+        })
+        .catch(() => {});
+    }
+    await settle();
+    const keys = seedWrites.rows().map((row) => row.key);
+    expect(keys).toHaveLength(2);
+    const agedEntries = keys.map((key) => {
+      const saved = window.sessionStorage.getItem(`dispatch.write:${key}`);
+      expect(saved).not.toBeNull();
+      return [
+        key,
+        JSON.stringify({
+          ...(JSON.parse(saved ?? "{}") as Record<string, unknown>),
+          pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
+        }),
+      ] as const;
+    });
+    seedWrites.clear();
+    for (const [key, value] of agedEntries) {
+      window.sessionStorage.setItem(`dispatch.write:${key}`, value);
+    }
+
+    const afterClient = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    afterClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const afterWrites = writesOf(afterClient);
+    afterWrites.resume("alice");
+    const afterWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={afterClient}>{children}</QueryClientProvider>
+    );
+
+    const keptSuccesses: Array<{
+      readonly drawnFor: string | undefined;
+      readonly subject: string | undefined;
+    }> = [];
+    const keptErrors: Array<{
+      readonly drawnFor: string | undefined;
+      readonly subject: string | undefined;
+    }> = [];
+    const hook = renderHook(
+      ({ drawnFor }: { drawnFor: string | undefined }) =>
+        useKeyedWrite({
+          drawnFor,
+          inline: true,
+          label: () => "Answer",
+          made: "saved",
+          onKeptError: (_error, write) => {
+            keptErrors.push({ drawnFor, subject: write.subject });
+          },
+          onKeptSuccess: (_data, write) => {
+            keptSuccesses.push({ drawnFor, subject: write.subject });
+          },
+          request: () =>
+            answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+          subject: () => drawnFor ?? "answer:ask-1",
+          target: () => undefined,
+        }),
+      { initialProps: { drawnFor: "answer:ask-1" as string | undefined }, wrapper: afterWrapper }
+    );
+
+    try {
+      // Case 1: kept retry of ask-1 goes late, then host switches to ask-2 before ask-1 lands.
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      const firstRetry = Promise.withResolvers<unknown>();
+      answerAsk.mockImplementationOnce(() => firstRetry.promise as never);
+      act(() => hook.result.current.kept?.retry());
+      await tick(0);
+      await tick(SEND_DEADLINE_MS);
+      expect(hook.result.current.late).toEqual({ stopping: false });
+
+      hook.rerender({ drawnFor: "answer:ask-2" });
+      await tick(0);
+      expect(hook.result.current.late).toBeUndefined();
+
+      await act(async () => {
+        firstRetry.resolve({ id: "ask-1", state: "answered" });
+      });
+      await tick(0);
+      expect(keptSuccesses).toEqual([]);
+
+      // Case 2: kept retry of ask-3 goes late, then host switches to ask-2 before Dispatch refuses ask-3.
+      hook.rerender({ drawnFor: "answer:ask-3" });
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      const secondRetry = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => secondRetry.promise);
+      act(() => hook.result.current.kept?.retry());
+      await tick(0);
+      await tick(SEND_DEADLINE_MS);
+      expect(hook.result.current.late).toEqual({ stopping: false });
+
+      hook.rerender({ drawnFor: "answer:ask-2" });
+      await tick(0);
+      expect(hook.result.current.late).toBeUndefined();
+
+      await act(async () => {
+        secondRetry.reject(verdict);
+      });
+      await tick(0);
+      expect(keptErrors).toEqual([]);
+    } finally {
+      hook.unmount();
+      afterWrites.clear();
+    }
+  } finally {
+    seedWrites.clear();
+    answerAsk.mockRestore();
+    tab.close();
+    realClock();
+  }
+});
+
+// With `claimsStopped: true`, if `request(variables)` throws on Retry, the claimed stopped write
+// must stay intact in the store and in `sessionStorage` rather than being settled before the retry
+// actually starts.
+test("claimsStopped keeps the stopped write in the store and sessionStorage when request throws on retry", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(client);
+  const first = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => first.promise);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  let failRequest = false;
+
+  const hook = renderHook(
+    () =>
+      useKeyedWrite({
+        claimsStopped: true,
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        request: (choice: string) => {
+          if (failRequest) throw new Error("request could not be built");
+          return answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] });
+        },
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    { wrapper }
+  );
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+    await tick(SEND_DEADLINE_MS);
+    act(() => hook.result.current.stop());
+    await act(async () => {
+      first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
+    });
+    await tick(0);
+
+    await waitFor(() =>
+      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
+    );
+    expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+
+    failRequest = true;
+    act(() => hook.result.current.retry());
+    await waitFor(() =>
+      expect(hook.result.current.error?.message).toBe("request could not be built")
+    );
+
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }])
+    );
+    expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    tab.close();
+    realClock();
+  }
+});

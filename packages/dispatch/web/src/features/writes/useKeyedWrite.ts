@@ -90,8 +90,9 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  `kept.retry()` or a reload's own resume), so the surface can show the outcome its own
    *  landing shows. */
   readonly onKeptSuccess?: (data: TData | null, write: Write) => void;
-  /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch (not a
-   *  `SendStoppedError`, which re-claims `kept` instead). */
+  /** Called when a kept write of `drawnFor` that this hook retried via `kept.retry()` is refused
+   *  by Dispatch while still drawn for that subject (not a `SendStoppedError`, which re-claims
+   *  `kept` instead). */
   readonly onKeptError?: (error: Error, write: Write) => void;
 } & KeyedWriteMade<TData, TVariables> &
   KeyedWriteKind<TVariables, D, K>;
@@ -225,8 +226,8 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  it a second time (`endedStopped`, `stoppedWriteNote`); `undefined` while the newest press did
    *  not end stopped. */
   readonly method: WriteMethod | undefined;
-  /** Set while the newest press (or a retried kept write) is past `SEND_DEADLINE_MS` and still
-   *  being tried; `undefined` otherwise. */
+  /** Set while the newest press (or a retried kept write) of `drawnFor` (when set) is past
+   *  `SEND_DEADLINE_MS` and still being tried; `undefined` otherwise. */
   readonly late: LateWrite | undefined;
   /** Stops trying the late write (`Writes.stop(id)`). No-op when `late` is `undefined`. */
   readonly stop: () => void;
@@ -437,6 +438,11 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   /** The press the hook made last (`mutate`, `mutateAsync`, `again`), set as it is made, before
    *  TanStack tells React of it. */
   const newestMade = useRef<Press<TVariables> | undefined>(undefined);
+  /** The store row of the hook's own newest stopped press while claimed by `claimsStopped`, so
+   *  `mutationFn` can settle it right before `writes.run` replaces it in the same turn. */
+  const ownStoppedRowRef = useRef<{ readonly id: number; readonly key: string } | undefined>(
+    undefined
+  );
   const [unanswered, setUnanswered] = useState<UnansweredLanding<TVariables> | undefined>(
     undefined
   );
@@ -470,15 +476,31 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         subject: subject?.(variables),
       } as const;
-      return (
-        write === undefined
-          ? writes.run({ ...spec, request: request(variables), target: target(variables) })
-          : writes.run({
-              ...spec,
-              method: methodOf(variables),
-              write: (bounds) => write(variables, bounds),
-            })
-      ).then(
+      const settleClaimedOwn = () => {
+        // When this hook claimed the stopped store row of `press`, settle it right before
+        // re-running under the same key so `writes.run` replaces it in the same synchronous turn
+        // with zero gap, and a throw in `onMutate` or `request(variables)` leaves it intact.
+        const claimedOwn = ownStoppedRowRef.current;
+        if (claimedOwn !== undefined && claimedOwn.key === key) {
+          writes.settle(claimedOwn.id);
+        }
+      };
+      let started: Promise<TData | null>;
+      if (write === undefined) {
+        const builtRequest = request(variables);
+        const builtTarget = target(variables);
+        settleClaimedOwn();
+        started = writes.run({ ...spec, request: builtRequest, target: builtTarget });
+      } else {
+        const builtMethod = methodOf(variables);
+        settleClaimedOwn();
+        started = writes.run({
+          ...spec,
+          method: builtMethod,
+          write: (bounds) => write(variables, bounds),
+        });
+      }
+      return started.then(
         (answer) => {
           if (answer === null) setUnanswered({ at: Date.now(), variables });
           return answer;
@@ -568,9 +590,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       held.current.find((press) => wanted(press.variables)),
     []
   );
-  const ownStoppedRowRef = useRef<{ readonly id: number; readonly key: string } | undefined>(
-    undefined
-  );
   const again = useCallback(
     (press: KeyedPress<TVariables>) => {
       const made = held.current.find((each) => each === press);
@@ -578,18 +597,11 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         return false;
       }
       held.current = held.current.filter((each) => each !== made);
-      // When this hook claimed the stopped store row of `made`, settle it before re-running the
-      // press under the same key so the old refused row does not remain in Pending changes once
-      // the retry starts or lands.
-      const claimedOwn = ownStoppedRowRef.current;
-      if (claimedOwn !== undefined && claimedOwn.key === made.key) {
-        writes.settle(claimedOwn.id);
-      }
       newestMade.current = made;
       makePress(made);
       return true;
     },
-    [makePress, writes]
+    [makePress]
   );
   const newest = mutation.variables;
   // Built only once the newest press ended stopped, when its request went out: a press whose
@@ -613,17 +625,31 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const onKeptErrorRef = useRef(onKeptError);
   onKeptErrorRef.current = onKeptError;
 
-  // Late state of the newest press (matched by `Write.pressedKey`) or a retried kept write.
+  // Late state of the newest press (matched by `Write.pressedKey`) or a retried kept write,
+  // scoped to `drawnFor` when set so switching subjects never shows an earlier subject's late row.
   const lateKey = newest?.key;
-  const lateRow = useWriteSelection(`late:${lateKey ?? ""}:${retriedKeptId ?? ""}`, (rows) => {
-    const own =
-      lateKey === undefined
-        ? undefined
-        : rows.find((row) => row.pressedKey === lateKey && row.status === "late");
-    if (own !== undefined) return own;
-    if (retriedKeptId === undefined) return undefined;
-    return rows.find((row) => row.id === retriedKeptId && row.status === "late");
-  });
+  const lateRow = useWriteSelection(
+    `late:${lateKey ?? ""}:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
+    (rows) => {
+      const own =
+        lateKey === undefined
+          ? undefined
+          : rows.find(
+              (row) =>
+                row.pressedKey === lateKey &&
+                row.status === "late" &&
+                (drawnFor === undefined || row.subject === drawnFor)
+            );
+      if (own !== undefined) return own;
+      if (retriedKeptId === undefined) return undefined;
+      return rows.find(
+        (row) =>
+          row.id === retriedKeptId &&
+          row.status === "late" &&
+          (drawnFor === undefined || row.subject === drawnFor)
+      );
+    }
+  );
   const lateIdRef = useRef<number | undefined>(undefined);
   lateIdRef.current = lateRow?.id;
   const lateStopping = lateRow?.status === "late" ? lateRow.stopping : undefined;
@@ -640,7 +666,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   // keeping the write in the store and in sessionStorage across navigation and reload.
   const wantsClaimStopped =
     newest !== undefined &&
-    mutation.error instanceof SendStoppedError &&
+    (mutation.error instanceof SendStoppedError || mutation.isPending) &&
     (typeof claimsStopped === "function"
       ? claimsStopped(newest.variables)
       : claimsStopped === true);
@@ -750,10 +776,15 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         if (outcome.write.id === retriedKeptRef.current) {
           retriedKeptRef.current = undefined;
           setRetriedKeptId(undefined);
-          if (outcome.kind === "landed") {
-            onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
-          } else if (outcome.kind === "refused" && !(outcome.refusal instanceof SendStoppedError)) {
-            onKeptErrorRef.current?.(outcome.refusal, outcome.write);
+          if (drawnForRef.current === undefined || outcome.write.subject === drawnForRef.current) {
+            if (outcome.kind === "landed") {
+              onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
+            } else if (
+              outcome.kind === "refused" &&
+              !(outcome.refusal instanceof SendStoppedError)
+            ) {
+              onKeptErrorRef.current?.(outcome.refusal, outcome.write);
+            }
           }
           return;
         }
