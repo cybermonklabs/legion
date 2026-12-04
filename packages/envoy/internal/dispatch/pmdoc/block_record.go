@@ -3,7 +3,7 @@ package pmdoc
 // What a render records of each top-level block beside its end and its flags (INFRA-7453's plan,
 // section 5, P8 and P8b): the weight, the node count and the table padding its bytes make, which
 // the document's own measure is the sum of (Layout.Measure), the cells the parser pads reading
-// the block's own rendering, which a read-back's budget is seeded with (blockReadBackPadding),
+// the block's own rendering, which a read-back's budget is seeded with (blockPaddingCounts),
 // the task items it holds, the footnote labels it defines and the elements it holds that this
 // build reads but cannot create. An edit then weighs, reads back and parses the blocks it
 // touched and takes every other block's share from here, so its work is in proportion to its
@@ -19,7 +19,7 @@ type blockRecord struct {
 	// tables' short rows with: each what the whole document's parse counts there.
 	weight, nodes, padding int32
 	// spanless and written are the cells the parser pads reading the block's own rendering,
-	// written with no cell for its tables' spans and with them (blockReadBackPadding), and -1
+	// written with no cell for its tables' spans and with them (blockPaddingCounts), and -1
 	// where the block does not render alone.
 	spanless, written int32
 	// tasks and checked are the task items the block holds and the checked ones (CountTasks).

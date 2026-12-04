@@ -356,7 +356,7 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 // index, where candidate stands at path in a document validated already. A candidate that is
 // the document itself (an empty path) is held to the children the insertion gave it and to the
 // document's own rule (validateChanged); any other is one top-level block's own node, and is
-// validated whole, as the insertion's caller validated it before this issue.
+// validated whole.
 func validateInserted(candidate *Node, path []int, index, count int) error {
 	if len(path) > 0 {
 		return candidate.Validate()

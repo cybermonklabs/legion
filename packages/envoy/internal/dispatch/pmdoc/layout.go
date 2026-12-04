@@ -16,13 +16,13 @@ import (
 // words. A Layout is never modified once made: Splice answers a new one and leaves the one it
 // was called on valid with the markdown it came with.
 //
-// Each per-block value the docs side keeps as the rest of INFRA-7453 lands (its plan, section 5:
-// a block's stored-ask attribute inputs, its ask wording digests, its pointer counts per target,
-// its mention candidates and its indexed ids' sums) is one more slice below, dense where every
-// block holds a value and sparse, under the block's index, where few do. A value is written
-// where the layout writes the block (Layout.record and Layout.measure), and a splice takes it
-// into the new layout: for a kept block where splicer.keepRun takes the values below, and for a
-// rendered one where splicer.render records them.
+// Each per-block value a caller of this package keeps is one more slice below, dense where every
+// block holds a value and sparse, under the block's index, where few do: the cells its tables'
+// spans charged, the elements it holds that this build cannot create, its stored-ask attribute
+// inputs, its check marks, its question blocks and the reader state it carries. A value is
+// written where the layout writes the block (Layout.record and Layout.measure), and a splice
+// takes it into the new layout: for a kept block where splicer.keepRun takes the values below,
+// and for a rendered one where splicer.render records them.
 type Layout struct {
 	// ends is each top-level block's end offset in the markdown, the separator after it excluded.
 	ends []uint32
@@ -936,16 +936,6 @@ type layoutFootnotes struct {
 // footnotesOf is the set and the keys of a document defining labels, in document order.
 func footnotesOf(labels []string) layoutFootnotes {
 	return layoutFootnotes{set: footnoteLabelsOf(labels), keys: KeyFootnoteLabels(labels), made: true}
-}
-
-// footnoteSet is the label set a render of one of l's blocks escapes against: the one the render
-// that recorded l wrote with (definedFootnoteLabels), kept there, and the labels l keeps read
-// into a set here for a layout that holds none.
-func (l *Layout) footnoteSet() footnoteLabelSet {
-	if l != nil && l.footnotes.made {
-		return l.footnotes.set
-	}
-	return footnoteLabelsOf(l.FootnoteLabels())
 }
 
 // footnoteKeys is the keys of the footnote labels l's document defines (KeyFootnoteLabels),

@@ -16,15 +16,15 @@ import (
 //
 // It takes no lock, as every read it makes takes none (EachChild, EachXMLAttribute and the item
 // walk under yTextStart), which is what a caller inside a transaction needs: ygo's own reads take
-// the document's lock, which that transaction already holds.
+// the document's lock, which that transaction already holds. It holds no transaction of its own
+// for that reason: a hook that reads one, the token's attribute walk among them, is handed the
+// caller's.
 //
 // A text's items are read by ReadUnshared's rules (readUnsharedText), the reader an edit reads
 // its document with, so the nodes the walk reports are the nodes that reader builds: one node per
 // run of identical marks, no node for a run with no text, a string embed its own node and any
 // other embed the refusal deltaTextNode gives.
 type liveWalk struct {
-	txn *crdt.Transaction
-
 	// enterElement and leaveElement bracket each element, with its ProseMirror range: leaveElement
 	// is called once the element's children are walked, and neither is called after a hook stopped
 	// the walk.
@@ -33,7 +33,9 @@ type liveWalk struct {
 	// openTextNode, textChunk and closeTextNode bracket each text node. attrs is the node's live
 	// attribute set, the snapshot a run was opened with or the set an embed carries; the walk
 	// reuses it, so a hook that keeps it copies it. The node's text arrives in the chunks its
-	// items hold, which a hook that needs the whole of it joins itself.
+	// items hold, which a hook that needs the whole of it joins itself. None of them is called
+	// after a hook stopped the walk, so a hook that stops the walk inside a text node is the last
+	// one called and that node's close is not reported.
 	openTextNode  func(pos int, attrs crdt.Attributes) error
 	textChunk     func(chunk string) error
 	closeTextNode func(pos, end int) error
@@ -155,6 +157,9 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 				if err := w.closeRun(); err != nil {
 					return err
 				}
+				if w.stop {
+					return nil
+				}
 				copyYAttributes(w.runAttrs, w.current)
 			}
 			attrsDirty = false
@@ -167,17 +172,26 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 					if err := w.openTextNode(w.pos, w.runAttrs); err != nil {
 						return err
 					}
+					if w.stop {
+						return nil
+					}
 				}
 			}
 			if w.textChunk != nil {
 				if err := w.textChunk(content.Str); err != nil {
 					return err
 				}
+				if w.stop {
+					return nil
+				}
 			}
 			w.runUnits += len16(content.Str)
 		case *crdt.ContentEmbed:
 			if err := w.closeRun(); err != nil {
 				return err
+			}
+			if w.stop {
+				return nil
 			}
 			embedded, ok := content.Val.(string)
 			if !ok {
@@ -206,10 +220,18 @@ func (w *liveWalk) embed(embedded string) error {
 		if err := w.openTextNode(w.pos, w.current); err != nil {
 			return err
 		}
+		if w.stop {
+			w.pos = end
+			return nil
+		}
 	}
 	if embedded != "" && w.textChunk != nil {
 		if err := w.textChunk(embedded); err != nil {
 			return err
+		}
+		if w.stop {
+			w.pos = end
+			return nil
 		}
 	}
 	if w.closeTextNode != nil {

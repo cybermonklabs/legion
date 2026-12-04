@@ -704,10 +704,15 @@ func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
 }
 
 // equalNode compares n and o, their content and structure, holding each node's attributes to
-// attrs, which is given the node's type.
+// attrs, which is given the node's type. Two nodes a path copy left shared are one pointer, and
+// are equal without a walk of what they hold: a copy touches the path it changes and shares every
+// other child, so a compare of two documents of one edit costs the changed path alone.
 func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
+	if n == o {
+		return true
+	}
 	if n == nil || o == nil {
-		return n == o
+		return false
 	}
 	// An unfilled stand-in holds no content to compare: it equals a stand-in for the same block
 	// of the same live document, and nothing else. Two sparse documents of one live document

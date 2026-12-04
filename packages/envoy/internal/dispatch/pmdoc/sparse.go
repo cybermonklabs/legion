@@ -72,6 +72,14 @@ func (n *Node) standInSize() int {
 	return int(n.span) - 1
 }
 
+// forgetLiveIndex leaves n standing for no live block, so SparseRuns reads it as a block the edit
+// changed and the write carries its content into the fragment. A stamp that writes a block id into
+// a filled stand-in calls it (EnsureBlockIDsSparse): the live document's block holds the id it
+// held, and a run that kept it would leave the minted id unwritten.
+func (n *Node) forgetLiveIndex() {
+	n.live = 0
+}
+
 // Fill gives an unfilled stand-in the block it stands for, in place: n becomes that block, keeping
 // the live index it stands for, so every tree that shares n's pointer holds the block from then
 // on. block is the caller's no longer - nothing copies it - and nothing writes to it here.

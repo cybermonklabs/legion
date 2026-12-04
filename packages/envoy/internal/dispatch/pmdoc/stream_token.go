@@ -95,7 +95,7 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 		return "", false, nil
 	}
 	var holder *crdt.YXmlElement
-	walk := &liveWalk{txn: txn, intoLeaves: true}
+	walk := &liveWalk{intoLeaves: true}
 	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
 		if value, ok := e.GetAttributeValue(BlockIDAttr); ok {
 			if held, _ := value.(string); held == id {
@@ -111,7 +111,7 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 		return "", false, nil
 	}
 	stream := newTokenStream()
-	span := &liveWalk{txn: txn, intoLeaves: true}
+	span := &liveWalk{intoLeaves: true}
 	span.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
 	span.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
 	span.openTextNode = func(_ int, attrs crdt.Attributes) error { stream.openText(attrs); return nil }
@@ -133,7 +133,7 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	if len(touched) != len(blocks) {
 		return fmt.Errorf("%d touched indexes, %d blocks", len(touched), len(blocks))
 	}
-	walk := &liveWalk{txn: txn, intoLeaves: true}
+	walk := &liveWalk{intoLeaves: true}
 	// inText says the walk is inside a top-level text, whose runs are top-level nodes of their
 	// own: a touched index names one of them, which no caller can replace.
 	inText := false

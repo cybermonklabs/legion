@@ -20,15 +20,13 @@ import (
 //
 // Where an answer needs the whole tree - a quote that matches nothing, whose miss names the
 // nearest blocks; an occurrence out of range; an ambiguity, whose candidates carry the text around
-// each match; and a list item's selector, which the edit route asks for only after a quote missed
-// - the finder reads the document whole, once, and answers from that read, as the base does.
-// WholeReads says whether it did, which a write counts.
+// each match; and a list item's selector no streamed pass matched - the finder reads the document
+// whole, once, and answers from that read. WholeReads says whether it did, which a write counts.
 //
 // The passes validate nothing: a caller holding a document a read would refuse gets that refusal
 // only from an answer that reads the whole tree. An edit's document is one its room read and
 // rendered.
 type LiveFinder struct {
-	txn      *crdt.Transaction
 	fragment *crdt.YXmlFragment
 	// runs and blocks are the change the finder answers over the document with, as
 	// NewSubstitutedFinder takes it, and none where the finder answers over the live document as
@@ -37,10 +35,10 @@ type LiveFinder struct {
 	blocks []*Node
 
 	// whole is the document read whole, read at the first answer that needs it, and wholeErr the
-	// refusal that read gave.
+	// refusal that read gave; reads counts that read, so a finder that has read it has reads
+	// above 0.
 	whole    ValidDocument
 	wholeErr error
-	read     bool
 	finder   *QuoteFinder
 	reads    int
 }
@@ -49,7 +47,7 @@ type LiveFinder struct {
 // not change while the finder is in use, which is what the transaction holding it gives. It is
 // NewSubstitutedFinder of a change that keeps every block.
 func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFinder {
-	return &LiveFinder{txn: txn, fragment: fragment}
+	return NewSubstitutedFinder(txn, fragment, nil, nil)
 }
 
 // NewSubstitutedFinder is a finder over the document fragment holds with the change runs and
@@ -60,20 +58,23 @@ func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFind
 // runs covers the live document's top-level blocks in order (BlockRun): a BlockKept run streams
 // its blocks from the live document, as NewLiveFinder does; a BlockChanged and a BlockInserted run
 // take their new blocks, in order, from blocks, of which there are as many as those runs cover;
-// and a BlockDeleted run's old blocks are absent. Every method answers what a finder over the
-// document the change makes answers, position, index, occurrence and refusal alike, and reads no
-// block of the live document the change kept; a change its runs do not cover the document with is
-// refused by every answer that walks it.
+// and a BlockDeleted run's old blocks are absent. No run at all is the change that keeps every
+// block, which is the live document as it stands and what NewLiveFinder takes; a change whose runs
+// cover some of the document and not the rest is refused by every answer that walks it. Every
+// method answers what a finder over the document the change makes answers, position, index,
+// occurrence and refusal alike, and reads no block of the live document the change kept.
 //
-// The blocks are the caller's, read while the finder is in use, and the document must not change
-// meanwhile, as NewLiveFinder's must not.
-func NewSubstitutedFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
-	return &LiveFinder{txn: txn, fragment: fragment, runs: runs, blocks: blocks}
+// txn is the transaction holding the document: every read the finder makes takes no lock, which
+// is what a caller inside one needs (liveWalk), and the finder keeps none of it. The blocks are
+// the caller's, read while the finder is in use, and the document must not change meanwhile, as
+// NewLiveFinder's must not.
+func NewSubstitutedFinder(_ *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
+	return &LiveFinder{fragment: fragment, runs: runs, blocks: blocks}
 }
 
 // walk is one pass over the document the finder answers over.
 func (f *LiveFinder) walk() *blockWalk {
-	return &blockWalk{txn: f.txn, fragment: f.fragment, runs: f.runs, blocks: f.blocks}
+	return &blockWalk{fragment: f.fragment, runs: f.runs, blocks: f.blocks}
 }
 
 // WholeReads is how many times the finder has read the whole document: at most one, which a write
@@ -85,8 +86,12 @@ func (f *LiveFinder) WholeReads() int {
 // BlockIndex is the top-level index of the block holding a node whose block id is id, nested nodes
 // included: the first holder in document order, which an operation takes, or with last the last
 // holder in pre-order, which a precondition takes (two blocks can carry one id until the write's
-// stamp repairs it). It answers false where no node carries the id.
+// stamp repairs it). It answers false where no node carries the id, and for the empty id, which
+// no node carries: a node with no block id holds none, as StreamBlockToken answers it.
 func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
+	if id == "" {
+		return 0, false
+	}
 	found, top, depth, current := -1, 0, 0, 0
 	walk := f.walk()
 	walk.intoLeaves = true
@@ -384,8 +389,7 @@ func (f *LiveFinder) headingMatches(title string) ([]Candidate, error) {
 // document with the finder's change applied to its blocks, which is the document the finder
 // answers over.
 func (f *LiveFinder) wholeDocument() (ValidDocument, error) {
-	if !f.read {
-		f.read = true
+	if f.reads == 0 {
 		f.reads++
 		f.whole, f.wholeErr = f.readWhole()
 	}

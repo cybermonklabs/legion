@@ -158,9 +158,9 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 
 // renderBlockAlone is the render of a document made to hold one top-level block and nothing the
 // block does not hold - the read-back of that block alone (ReadBackBlock, blockPaddingCounts,
-// readBackBlock) - which is no render of a whole document: the edit-cost probe counts the whole
-// ones apart (observeWholeRender), while the hook a process installs counts every render this
-// package makes (OnWholeRender).
+// readBackBlock) - which is no render of a whole document: it calls neither the count the
+// edit-cost probe keeps (observeWholeRender) nor the hook a process installs (OnWholeRender),
+// both of which renderDocument calls and both of which count whole documents alone.
 func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
 	return renderTree(doc, spanCells, true, false)
 }

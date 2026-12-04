@@ -59,7 +59,6 @@ func (v elementView) attribute(key string) (any, bool) {
 // reports are the new document's, counted as the position walk counts them, and the only nodes it
 // holds are the ones the change brought: no block of the live document is read.
 type blockWalk struct {
-	txn      *crdt.Transaction
 	fragment *crdt.YXmlFragment
 	// runs and blocks are the change, as NewSubstitutedFinder takes it.
 	runs   []BlockRun
@@ -93,7 +92,7 @@ type blockWalk struct {
 
 // run walks the document and answers the first refusal a read, the change or a hook gave.
 func (w *blockWalk) run() error {
-	w.live = &liveWalk{txn: w.txn, intoLeaves: w.intoLeaves}
+	w.live = &liveWalk{intoLeaves: w.intoLeaves}
 	if w.enterElement != nil {
 		w.live.enterElement = func(e *crdt.YXmlElement, pos int) error { return w.enter(elementView{live: e}, pos) }
 	}

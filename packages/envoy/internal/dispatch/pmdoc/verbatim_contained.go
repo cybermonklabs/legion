@@ -26,11 +26,11 @@ import (
 // still swallow the block after it. The document's last block has no follower and is read by
 // itself.
 //
-// Nothing here decides a splice yet. The narrowing is wired into the layout once R1's narrowed
-// words are approved; until then these two functions serve the measurement alone, which posts
-// the share of a window's agent edits the narrowed flag would hold before the words go up
-// (`envoy-dispatch agent-edit-share`, the plan's section 19). The narrowing then builds the
-// layout's bit from the same per-block compare, so the diagnostic and the splice read one rule.
+// Nothing here decides a splice: the flag the layout keeps for a block is the writer rule of P7
+// alone, and these two functions serve the measurement, which posts the share of a window's
+// agent edits the narrowed flag would hold (`envoy-dispatch agent-edit-share`, the plan's
+// section 19). The layout's own narrowed bit is built from this same per-block compare, so the
+// diagnostic and the splice read one rule.
 //
 // A state of that measurement comes in one of two readings, and each has its function here:
 //

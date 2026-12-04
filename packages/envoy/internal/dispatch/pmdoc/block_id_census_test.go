@@ -203,6 +203,28 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 					minted[got[index]] = true
 				}
 			}
+			// The ids the stamp wrote must reach the document, not the tree alone: a block it
+			// wrote into is a block the change writes (SparseRuns), and UpdateDocumentBlocks
+			// writes the blocks the runs name and no other, so the fragment carries what the
+			// stamp left in the tree.
+			next, err := ValidateDocument(sparse, "the sparse stamp")
+			if err != nil {
+				t.Fatalf("the stamped document is no document a write could store: %v", err)
+			}
+			runs, _ := SparseRuns(sparse, row.census.Blocks())
+			live, fragment := yjsDocument(t, row.whole)
+			if err := live.TransactE(func(txn *crdt.Transaction) error {
+				return UpdateDocumentBlocks(txn, fragment, next, runs)
+			}); err != nil {
+				t.Fatalf("write the stamped blocks into the document: %v", err)
+			}
+			read, err := ReadUnshared(fragment)
+			if err != nil {
+				t.Fatalf("read the document the stamp wrote: %v", err)
+			}
+			if written := nodeIDsIn(read.Node()); fmt.Sprint(written) != fmt.Sprint(got) {
+				t.Errorf("the document the write left carries the ids %v; the stamp wrote %v", written, got)
+			}
 		})
 	}
 

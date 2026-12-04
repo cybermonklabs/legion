@@ -106,14 +106,21 @@ func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, d
 // or a deleted struct's content, every one of which that reader's delta walk refuses
 // (yTextDeltaInTransaction) and ReadUnshared's walk reads or ignores. It reads each text's content
 // kinds alone (YText.EachContentKind), so it takes no lock and allocates nothing.
+//
+// It descends no deeper than a read of the block does (treeDepthError, as
+// readElementInTransaction bounds itself): a crafted document can nest elements without end, and
+// a block that nests past that depth is one the read itself refuses, so nothing below the bound
+// reaches a tree the flag is kept for.
 func elementHoldsRefusedText(e *crdt.YXmlElement) bool {
 	refused := false
-	var fragment func(frag *crdt.YXmlFragment)
-	fragment = func(frag *crdt.YXmlFragment) {
+	var fragment func(frag *crdt.YXmlFragment, depth int)
+	fragment = func(frag *crdt.YXmlFragment, depth int) {
 		frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 			switch c := child.(type) {
 			case *crdt.YXmlElement:
-				fragment(&c.YXmlFragment)
+				if treeDepthError(depth+1) == nil {
+					fragment(&c.YXmlFragment, depth+1)
+				}
 			case *crdt.YXmlText:
 				c.EachContentKind(func(kind crdt.ContentKind, _ reflect.Kind) bool {
 					if kind != crdt.ContentKindString && kind != crdt.ContentKindFormat {
@@ -125,6 +132,6 @@ func elementHoldsRefusedText(e *crdt.YXmlElement) bool {
 			return !refused
 		})
 	}
-	fragment(&e.YXmlFragment)
+	fragment(&e.YXmlFragment, 1)
 	return refused
 }

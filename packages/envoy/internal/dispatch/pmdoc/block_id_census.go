@@ -262,7 +262,14 @@ func EnsureBlockIDsSparse(doc *Node, census BlockIDCensus) (stamped int, err err
 	seen := make(map[string]struct{}, census.held)
 	for _, child := range doc.Children {
 		if !child.Unfilled() {
-			stamped += ensureBlockIDsSeen(child, seen, mintBlockID)
+			if wrote := ensureBlockIDsSeen(child, seen, mintBlockID); wrote > 0 {
+				// A block the stamp wrote into is one the write must carry into the fragment: a
+				// filled stand-in keeps the live index of the block it stands for, which
+				// SparseRuns reads as a block kept, and a kept block's run writes nothing, so
+				// the minted id would never reach the document.
+				child.forgetLiveIndex()
+				stamped += wrote
+			}
 			continue
 		}
 		index, _ := child.LiveIndex()
