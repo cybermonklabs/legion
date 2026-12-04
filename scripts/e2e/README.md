@@ -4362,7 +4362,7 @@ It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boo
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the pinned `v2.15.1` the script installs with `go install` into a GOBIN of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
-A whole run in a Legion worker pod took 109 s, 64 s of them building the driver (a warm Go build cache) and 42 s the proof's six steps, and the same run with `--base-commit` took 152 s, 102 s of them building the driver over the base tree; both were measured with the daemon at the merge base of dispatch://INFRA-7662, where five of the six steps fail at once.
+A whole run at the head took 107 s in a Legion pod, 80 s of it building the driver and 25 s the six steps; the negative control over the merge base took 148 s.
 GitHub-hosted CI runs its row in `.github/e2e-scripts.json` with the `e2e` label, by manual dispatch and each night, with a limit of 10 minutes: three times the measured run is under 6 minutes, and 10 minutes is the least limit a row there carries.
 The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s.
 

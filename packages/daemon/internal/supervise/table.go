@@ -1869,7 +1869,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	case m.busyTurn:
 		unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
 		over = "supervise: the agent is in no prompt; the turn it reported is over"
-	case !m.askFirst:
+	case held && !m.askFirst:
 		unanswered = "supervise: the agent did not say whether it is in a prompt; the claim stays working, its prompt stays held and the next sweep asks again"
 		over = "supervise: the agent is in no prompt; its turn is over and the task's held prompt never started one"
 	}
@@ -1900,9 +1900,9 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		if err := m.releaseHold(ctx); err != nil {
 			return err
 		}
-		return turnEnded(m, ctx, ev)
+	} else {
+		m.forgetOutstanding(holdEndNoPrompt)
 	}
-	m.forgetOutstanding(holdEndNoPrompt)
 	return turnEnded(m, ctx, ev)
 }
 
@@ -2091,9 +2091,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // beside the confirmation the failed write left in the store.
 //
 // A confirmation the refusal takes back that the claim's handshake recorded goes from the
-// handshake too (takeBackConfirmation), and the write is then of the claim and the delivery
-// together (putClaimAndPending), under the same mark and the same carrying on. A confirmation it
-// keeps for an outstanding prompt keeps the handshake's as well: that prompt's turn is the task's.
+// handshake too (takeBackUnproven, takeBackConfirmation), and the write is then of the claim and
+// the delivery together (writePending, putClaimAndPending), under the same mark and the same
+// carrying on. A confirmation it keeps for an outstanding prompt keeps the handshake's as well:
+// that prompt's turn is the task's.
 //
 // A send whose prompt frame was written and whose answer did not come within its wait
 // (runtime.ErrPromptUnanswered) is not taken for a loss, whatever held it: the write proves the
@@ -2114,12 +2115,14 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // parks the prompt, so it was the task's. awaitsResult is read rather than sendUnproven, since
 // fenceOutcome has already forgotten the send.
 //
-// The entry is added before any write, so a write the store refuses finds the hold to end in the
-// rebuild (giveBackHeld). Then the delivery is written as below (writeTakeBack): an owed failure
-// is carried and the decision goes on, and a refused write ends the decision with the rebuild,
-// sending nothing. Where the write did not end the decision, the wait for the held prompt's turn
-// is armed if the agent is in no run (armHeldWait); in a run of the agent's own it waits for that
-// run's end (turnEnded).
+// Where it takes the confirmation back, the entry is added before the take-back's write, so a
+// write the store refuses finds the hold to end in the rebuild (giveBackHeld), and the delivery is
+// written as below (writeTakeBack): an owed failure is carried and the decision goes on, and a
+// refused write ends the decision with the rebuild, sending nothing. Where it takes nothing back —
+// a send a compaction held, or one beside a prompt of the task still outstanding — this path
+// changes nothing the row holds, so it writes nothing, and no write can end the hold. Where no
+// write ended the decision, the wait for the held prompt's turn is armed if the agent is in no run
+// (armHeldWait); in a run of the agent's own it waits for that run's end (turnEnded).
 //
 // Every other end of a send takes the path below, a wait that ran out before the prompt was written
 // among them — an adoption of the working copy, an identity mint, a protocol negotiation
@@ -2132,14 +2135,14 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	m.heldSend = ""
 	if errors.Is(r.Err, runtime.ErrPromptUnanswered) {
 		m.helloDuringSend = false
-		p := m.claim.Pending
-		cleared, withClaim := false, false
 		if !compactionHeld && !m.awaitsResult() {
-			cleared, withClaim = m.takeBackUnproven(p)
-		}
-		m.keepHeldPrompt(r, compactionHeld)
-		if err := m.writeTakeBack(ctx, cleared, withClaim); err != nil {
-			return err
+			cleared, withClaim := m.takeBackUnproven(m.claim.Pending)
+			m.keepHeldPrompt(r, compactionHeld)
+			if err := m.writeTakeBack(ctx, cleared, withClaim); err != nil {
+				return err
+			}
+		} else {
+			m.keepHeldPrompt(r, compactionHeld)
 		}
 		m.armHeldWait()
 		return nil
@@ -2147,13 +2150,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
 	p := m.claim.Pending
-	untold, cleared, handshakeMoved := false, false, false
+	cleared, withClaim := false, false
 	if !m.awaitsResult() {
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
 		// stands, and the write below ends the credit of a confirmation it takes back
 		// (Delivery.Carried, takeBackConfirmation).
-		cleared, handshakeMoved = m.takeBackConfirmation(p)
-		untold = m.moveTelling(p.ID, "")
+		cleared, withClaim = m.takeBackUnproven(p)
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2172,20 +2174,14 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	case runtime.OutcomeIdentityUnavailable:
 		msg = "supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeTransportLost:
-		msg = "supervise: the prompt was lost to the transport; the delivery waits"
+		msg = lostPromptLine
 	default:
 		args = append(args, "outcome", string(outcome))
 	}
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
 	p.LastSendError = m.logFarSideError(ctx, level, msg, r.Err, args...)
-	var err error
-	if untold || handshakeMoved {
-		err = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-	} else {
-		err = m.putPending(ctx)
-	}
-	if err != nil {
+	if err := m.writePending(ctx, withClaim); err != nil {
 		m.carryTakeBack(cleared)
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
 			"delivery", r.DeliveryID, "error", err)
@@ -2276,9 +2272,7 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 // before the machine reaches the old connection's backlog, and an acknowledgement is handled by
 // its send's own goroutine.
 func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
-	p := m.claim.Pending
-	return r.Replayed && p != nil && r.DeliveryID == p.ID && !p.ConfirmedAt.IsZero() &&
-		m.send == nil && m.sentThrough < r.ConnSequence
+	return m.replayedPastSends(r) && !m.claim.Pending.ConfirmedAt.IsZero() && m.send == nil
 }
 
 // replayedOnNewer is whether a replayed refusal of the pending delivery answers the prompt of it
@@ -2292,9 +2286,15 @@ func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
 // makes no hold. A refusal replayed on the connection a send went through, or an older one, may
 // answer an earlier prompt of the same id and is fenced as before.
 func (m *Machine) replayedOnNewer(r StreamLateRefusal) bool {
+	return m.replayedPastSends(r) && (m.heldOf(r.DeliveryID) || (m.send != nil && m.send.id == r.DeliveryID))
+}
+
+// replayedPastSends is whether r is a refusal the shim replayed of the pending delivery on a
+// connection no send of the task went through (sentThrough below its sequence): what
+// takesBackConfirmed and replayedOnNewer both start from.
+func (m *Machine) replayedPastSends(r StreamLateRefusal) bool {
 	p := m.claim.Pending
-	return r.Replayed && p != nil && r.DeliveryID == p.ID && m.sentThrough < r.ConnSequence &&
-		(m.heldOf(p.ID) || (m.send != nil && m.send.id == r.DeliveryID))
+	return r.Replayed && p != nil && r.DeliveryID == p.ID && m.sentThrough < r.ConnSequence
 }
 
 // refusedUnprompted is a refusal landing while the claim cannot be prompted: relaunching after the

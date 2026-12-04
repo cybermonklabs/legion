@@ -2964,9 +2964,9 @@ func (m *Machine) awaitResult(id string, news []byte) {
 // and a result or a refusal of that id removes both (answered).
 //
 // It arms nothing and writes nothing: refused writes the take-back of the confirmation after it,
-// and arms the wait for the held prompt's turn where the claim is in no run (armHeldWait). It runs
-// before that write, so a write the store refuses finds the hold to end in the rebuild
-// (giveBackHeld, holdEndRebuild).
+// where it took one back, and arms the wait for the held prompt's turn where the claim is in no
+// run (armHeldWait). It runs before that write, so a write the store refuses finds the hold to end
+// in the rebuild (giveBackHeld, holdEndRebuild).
 func (m *Machine) keepHeldPrompt(r PromptRefused, compaction bool) {
 	p := m.claim.Pending
 	if !m.heldOf(p.ID) {
@@ -2989,15 +2989,15 @@ func (m *Machine) heldOf(id string) bool {
 }
 
 // armHeldWait arms the wait for the held prompt's turn (TimerTurn, for the pending id, for the RPC
-// timeout from now), disarming one already armed so the wait starts at this event. It arms only
-// where a held prompt is outstanding (holdsPrompt), the claim is ready or idle, no compaction runs
-// and the process is not reported gone (Machine.processGone): the agent is in no run, so the parked
-// prompt's turn can start now. During a run of the agent's own the wait does not run, since the
-// pinned Oh My Pi admits the parked prompt only once that run ends, which can be any time later;
-// the run's end arms it (turnEnded, blindTurnEnded), and so do the send's end in no run (refused),
-// the compaction's end (compactEnded) and a watch armed again over the process (watchAgain). A
-// turn that starts disarms it (beginTurn). Its end asks the agent whether it is in a prompt
-// (noTurn, askOverHeld).
+// timeout from now); arm replaces one already armed (nextTimer disarms it), so the wait starts at
+// this event. It arms only where a held prompt is outstanding (holdsPrompt), the claim is ready or
+// idle, no compaction runs and the process is not reported gone (Machine.processGone): the agent
+// is in no run, so the parked prompt's turn can start now. During a run of the agent's own the
+// wait does not run, since the pinned Oh My Pi admits the parked prompt only once that run ends,
+// which can be any time later; the run's end arms it (turnEnded, blindTurnEnded), and so do the
+// send's end in no run (refused), the compaction's end (compactEnded) and a watch armed again
+// over the process (watchAgain). A turn that starts disarms it (beginTurn). Its end asks the agent
+// whether it is in a prompt (noTurn, askOverHeld).
 func (m *Machine) armHeldWait() {
 	p := m.claim.Pending
 	if p == nil || !m.holdsPrompt() || m.compacting != nil || m.processGone {
@@ -3006,7 +3006,6 @@ func (m *Machine) armHeldWait() {
 	if s := m.claim.State; s != StateReady && s != StateIdle {
 		return
 	}
-	m.disarm(TimerTurn)
 	m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 }
 
@@ -3015,18 +3014,28 @@ func (m *Machine) logHoldEnd(id string, end holdEnd) {
 	m.log.Info(holdEndedLine, "delivery", id, "end", string(end))
 }
 
+// dropOutstanding removes every entry of the pending task's outstanding prompts
+// (Machine.outstanding) that match says to, with one hold-end line, naming end, for each held
+// entry it removes.
+func (m *Machine) dropOutstanding(end holdEnd, match func(awaitedPrompt) bool) {
+	m.outstanding = slices.DeleteFunc(m.outstanding, func(o awaitedPrompt) bool {
+		if !match(o) {
+			return false
+		}
+		if o.held {
+			m.logHoldEnd(o.id, end)
+		}
+		return true
+	})
+}
+
 // endHold removes every held entry of the pending task (Machine.outstanding) and keeps every
 // acknowledged one, an acknowledged entry of the same id among them, with one hold-end line for
 // each held entry it removes, naming end. It is the end of a hold that leaves the acknowledged
 // prompts' wait standing: the agent in no prompt (releaseHold), and a death, whose take-back
 // leaves an unconfirmed task's entries in place (died, endedFromOutside).
 func (m *Machine) endHold(end holdEnd) {
-	m.outstanding = slices.DeleteFunc(m.outstanding, func(o awaitedPrompt) bool {
-		if o.held {
-			m.logHoldEnd(o.id, end)
-		}
-		return o.held
-	})
+	m.dropOutstanding(end, func(o awaitedPrompt) bool { return o.held })
 }
 
 // forgetOutstanding ends the wait for every prompt of the pending task at once
@@ -3049,43 +3058,46 @@ func (m *Machine) forgetOutstanding(end holdEnd) {
 // and an acknowledged one beside it alike, and writes the hold-end line once for the held one,
 // naming end (holdEndResult or holdEndRefusal).
 func (m *Machine) answered(id string, end holdEnd) {
-	m.outstanding = slices.DeleteFunc(m.outstanding, func(o awaitedPrompt) bool {
-		if o.id == id && o.held {
-			m.logHoldEnd(o.id, end)
-		}
-		return o.id == id
-	})
+	m.dropOutstanding(end, func(o awaitedPrompt) bool { return o.id == id })
 }
 
 // takeBackUnproven takes back in memory the pending delivery p's confirmation that rests on no
 // prompt Oh My Pi admitted: the confirmation and the handshake's (takeBackConfirmation), and what
 // it told (moveTelling). It answers whether it cleared a confirmation p held and whether the write
-// that records it must carry the claim (a telling or the handshake moved), for writeTakeBack. Its
-// two callers are a send whose prompt is held with no prompt of the task outstanding (refused),
-// which runs it before the held entry is added, and the release of a hold whose confirmation rests
-// on held prompts alone (releaseHold), which runs it after the held entries are removed: either
-// way no outstanding prompt's news is left for copyTurnNews to copy, so the credit goes with the
-// confirmation.
+// that records it must carry the claim (a telling or the handshake moved), for writePending. Its
+// callers are the end of a send with no prompt of the task outstanding (refused): a send that
+// reached no turn, whose failure is written with the take-back, and a send whose prompt is held
+// with no compaction holding it, which runs it before the held entry is added and writes it
+// through writeTakeBack; and the release of a hold whose confirmation rests on held prompts alone
+// (releaseHold), which runs it after the held entries are removed and writes it through
+// writeTakeBack. Every way no outstanding prompt's news is left for copyTurnNews to copy, so the
+// credit goes with the confirmation.
 func (m *Machine) takeBackUnproven(p *Delivery) (cleared, withClaim bool) {
 	cleared, handshakeMoved := m.takeBackConfirmation(p)
 	untold := m.moveTelling(p.ID, "")
 	return cleared, untold || handshakeMoved
 }
 
+// writePending writes the pending delivery, with the claim where withClaim says a telling or the
+// handshake moved (putClaimAndPending, its failure sorted under pendingWriteMethod), else alone
+// (putPending), and marks memory unsaved where the write failed (saved). Each caller handles the
+// failure as its own path does: refused's general path, which writes a failed send, and
+// writeTakeBack.
+func (m *Machine) writePending(ctx context.Context, withClaim bool) error {
+	if withClaim {
+		return m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+	}
+	return m.putPending(ctx)
+}
+
 // writeTakeBack writes the pending delivery after a hold's take-back in memory (takeBackUnproven),
-// as refused's general path writes a failed send: with the claim where withClaim says a telling or
-// the handshake moved (putClaimAndPending), else the delivery alone (putPending). It writes even
-// where nothing was taken back, so every hold is written the same way. A failure the rule owes is
-// carried (carryTakeBack, so every claim write carries the delivery until a joint write lands) and
+// as refused's general path writes a failed send (writePending). Its callers run it only where
+// they took back, whether or not that cleared anything. A failure the rule owes is carried
+// (carryTakeBack, so every claim write carries the delivery until a joint write lands) and
 // logged, and the decision goes on with memory as it stands: settle writes it again. A write the
 // rule refuses is returned, so the decision ends with the rebuild (settleRefusal) and sends nothing.
 func (m *Machine) writeTakeBack(ctx context.Context, cleared, withClaim bool) error {
-	var err error
-	if withClaim {
-		err = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-	} else {
-		err = m.putPending(ctx)
-	}
+	err := m.writePending(ctx, withClaim)
 	if err == nil {
 		return nil
 	}
@@ -3309,13 +3321,13 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // the task did take it.
 //
 // Its callers each take a confirmation back with no prompt of the task acknowledged and still
-// outstanding (takeBackPending, refused; letGo, for a confirmation that rests on its own send
-// alone, sendUnproven; takeBackUnproven, for a send whose prompt becomes held and for the release
-// of a hold, each with no held entry outstanding when it runs), so no turn of a prompt that
-// carried news of the approved design can start any more, and the copy of that news goes with the
-// confirmation (Delivery.Carried, copyTurnNews, which writes none with no prompt outstanding): the
-// write that records the take-back ends the credit the copy held, and no other (the claim store's
-// design_news_told_in).
+// outstanding (takeBackPending; letGo, for a confirmation that rests on its own send alone,
+// sendUnproven; takeBackUnproven, for a send that reached no turn, for a send whose prompt becomes
+// held and for the release of a hold, each with no held entry outstanding when it runs), so no
+// turn of a prompt that carried news of the approved design can start any more, and the copy of
+// that news goes with the confirmation (Delivery.Carried, copyTurnNews, which writes none with no
+// prompt outstanding): the write that records the take-back ends the credit the copy held, and no
+// other (the claim store's design_news_told_in).
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
@@ -3350,14 +3362,12 @@ func (m *Machine) carryTakeBack(cleared bool) {
 // finds the process running puts it back told or untold as that telling now stands, as with no
 // false death; no prompt carries it while it is kept, so its untelling is not logged. Its callers:
 //
-//   - refused, a send that reached no turn with no other prompt of the task outstanding: the
-//     turn that confirmed the task was another input's. It writes the claim with the delivery
-//     (putClaimAndPending) when this reports true.
-//   - takeBackUnproven, a send whose prompt becomes held with no prompt of the task outstanding
-//     and no compaction holding it (refused), and the release of a hold whose confirmation rested
-//     on held prompts alone (releaseHold): the turn that confirmed the task may have been the
-//     agent's own run's. writeTakeBack writes the claim with the delivery (putClaimAndPending)
-//     when this reports true.
+//   - takeBackUnproven, a send that reached no turn with no other prompt of the task outstanding
+//     (refused): the turn that confirmed the task was another input's; a send whose prompt
+//     becomes held with no prompt of the task outstanding and no compaction holding it (refused),
+//     and the release of a hold whose confirmation rested on held prompts alone (releaseHold): the
+//     turn that confirmed the task may have been the agent's own run's. writePending writes the
+//     claim with the delivery (putClaimAndPending) when this reports true.
 //   - takeBackPending, a prompt that came to nothing: a late busy answer, refusal or result that
 //     ran no turn (lateRefused, refusedElsewhere, refusedUnprompted, waitedOutAnswer,
 //     promptResulted), a wait for a turn that ran out (noTurn; it and the answers that charge the

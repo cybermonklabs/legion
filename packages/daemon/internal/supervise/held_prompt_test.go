@@ -30,9 +30,6 @@ import (
 // task takes the task's place while it lasts, its own turn settles the task, and the hold ends
 // only where Oh My Pi can no longer run it.
 
-// lostLine is the line the send's end writes for a prompt the transport lost (refused).
-const lostLine = "supervise: the prompt was lost to the transport; the delivery waits"
-
 // heldNewsJSON is the news of the approved design the held tasks carry (Delivery.News), as a
 // start read it from the record.
 const heldNewsJSON = `{"task":"Implement the plan. Issue: LEGION-209. Phase: implementing.",` +
@@ -251,9 +248,9 @@ func (h *harness) sweep() RuntimeObservation {
 // failed send, in the machine and in the store: a held prompt waits, it was not lost.
 func (h *harness) wantNoFailedSend(when string) {
 	h.t.Helper()
-	if lines := h.logs.lines(lostLine); len(lines) != 0 {
+	if lines := h.logs.lines(lostPromptLine); len(lines) != 0 {
 		h.t.Fatalf("%s the log holds %d lines %q (%v), want none: the prompt went out and is held, it was not lost",
-			when, len(lines), lostLine, lines)
+			when, len(lines), lostPromptLine, lines)
 	}
 	for where, p := range map[string]*Delivery{"the machine": h.claim().Pending, "the store": h.store.load(h.token).Pending} {
 		if p != nil && (p.SendFailures != 0 || !p.LastSendFailureAt.IsZero() || p.LastSendError != "") {
@@ -439,7 +436,7 @@ func heldAtIdle(t *testing.T, c Claim, req RequestDeliver, tune ...func(*harness
 	r := sendOut(t, c, req, tune...)
 	r.runsOut()
 	r.wantHeld("after the send ran out with no turn running,")
-	if _, armed := r.h.turnWait(); !armed {
+	if !r.h.armed(TimerTurn) {
 		t.Fatal("no wait for the held prompt's turn is armed at the send's end, with the agent in no run")
 	}
 	return r
@@ -538,16 +535,14 @@ func TestAPromptParkedBehindTheAgentsOwnRunIsHeldUntilItsTurn(t *testing.T) {
 			during: func(t *testing.T, r *heldRig, newer RequestDeliver) {
 				h := r.h
 				h.mustQuiet(StreamTurnEnd{Claim: h.token})
-				if _, armed := h.turnWait(); !armed {
+				if !h.armed(TimerTurn) {
 					t.Fatal("no wait for the held prompt's turn is armed once the agent's own run ended")
 				}
 				h.must(StreamTurnStart{Claim: h.token})
 				if p := h.pending(); p.ConfirmedAt.IsZero() {
 					t.Fatalf("a second turn of the agent's own left %+v, want %s confirmed tentatively", p, r.sent)
 				}
-				if _, armed := h.turnWait(); armed {
-					t.Fatal("the wait for the held prompt's turn is armed while a turn runs")
-				}
+				h.noTurnWait("while a turn runs,")
 				refused(t, r, newer)
 			},
 		},
@@ -597,15 +592,11 @@ func TestAPromptParkedBehindTheAgentsOwnRunIsHeldUntilItsTurn(t *testing.T) {
 			h.wantHandshakeOf("after the send ran out,", handshake)
 			h.wantEndedTold(false, "", "after the send ran out")
 			h.wantHeldLine("after the send ran out,", r.sent, false)
-			if _, armed := h.turnWait(); armed {
-				t.Fatal("after the send ran out a wait for a turn is armed, want none while the agent's own turn runs")
-			}
+			h.noTurnWait("after the send ran out, with the agent's own turn running,")
 
 			h.advance(10*testRPC + time.Second)
 
-			if _, armed := h.turnWait(); armed {
-				t.Fatal("ten waits into the agent's own run a wait for a turn is armed, want none while that run goes on")
-			}
+			h.noTurnWait("ten waits into the agent's own run, which goes on,")
 			if sent := r.conn.prompted(); !slices.Equal(sent, []string{r.sent}) {
 				t.Fatalf("ten waits into the agent's own run the stand-in was sent %v, want only the held prompt %s", sent, r.sent)
 			}
@@ -677,7 +668,7 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		r := heldInOwnRun(t, queuedClaim(), heldTask())
 		h := r.h
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		if _, armed := h.turnWait(); !armed {
+		if !h.armed(TimerTurn) {
 			t.Fatal("no wait for the held prompt's turn is armed once the agent's own run ended")
 		}
 		h.must(StreamTurnStart{Claim: h.token})
@@ -688,7 +679,7 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		if p := h.claim().Pending; p == nil || p.ConfirmedAt.IsZero() {
 			t.Fatalf("the end of the second turn left %+v, want the task kept, confirmed tentatively: the held prompt's result is still to come", p)
 		}
-		if _, armed := h.turnWait(); !armed {
+		if !h.armed(TimerTurn) {
 			t.Fatal("no wait for the held prompt's turn is armed once the second turn ended")
 		}
 		return r
@@ -1185,8 +1176,8 @@ func TestASendThatWroteNoPromptOrLostItsConnectionIsSentAgainAsToday(t *testing.
 			r.conn.answer(tc.err)
 			h.settle(h.m)
 
-			if lines := h.logs.lines(lostLine); len(lines) != 1 {
-				t.Fatalf("the log holds %d lines %q (%v), want one", len(lines), lostLine, lines)
+			if lines := h.logs.lines(lostPromptLine); len(lines) != 1 {
+				t.Fatalf("the log holds %d lines %q (%v), want one", len(lines), lostPromptLine, lines)
 			}
 			h.wantNoHeldLine("after the send was lost,")
 			if got := h.outstanding(); len(got) != 0 {
@@ -2237,7 +2228,7 @@ func TestAHeldPromptsResultAfterItsTurnsEndLeavesNoWaitThatHoldsTheNextTask(t *t
 		t.Fatalf("the held prompt's turn left %+v, want %s confirmed tentatively: this test proves nothing", p, r.sent)
 	}
 	h.mustQuiet(StreamTurnEnd{Claim: h.token}) // the held prompt's turn ends before its result
-	if _, armed := h.turnWait(); !armed {
+	if !h.armed(TimerTurn) {
 		t.Fatal("no wait for the held prompt's turn is armed at its turn's end with its result still to come: this test proves nothing")
 	}
 	if p := h.claim().Pending; p == nil || p.ID != r.sent {

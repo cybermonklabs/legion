@@ -686,7 +686,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 
 // busyRefusalOf is Oh My Pi's busy refusal of the prompt request id, with code session_busy.
 func busyRefusalOf(id string) shimwire.Response {
-	return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "Agent is already processing.",
+	return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence,
 		Code: shimwire.CodeSessionBusy}
 }
 
@@ -761,7 +761,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		notWaiting = "worker-stream: refusal for a prompt request this connection is not waiting on"
 	)
 	late := func(conn *Conn) Event {
-		return LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is already processing.",
+		return LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence,
 			Outcome: runtime.OutcomeAgentBusy, ConnSequence: conn.Sequence()}
 	}
 	// laterPrompt sends a second prompt of delivery over the connection and has the peer

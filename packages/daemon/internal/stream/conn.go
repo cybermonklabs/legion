@@ -201,7 +201,7 @@ type Conn struct {
 	// ends or another prompt supersedes it: the only prompt a later `{success:false}` can take
 	// back (worker-rpc.ts:359-368). It is set by the reader when the answer is read, so it
 	// follows wire order rather than the order the waiting goroutine wakes in.
-	acked *ackedPrompt
+	acked *promptRequest
 	// unanswered is the last prompt on this connection whose wait for its answer ran out after
 	// its frame was written (runtime.ErrPromptUnanswered), until an answer to it is read, another
 	// prompt takes its place, or the connection ends. Oh My Pi parks a client's prompt behind a
@@ -210,7 +210,7 @@ type Conn struct {
 	// does not clear it, since that run ends before the parked prompt is answered. It is set by
 	// the request whose wait ran out, under mu, only where no answer took the request first, so
 	// the answer and the wait's end have one winner (request).
-	unanswered *ackedPrompt
+	unanswered *promptRequest
 	// sent holds the request ids of the prompts this connection wrote. A prompt refusal naming one
 	// it did not write was replayed from the shim's backlog, answering a prompt an earlier
 	// connection sent (promptDelivery).
@@ -234,7 +234,9 @@ type pendingRequest struct {
 	deliveryID string
 }
 
-type ackedPrompt struct {
+// promptRequest is a prompt request a later refusal can name: its request id, and the delivery
+// that refusal takes back (Conn.acked, Conn.unanswered).
+type promptRequest struct {
 	requestID  string
 	deliveryID string
 }
@@ -295,10 +297,19 @@ func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 	id := deliveryID + promptIDSeparator + rand.Text()
 	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
 	var written *writtenError
-	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
+	if errors.As(err, &written) && waitRanOut(err) {
 		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
 	}
 	return err
+}
+
+// waitRanOut is whether err ends a wait that ran out: the request's own bound
+// (runtime.ErrNoAnswer) or the caller's deadline (context.DeadlineExceeded), and not a cancelled
+// context. Prompt reads it to mark a written prompt runtime.ErrPromptUnanswered, and request to
+// keep that prompt as the unanswered one, so a late refusal is pushed for exactly the prompts the
+// supervisor holds.
+func waitRanOut(err error) bool {
+	return errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // Sequence is the order the listener registered this connection in (Listener.register).
@@ -694,8 +705,8 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		c.mu.Lock()
 		if _, still := c.pending[id]; still {
 			delete(c.pending, id)
-			if deliveryID != "" && (errors.Is(cause, runtime.ErrNoAnswer) || errors.Is(cause, context.DeadlineExceeded)) {
-				c.unanswered = &ackedPrompt{requestID: id, deliveryID: deliveryID}
+			if deliveryID != "" && waitRanOut(cause) {
+				c.unanswered = &promptRequest{requestID: id, deliveryID: deliveryID}
 			}
 			c.mu.Unlock()
 			return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), cause)}
@@ -964,14 +975,15 @@ func (c *Conn) answer(response shimwire.Response) {
 	c.mu.Lock()
 	request, waiting := c.pending[response.ID]
 	_, sentHere := c.sent[response.ID]
-	var late, unanswered *ackedPrompt
+	var late *promptRequest
+	lateLine := "worker-stream: prompt refused after its acknowledgement"
 	var earlier string
 	refusal := response.Command == shimwire.TypePrompt && !response.Success
 	switch {
 	case waiting:
 		delete(c.pending, response.ID)
 		if request.deliveryID != "" && response.Command == shimwire.TypePrompt && response.Success {
-			c.acked = &ackedPrompt{requestID: response.ID, deliveryID: request.deliveryID}
+			c.acked = &promptRequest{requestID: response.ID, deliveryID: request.deliveryID}
 		}
 	case refusal && c.acked != nil && c.acked.requestID == response.ID:
 		late, c.acked = c.acked, nil
@@ -979,7 +991,7 @@ func (c *Conn) answer(response shimwire.Response) {
 		slot := c.unanswered
 		c.unanswered = nil
 		if refusal {
-			unanswered = slot
+			late, lateLine = slot, "worker-stream: prompt refused after its wait ran out"
 		} else {
 			c.acked = slot
 		}
@@ -991,13 +1003,8 @@ func (c *Conn) answer(response shimwire.Response) {
 	switch {
 	case waiting:
 		request.answer <- response
-	case unanswered != nil:
-		c.log.Warn("worker-stream: prompt refused after its wait ran out",
-			"claim", c.claim, "deliveryId", unanswered.deliveryID, "error", response.Error, "code", response.Code)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: unanswered.deliveryID, Error: response.Error,
-			Outcome: c.promptRefusal(response.Error, response.Code), ConnSequence: c.seq})
 	case late != nil:
-		c.log.Warn("worker-stream: prompt refused after its acknowledgement",
+		c.log.Warn(lateLine,
 			"claim", c.claim, "deliveryId", late.deliveryID, "error", response.Error, "code", response.Code)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: response.Error,
 			Outcome: c.promptRefusal(response.Error, response.Code), ConnSequence: c.seq})

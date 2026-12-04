@@ -330,12 +330,29 @@ func (f *parkedFixture) holdEnds(delivery string) []string {
 	return ends
 }
 
+// sendEnds counts the two lines a send's end writes of the architect's claim naming delivery, the
+// held lines and the lost lines, in one pass of the log.
+func (f *parkedFixture) sendEnds(delivery string) (held, lost int) {
+	for _, kept := range f.logged.matching(func(kept loggedRecord) bool {
+		return (kept.Message == parkedHeldLine || kept.Message == parkedLostLine) &&
+			kept.Attrs["claim"] == string(f.architect) && kept.Attrs["delivery"] == delivery
+	}) {
+		if kept.Message == parkedHeldLine {
+			held++
+		} else {
+			lost++
+		}
+	}
+	return held, lost
+}
+
 // awaitSendEnd waits for the end of the send of task, the held line or the lost line naming its
 // delivery: which of the two the step reads itself.
 func (f *parkedFixture) awaitSendEnd(task shimwire.Prompt) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, parkedWait, 25*time.Millisecond, "the end of the send of delivery "+task.DeliveryID+", the held line or the lost line naming it", func() bool {
-		return len(f.lines(parkedHeldLine, task.DeliveryID))+len(f.lines(parkedLostLine, task.DeliveryID)) > 0
+		held, lost := f.sendEnds(task.DeliveryID)
+		return held+lost > 0
 	})
 }
 
@@ -739,7 +756,7 @@ func (r *parkedLive) newerTaskDuringTheSend() {
 	status, body := f.deliver(parkedNewerTask)
 	answered := time.Since(reached)
 	held := f.claimView()
-	if len(f.lines(parkedHeldLine, task.DeliveryID))+len(f.lines(parkedLostLine, task.DeliveryID)) > 0 {
+	if heldLines, lostLines := f.sendEnds(task.DeliveryID); heldLines+lostLines > 0 {
 		r.t.Fatalf("the send of delivery %s had ended when the newer task was answered (%s after the prompt came), so it did not come during the send", task.DeliveryID, answered.Round(time.Millisecond))
 	}
 	r.note("%s after the prompt came, its send unanswered, a newer operator's task was answered %d %s; the claim is %s holding %s",
@@ -757,7 +774,7 @@ func (r *parkedLive) newerTaskDuringTheSend() {
 func (r *parkedLive) hold() {
 	f, _, task, _ := r.parked()
 	f.awaitSendEnd(task)
-	held, lost := len(f.lines(parkedHeldLine, task.DeliveryID)), len(f.lines(parkedLostLine, task.DeliveryID))
+	held, lost := f.sendEnds(task.DeliveryID)
 	view := f.claimView()
 	r.note("the send's %s wait ran out with the shim's run still going: the log holds %s and %s for delivery %s; the claim is %s holding %s, %d failed sends",
 		parkedRPCTimeout, lineCount(held, "held line"), lineCount(lost, "lost line"), task.DeliveryID, view.State, pendingOf(view.Pending, task.DeliveryID), sendFailures(view.Pending))
@@ -930,7 +947,7 @@ func (r *parkedLive) lostConnection() {
 	a.hangUp()
 	r.note("the pending task's prompt reached the idle shim (delivery %s), which closed its connection before the send's wait ran out", task.DeliveryID)
 	f.awaitSendEnd(task)
-	held, lost := len(f.lines(parkedHeldLine, task.DeliveryID)), len(f.lines(parkedLostLine, task.DeliveryID))
+	held, lost := f.sendEnds(task.DeliveryID)
 	view := f.claimView()
 	r.note("the send ended: the log holds %s and %s for delivery %s; the claim is %s holding %s, %d failed sends",
 		lineCount(lost, "lost line"), lineCount(held, "held line"), task.DeliveryID, view.State, pendingOf(view.Pending, task.DeliveryID), sendFailures(view.Pending))

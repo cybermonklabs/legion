@@ -472,13 +472,13 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	// The wait for the prompt's turn is not armed over a process the runtime last reported gone,
 	// which starts no turn (Machine.processGone, watchAgain): a compaction taken over such a
 	// process, one whose relaunch was refused while its connection was still registered, ends
-	// here. It is armed directly rather than through armHeldWait, since the claim is still working
-	// until the state is given back below.
-	if p := m.claim.Pending; p != nil && !m.processGone && (m.holdsPrompt() || (p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID))) {
-		m.disarm(TimerTurn)
+	// here.
+	m.claim.State = run.back
+	if m.holdsPrompt() {
+		m.armHeldWait()
+	} else if p := m.claim.Pending; p != nil && !m.processGone && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
-	m.claim.State = run.back
 	if err := m.persist(ctx); err != nil {
 		return err
 	}

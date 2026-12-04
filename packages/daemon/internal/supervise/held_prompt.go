@@ -12,6 +12,12 @@ const heldPromptLine = "supervise: the prompt got no answer within its wait; it 
 // reason as heldPromptLine.
 const holdEndedLine = "supervise: the task's held prompt is no longer held"
 
+// lostPromptLine is the line, at Warn, of a send whose prompt the transport lost
+// (runtime.OutcomeTransportLost): the delivery is charged nothing and waits for the next send
+// (refused). It is pinned beside heldPromptLine, since a reader of that line reads this one whole
+// too, to tell a prompt held from a prompt lost.
+const lostPromptLine = "supervise: the prompt was lost to the transport; the delivery waits"
+
 // holdEnd is how a held prompt stopped holding its task: the end the hold-end line names
 // (holdEndedLine). The set is closed.
 type holdEnd string

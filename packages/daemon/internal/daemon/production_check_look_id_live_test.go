@@ -1546,12 +1546,17 @@ func (r *lookIDLive) lateSend(f *lookIDFixture, a *lookIDAgent, task shimwire.Pr
 	token := string(f.token(a.role))
 	var held, lost int
 	testwait.WithinPolling(t, lookIDWait, 50*time.Millisecond, "the daemon to finish the look's unanswered send at its deadline", func() bool {
-		held = len(f.logged.matching(func(kept loggedRecord) bool {
-			return kept.Message == lookIDHeldLine && kept.Attrs["claim"] == token && kept.Attrs["delivery"] == task.DeliveryID
-		}))
-		lost = len(f.logged.matching(func(kept loggedRecord) bool {
-			return kept.Message == lookIDLostLine && kept.Attrs["claim"] == token && kept.Attrs["delivery"] == task.DeliveryID
-		}))
+		held, lost = 0, 0
+		for _, kept := range f.logged.matching(func(kept loggedRecord) bool {
+			return (kept.Message == lookIDHeldLine || kept.Message == lookIDLostLine) &&
+				kept.Attrs["claim"] == token && kept.Attrs["delivery"] == task.DeliveryID
+		}) {
+			if kept.Message == lookIDHeldLine {
+				held++
+			} else {
+				lost++
+			}
+		}
 		return held > 0 || lost > 0
 	})
 	pending := f.claimView(a.role).Pending
