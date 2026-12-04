@@ -122,6 +122,7 @@ type coldEditDocument struct {
 // DISPATCH_EDIT_PROFILE_REPEATS sets the repeats (3), and DISPATCH_EDIT_PROFILE_SHAPES, a comma-
 // separated list of names, keeps only those documents.
 func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
+	t.Parallel()
 	out := os.Getenv(editProfileOutEnv)
 	if out == "" {
 		t.Skip(editProfileOutEnv + " names where the profiles go")

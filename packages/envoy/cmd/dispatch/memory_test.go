@@ -1046,6 +1046,7 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 // above out for every cell would cost the square of the width in strings, and its cube in grid
 // steps.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
+	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if strings.HasSuffix(shape.name, "table") {
@@ -1115,6 +1116,7 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 // spans 1,000 columns and the 100 rows below it, which a budget per table laid out at well past
 // the bound.
 func TestTableRowsOfSpannedTablesShareOneSpanBudget(t *testing.T) {
+	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	cell := func(kind, value string, colspan, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
 			Type:     kind,
