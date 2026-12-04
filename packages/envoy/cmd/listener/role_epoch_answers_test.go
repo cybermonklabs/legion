@@ -1,8 +1,10 @@
 // The holder epoch on the role answers (inventory I-A of INFRA-7348's plan): each answer that
 // names a holder carries holder_epoch, the epoch of the claim it names as the role bucket stream's
 // leader holds it, and each answer that names no holder, or a claim that carries no epoch, carries
-// no holder_epoch key at all. A claim whose epoch is ahead of the clock outlasts its claim's
-// budget and is answered as contention, writing nothing.
+// no holder_epoch key at all. The role read's 200 and its 404 for a lapsed holder also carry
+// claimed_at, the moment of the grant that wrote the claim they name, which a renewal leaves as it
+// was and a grant sets. A claim whose epoch is ahead of the clock outlasts its claim's budget and
+// is answered as contention, writing nothing.
 
 package main
 
@@ -118,6 +120,50 @@ func requireNoHolderEpoch(t *testing.T, what string, answer *httptest.ResponseRe
 	}
 }
 
+// answerClaimedAt is the claimed_at key of answer's JSON body: its value, the moment in
+// milliseconds since 1970-01-01T00:00:00Z of the grant that wrote the claim the answer names, and
+// whether the body carries the key at all, which an answer that names no holder must not. A value
+// that is no positive integer fails the row: a grant's moment is a clock reading, never 0.
+func answerClaimedAt(t *testing.T, answer *httptest.ResponseRecorder) (int64, bool) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
+		t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
+	}
+	raw, carried := fields["claimed_at"]
+	if !carried {
+		return 0, false
+	}
+	var claimedAt int64
+	if err := json.Unmarshal(raw, &claimedAt); err != nil || claimedAt <= 0 {
+		t.Fatalf("the answer carries claimed_at %s, which is no positive integer of milliseconds (%v): %s", raw, err, answer.Body.String())
+	}
+	return claimedAt, true
+}
+
+// requireAnswerClaimedAt fails the row unless answer carries claimed_at want, the moment of the
+// grant that wrote the claim the answer names (store.RoleClaim.ClaimedAt). A want of 0 is a claim
+// that carries no moment, which no grant writes, so the row would test nothing.
+func requireAnswerClaimedAt(t *testing.T, what string, answer *httptest.ResponseRecorder, want int64) {
+	t.Helper()
+	if want == 0 {
+		t.Fatalf("UNKNOWN: the claim %s names carries no claimed_at, so the row tests nothing", what)
+	}
+	if got, carried := answerClaimedAt(t, answer); !carried || got != want {
+		t.Fatalf("%s answered %d %s: claimed_at %d (carried %t), want %d, the moment of the grant that wrote the claim it names as the role bucket stream's leader holds it",
+			what, answer.Code, strings.TrimSpace(answer.Body.String()), got, carried, want)
+	}
+}
+
+// requireNoClaimedAt fails the row unless answer carries no claimed_at key at all.
+func requireNoClaimedAt(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	if got, carried := answerClaimedAt(t, answer); carried {
+		t.Fatalf("%s answered %d %s: claimed_at %d, want no claimed_at key: the answer names no claim",
+			what, answer.Code, strings.TrimSpace(answer.Body.String()), got)
+	}
+}
+
 // epochConflict is the body of a 409 of POST /v1/roles/set, as a client decodes it.
 type epochConflict struct {
 	Error         string  `json:"error"`
@@ -210,10 +256,104 @@ func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint6
 	return revision, err
 }
 
+// requireRoleReadClaimedAt reads GET /v1/roles/<role> through the rig's routes, after step, and
+// fails the row unless it answers the 200 of a live holder (live) or the 404 holder_lapsed of a
+// lapsed one naming claim's holder at claim's revision, and carries claim's claimed_at. claim is
+// role's claim as the role bucket stream's leader holds it once step has landed.
+func (r *epochAnswerRig) requireRoleReadClaimedAt(t *testing.T, step, role string, live bool, claim store.RoleClaim) {
+	t.Helper()
+	status, reason := http.StatusOK, ""
+	if !live {
+		status, reason = http.StatusNotFound, "holder_lapsed"
+	}
+	answer := r.serve(t, http.MethodGet, "/v1/roles/"+role, "")
+
+	var named struct {
+		Reason        string `json:"reason"`
+		Holder        string `json:"holder"`
+		ClaimRevision uint64 `json:"claim_revision"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &named); err != nil {
+		t.Fatalf("decode %s: %v", answer.Body.String(), err)
+	}
+	if answer.Code != status || named.Reason != reason || named.Holder != claim.HolderSessionID || named.ClaimRevision != claim.Revision {
+		t.Fatalf("GET /v1/roles/%s after %s answered %d %s, want %d (reason %q) naming %s at claim revision %d",
+			role, step, answer.Code, strings.TrimSpace(answer.Body.String()), status, reason, claim.HolderSessionID, claim.Revision)
+	}
+	requireAnswerClaimedAt(t, "GET /v1/roles/"+role+" after "+step, answer, claim.ClaimedAt)
+}
+
+// renewEpochRole renews sessionID's claims through registry as a registration of instance's
+// process renews them (store.Registry.RenewRoleClaims), over sessionID's interest record as the
+// bucket holds it, and answers role's claim as the role bucket stream's leader then holds it. It
+// fails the row as UNKNOWN unless the renewal wrote standing, the claim before it, at a later
+// revision under the same grant and moment, renewed at a moment other than its claimed_at: a
+// renewal stamped in the grant's own millisecond leaves renewed_at equal to claimed_at, and the
+// row could not tell an answer that wrote one from an answer that wrote the other.
+func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance, role string, standing store.RoleClaim) store.RoleClaim {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	record, _, err := registry.RefreshAt(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read %s's interest record: %v", sessionID, err)
+	}
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, nil)
+	if err != nil || !slices.Contains(renewal.Renewed, role) {
+		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
+	}
+	renewed := epochLeaderClaim(t, registry, role)
+	if renewed.Revision <= standing.Revision || renewed.HolderSessionID != sessionID || renewed.GrantID != standing.GrantID ||
+		renewed.ClaimedAt != standing.ClaimedAt || renewed.RenewedAt == renewed.ClaimedAt {
+		t.Fatalf("UNKNOWN: after %s's renewal the leader holds %+v over %+v, not that grant renewed at a moment other than its claimed_at %d, so the row tests nothing",
+			sessionID, renewed, standing, standing.ClaimedAt)
+	}
+	return renewed
+}
+
+// requireClaimedAtFollowsTheGrant is rows I-A14 (live) and I-A15: the role read of a claim the
+// holder's grant wrote, then renewed, then the claim another session's grant wrote over it, each
+// read once its step has landed. Both holders are registered live where live says, and
+// registered nowhere, gone, where it does not. The grants and the renewal go through another
+// listener's store on a clock the row moves (store.WithClock over a clocktest.Fake), so the
+// renewal lands a millisecond past the grant, and the second grant a millisecond past that, with
+// no sleep; the rig's routes read each claim as the role bucket stream's leader holds it.
+func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role string) {
+	t.Helper()
+	rig := newEpochAnswerRig(t)
+	if live {
+		rig.live(t, holder)
+		rig.live(t, next)
+	}
+	stamps := clocktest.New(time.Now())
+	other := openEpochListenerStore(t, rig.client, store.WithClock(stamps.Now))
+
+	granted := mustGrantEpochRole(t, other, holder, holdingProcess, role)
+	if granted.HolderSessionID != holder || granted.ClaimedAt != stamps.Now().UnixMilli() {
+		t.Fatalf("UNKNOWN: the grant of %s left %+v, not a claim of %s claimed at the row's clock %d, so the row tests nothing", role, granted, holder, stamps.Now().UnixMilli())
+	}
+	rig.requireRoleReadClaimedAt(t, holder+"'s grant", role, live, granted)
+
+	stamps.Advance(time.Millisecond)
+	renewed := renewEpochRole(t, other, holder, holdingProcess, role, granted)
+	rig.requireRoleReadClaimedAt(t, holder+"'s renewal", role, live, renewed)
+
+	stamps.Advance(time.Millisecond)
+	taken := mustGrantEpochRole(t, other, next, secondProcess, role)
+	if taken.HolderSessionID != next || taken.ClaimedAt <= granted.ClaimedAt {
+		t.Fatalf("UNKNOWN: %s's grant of %s left %+v, not a claim of %s claimed after %d, so the row tests nothing", next, role, taken, next, granted.ClaimedAt)
+	}
+	rig.requireRoleReadClaimedAt(t, next+"'s grant", role, live, taken)
+}
+
 // I-A, the role answers. Rows I-A1 to I-A8 and I-A13 name a holder, and each carries holder_epoch,
 // the epoch of the claim it names as the role bucket stream's leader holds it
 // (store.Registry.RoleClaimFromLeader). Rows I-A9 to I-A12 name no holder, or a claim that carries
-// no epoch, and carry no holder_epoch key at all.
+// no epoch, and carry no holder_epoch key at all. Rows I-A14 and I-A15 are the role read's 200 and
+// its 404 for a lapsed holder, and each carries claimed_at, the moment in milliseconds of the
+// grant that wrote the claim it names as the leader holds it (store.RoleClaim.ClaimedAt): the
+// holder's renewal leaves it as it was, though that renewal moved renewed_at past it, and another
+// session's grant sets that claim's own, above the first. I-A9 carries no claimed_at key either.
 func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 	t.Parallel()
 
@@ -422,7 +562,7 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireAnswerHolderEpoch(t, "the publish route's 404", answer, want.HolderEpoch())
 	})
 
-	t.Run("I-A9 the role read's 404 for a role nobody claims carries no epoch", func(t *testing.T) {
+	t.Run("I-A9 the role read's 404 for a role nobody claims carries no epoch and no claimed_at", func(t *testing.T) {
 		t.Parallel()
 		rig := newEpochAnswerRig(t)
 
@@ -432,6 +572,7 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 			t.Fatalf("GET of a role nobody claims answered %d, want 404", answer.Code)
 		}
 		requireNoHolderEpoch(t, "GET of a role nobody claims", answer)
+		requireNoClaimedAt(t, "GET of a role nobody claims", answer)
 	})
 
 	t.Run("I-A10 the edge's 409 for a holder outside the caller's projects carries no epoch", func(t *testing.T) {
@@ -517,6 +658,16 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 			t.Fatalf("a send marked with %s, held by the lapsed %s, answered %d %s, want the 404 role_not_kept holder_lapsed naming %s and epoch %d",
 				role, holder, answer.status, answer.raw, holder, want.HolderEpoch())
 		}
+	})
+
+	t.Run("I-A14 the role read's 200 carries the claimed_at of the grant that wrote the claim, which the holder's renewal leaves and another session's grant sets", func(t *testing.T) {
+		t.Parallel()
+		requireClaimedAtFollowsTheGrant(t, true, "ses_epoch_claimed_live", "ses_epoch_claimed_live_next", "epoch-answer-claimed-live")
+	})
+
+	t.Run("I-A15 the role read's 404 for a lapsed holder carries the claimed_at of the grant that wrote that claim, which the holder's renewal leaves and another session's grant sets", func(t *testing.T) {
+		t.Parallel()
+		requireClaimedAtFollowsTheGrant(t, false, "ses_epoch_claimed_gone", "ses_epoch_claimed_gone_next", "epoch-answer-claimed-gone")
 	})
 }
 
