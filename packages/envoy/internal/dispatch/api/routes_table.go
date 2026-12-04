@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -386,6 +387,14 @@ func declareRoute(route routeDecl) routeDecl {
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)
+
+// wholeDurationUnits refuses a duration that would be truncated in a route description.
+func wholeDurationUnits(d, unit time.Duration) int {
+	if d%unit != 0 {
+		panic(fmt.Sprintf("route description: %s is not a whole number of %s units", d, unit))
+	}
+	return int(d / unit)
+}
 
 // countInWords spells out a small count and pluralizes a regular unit.
 func countInWords(n int, unit string) string {

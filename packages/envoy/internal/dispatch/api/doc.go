@@ -52,30 +52,7 @@
 // A v1 route added after the v2 freeze has no Successor until its v2 route exists.
 // testdata/v1-awaiting-v2-routes.txt lists those routes.
 //
-// Use dispatch-route-adopt to merge the route-file layout into a branch that still has the old
-// route table. Run it from packages/envoy of a checkout that contains the command. The branch
-// worktree must be clean.
-//
-//	go run ./cmd/dispatch-route-adopt -C <worktree>
-//	go run ./cmd/dispatch-route-adopt -C <worktree> <revision>
-//
-// The first command merges origin/main under Git or main@origin under Jujutsu. The second command
-// merges the revision you name.
-//
-// Do not merge first. The adopter refuses a merge already in progress and explains how to abandon
-// it and what work that loses. It also refuses uncommitted changes. Commit or stash them under
-// Git, or describe them and start a new commit under Jujutsu.
-//
-// Under Git, git merge --abort abandons that merge. Use git stash -u to stash untracked files too.
-// Under Jujutsu, jj abandon @ abandons the merge. Use jj edit on its first parent if that parent
-// is empty, or jj new on it if it contains work.
-//
-// The adopter names the target tree in each command it prints: git -C <tree> or jj -R <tree>.
-//
-// The adopter reads both sides and the merge base before it merges. It writes the branch’s route
-// changes to route files. It takes routes_table.go, routes_shapes.go and read_classes.go from the
-// side with the new layout. It lists what remains for you to resolve. See the dispatch-route-adopt
-// command documentation.
+// See the dispatch-route-adopt command documentation in cmd/dispatch-route-adopt/main.go.
 //
 // # Rules for API v2
 //
@@ -104,16 +81,6 @@
 // The decoder reads the query and body using the Go types declared by the route row.
 //
 // Dispatch refuses an unknown query key before the route looks up or writes data.
-//
-// POST /api/v2/artifacts/{id}/edits returns 400 REPLACE_FIELDS if a replace operation names a
-// member that replace does not accept.
-//
-// PUT can create a plan at /api/v2/issues/{key}/plans/{id} or an architecture source at
-// /api/v2/projects/{key}/architecture-sources/{owner}/{repo}.
-//
-// PUT /api/v2/issues/{key}/steps/{id} and its /rating and /experiment subroutes can create the
-// step run only if the request supplies the run identity.
-// A write for an unknown run ID without the run identity returns 404 STEP_NOT_FOUND.
 //
 // # API v1 deprecation and successors
 //

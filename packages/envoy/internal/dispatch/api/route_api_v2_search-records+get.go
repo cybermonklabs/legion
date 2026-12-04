@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -19,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
-			strconv.Itoa(int(searchRecordsWindowMax.Hours())) + " hours apart: a request without both, or with a wider window, is 400 " +
+			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
