@@ -1,9 +1,9 @@
 {
   "answer": "404-lapsed-gone",
-  "listener": "0bdf1e8475c6e5afae05aadeb98c6021bd01b981",
-  "base": "253ca49da96560ea3074f04afa1e48077d15272e",
-  "command": "capture.sh 0bdf1e8475c6e5afae05aadeb98c6021bd01b981 404-lapsed-unresponsive 404-lapsed-gone",
-  "run": "job/infra-7348-capture",
+  "listener": "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7",
+  "base": "9f0378a29d2035f00f4c0c05cd877388557b3dcb",
+  "command": "capture.sh e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7 200-holder 200-duplicate 404-lapsed-unresponsive 404-lapsed-gone",
+  "run": "job/infra-7348-capture-6ztks",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -28,6 +28,6 @@
       "Content-Length": "330",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"role legion-acme-acme-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1796347296265)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_epoch\":1796347296268109,\"holder_state\":\"gone\",\"claim_revision\":4,\"claimed_at\":1796347296268,\"last_seen\":1796347296265,\"claim_released\":false}\n"
+    "body": "{\"error\":\"role legion-acme-acme-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1796402037474)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_epoch\":1796402037477035,\"holder_state\":\"gone\",\"claim_revision\":4,\"claimed_at\":1796402037477,\"last_seen\":1796402037474,\"claim_released\":false}\n"
   }
 }
