@@ -38,6 +38,7 @@ import {
 } from "./items";
 import type { Population, Rule } from "./rule";
 import { rule as classString } from "./rules/class-string";
+import { rule as fixedWaits } from "./rules/fixed-waits";
 import { rule as handSql } from "./rules/hand-sql";
 import { rule as headCommentJob } from "./rules/head-comment-job";
 import { rule as junitReader } from "./rules/junit-reader";
@@ -66,8 +67,11 @@ export const r1Rules: readonly Rule[] = [
   headCommentJob,
 ];
 
-/** Rules outside `bun run census:tests`, selected only via `--rule <id>` (e.g. `fixed-waits`). */
-export const extraRules: readonly Rule[] = [];
+/** Rules the check runs only when `--rule <id>` names them: `fixed-waits`, R2's, which
+ *  `bun run lint` runs and `bun run census:tests` does not. `--update`, `--drop` and `--seed`
+ *  with no `--rule` act on every rule, these among them, so a rewrite of the baselines leaves
+ *  none of them behind. */
+export const extraRules: readonly Rule[] = [fixedWaits];
 
 export const allRules: readonly Rule[] = [...r1Rules, ...extraRules];
 
@@ -140,8 +144,9 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   return { ruleIds, base, update, drop, seed };
 }
 
-function selectRules(ruleIds: readonly string[]): readonly Rule[] {
-  if (ruleIds.length === 0) return r1Rules;
+/** The rules `--rule` names, or `whenNone` where it names none. */
+function selectRules(ruleIds: readonly string[], whenNone: readonly Rule[]): readonly Rule[] {
+  if (ruleIds.length === 0) return whenNone;
   const byId = new Map(allRules.map((rule) => [rule.id, rule]));
   const selected: Rule[] = [];
   const seen = new Set<string>();
@@ -188,11 +193,9 @@ function printAndCheckPopulations(
 async function runDrop(
   repoRoot: string,
   rules: readonly Rule[],
-  prs: readonly string[],
-  explicitRules: boolean
+  prs: readonly string[]
 ): Promise<number> {
-  const targets = explicitRules ? rules : allRules;
-  for (const rule of targets) {
+  for (const rule of rules) {
     const rel = baselineRelPath(rule.id);
     const existing = readOptionalDiskFile(repoRoot, rel);
     if (existing === undefined) continue;
@@ -363,7 +366,8 @@ async function runCheck(
       }
     } else {
       for (const item of headItems) {
-        console.log(`  ${item.file}: ${item.content}`);
+        const at = item.line === undefined ? "" : `:${item.line}`;
+        console.log(`  ${item.file}${at}: ${item.content}`);
       }
     }
 
@@ -407,12 +411,15 @@ async function runCheck(
 
 export async function main(argv: readonly string[]): Promise<number> {
   const args = parseArgs(argv);
-  const rules = selectRules(args.ruleIds);
+  // With no --rule, a rewrite of the baselines takes every rule and the check (`bun run
+  // census:tests`) takes R1's alone.
+  const rewrites = args.update || args.drop.length > 0 || args.seed.length > 0;
+  const rules = selectRules(args.ruleIds, rewrites ? allRules : r1Rules);
   const repoRoot = findRepoRoot(process.cwd());
   const needed = populationsNeededBy(rules);
 
   if (args.drop.length > 0) {
-    return runDrop(repoRoot, rules, args.drop, args.ruleIds.length > 0);
+    return runDrop(repoRoot, rules, args.drop);
   }
   if (args.update) {
     return runUpdate(repoRoot, rules, needed);

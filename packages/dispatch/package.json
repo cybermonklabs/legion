@@ -35,7 +35,7 @@
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "census:tests": "bun e2e/tools/census/census.ts",
-    "lint": "bunx biome check web/src e2e"
+    "lint": "bunx biome check web/src e2e && bun e2e/tools/census/census.ts --rule fixed-waits"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

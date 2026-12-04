@@ -60,3 +60,62 @@ import { expect, test } from "bun:test";
 test("collected", () => {
   expect(1).toBe(1);
 });
+=== wait-once
+import { test } from "bun:test";
+test("waits once", async () => {
+  await Bun.sleep(5);
+});
+=== wait-twice
+import { test } from "bun:test";
+test("waits twice", async () => {
+  await Bun.sleep(5);
+  await Bun.sleep(5);
+});
+=== wait-promise-50
+import { test } from "bun:test";
+test("waits on a timer", async () => {
+  await new Promise((resolve) =>
+    setTimeout(resolve, 50)
+  );
+});
+=== wait-promise-60
+import { test } from "bun:test";
+test("waits on a timer", async () => {
+  await new Promise((resolve) =>
+    setTimeout(resolve, 60)
+  );
+});
+=== wait-module
+export async function pause() {
+  await Bun.sleep(8);
+}
+=== wait-under-ignore
+import { test } from "bun:test";
+test("waits under a suppression of the plugin", async () => {
+  // biome-ignore lint/plugin/no-fixed-wait: x
+  await Bun.sleep(9);
+});
+=== wait-under-ignore-all
+// biome-ignore-all lint: x
+import { test } from "bun:test";
+test("waits in a file that suppresses every rule", async () => {
+  await Bun.sleep(10);
+});
+=== wait-in-ignore-range
+import { test } from "bun:test";
+test("waits inside a suppressed range", async () => {
+  // biome-ignore-start lint/plugin: x
+  await Bun.sleep(11);
+  // biome-ignore-end lint/plugin: x
+});
+=== ignore-other-rule
+import {
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
+  fireEvent,
+} from "@testing-library/react";
+import { test } from "bun:test";
+test("blurs", () => {
+  fireEvent.blur(document.body);
+});
+=== malformed-code
+const = ;

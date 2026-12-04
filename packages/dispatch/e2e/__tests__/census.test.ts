@@ -1,9 +1,15 @@
 /** Job: bun test cannot verify the census CLI's baseline comparisons, revision reads, or base
  *  resolution on its own, so these rows run the census command in scratch git repositories.
  *
- *  Covers plan rows G-1 through G-21, I-1, and B-1 through B-5 for `e2e/tools/census/`.
- *  All planted rule inputs live in `fixtures/census/command.txt` so this test file holds no item
- *  of any census rule.
+ *  Covers plan rows G-1 through G-21, I-1, B-1 through B-5, and, for the `fixed-waits` rule,
+ *  A-1 through A-10 and F-1 through F-4 for `e2e/tools/census/`. G-22 is this change's own: a
+ *  rewrite with no `--rule` takes `fixed-waits` too, and the check with no `--rule` does not.
+ *  All planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
+ *  `fixtures/census/waits.txt`), so this test file holds no item of any census rule.
+ *
+ *  F-1 to F-4 read four reports of the pinned Biome kept under `fixtures/census/`, each written
+ *  by the command beside its row from `packages/dispatch` and then formatted by Biome with the
+ *  root config, so that `biome check` passes them; the JSON value is the one Biome printed.
  */
 
 import { expect, test } from "bun:test";
@@ -14,6 +20,8 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { readRevisionPopulations, readWorkingTreePopulations } from "../tools/census/files";
+import type { CensusFile, Item } from "../tools/census/rule";
+import { rule as fixedWaits, waitsOfReport } from "../tools/census/rules/fixed-waits";
 
 const censusScript = resolve(import.meta.dir, "..", "tools", "census", "census.ts");
 const fixturePath = join(import.meta.dir, "fixtures", "census", "command.txt");
@@ -1112,4 +1120,250 @@ test("B-5: no origin/main to fetch exits 1 naming main", () => {
   const result = runCensus(repo, ["--rule", "stopped-write-note"]);
   expect(result.exitCode).toBe(1);
   expect(result.output.toLowerCase()).toContain("main");
+});
+
+const waitsFile = "packages/dispatch/web/src/waits.test.ts";
+
+/** The items `fixed-waits` finds in one planted file, by the rule's own Biome run. */
+async function waitsIn(path: string, text: string): Promise<Item[]> {
+  return [...(await fixedWaits.find([{ path, text }]))];
+}
+
+/** An item's line of a baseline without a number. */
+function entryOf(item: Item): string {
+  return `${item.file}\t${item.content}`;
+}
+
+/** A repository whose base lists the one wait of `wait-once` in the allow-list. */
+async function allowListedWait(): Promise<{ repo: RepoHandle; base: string; wait: Item }> {
+  const repo = createRepo({ [waitsFile]: fixture("wait-once") });
+  const [wait, ...more] = await waitsIn(waitsFile, fixture("wait-once"));
+  if (wait === undefined || more.length > 0) throw new Error("wait-once holds one wait");
+  writeBaseline(repo.root, "fixed-waits", [entryOf(wait)]);
+  const base = commitAll(repo, "the allow-list lists the wait");
+  return { repo, base, wait };
+}
+
+test("G-22: a rewrite with no --rule takes fixed-waits too, and the check with no --rule does not", async () => {
+  const repo = createRepo({ [waitsFile]: fixture("wait-once") });
+  const [wait] = await waitsIn(waitsFile, fixture("wait-once"));
+  const [gone] = await waitsIn("packages/dispatch/e2e/gone.ts", fixture("wait-module"));
+  if (wait === undefined || gone === undefined) throw new Error("the fixtures hold a wait each");
+  writeBaseline(repo.root, "fixed-waits", [entryOf(wait), entryOf(gone)]);
+  commitAll(repo, "an allow-list with a stale line");
+
+  const update = runCensus(repo, ["--update"]);
+  expect(update.exitCode).toBe(0);
+  expect(readBaselineLines(repo.root, "fixed-waits")).toEqual([entryOf(wait)]);
+
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "an empty allow-list");
+  const check = runCensus(repo, ["--base", base]);
+  expect(check.output).not.toContain("fixed-waits");
+  expect(check.exitCode).toBe(0);
+});
+
+test("A-1: an old wait listed in the allow-list passes", async () => {
+  const { repo, base, wait } = await allowListedWait();
+  expect(wait.line).toBe(3);
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("no-fixed-wait");
+  expect(result.output).toContain(`${waitsFile}:3: ${wait.content}`);
+});
+
+test("A-2: an identical second call in the same file fails, naming both lines", async () => {
+  const { repo, base, wait } = await allowListedWait();
+  writeFiles(repo.root, { [waitsFile]: fixture("wait-twice") });
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain(
+    `fixed-waits: new item: ${waitsFile}: ${wait.content} (lines 3, 4)`
+  );
+});
+
+test("A-3: adding the second call's line to the allow-list fails against the base", async () => {
+  const { repo, base, wait } = await allowListedWait();
+  writeFiles(repo.root, { [waitsFile]: fixture("wait-twice") });
+  writeBaseline(repo.root, "fixed-waits", [entryOf(wait), entryOf(wait)]);
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain(`fixed-waits: added entry: ${entryOf(wait)}`);
+  expect(result.output).not.toContain("new item");
+});
+
+test("A-4: a removed wait leaves a warning and passes", async () => {
+  const { repo, base, wait } = await allowListedWait();
+  writeFiles(repo.root, { [waitsFile]: fixture("clean-web-test") });
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain(`fixed-waits: stale: ${entryOf(wait)}`);
+});
+
+test("A-5: a listed multi-line new Promise whose timer changes is a new item and a stale line", async () => {
+  const repo = createRepo({ [waitsFile]: fixture("wait-promise-50") });
+  const [before] = await waitsIn(waitsFile, fixture("wait-promise-50"));
+  const [after] = await waitsIn(waitsFile, fixture("wait-promise-60"));
+  if (before === undefined || after === undefined) throw new Error("each fixture holds a wait");
+  expect(before.content).toContain("50");
+  writeBaseline(repo.root, "fixed-waits", [entryOf(before)]);
+  const base = commitAll(repo, "the allow-list lists the 50 ms wait");
+
+  writeFiles(repo.root, { [waitsFile]: fixture("wait-promise-60") });
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain(`fixed-waits: new item: ${entryOf(after).replace("\t", ": ")}`);
+  expect(result.output).toContain(`fixed-waits: stale: ${entryOf(before)}`);
+});
+
+test("A-6: a wait in product code is no item", () => {
+  const repo = createRepo({ "packages/dispatch/web/src/features/x/y.tsx": fixture("wait-module") });
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "product code");
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("(0 items)");
+});
+
+/** Runs `fixed-waits` over a tree that plants `wait-module` at each of `paths`, with an empty
+ *  allow-list, and holds that each is a new item: so the census handed each to Biome. */
+async function eachHandedToBiome(paths: readonly string[]): Promise<void> {
+  const repo = createRepo(Object.fromEntries(paths.map((path) => [path, fixture("wait-module")])));
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "a wait in each file");
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  for (const path of paths) {
+    const [wait] = await waitsIn(path, fixture("wait-module"));
+    if (wait === undefined) throw new Error(`wait-module holds a wait at ${path}`);
+    expect(result.output).toContain(`fixed-waits: new item: ${path}: ${wait.content} (line 2)`);
+  }
+}
+
+test("A-7: a wait in each of x.spec.mts, x_test.cts and x.Test.TS under web/src is an item each", async () => {
+  await eachHandedToBiome([
+    "packages/dispatch/web/src/x.spec.mts",
+    "packages/dispatch/web/src/x_test.cts",
+    "packages/dispatch/web/src/x.Test.TS",
+  ]);
+});
+
+test("A-8: the census hands Biome acceptance drivers, upper-case extensions and its own files", async () => {
+  await eachHandedToBiome([
+    "packages/dispatch/e2e/acceptance/x.mts",
+    "packages/dispatch/e2e/x.JS",
+    "packages/dispatch/e2e/__tests__/census.test.ts",
+    "packages/dispatch/e2e/tools/census/census.ts",
+  ]);
+});
+
+/** Runs `fixed-waits` over one planted file, with an empty allow-list, and holds that it fails
+ *  naming the file's one wait, its file and its line. */
+async function failsNaming(path: string, text: string, line: number): Promise<void> {
+  const repo = createRepo({ [path]: text });
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "an unlisted wait");
+  const [wait, ...more] = await waitsIn(path, text);
+  if (wait === undefined || more.length > 0) throw new Error(`${path} holds one wait`);
+  expect(wait.line).toBe(line);
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain(`${path}:${line}: ${wait.content}`);
+  expect(result.output).toContain(`fixed-waits: new item: ${path}: ${wait.content} (line ${line})`);
+}
+
+test("A-9: an unlisted wait under a biome-ignore of the plugin fails, naming it", async () => {
+  await failsNaming(waitsFile, fixture("wait-under-ignore"), 4);
+});
+
+test("A-10: an unlisted wait in a file that starts with biome-ignore-all fails, naming it", async () => {
+  await failsNaming(waitsFile, fixture("wait-under-ignore-all"), 4);
+});
+
+test("A-10: an unlisted wait inside a biome-ignore-start range fails, naming it", async () => {
+  await failsNaming(waitsFile, fixture("wait-in-ignore-range"), 4);
+});
+
+test("A-10: F-2's file, whose biome-ignore names another rule, passes", () => {
+  // F-2's file holds a biome-ignore of a root-config rule; its comment is planted as it stands.
+  const otherRule =
+    "packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx";
+  const repo = createRepo({ [otherRule]: fixture("ignore-other-rule") });
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "a biome-ignore of another rule");
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("(0 items)");
+});
+
+const capturedDirectory = join(import.meta.dir, "fixtures", "census");
+
+function captured(name: string): string {
+  return readFileSync(join(capturedDirectory, name), "utf8");
+}
+
+/** The one path a captured report names: the path its input was handed to Biome under. */
+function reportedPath(report: string): string {
+  const { diagnostics } = JSON.parse(report) as {
+    readonly diagnostics: readonly { readonly location: { readonly path: string } }[];
+  };
+  const paths = [...new Set(diagnostics.map((diagnostic) => diagnostic.location.path))];
+  expect(paths.length).toBe(1);
+  return paths[0] ?? "";
+}
+
+// F-1, captured from packages/dispatch, $scratch a directory of `mktemp -d`:
+//   cp e2e/__tests__/fixtures/census/waits.txt "$scratch/x.e2e.ts"
+//   ../../node_modules/.bin/biome lint --config-path=biome/fixed-waits.json --reporter=json \
+//     --max-diagnostics=none "$scratch/x.e2e.ts" > e2e/__tests__/fixtures/census/biome-plugin.json
+test("F-1: the reader makes each plugin diagnostic of a captured report an item", () => {
+  const report = captured("biome-plugin.json");
+  const path = "packages/dispatch/e2e/x.e2e.ts";
+  const file: CensusFile = { path, text: captured("waits.txt") };
+  expect(waitsOfReport(report, new Map([[reportedPath(report), file]]))).toEqual([
+    { file: path, content: "page.waitForTimeout(500)", line: 9 },
+    { file: path, content: "Bun.sleep(100)", line: 10 },
+    { file: path, content: "sleep(20)", line: 11 },
+    { file: path, content: "new Promise((resolve) => setTimeout(resolve, 50) )", line: 12 },
+  ]);
+});
+
+// F-2, captured from packages/dispatch:
+//   ../../node_modules/.bin/biome lint --config-path=biome/fixed-waits.json --reporter=json \
+//     --max-diagnostics=none web/src/features/issue-page/shared-controls.options.test.tsx \
+//     > e2e/__tests__/fixtures/census/biome-unused-suppression.json
+test("F-2: an unused suppression of a root-config rule is no item and no error", () => {
+  const report = captured("biome-unused-suppression.json");
+  expect(report).toContain('"category": "suppressions/unused"');
+  const named = "web/src/features/issue-page/shared-controls.options.test.tsx";
+  const file: CensusFile = { path: `packages/dispatch/${named}`, text: "" };
+  expect(waitsOfReport(report, new Map([[named, file]]))).toEqual([]);
+});
+
+// F-3, captured from packages/dispatch, $scratch a directory of `mktemp -d`:
+//   printf 'const = ;\n' > "$scratch/x.ts"
+//   ../../node_modules/.bin/biome lint --config-path=biome/fixed-waits.json --reporter=json \
+//     --max-diagnostics=none "$scratch/x.ts" > e2e/__tests__/fixtures/census/biome-parse-error.json
+test("F-3: a parse error fails the rule by name, in the reader and in the command", () => {
+  const report = captured("biome-parse-error.json");
+  const path = "packages/dispatch/e2e/x.ts";
+  const file: CensusFile = { path, text: fixture("malformed-code") };
+  const named = `fixed-waits: Biome reported parse at ${path}:1:7`;
+  expect(() => waitsOfReport(report, new Map([[reportedPath(report), file]]))).toThrow(named);
+
+  const repo = createRepo({ [path]: fixture("malformed-code") });
+  writeBaseline(repo.root, "fixed-waits", []);
+  const base = commitAll(repo, "a malformed code file");
+  const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain(named);
+});
+
+// F-4, captured from packages/dispatch, $scratch an empty directory of `mktemp -d`:
+//   ../../node_modules/.bin/biome lint --config-path=biome/fixed-waits.json --reporter=json \
+//     --max-diagnostics=none "$scratch" > e2e/__tests__/fixtures/census/biome-no-files.json
+test("F-4: a report that checked no file fails the rule by name", () => {
+  expect(() => waitsOfReport(captured("biome-no-files.json"), new Map())).toThrow(
+    "fixed-waits: Biome's report checked no file"
+  );
 });

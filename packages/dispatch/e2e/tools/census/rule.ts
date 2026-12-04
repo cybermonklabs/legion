@@ -29,8 +29,11 @@ import * as ts from "typescript";
  *  (`packages/dispatch/e2e/x.e2e.ts`, `packages/proof-editor/tests/y.test.ts`), and its text. */
 export type CensusFile = { readonly path: string; readonly text: string };
 
-/** One item of one rule: the file it stands in (as CensusFile.path) and its content, one line. */
-export type Item = { readonly file: string; readonly content: string };
+/** One item of one rule: the file it stands in (as CensusFile.path) and its content, one line.
+ *  `line` is the line the item starts on (1-based), where a rule gives one (`fixed-waits` does):
+ *  the census prints it beside the item and names it in a `new item` error, and it is never part
+ *  of a key, a baseline line or a comparison, so moving an item within its file changes nothing. */
+export type Item = { readonly file: string; readonly content: string; readonly line?: number };
 
 /** The populations of the plan's W3 "Populations", plus `web-code` (every code file of web/src,
  *  which `row-guard` reads). The core worker's `files.ts` decides membership; a rule only names

@@ -185,6 +185,26 @@ function multisetOfItems(items: readonly Item[]): Map<string, number> {
   return counts;
 }
 
+/** The lines of the items of each file and content, in order, for items whose rule gives one. */
+function linesOfItems(items: readonly Item[]): Map<string, number[]> {
+  const lines = new Map<string, number[]>();
+  for (const item of items) {
+    if (item.line === undefined) continue;
+    const key = itemPairKey(item.file, item.content);
+    const list = lines.get(key) ?? [];
+    list.push(item.line);
+    lines.set(key, list);
+  }
+  for (const list of lines.values()) list.sort((a, b) => a - b);
+  return lines;
+}
+
+/** ` (line 12)` or ` (lines 12, 40)`, or nothing for no line. */
+function linesSuffix(lines: readonly number[] | undefined): string {
+  if (lines === undefined || lines.length === 0) return "";
+  return ` (${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")})`;
+}
+
 function multisetOfItemEntries(entries: readonly ItemEntry[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const entry of entries) {
@@ -326,6 +346,7 @@ export async function compareRule(options: {
 
   // 1. Head items vs head baseline (unnumbered lines match first, so stale reports numbered ones)
   const headMultiset = multisetOfItems(headItems);
+  const headLines = linesOfItems(headItems);
   const baselineGroups = new Map<
     string,
     { file: string; content: string; unnumbered: number; numbered: string[] }
@@ -356,8 +377,9 @@ export async function compareRule(options: {
     const content = pair.slice(tab + 1);
 
     if (actual > totalAllowed) {
+      const where = linesSuffix(headLines.get(pair));
       for (let i = 0; i < actual - totalAllowed; i += 1) {
-        errors.push(`${rule.id}: new item: ${file}: ${content}`);
+        errors.push(`${rule.id}: new item: ${file}: ${content}${where}`);
       }
     } else if (totalAllowed > actual) {
       const matchedUnnumbered = Math.min(actual, unnumbered);
