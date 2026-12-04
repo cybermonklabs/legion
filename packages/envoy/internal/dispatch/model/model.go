@@ -1211,7 +1211,7 @@ type AskAnswerWithTree struct {
 // It is the read's own shape rather than fields on AskResolution itself, for the reason
 // AskAnswerWithTree gives: the resolution is part of an event payload's shape, and no payload
 // gains a tree field. Every read that answers a resolution answers it with this shape - an ask
-// read, a search hit's ask and a related item's.
+// read and a search hit's ask.
 type AskResolutionWithTree struct {
 	AskResolution
 	// ReasonTree is the ProseMirror tree Reason is shown as, present only for a caller that sent

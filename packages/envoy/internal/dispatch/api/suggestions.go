@@ -292,8 +292,8 @@ type relatedInput struct {
 	// related_checks row. The no-write route leaves it false.
 	record bool
 	// trees says the caller sent `Dispatch-Trees: 1` (wantsDisplayTrees), so each snippet an item
-	// carries comes with its tree (relatedSearch). The two forms of the related route set it from
-	// their request, and a write's own check leaves it false and computes no tree.
+	// carries comes with its tree (relatedSearch). answerRelated sets it from the request
+	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
 	trees bool
 }
 
@@ -1031,9 +1031,6 @@ func relatedAskStates(ctx context.Context, q queryer, items []model.SearchResult
 	return states, nil
 }
 
-// suggestionFromResult is one search hit as the related-item check offers it: an ask with its
-// state alone, and any other item with its snippet and, where the hit carries one, the tree of
-// that snippet (relatedSearch).
 func suggestionFromResult(result model.SearchResult, state string) model.WriteSuggestion {
 	item := model.WriteSuggestion{
 		Kind:     result.Kind,

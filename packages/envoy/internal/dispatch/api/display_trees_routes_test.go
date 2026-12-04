@@ -515,10 +515,10 @@ const (
 	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
 )
 
-// relatedAsked is the title and text every related read of this walk asks about: the words of the
-// two questions seedStoredTexts writes on issues of their own (seedRelatedQuestions), so the
-// check's three places, one to an owner, hold both - an answered question and a resolved one -
-// and no issue of the seed holds a word of it but through them.
+// relatedAsked is the title and text every related read of this walk asks about. The check's
+// three places, one to an owner, hold the two questions seedRelatedQuestions writes, each an ask
+// item that carries its state and no text, and the drive issue ("The drive reads every row"),
+// whose snippet, which matches "row", is the one related.[].snippet each related read answers.
 var relatedAsked = map[string]any{
 	"title": "The ledger and the rows of its page",
 	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
@@ -1834,10 +1834,10 @@ func (w *driveWorld) askBlock(t *testing.T, target, blockID string) string {
 }
 
 // seedRelatedQuestions writes the two questions the related reads of this walk find
-// (relatedAsked): each on an issue of its own, whose title and spec share no word with what those
-// reads ask about, so the question is the one item of its owner the check can offer and the
-// check's three places, one to an owner, hold both. One is answered with a text and a chosen
-// label and the other resolved with a reason, which no one ask is both of.
+// (relatedAsked), each on an issue of its own, so that each is the one item of its owner the
+// check can offer: one answered with a text and a chosen label, and one resolved with a reason.
+// A related item's ask carries its state alone, so neither fills a text of those reads: they
+// hold two of the check's three places, and the drive issue holds the third (relatedAsked).
 func (w *driveWorld) seedRelatedQuestions(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,

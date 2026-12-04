@@ -1058,9 +1058,9 @@ func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
 }
 
 // newAskResolutionWithTree is why an ask no longer needs an answer, with the tree of that
-// reason, and nil where no resolution settled it. A search hit's ask and a related item's ask
-// both read one. An ask read shapes its own resolution and registers that reason with the rest
-// of the ask's texts (shapedAsk.shape), so the one walk names every text of an ask exactly once.
+// reason, and nil where no resolution settled it. A search hit's ask reads one. An ask read
+// shapes its own resolution and registers that reason with the rest of the ask's texts
+// (shapedAsk.shape), so the one walk names every text of an ask exactly once.
 // Dispatch's own words on a decline are no stored text and carry no tree.
 func newAskResolutionWithTree(resolution *model.AskResolution, reader *displayTreeReader) *model.AskResolutionWithTree {
 	if resolution == nil {
