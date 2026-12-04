@@ -12,7 +12,7 @@
 - The replay does not send the writes of other projects (2.6% of the window).
 - The replay does not reproduce browser tabs beyond 2 streams.
 - The replay does not reproduce embeddings.
-- The copy runs the Dispatch commit the run's state.json records (`up --dispatch-commit`, or a later `redeploy` or `rollout`), not the outage's `35efd326` unless that is the commit. `git log 35efd326..<that commit> -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` lists the Dispatch commits between the two. The 29 commits up to `9b92ac14`, the build of INFRA-598's measured runs, are in dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md.
+- The copy runs the Dispatch commit that each step's `meta.json` records as `build_commit` (`up --dispatch-commit`, or a later `redeploy` or `rollout`), not the outage's `35efd326` unless that is the commit. `git log 35efd326..<that commit> -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` lists the Dispatch commits between the two. The 29 commits up to `9b92ac14`, the build of INFRA-598's measured runs, are in dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md.
 - The copy has no cloud-sql-proxy sidecar. In production, the sidecar uses 0.14 to 0.19 cores (BG-11).
 - Postgres runs in a pod, not in Cloud SQL. The copy turns `track_commit_timestamp` on and installs the commit-time trigger.
 - The copy's database serves only Dispatch, with no synthetic load for the secrets broker and Legion's daemons that production's instance also serves. This holds for the 4 vCPU database too.

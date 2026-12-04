@@ -3,9 +3,9 @@ body: |-
   The load test (`packages/envoy/loadtest/`) documents itself: `loadgen --help` lists every command,
   `loadgen <command> -h` gives its flags, files and what their fields mean, `loadgen tables -h` gives
   every column of `TABLES.md`, and `browsertype` and each script print their help on `--help` or
-  `-h`. Each help request prints on stdout and exits 0, and a flag a `loadgen` command refuses
-  exits 2 and names the reason. The README is a short guide, and dated readings are Dispatch
-  documents.
+  `-h`. Each help request prints on stdout and exits 0. A flag that `loadgen`'s flag parser rejects
+  (an unknown flag, or a missing or malformed value) exits 2 and names the reason; any other
+  refusal exits 1. The README is a short guide, and dated readings are Dispatch documents.
 time: 2026-12-04T00:18:07Z
 custom:
     Issue: pr6980
