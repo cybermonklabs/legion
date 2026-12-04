@@ -129,6 +129,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go deliveryHub.startLocked go#2":                             {apiSystemWork, whyHubLoop},
 	"delivery_live_hub.go deliveryHub.startLocked go#3":                             {apiSystemWork, whyHubLoop},
 	"delivery_live_hub.go deliveryHub.startLocked lifetime#1":                       {apiSystemWork, whyHubLoop},
+	"delivery_live_hub_freshness.go deliveryHub.readFreshness readContext#1":        {apiSystemWork, "the read of the delivery freshness row after each LISTEN of the hub's listener, on the hub's read context, which carries the mark: system work under the mark, reading delivery_settings, machinery no viewer narrows"},
 	"delivery_live_hub_intake.go deliveryHub.catchUpChanges readContext#1":          {apiSystemWork, whyHubLoop},
 	"delivery_live_hub_intake.go deliveryHub.readChangeCursor readContext#1":        {apiSystemWork, whyHubLoop},
 	"delivery_live_hub_intake.go deliveryHub.seedEvents go#1":                       {apiSystemWork, whyHubLoop},

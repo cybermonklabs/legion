@@ -27,7 +27,9 @@ body: |-
   (`projects.closing_since`). After that write commits, Dispatch stamps its visibility
   (`projects.closing_seen_at`). The switch returns `409 DEVELOPER_BOX_TOKENS_LIVE` until the
   stamp is 60 seconds old. It then asks the broker for the count: a positive count returns the
-  same 409, and a failed count returns `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE`. A zero count holds
+  same 409, and a failed count returns `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE`, carrying the
+  broker's own `Retry-After` where the broker's 503 named one, as it does while it cannot read the
+  key set of the issuer of Dispatch's account token. A zero count holds
   even if a broker store or Dispatch's closing transaction commits late. Completing the switch
   or switching back to public clears both timestamps.
   No route mounts the switch yet: the project-access route calls it once that route takes

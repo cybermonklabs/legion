@@ -11,7 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // developerBoxSettle is measured from the closing state's visibility stamp on the database's
@@ -44,9 +47,11 @@ func lockClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // Only once the stamp is at least developerBoxSettle old does the switch ask the broker for the
 // count, with no transaction holding the project's lock. The count waits for stores that already
 // hold the broker's project lock. A store that takes that lock later checks the age of its answers
-// then. If the count is zero, the final transaction checks the owner again and completes the switch
 // only if the closing state is still the one the first transaction read. The owner's switch to
-// public ends the closing state (access.SetVisibility).
+// public ends the closing state (access.SetVisibility). A count the broker did not answer is 503
+// DEVELOPER_BOX_TOKENS_UNAVAILABLE, carrying the wait the broker's own 503 named as Retry-After
+// (countUnansweredWait), as it names one while it cannot read the key set of the issuer of
+// Dispatch's own account token.
 //
 // It answers the access as the last transaction it committed left it, and the events each of them
 // appended, alongside any refusal or other failure.
@@ -115,8 +120,10 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	count, err := s.deps.AgentSecrets.DeveloperBoxTokens(ctx, key)
 	if err != nil {
 		slog.Warn("dispatch: the secrets broker did not answer the developer-box token count", "project", key, "error", err)
-		return current, committed, errorf(apicode.DeveloperBoxTokensUnavailable,
+		refusal := errorf(apicode.DeveloperBoxTokensUnavailable,
 			"the switch to private waits for the secrets broker's count of the developer-box tokens that list the project, and the broker did not answer it: %s stays closing, and a later switch completes it", key)
+		refusal.retryAfter = countUnansweredWait(err, time.Now())
+		return current, committed, refusal
 	}
 	if count.Live > 0 {
 		last := ""
@@ -148,6 +155,23 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 	slog.Info("dispatch: a switch to private completed", "project", key, "closing_since", since)
 	return private, append(committed, completed), nil
+}
+
+// countUnansweredWait is the Retry-After, in whole seconds, of the switch's 503 for a count the
+// broker did not answer (err, from cipher.Client.DeveloperBoxTokens): the wait the broker's own 503
+// named (cipher.Error.RetryAfter, as serverwait.Read reads it at now), rounded up to whole seconds,
+// as the broker answers while it cannot read the key set of the issuer of Dispatch's own account
+// token (ISSUER_UNAVAILABLE), so the owner's next switch comes no sooner than the broker asked; 0,
+// no Retry-After, for every other failure, a 503 that names no wait among them.
+func countUnansweredWait(err error, now time.Time) int {
+	var brokerErr *cipher.Error
+	if !errors.As(err, &brokerErr) || brokerErr.Status != http.StatusServiceUnavailable {
+		return 0
+	}
+	if wait, _ := serverwait.Read(http.Header{"Retry-After": {brokerErr.RetryAfter}}, now); wait > 0 {
+		return ratelimit.RetryAfterSeconds(wait)
+	}
+	return 0
 }
 
 // answerSwitchToPrivate runs the switch outside the project access write's own transaction
