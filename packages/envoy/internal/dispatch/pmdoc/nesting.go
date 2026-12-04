@@ -40,7 +40,6 @@ type nestingGuard struct {
 	withChild bool
 }
 
-// nestingRefusalKey holds the nestingError for the first block nestingGuard refused.
 var nestingRefusalKey = parser.NewContextKey()
 
 // Open asks the parser first, so only a block it opens is held to the bound: goldmark offers a line
@@ -87,8 +86,6 @@ func opensPastBound(parent ast.Node, opens int) bool {
 	return false
 }
 
-// typedNesting is how many typed blocks stand around a block opened under parent, parent among
-// them. nestingGuard holds the walk within maxNesting blocks.
 func typedNesting(parent ast.Node) int {
 	typed := 0
 	for node := parent; node.Kind() != ast.KindDocument; node = node.Parent() {
@@ -163,15 +160,11 @@ type imageNesting struct {
 	goldmarkLinkParser
 }
 
-// goldmarkLinkParser is goldmark's link parser: an inline parser that also closes the labels a
-// block leaves open.
 type goldmarkLinkParser interface {
 	parser.InlineParser
 	parser.CloseBlocker
 }
 
-// imageNestingKey holds, while a document parses, how deeply each image imageNesting made nests
-// its marks (markNesting).
 var imageNestingKey = parser.NewContextKey()
 
 func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
@@ -267,7 +260,6 @@ func markNesting(root ast.Node, measured map[*ast.Image]int) int {
 	}
 }
 
-// displayParseKey marks a parse the display reader runs (markdownReader.read).
 var displayParseKey = parser.NewContextKey()
 
 // nestingRefusal is the refusal of root, parsed from source with pc, for markdown nested past a
@@ -320,10 +312,8 @@ func (e nestingError) Error() string {
 
 func (nestingError) Unwrap() error { return ErrSchema }
 
-// blockBound is what maxNesting allows, as a refusal names it.
 var blockBound = fmt.Sprintf("a document nests at most %d blocks (quotes, lists and their items, typed blocks and footnote definitions)", maxNesting)
 
-// typedBlockBound is what maxTypedNesting allows, as a refusal names it.
 var typedBlockBound = fmt.Sprintf("a document nests at most %d typed blocks", maxTypedNesting)
 
 // renderedNesting is err, the parser's refusal of the markdown doc renders to, with a refusal of
@@ -379,8 +369,6 @@ func blockNesting(node *Node, typedOnly bool) int {
 // maxNesting blocks deep, makes trees about a tenth as deep.
 const MaxTreeDepth = 1_000
 
-// treeDepthError is the refusal of a node depth levels below the document, or nil when it stands
-// within MaxTreeDepth.
 func treeDepthError(depth int) error {
 	if depth <= MaxTreeDepth {
 		return nil
@@ -406,8 +394,6 @@ const maxNodeAttrNesting = ygoValueNesting
 // past what it encodes, and writing it back through ygo would panic.
 const maxMarkAttrNesting = ygoValueNesting - 1
 
-// attrNestingError is the refusal of an attribute in attrs whose value nests past limit arrays and
-// objects, or nil. attrs belong to the node or mark (kind) of type typ.
 func attrNestingError(kind, typ string, attrs Attrs, limit int) error {
 	for name, value := range attrs {
 		if nestsPast(value, limit) {
@@ -417,8 +403,6 @@ func attrNestingError(kind, typ string, attrs Attrs, limit int) error {
 	return nil
 }
 
-// nestsPast reports whether value holds arrays and objects nested more than limit deep. It
-// recurses at most limit+1 times.
 func nestsPast(value any, limit int) bool {
 	past := func(items iter.Seq[any]) bool {
 		if limit < 1 {

@@ -55,6 +55,7 @@ function fakeEditor() {
 test("a party picked after a `](` typed in a document is its mention", async () => {
   const restore = [
     spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
+    spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "search").mockResolvedValue(searchResponse([])),

@@ -117,12 +117,10 @@ func renderSpanless(doc *Node) (string, error) {
 // tables' spans add, and the next has what is left.
 type SpanBudget struct{ cells int }
 
-// NewSpanBudget is a whole budget.
 func NewSpanBudget() *SpanBudget {
 	return &SpanBudget{cells: maxSpanCells}
 }
 
-// Render is Render spending b.
 func (b *SpanBudget) Render(doc *Node) (string, error) {
 	r, err := render(doc, b.cells)
 	if err != nil {
@@ -132,8 +130,6 @@ func (b *SpanBudget) Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// RenderWithBlockOffsets renders a document and records each identified block's
-// byte range in the returned markdown. It validates doc first.
 func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(doc, true)
 }
@@ -145,8 +141,6 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(d.doc, false)
 }
 
-// renderWithBlockOffsets is the markdown of doc and its blocks' byte ranges in it, validating doc
-// first only when validate says so (renderDocument).
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
 	r, err := renderDocument(doc, maxSpanCells, validate, false)
 	if err != nil {
@@ -155,8 +149,6 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 	return r.b.String(), r.blockOffsets, nil
 }
 
-// render writes doc, its tables' spans adding at most spanCells empty cells (tableGrid), after
-// validating doc.
 func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
@@ -210,9 +202,6 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-// renderBlocks writes doc's blocks, an empty code block in a typed block in a spread list item as
-// its fences alone when bareEmptyCode says so, its tables' spans adding at most spanCells cells,
-// recording the layout of its top-level blocks when recordLayout says so.
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
@@ -236,8 +225,6 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCe
 	return r
 }
 
-// holdsBrowserOnlyShape reports whether markdown, read as Parse reads it, holds a shape this
-// parser reads only as the browser editor's parser does (browserOnlyShape).
 func holdsBrowserOnlyShape(markdown []byte) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
 	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
@@ -302,8 +289,6 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 	return labels
 }
 
-// blocks writes the document's top-level blocks (renderBlocks), each separated from the next by a
-// blank line, recording each block's layout when the render records one.
 func (r *renderer) blocks(nodes []*Node, prefix string) {
 	otherMarkers := otherListMarkers(nodes)
 	for i, n := range nodes {
@@ -357,8 +342,6 @@ func otherListMarkers(blocks []*Node) []bool {
 	return other
 }
 
-// listItemMarker is the marker a list item is written with: `- `, or `N. ` in an ordered list, or,
-// in a list written with its kind's other marker (otherListMarkers), `* ` or `N) `.
 func listItemMarker(ordered bool, number int, other bool) string {
 	switch {
 	case ordered && other:
@@ -662,8 +645,6 @@ func itemWritesOnly(item, block *Node) bool {
 	return len(children) == 1 && children[0] == block
 }
 
-// opensWithUnwrittenParagraph reports whether item's first block is an empty paragraph with another
-// block after it, which the renderer writes as nothing, the next block on the marker's line.
 func opensWithUnwrittenParagraph(item *Node) bool {
 	children := item.Children
 	return len(children) > 1 && children[0].Type == "paragraph" && len(children[0].Children) == 0
@@ -768,7 +749,6 @@ func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
 	r.writeSyntax(prefix)
 }
 
-// blankLineAhead reports whether text's first line, its last included, holds only spaces and tabs.
 func blankLineAhead(text string) bool {
 	end := strings.IndexByte(text, '\n')
 	if end < 0 {
@@ -777,7 +757,6 @@ func blankLineAhead(text string) bool {
 	return strings.Trim(text[:end], " \t") == ""
 }
 
-// emptyCode reports whether code block node holds no text.
 func emptyCode(node *Node) bool {
 	for _, child := range node.Children {
 		if child.Text != "" {
@@ -802,7 +781,6 @@ func codeBlockFence(node *Node) string {
 	return strings.Repeat(string(fence), max(longest, 2)+1)
 }
 
-// longestRun is the length of the longest run of char in text, zero where text holds none.
 func longestRun(text string, char byte) int {
 	longest, run := 0, 0
 	for index := range len(text) {
@@ -926,8 +904,6 @@ func escapeLinkDestination(href string, escapePipes bool) string {
 	return escapeDestination(href, escapePipes, "&amp;")
 }
 
-// escapeImageSource writes an image's address as its destination (escapeDestination), an
-// ampersand that would open a character reference written as `\&`.
 func escapeImageSource(src string, escapePipes bool) string {
 	return escapeDestination(src, escapePipes, `\&`)
 }
@@ -972,7 +948,6 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	return written.String()
 }
 
-// asciiControl reports whether char is an ASCII control character, U+0000 to U+001F or U+007F.
 func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
 }
@@ -1053,7 +1028,6 @@ func holdsHardBreak(nodes []*Node) bool {
 	return false
 }
 
-// hardBreaksAsSpaces is nodes with each hard break a space carrying no marks.
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
@@ -1100,8 +1074,6 @@ func writtenTree(node *Node, lineBreaks bool) *Node {
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children}
 }
 
-// renderedMarks is marks without those the rendering does not write, in their order, and whether
-// that is marks itself: nil when none is written, a slice of its own when some are not.
 func renderedMarks(marks []Mark) ([]Mark, bool) {
 	rendered := 0
 	for _, mark := range marks {
@@ -1177,10 +1149,6 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	return out, kept
 }
 
-// holdsLineBreakToWrite reports whether writtenLineBreaks gives nodes, a textblock's inline nodes
-// with no two adjacent text runs under equal marks (childrenAsWritten), back otherwise: a hard
-// break with isInline, a line feed in text outside code, or a text it does not keep as it is (an
-// empty one, or one with attributes or children).
 func holdsLineBreakToWrite(nodes []*Node) bool {
 	for _, node := range nodes {
 		switch node.Type {
@@ -1218,8 +1186,6 @@ func nulAsReplacement(text string) string {
 	return strings.ReplaceAll(text, "\x00", "\uFFFD")
 }
 
-// holdsNul reports whether node holds, in its own text or attributes, a U+0000 that
-// withNulsWritten writes.
 func holdsNul(node *Node) bool {
 	if strings.IndexByte(node.Text, 0) >= 0 {
 		return true
@@ -1244,10 +1210,6 @@ func attrsHoldNul(attrs Attrs) bool {
 	return false
 }
 
-// nulsWrittenTree is node, the tree writtenTree gives, with each U+0000 under it written
-// (withNulsWritten): node itself where nothing under it holds one. It copies only a node holdsNul
-// reports and the nodes above it, and shares every other node, its attributes and its marks, as
-// asWritten's contract says.
 func nulsWrittenTree(node *Node) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {

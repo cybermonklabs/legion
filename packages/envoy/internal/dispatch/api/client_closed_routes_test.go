@@ -8,9 +8,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // closedClientSender is one caller the walk below sends every row of the table as: how its
@@ -44,11 +45,6 @@ var closedClientSenders = []closedClientSender{
 	},
 }
 
-// closedClientServeLimit bounds how long one closed request may take to be answered: a row that
-// waits on something its request's context does not end would otherwise hold the walk until the
-// test binary's deadline, and fail it without naming the row.
-const closedClientServeLimit = 30 * time.Second
-
 // closedClientRequest is route's probe (readOnlyProbePath, and routeProbeBody for a write) as
 // sender sends it, on a context its client has already closed, so whatever the request reaches
 // that waits on its context or the database's answer to it meets context.Canceled.
@@ -68,23 +64,17 @@ func closedClientRequest(route apiRoute, sender closedClientSender, row int) *ht
 }
 
 // serveClosedClient serves request on handler and answers what it answered and what it panicked
-// with, nil where it returned; a row that has not answered within closedClientServeLimit fails
-// the test by name.
+// with, nil where it returned; a row that never answers fails the test where the shared wait gives
+// up, naming the row.
 func serveClosedClient(t *testing.T, name string, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, any) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	served := make(chan any, 1)
-	go func() {
-		defer func() { served <- recover() }()
+	var panicked any
+	testwait.Returns(t, name+" to answer a request its client closed", func() {
+		defer func() { panicked = recover() }()
 		handler.ServeHTTP(response, request)
-	}()
-	select {
-	case panicked := <-served:
-		return response, panicked
-	case <-time.After(closedClientServeLimit):
-		t.Fatalf("%s had not answered a request its client closed after %s", name, closedClientServeLimit)
-		return nil, nil
-	}
+	})
+	return response, panicked
 }
 
 // TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine holds R6 over its class, every row of
@@ -116,21 +106,13 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 				continue
 			}
 			requests++
-			requestsBefore, errorsBefore := len(accessLines(t, logged)), len(errorLines(logged))
+			mark := logged.Len()
 			response, panicked := serveClosedClient(t, name+" as "+sender.name, handler, closedClientRequest(route, sender, row))
-			idle := make(chan struct{})
-			go func() {
-				served.detached.wait()
-				close(idle)
-			}()
-			select {
-			case <-idle:
-			case <-time.After(closedClientServeLimit):
-				failures = append(failures, fmt.Sprintf("%s as %s: the work it detached had not ended after %s",
-					name, sender.name, closedClientServeLimit))
-			}
+			testwait.Returns(t, name+" as "+sender.name+": the work it detached to end", served.detached.wait)
 
-			requestLines, faults := accessLines(t, logged)[requestsBefore:], errorLines(logged)[errorsBefore:]
+			written := logged.String()[mark:]
+			requestLines := accesslogtest.Lines(written)
+			faults := errorLinesIn(written)
 			var wrong []string
 			if panicked != nil {
 				wrong = append(wrong, fmt.Sprintf("panicked with %v", panicked))

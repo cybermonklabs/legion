@@ -50,8 +50,6 @@ const documentHeadChannel = "dispatch_doc_head"
 // announcement wakes a catch-up (roomCatchUps.changed).
 const documentChangedChannel = "dispatch_doc_changed"
 
-// The room-sync channels beside documentChangedChannel. Each has a slot in roomSync.handlers,
-// whose handler runs its notifications.
 const (
 	// documentAwarenessChannel carries a room's awareness (cursors, presence) between processes,
 	// and the queries for it; awareness_relay.go has its wire format.
@@ -88,8 +86,6 @@ const (
 const roomSyncMembership = `from pg_stat_activity
 	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'`
 
-// roomSyncMembersStatement reads every process that holds its shared LISTEN connection to this
-// database (roomSyncMembership).
 const roomSyncMembersStatement = `
 	select application_name ` + roomSyncMembership + `
 	order by application_name`
@@ -111,8 +107,6 @@ func roomSyncMembers(ctx context.Context, q Queryer) ([]string, error) {
 	return roomSyncMemberIDs(names), nil
 }
 
-// roomSyncMemberIDs is the process ids (Service.ProcessID) the members' application names, as
-// roomSyncMembership reads them, carry.
 func roomSyncMemberIDs(names []string) []string {
 	members := make([]string, 0, len(names))
 	for _, name := range names {
@@ -126,8 +120,6 @@ func roomSyncMemberIDs(names []string) []string {
 // - on a lock, on the database - delays only its own lane's notifications, and the hub keeps
 // reading and pinging the process's listener connection for every subsystem registered on it.
 type roomSyncHandler struct {
-	// channels are the channels whose notifications run on this lane, interleaved in the order
-	// they arrived.
 	channels []roomSyncChannel
 	// connected runs after each LISTEN stands, ahead of every notification that connection
 	// carries; nil for a lane with nothing to catch up.
@@ -142,15 +134,11 @@ type roomSyncHandler struct {
 	attach func(lane *roomSyncLane)
 }
 
-// roomSyncChannel is one channel and what runs each of its notifications.
 type roomSyncChannel struct {
 	name     string
 	notified func(ctx context.Context, payload string)
 }
 
-// roomSync is a process's room-sync handlers, registered on the process's listener hub
-// (pglisten.Hub) for every room-sync channel. What the hub calls only queues a notification on
-// its handler's lane; the handlers run there (handlers).
 type roomSync struct {
 	service *Service
 	// awareness handles documentAwarenessChannel: the service's awareness relay
@@ -316,8 +304,6 @@ func (l *roomSyncLane) pop() func(context.Context) {
 	return work
 }
 
-// run does the lane's work until ctx ends: everything queued, in order, and the handler's wake
-// whenever its clock comes due with nothing queued.
 func (l *roomSyncLane) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if work := l.pop(); work != nil {
@@ -344,7 +330,6 @@ func (l *roomSyncLane) run(ctx context.Context) {
 	}
 }
 
-// errRoomSyncSenderClosed is a Notify after the document service shut down.
 var errRoomSyncSenderClosed = errors.New("the room-sync sender is closed")
 
 const (
@@ -372,8 +357,6 @@ type roomSyncSender struct {
 	closed bool
 }
 
-// newRoomSyncSender builds service's sender, named for its process; the store is reached at the
-// first send, not here.
 func newRoomSyncSender(service *Service) *roomSyncSender {
 	name := roomSyncSenderApplicationPrefix + service.processID
 	return &roomSyncSender{

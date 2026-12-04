@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,9 +34,10 @@ func openCIPass(t *testing.T, database *store.Store, instance string, startedAgo
 	return id
 }
 
-// endedCIPass writes a pass that started the given time ago and ended with this outcome,
-// carrying the counts and the cursor the end write records, and answers its id. The numbers are
-// each different so a field answered in another field's place is visible.
+// endedCIPass writes a pass that started the given time ago and ended with this outcome, as the
+// release before this one writes it -- every count and the cursor its end write records -- and
+// answers its id. The numbers are each different so a field answered in another field's place is
+// visible.
 func endedCIPass(t *testing.T, database *store.Store, instance string, startedAgo time.Duration, outcome string) int64 {
 	t.Helper()
 	var id int64
@@ -54,24 +56,26 @@ func endedCIPass(t *testing.T, database *store.Store, instance string, startedAg
 	return id
 }
 
-// seedServerProcess writes the registry row processes.Register writes, with a heartbeat of the
-// given age, and answers the instance id. It names this build's owner lock protocol, as Register
-// does: a row at the column's default, 0, is an earlier build's arrival, whose insert waits for
-// the owner lock gate (fleetProcess in internal/dispatch/docs says why).
+// seedServerProcess writes the registry row processes.Register writes for a process of this
+// build, its schema numbers and owner lock protocol among them, with a heartbeat of the given age,
+// and answers the instance id. A row without the schema numbers reads as a build that predates the
+// fleet columns, which the document service reads as another build (docs' anotherBuildServes),
+// and one at the owner lock protocol's default, 0, is an earlier build's arrival, whose insert
+// waits for the owner lock gate (fleetProcess in internal/dispatch/docs says why).
 func seedServerProcess(t *testing.T, database *store.Store, heartbeatAge time.Duration) string {
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2)
+		insert into server_processes (instance, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3, $4)
 		returning instance::text
-	`, heartbeatAge.Seconds(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, heartbeatAge.Seconds(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("seed a server process: %v", err)
 	}
 	return instance
 }
 
-// ciPassView is one row of the route's answer.
+// ciPassView is one row of the route's answer, with every key it carries.
 type ciPassView struct {
 	ID        int64      `json:"id"`
 	Instance  string     `json:"instance"`
@@ -79,26 +83,17 @@ type ciPassView struct {
 	EndedAt   *time.Time `json:"ended_at"`
 	State     string     `json:"state"`
 	Counts    *struct {
-		GraphQLQueries  int `json:"graphql_queries"`
-		GraphQLPoints   int `json:"graphql_points"`
-		RESTRequests    int `json:"rest_requests"`
-		RESTNotModified int `json:"rest_not_modified"`
-		HeadsOverREST   int `json:"heads_over_rest"`
-		Records         int `json:"records"`
-		Heads           int `json:"heads"`
-		HeadsKnown      int `json:"heads_known"`
+		RESTRequests int `json:"rest_requests"`
+		Records      int `json:"records"`
+		Heads        int `json:"heads"`
+		HeadsKnown   int `json:"heads_known"`
 	} `json:"counts"`
-	Cursor *struct {
-		Repository string `json:"repository"`
-		From       int64  `json:"from"`
-		Number     int64  `json:"number"`
-		Rest       bool   `json:"rest"`
-		Counted    bool   `json:"counted"`
-	} `json:"cursor"`
 }
 
-// The route answers the passes of the last 24 hours, newest first, with every count the pass's
-// one log line carries, and leaves out the passes older than that however long they are kept.
+// The route answers the passes of the last 24 hours, newest first, with the counts this release's
+// pass records, and leaves out the passes older than that however long they are kept. A row the
+// release before this one wrote, during a roll that serves both, answers the same four counts and
+// none of the open pull request listing's own: no query or 304 count, no cursor.
 func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -111,6 +106,11 @@ func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, gone := range []string{"graphql_queries", "graphql_points", "rest_not_modified", "heads_over_rest", `"cursor"`} {
+		if strings.Contains(response.Body.String(), gone) {
+			t.Errorf("the answer names %s, a field of the open pull request listing this release removed: %s", gone, response.Body.String())
+		}
 	}
 	passes := decodeBody[[]ciPassView](t, response)
 	if len(passes) != 2 {
@@ -129,20 +129,13 @@ func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	if first.EndedAt == nil {
 		t.Fatal("an ended pass carries no end time")
 	}
-	if first.Counts == nil || first.Cursor == nil {
-		t.Fatalf("an ended pass carries counts %+v and a cursor %+v, want both", first.Counts, first.Cursor)
+	if first.Counts == nil {
+		t.Fatal("an ended pass carries no counts")
 	}
-	want := struct{ queries, points, rest, notModified, overREST, records, heads, known int }{7, 42, 3, 2, 1, 5, 20, 45}
+	want := struct{ rest, records, heads, known int }{3, 5, 20, 45}
 	got := *first.Counts
-	if got.GraphQLQueries != want.queries || got.GraphQLPoints != want.points ||
-		got.RESTRequests != want.rest || got.RESTNotModified != want.notModified ||
-		got.HeadsOverREST != want.overREST || got.Records != want.records ||
-		got.Heads != want.heads || got.HeadsKnown != want.known {
+	if got.RESTRequests != want.rest || got.Records != want.records || got.Heads != want.heads || got.HeadsKnown != want.known {
 		t.Errorf("the counts read %+v, want %+v", got, want)
-	}
-	if first.Cursor.Repository != "acme/widgets" || first.Cursor.From != 21 || first.Cursor.Number != 23 ||
-		!first.Cursor.Rest || !first.Cursor.Counted {
-		t.Errorf("the cursor reads %+v, want acme/widgets at the page named 21, #23 of it unread, read from the listing and already counted", *first.Cursor)
 	}
 }
 
@@ -200,8 +193,8 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	if passes[0].State != string(cireconcile.PassStateRunning) {
 		t.Fatalf("the open pass reads %q, want %q", passes[0].State, cireconcile.PassStateRunning)
 	}
-	if passes[0].Counts != nil || passes[0].Cursor != nil {
-		t.Errorf("a running pass carries counts %+v and a cursor %+v, want neither", passes[0].Counts, passes[0].Cursor)
+	if passes[0].Counts != nil {
+		t.Errorf("a running pass carries counts %+v, want none", passes[0].Counts)
 	}
 }
 

@@ -477,10 +477,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
  *  approval request waiting on the reader or with none: part P's limit while a request waits, 9
  *  lines and 280 px (decision 17 of dispatch://INFRA-1196/artifact/part-decisions-md, `headerLimit`
  *  of `e2e/issue-page-p.ts`, which gives 8 lines and 250 px while none waits), applied to both
- *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines:
- *  the owner's answer to the root's ask, "Long titles excepted"
- *  (dispatch://INFRA-1196/ask/7c644731-f514-498b-b57a-4e76136ce1a3), which the architect of
- *  INFRA-3940 applied to N's measurement (dispatch://INFRA-3940/comment/a5dd812e-6287-4be1-823a-220f3c1fa097).
+ *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines.
  *  This title takes four lines, and with no pull request link the header takes 9 lines and
  *  265.0 px there with a request waiting, 8 lines and 235.0 px with none. A ruling that sets
  *  another limit changes this one line. */

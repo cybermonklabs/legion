@@ -51,12 +51,14 @@ func writeReviewShapes(t *testing.T, path string, shapes []reviewshapes.Shape, m
 // reads it. The log counts the shapes each tier stored.
 //
 // With PMDOC_REVIEW_SHAPES_FULL=1 it also checks what the review checked of each stored shape: a
-// second write of the stored text, over the stored tree, stores the same tree and text, and the
-// browser editor's engine (engineReadings, gen/differential.ts; bun on PATH, or CI=1) reads the
-// stored text as Go's rule reads it, which is the stored tree but in the last tier. A text of the
-// last tier the rule reads as another tree may be stored as that tree by a second write, as
-// TestTheFallbacksLastTierIsAFixedPoint holds: where it is, that tree reads back as itself without
-// the fallback, a third write keeps its text, and the log names the shape. With
+// second write of the stored text, over the stored tree, stores the same tree and text, and, in
+// the subtest "engine", which exists in this mode alone, the browser editor's engine reads the
+// stored text as Go's rule reads it, which is the stored tree but in the last tier; that subtest
+// reads its answers from the file PMDOC_GENERATED_ENGINE_ANSWERS names and skips without it
+// (generatedEngineReadings). A text of the last tier the rule reads as another tree may be stored
+// as that tree by a second write, as TestTheFallbacksLastTierIsAFixedPoint holds: where it is,
+// that tree reads back as itself without the fallback, a third write keeps its text, and the log
+// names the shape. With
 // PMDOC_REVIEW_SHAPES_OUT=<path> it writes every shape to path (writeReviewShapes), the file main's
 // verdicts are taken on. Every failure is counted; the first few are shown.
 func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
@@ -80,7 +82,7 @@ func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 	}
 	full := os.Getenv("PMDOC_REVIEW_SHAPES_FULL") != ""
 	failures := 0
-	fail := func(format string, args ...any) {
+	fail := func(t *testing.T, format string, args ...any) {
 		t.Helper()
 		if failures++; failures <= shown {
 			t.Errorf(format, args...)
@@ -105,18 +107,18 @@ func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 		tree, read, tier, err := parseWritten(shape.Markdown, nil)
 		if err != nil {
 			refused++
-			fail("shape %d in %s: main stores %q, and a write of it is refused: %v", index, shape.Container, shape.Markdown, err)
+			fail(t, "shape %d in %s: main stores %q, and a write of it is refused: %v", index, shape.Container, shape.Markdown, err)
 			continue
 		}
 		tiers[tier]++
 		if tier == baseStoredTier {
 			if base, err := parseRenderingAsBase(read.Markdown); err != nil || !readsBackAsWritten(tree, base) {
 				misread++
-				fail("shape %d: a write of %q stores %q through the last tier, which the base reads back as %s (%v), not as the stored tree %s", index, shape.Markdown, read.Markdown, inlineSummaries(base), err, inlineSummaries(tree))
+				fail(t, "shape %d: a write of %q stores %q through the last tier, which the base reads back as %s (%v), not as the stored tree %s", index, shape.Markdown, read.Markdown, inlineSummaries(base), err, inlineSummaries(tree))
 			}
 		} else if !read.Tree.Equal(tree) {
 			misread++
-			fail("shape %d: a write of %q stores %q through tier %d, which Go reads back as %s, not as the stored tree %s", index, shape.Markdown, read.Markdown, tier, inlineSummaries(read.Tree), inlineSummaries(tree))
+			fail(t, "shape %d: a write of %q stores %q through tier %d, which Go reads back as %s, not as the stored tree %s", index, shape.Markdown, read.Markdown, tier, inlineSummaries(read.Tree), inlineSummaries(tree))
 		}
 		if full {
 			kept = append(kept, stored{index, tree, read, tier})
@@ -126,7 +128,7 @@ func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 	t.Logf("main stores %d of %d shapes; the write stores %d and refuses %d, %d stored as parsed, %d through the base's links, %d through the base's reading and %d through the base's stored text; %d read back otherwise; in %v",
 		mainStores, len(shapes), headStores, refused, tiers[noFallback], tiers[baseLinksTier], tiers[baseReadingTier], tiers[baseStoredTier], misread, time.Since(began))
 	if full {
-		rewritten, settled, engineDiffers := 0, 0, 0
+		rewritten, settled := 0, 0
 		texts := make([]string, len(kept))
 		for at, shape := range kept {
 			texts[at] = shape.read.Markdown
@@ -142,20 +144,24 @@ func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 				}
 			}
 			rewritten++
-			fail("shape %d: %q is stored as %q through tier %d, which a second write stores as %q through tier %d (%v)", shape.index, shapes[shape.index].Markdown, shape.read.Markdown, shape.tier, readAgain.Markdown, againTier, err)
+			fail(t, "shape %d: %q is stored as %q through tier %d, which a second write stores as %q through tier %d (%v)", shape.index, shapes[shape.index].Markdown, shape.read.Markdown, shape.tier, readAgain.Markdown, againTier, err)
 		}
-		for at, engine := range engineReadings(t, texts) {
-			shape := kept[at]
-			want := shape.tree
-			if shape.tier == baseStoredTier {
-				want = shape.read.Tree
+		t.Logf("of the %d stored, a second write stores %d otherwise, and %d through the last tier settle on a second write; in %v", len(kept), rewritten, settled, time.Since(began))
+		t.Run("engine", func(t *testing.T) {
+			engineDiffers := 0
+			for at, engine := range generatedEngineReadings(t, texts) {
+				shape := kept[at]
+				want := shape.tree
+				if shape.tier == baseStoredTier {
+					want = shape.read.Tree
+				}
+				if engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(want)) {
+					engineDiffers++
+					fail(t, "shape %d: the engine reads the stored %q as %s, and Go as %s", shape.index, shape.read.Markdown, inlineSummaries(engine), inlineSummaries(want))
+				}
 			}
-			if engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(want)) {
-				engineDiffers++
-				fail("shape %d: the engine reads the stored %q as %s, and Go as %s", shape.index, shape.read.Markdown, inlineSummaries(engine), inlineSummaries(want))
-			}
-		}
-		t.Logf("of the %d stored, a second write stores %d otherwise, %d through the last tier settle on a second write, and the engine reads %d otherwise than Go; in %v", len(kept), rewritten, settled, engineDiffers, time.Since(began))
+			t.Logf("the engine reads %d of the %d stored texts otherwise than Go; in %v", engineDiffers, len(kept), time.Since(began))
+		})
 	}
 	if failures > shown {
 		t.Errorf("%d failures, the first %d shown", failures, shown)

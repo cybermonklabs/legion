@@ -19,14 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// ErrDenied is the memory store's access denial: what a test's DenyNext answers, and what
-// AccessDenied and DefiniteRefusal read.
 var ErrDenied = errors.New("the memory store refused the call")
 
-// errAnswerLost is what a call answers after LoseNext: it was applied, and its answer lost.
 var errAnswerLost = errors.New("the answer to a call the memory store applied was lost")
 
-// readPermission is what reading a memory secret's tags or value needs.
 const readPermission = "read access to the memory secrets file"
 
 // Writer is the memory store's writer: the Store it opened over the memory secrets file, which it
@@ -52,8 +48,6 @@ type Writer struct {
 // printed it for a store they did not know.
 func (Backend) Kind() string { return "memory" }
 
-// Place is "file <path>", the memory secrets file the settings name, as their address lets it
-// print (secretstore.Settings.Print), "" for none.
 func (Backend) Place(s secretstore.Settings) string {
 	if path := s.Fields[settingsFile]; path != "" {
 		return "file " + s.Print(path)
@@ -61,22 +55,12 @@ func (Backend) Place(s secretstore.Settings) string {
 	return ""
 }
 
-// HelpRows is none: the memory store reads no environment variable of the CLI's.
 func (Backend) HelpRows() []secretstore.HelpRow { return nil }
 
-// ProfileHint is none: the memory store signs in nobody, so it has no clause of the --profile
-// refusal.
 func (Backend) ProfileHint() (secretstore.ProfileHint, bool) { return secretstore.ProfileHint{}, false }
 
-// settingsFile is the memory store's settings field naming its file.
 const settingsFile = "memory_secrets_file"
 
-// OpenWriter opens the writer over the file the broker's settings name (memory_secrets_file). On a
-// system without a file lock between processes it refuses before any write (fileLockMissing). The
-// writer reads the file at its path, following a symbolic link (readFile), writes it there (edit,
-// which refuses a path that is a symbolic link), and every line and error it makes names the file
-// as secretstore.Settings.Print prints it. A test sees it through its own options (Options, from
-// opts); it refuses options for it that are not an Options.
 func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
 	own, err := secretstore.OptionsFor[Options](opts)
 	if err != nil {
@@ -100,8 +84,6 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secret
 	return w, nil
 }
 
-// LoseNext makes the next call of kind call apply and then answer that its answer was lost, and
-// answers fired, which reports whether that call came and lost its answer.
 func (w *Writer) LoseNext(call string) (fired func() bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -110,8 +92,6 @@ func (w *Writer) LoseNext(call string) (fired func() bool) {
 	return f.Load
 }
 
-// DenyNext makes the next call of kind call refused as access denied, the service's own text
-// being message, which no error this writer answers prints: the store's FailNext of that refusal.
 func (w *Writer) DenyNext(call, message string) {
 	w.Store.FailNext(call, secretstore.Failure{Call: call, Words: "the memory store refused the call", Err: fmt.Errorf("%w: %s", ErrDenied, message)})
 }
@@ -125,8 +105,6 @@ func (w *Writer) HangNext(call string) {
 	w.hang[call] = true
 }
 
-// takeHooks answers the loss armed for the next call of kind call (nil for none) and whether it
-// hangs, clearing both.
 func (w *Writer) takeHooks(call string) (lost *atomic.Bool, hang bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -137,9 +115,6 @@ func (w *Writer) takeHooks(call string) (lost *atomic.Bool, hang bool) {
 	return lost, hang
 }
 
-// start counts one call of kind call as the store counts its reads, answers the error a test set
-// for it (FailNext, Fail, DenyNext), and waits for ctx to end when HangNext asked; lost is the
-// loss armed for it, nil for none, which the call sets once it applied and lost its answer.
 func (w *Writer) start(ctx context.Context, call string) (lost *atomic.Bool, err error) {
 	w.Store.mu.Lock()
 	err = w.Store.begin(call)
@@ -155,14 +130,12 @@ func (w *Writer) start(ctx context.Context, call string) (lost *atomic.Bool, err
 	return lost, nil
 }
 
-// didApply runs Options.Applied, where it is set, for a write of kind call that changed the file.
 func (w *Writer) didApply(call string) {
 	if w.applied != nil {
 		w.applied(call)
 	}
 }
 
-// lostAnswer is a call's answer once it was applied and its answer lost.
 func lostAnswer(call string) error {
 	return secretstore.Failure{Call: call, Words: "the memory store applied the call and its answer was lost", Err: errAnswerLost}
 }
@@ -299,7 +272,6 @@ func removeStaleCopies(path string) {
 	}
 }
 
-// find is the index of the secret named id in secrets, -1 for none.
 func find(secrets []Secret, id string) int {
 	for i, s := range secrets {
 		if s.Name == id {
@@ -309,7 +281,6 @@ func find(secrets []Secret, id string) int {
 	return -1
 }
 
-// tagEtag is tags as one comparable string, which a tag write is checked against.
 func tagEtag(tags map[string]string) string {
 	keys := make([]string, 0, len(tags))
 	for k := range tags {
@@ -323,10 +294,8 @@ func tagEtag(tags map[string]string) string {
 	return b.String()
 }
 
-// Identity is "memory store: <file>", the file as the broker's address lets it print.
 func (w *Writer) Identity() string { return "memory store: " + w.shown }
 
-// ChooseAnother says how to write another memory store.
 func (w *Writer) ChooseAnother() string {
 	return "choose another by pointing BROKER_MEMORY_SECRETS_FILE at another file"
 }
@@ -334,7 +303,6 @@ func (w *Writer) ChooseAnother() string {
 // RerunPrefix is none: a rerun writes the same file.
 func (w *Writer) RerunPrefix() string { return "" }
 
-// PersonEmail refuses: the memory store signs in nobody.
 func (w *Writer) PersonEmail(context.Context) (string, error) {
 	return "", errors.New("the memory store signs in no person")
 }
@@ -347,16 +315,12 @@ func (w *Writer) DefiniteRefusal(err error) bool { return errors.Is(err, ErrDeni
 func (w *Writer) TagReadPermission() string   { return readPermission }
 func (w *Writer) ValueReadPermission() string { return readPermission }
 
-// Close holds nothing open.
 func (w *Writer) Close() error { return nil }
 
-// PrepareCreate is the create of id with tags, which the memory store makes with its value.
 func (w *Writer) PrepareCreate(id string, tags map[string]string) secretstore.Create {
 	return &create{w: w, id: id, tags: maps.Clone(tags)}
 }
 
-// create is one memory create: it checks the name in Begin and makes the secret, value and all,
-// in Store.
 type create struct {
 	w    *Writer
 	id   string
@@ -366,14 +330,9 @@ type create struct {
 	state atomic.Int32
 }
 
-// Where a create's Store is.
 const (
-	// createIdle: Store has not begun, so the create has made nothing.
 	createIdle int32 = iota
-	// createOpen: Store has begun and may have written the secret, which its answer has not
-	// settled: it is in flight, or it answered that it may hold the secret.
 	createOpen
-	// createSettled: Store answered, having written nothing or made the secret it says it made.
 	createSettled
 )
 
@@ -382,7 +341,6 @@ func heldName(id string) error {
 	return secretstore.Failure{Call: "create", Words: "the memory store already holds a secret named " + id}
 }
 
-// Begin refuses a held name, before the value is read; it makes nothing.
 func (c *create) Begin(context.Context) (secretstore.DiscardOutcome, error) {
 	c.w.Store.mu.Lock()
 	err := c.w.Store.follow()
@@ -438,21 +396,16 @@ func (c *create) Store(ctx context.Context, value string) error {
 	return nil
 }
 
-// name is the NAME a session asks for the secret this create makes (policy.DisplayName).
 func (c *create) name() string { return policy.DisplayName(c.w.prefix, c.id) }
 
-// show is the command that says what the store holds of the secret, in backquotes.
 func (c *create) show() string {
 	return "`" + shellword.Command("", "secret", "show", c.name()) + "`"
 }
 
-// Discard has nothing to remove: Begin made nothing.
 func (c *create) Discard(context.Context) (secretstore.DiscardOutcome, error) {
 	return secretstore.MadeNothing, nil
 }
 
-// Unsettled names the secret Store may have made and the command that checks it, from the moment
-// Store begins until it answers that it wrote nothing or made the secret; "" before and after.
 func (c *create) Unsettled() string {
 	if c.state.Load() != createOpen {
 		return ""
@@ -463,11 +416,6 @@ func (c *create) Unsettled() string {
 // MadeBeforeValue is false: the memory store makes a secret with its value.
 func (c *create) MadeBeforeValue() bool { return false }
 
-// write runs one write of kind call under the writer's call deadline, as every store's write call
-// is: it counts the call and answers what a test set for it (start), changes the file under its
-// lock (edit), whose wait for another writer's lock ends with the deadline having written
-// nothing, runs Options.Applied once the file changed, and answers lostAnswer where a test lost
-// its answer.
 func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
 	ctx, cancel := w.deadline.Bound(ctx)
 	defer cancel()
@@ -486,8 +434,6 @@ func (w *Writer) write(ctx context.Context, call string, change func(secrets []S
 	return nil
 }
 
-// held is the index of the secret named id in secrets, which must be scheduled for deletion when
-// deleted is set and not when it is unset; ErrNotFound otherwise.
 func held(secrets []Secret, id string, deleted bool) (int, error) {
 	i := find(secrets, id)
 	if i < 0 || (secrets[i].DeletedAt != nil) != deleted {
@@ -496,7 +442,6 @@ func held(secrets []Secret, id string, deleted bool) (int, error) {
 	return i, nil
 }
 
-// Set writes a new value of a secret the store holds.
 func (w *Writer) Set(ctx context.Context, id, value string) error {
 	return w.write(ctx, "set", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, false)
@@ -508,7 +453,6 @@ func (w *Writer) Set(ctx context.Context, id, value string) error {
 	})
 }
 
-// CurrentTags reads a held secret's tags, with their etag and its source.
 func (w *Writer) CurrentTags(ctx context.Context, id string) (secretstore.HeldTags, error) {
 	ls, err := w.Describe(ctx, id, secretstore.ReadOptions{})
 	if err != nil {
@@ -524,7 +468,6 @@ func (w *Writer) SetTags(ctx context.Context, id string, held secretstore.HeldTa
 	return w.writeTags(ctx, id, held, func(t map[string]string) { maps.Copy(t, tags) })
 }
 
-// RemoveTags removes keys, keeping every other tag, on the same condition as SetTags.
 func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.HeldTags, keys []string, _ secretstore.TagCheck) error {
 	return w.writeTags(ctx, id, held, func(t map[string]string) {
 		for _, k := range keys {
@@ -533,8 +476,6 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 	})
 }
 
-// writeTags applies change to the secret's tags when they still match etag; a lost answer leaves
-// the tags unknown (secretstore.TagsUnknown).
 func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.HeldTags, change func(map[string]string)) error {
 	err := w.write(ctx, "tags", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, false)
@@ -576,7 +517,6 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	return now.AddDate(0, 0, secretstore.RecoveryWindowDays), nil
 }
 
-// Restore brings back a secret scheduled for deletion.
 func (w *Writer) Restore(ctx context.Context, id string) error {
 	return w.write(ctx, "restore", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, true)

@@ -67,8 +67,6 @@ const (
 )
 
 const (
-	// roomQueryWait is the longest an asker waits for the other members' answers, and a member's
-	// flush for its room's appends to answer one (roomQueries.answerWait).
 	roomQueryWait = 500 * time.Millisecond
 	// roomShareLimit bounds the updates one member shares (bytes of the merged Yjs update, before
 	// base64): more is answered too_large, and the asker judges without them. It is about twelve
@@ -80,7 +78,6 @@ const (
 	roomFlushPoll = 2 * time.Millisecond
 )
 
-// roomQuery is one documentQueryChannel notification (see the wire format above).
 type roomQuery struct {
 	ID     string `json:"id"`
 	Sender string `json:"s"`
@@ -88,8 +85,6 @@ type roomQuery struct {
 	Kind   string `json:"kind"`
 }
 
-// roomAnswerPart is one documentAnswerChannel notification: a member's answer, or one part of it
-// (see the wire format above).
 type roomAnswerPart struct {
 	ID       string        `json:"id"`
 	Process  string        `json:"p"`
@@ -101,7 +96,6 @@ type roomAnswerPart struct {
 	Last     bool          `json:"last"`
 }
 
-// roomAnswer is one member's whole answer, its parts put back together.
 type roomAnswer struct {
 	process  string
 	holds    bool
@@ -110,9 +104,6 @@ type roomAnswer struct {
 	tooLarge bool
 }
 
-// roomQueries is a process's side of the room queries: the queries it is waiting on answers to,
-// and what answers the other processes' queries (query, answer: room sync's query and answer
-// lanes call them, roomSync.handlers).
 type roomQueries struct {
 	service *Service
 	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production. A test
@@ -127,8 +118,6 @@ type roomQueries struct {
 	pending  map[string]*pendingRoomQuery
 }
 
-// answerWait is how long this process's queries wait for the other members' answers, and how
-// long a flush it answers waits for its room's appends.
 func (r *roomQueries) answerWait() time.Duration {
 	if r.waitEach != nil {
 		return r.waitEach()
@@ -136,17 +125,12 @@ func (r *roomQueries) answerWait() time.Duration {
 	return cmp.Or(r.wait, roomQueryWait)
 }
 
-// pendingRoomQuery is one query of this process's waiting on answers: the parts of each member's
-// answer received so far, keyed by member, until that answer is whole and moves to answers. done
-// is closed once no member is waited on.
 type pendingRoomQuery struct {
 	waiting map[string]*roomAnswerParts
 	answers []roomAnswer
 	done    chan struct{}
 }
 
-// roomAnswerParts is one member's answer as its parts arrive; last is the number of its last
-// part, -1 until that part has arrived.
 type roomAnswerParts struct {
 	parts map[int]roomAnswerPart
 	last  int
@@ -173,8 +157,6 @@ const roomQueryMembersStatement = `
 	             and objid = (hashtext($1)::bigint & 4294967295)::oid)
 	` + roomSyncMembership
 
-// readRoomQueryMembers is the members, by process id, through q, and whether q's connection holds
-// room's advisory lock, which it reads only when checkLock is set.
 func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
 	var names []string
 	if err := q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock).Scan(&names, &locked); err != nil {
@@ -316,8 +298,6 @@ func (r *roomQueries) answer(_ context.Context, payload string) {
 	}
 }
 
-// assemble puts a member's answer back together from parts 0 through last, every one of which has
-// arrived.
 func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 	answer := roomAnswer{}
 	var updates strings.Builder
@@ -495,7 +475,6 @@ func roomAnswerPayloads(logger *slog.Logger, answer roomAnswerPart, actors []mod
 	return payloads, nil
 }
 
-// connectedActors is the distinct actors connected to room on this process.
 func (s *Service) connectedActors(room string) []model.Actor {
 	state := s.lockExistingState(room)
 	if state == nil {

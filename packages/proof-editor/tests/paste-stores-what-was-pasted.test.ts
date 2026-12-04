@@ -324,14 +324,10 @@ test("a reference pasted as HTML from a comment Dispatch drew keeps its target",
 
 test("a paste the creation gate refuses is refused, and a paste after a refused one pastes", async () => {
   await inEditor("", ({ view }) => {
-    // `merges` is staged: the document service's schema 11 reads it and creates it from 12 on.
+    // `plan_role` is staged: the document service's schema 13 reads it and creates it from 14 on.
     expect(() =>
-      withHTMLElementGlobal(() =>
-        pastePlainText(view, ':::plan_task{#t1 merges="true"}\nDo it.\n:::')
-      )
-    ).toThrow(
-      'this editor cannot write "true" into typed block "plan_task" attribute "merges" yet'
-    );
+      withHTMLElementGlobal(() => pastePlainText(view, ":::plan_role{#r1}\nDo it.\n:::"))
+    ).toThrow('this editor cannot create typed block "plan_role" yet');
     // A mark span of a kind the schema has no parser for, which the reader refuses mid-parse.
     expect(() => pastePlainText(view, 'see <span data-dispatch="bogus">this</span> now')).toThrow();
     expect(blocks(view.state.doc)).toEqual([["paragraph", ""]]);

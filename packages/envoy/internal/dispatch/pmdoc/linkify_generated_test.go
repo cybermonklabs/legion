@@ -99,12 +99,14 @@ func emailShapes(seed uint64, bound int) []emailShape {
 // to it: Parse reads it, a write of it is not refused (ParseForWrite), its rendering reads back
 // as its tree, and the browser editor's engine reads the markdown and the rendering as Go reads
 // the markdown. The shapes come from fixed seeds, so a failure reproduces; the test stops after a
-// few failures. The engine reads each distinct markdown once.
+// few failures. The engine reads each distinct markdown once, in the subtest "engine", whose
+// answers come from the file PMDOC_GENERATED_ENGINE_ANSWERS names (generatedEngineReadings) and
+// which skips without it; Go's half runs either way.
 func TestLinkifyStoresEveryGeneratedAddress(t *testing.T) {
 	const most = 5
 	began := time.Now()
 	failures := 0
-	fail := func(seed uint64, index int, shape emailShape, format string, args ...any) {
+	fail := func(t *testing.T, seed uint64, index int, shape emailShape, format string, args ...any) {
 		t.Helper()
 		t.Errorf("seed %d, shape %d: %q in %s: %s", seed, index, shape.text, shape.container, fmt.Sprintf(format, args...))
 		if failures++; failures == most {
@@ -136,29 +138,31 @@ func TestLinkifyStoresEveryGeneratedAddress(t *testing.T) {
 		for index, shape := range emailShapes(set.seed, set.bound) {
 			doc, err := Parse(shape.markdown)
 			if err != nil {
-				fail(set.seed, index, shape, "Parse(%q): %v", shape.markdown, err)
+				fail(t, set.seed, index, shape, "Parse(%q): %v", shape.markdown, err)
 				continue
 			}
 			if _, err := ParseForWrite(shape.markdown, nil); err != nil {
-				fail(set.seed, index, shape, "a write of %q is refused: %v", shape.markdown, err)
+				fail(t, set.seed, index, shape, "a write of %q is refused: %v", shape.markdown, err)
 			}
 			rendering := mustRender(t, doc)
 			if back, err := Parse(rendering); err != nil || !back.Equal(doc) {
-				fail(set.seed, index, shape, "%q is written %q, which Go reads back as %s (%v), not %s", shape.markdown, rendering, inlineSummaries(back), err, inlineSummaries(doc))
+				fail(t, set.seed, index, shape, "%q is written %q, which Go reads back as %s (%v), not %s", shape.markdown, rendering, inlineSummaries(back), err, inlineSummaries(doc))
 			}
 			shapes = append(shapes, drawn{emailShape: shape, seed: set.seed, index: index, doc: doc, atMarkdown: forEngine(shape.markdown), atRendering: forEngine(rendering)})
 		}
 	}
 	t.Logf("seeds and bounds %v: %d shapes read and written in %v", emailShapeSets, len(shapes), time.Since(began))
-	readings := engineReadings(t, markdowns)
-	for _, shape := range shapes {
-		for _, at := range []int{shape.atMarkdown, shape.atRendering} {
-			if engine := readings[at]; engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(shape.doc)) {
-				fail(shape.seed, shape.index, shape.emailShape, "the engine reads %q as %s, and Go reads %q as %s", markdowns[at], inlineSummaries(engine), shape.markdown, inlineSummaries(shape.doc))
+	t.Run("engine", func(t *testing.T) {
+		readings := generatedEngineReadings(t, markdowns)
+		for _, shape := range shapes {
+			for _, at := range []int{shape.atMarkdown, shape.atRendering} {
+				if engine := readings[at]; engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(shape.doc)) {
+					fail(t, shape.seed, shape.index, shape.emailShape, "the engine reads %q as %s, and Go reads %q as %s", markdowns[at], inlineSummaries(engine), shape.markdown, inlineSummaries(shape.doc))
+				}
 			}
 		}
-	}
-	t.Logf("seeds and bounds %v: %d shapes, %d distinct markdowns for the engine, in %v", emailShapeSets, len(shapes), len(markdowns), time.Since(began))
+		t.Logf("seeds and bounds %v: %d shapes, %d distinct markdowns for the engine, in %v", emailShapeSets, len(shapes), len(markdowns), time.Since(began))
+	})
 }
 
 // classicSeedShapes is what seeds 11, 23 and 4242 draw on math/rand's classic stream, the
@@ -224,8 +228,10 @@ func drawEntries(draw *rand.Rand, from []string, most int) string {
 // 23 and 4242 on math/rand's classic stream (classicSeedShapes) draw 8,994 distinct shapes, and
 // for every one the base's parse reads (baseParseRefusal), a write of it is not refused
 // (ParseWritten), the text it stores reads back as the tree it stores, and the browser editor's
-// engine reads that text as that tree. The shapes the base refuses too, tables holding `|`, are
-// counted and named in the log; the test stops after a few failures.
+// engine reads that text as that tree, in the subtest "engine", which reads its answers from the
+// file PMDOC_GENERATED_ENGINE_ANSWERS names and skips without it (generatedEngineReadings).
+// The shapes the base refuses too, tables holding `|`, are counted and named in the log; the test
+// stops after a few failures.
 func TestLinkifyStoresEveryClassicSeedShape(t *testing.T) {
 	const most = 5
 	began := time.Now()
@@ -234,7 +240,7 @@ func TestLinkifyStoresEveryClassicSeedShape(t *testing.T) {
 		t.Fatalf("seeds 11, 23 and 4242 on the classic stream draw %d distinct shapes, want 8,994", len(shapes))
 	}
 	failures := 0
-	fail := func(format string, args ...any) {
+	fail := func(t *testing.T, format string, args ...any) {
 		t.Helper()
 		t.Errorf(format, args...)
 		if failures++; failures == most {
@@ -250,23 +256,25 @@ func TestLinkifyStoresEveryClassicSeedShape(t *testing.T) {
 		}
 		tree, read, err := ParseWritten(shape, nil)
 		if err != nil {
-			fail("the base stores %q, and a write of it is refused: %v", shape, err)
+			fail(t, "the base stores %q, and a write of it is refused: %v", shape, err)
 			continue
 		}
 		// ParseWritten's read-back is the parse of the text it stores (ParseRendering).
 		if !read.Tree.Equal(tree) {
-			fail("a write of %q stores %q, which Go reads back as %s, not as the stored tree %s", shape, read.Markdown, inlineSummaries(read.Tree), inlineSummaries(tree))
+			fail(t, "a write of %q stores %q, which Go reads back as %s, not as the stored tree %s", shape, read.Markdown, inlineSummaries(read.Tree), inlineSummaries(tree))
 		}
 		stored = append(stored, tree)
 		written = append(written, read.Markdown)
 	}
 	t.Logf("%d shapes: the base stores %d and refuses %d, in %v", len(shapes), len(stored), len(refusedByBase), time.Since(began))
 	t.Logf("the shapes the base refuses:\n%s", strings.Join(refusedByBase, "\n"))
-	readings := engineReadings(t, written)
-	for index, tree := range stored {
-		if engine := readings[index]; engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(tree)) {
-			fail("the engine reads the stored %q as %s, not as the stored tree %s", written[index], inlineSummaries(engine), inlineSummaries(tree))
+	t.Run("engine", func(t *testing.T) {
+		readings := generatedEngineReadings(t, written)
+		for index, tree := range stored {
+			if engine := readings[index]; engine == nil || !withoutBlockIDs(engine).Equal(withoutBlockIDs(tree)) {
+				fail(t, "the engine reads the stored %q as %s, not as the stored tree %s", written[index], inlineSummaries(engine), inlineSummaries(tree))
+			}
 		}
-	}
-	t.Logf("%d stored texts read by the engine, in %v", len(written), time.Since(began))
+		t.Logf("%d stored texts read by the engine, in %v", len(written), time.Since(began))
+	})
 }

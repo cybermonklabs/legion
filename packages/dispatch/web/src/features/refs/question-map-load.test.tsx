@@ -127,8 +127,6 @@ function linksBySource(container: HTMLElement): Record<string, (string | null)[]
 const byKindAndId = (one: readonly string[], other: readonly string[]): number =>
   `${one[0]} ${one[1]}`.localeCompare(`${other[0]} ${other[1]}`);
 
-/** Holds the page's question-map calls since it opened to `expected`, as a set: both sorted
- *  (`byKindAndId`). The message names how many calls there were. */
 function expectCalls(page: Page, expected: readonly string[][]): void {
   const calls = page.getReferenceQuestions.mock.calls
     .map(([kind, id]): string[] => [kind, id])
@@ -266,7 +264,6 @@ function eventOf(
   } as unknown as DispatchEvent;
 }
 
-/** A new version of `document`, a document of `issue`. */
 function versionOf(document: string, issue: string): DispatchEvent {
   return eventOf(
     "artifact.version",
@@ -282,8 +279,6 @@ async function deliver(page: Page, event: DispatchEvent): Promise<void> {
   await tick(MIN_REFETCH_INTERVAL_MS + 100, 100);
 }
 
-// Each row delivers one event to the page and holds the question-map reads it costs to
-// `expected`, counted over the 50 mounted texts.
 for (const row of [
   {
     event: versionOf("doc-x", "CORE-9"),

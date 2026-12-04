@@ -3131,7 +3131,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
 	late := w.comment(t, "A late wombat sighting.")
 	processAllPending(t, w.database, w.embedder)
@@ -3183,11 +3183,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						filter.narrow(&parameters)
 					}
 					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 					if statement.meaning {
 						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
 						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

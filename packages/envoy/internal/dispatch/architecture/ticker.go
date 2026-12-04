@@ -76,8 +76,6 @@ func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, 
 	})
 }
 
-// syncAll imports every enabled source, ordered by project and then id; a
-// source whose import fails leaves the rest to import.
 func syncAll(ctx context.Context, importer *Importer) {
 	sources, err := importer.ListEnabled(ctx)
 	if err != nil {

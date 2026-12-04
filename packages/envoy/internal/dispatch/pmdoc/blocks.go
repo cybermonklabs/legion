@@ -10,7 +10,6 @@ import (
 // ErrMoveInsideItself reports a move whose anchor lies inside the moved block.
 var ErrMoveInsideItself = errors.New("move anchor lies inside the moved block")
 
-// findBlock returns the path and range of the block carrying blockID.
 func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
 	var found []int
 	var r Range
@@ -25,8 +24,6 @@ func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
 	return found, r, found != nil
 }
 
-// BlockRange is the ProseMirror range covering the block carrying blockID, over the tree d
-// validated. The zero ValidDocument wants a document.
 func (d ValidDocument) BlockRange(blockID string) (Range, error) {
 	if d.doc == nil {
 		return Range{}, wantsDocument("BlockRange")
@@ -38,8 +35,6 @@ func (d ValidDocument) BlockRange(blockID string) (Range, error) {
 	return r, nil
 }
 
-// BlockDescendantIDs is the target block id followed by every block id that deleting it would
-// remove as a descendant, over the tree d validated. The zero ValidDocument wants a document.
 func (d ValidDocument) BlockDescendantIDs(blockID string) ([]string, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("BlockDescendantIDs")
@@ -75,8 +70,6 @@ func TableDescendantIDs(doc *Node) (map[string][]string, error) {
 	return valid.TableDescendantIDs()
 }
 
-// TableDescendantIDs is TableDescendantIDs of d's tree without validating it again; the zero
-// ValidDocument is TableDescendantIDs' error for a nil tree.
 func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 	if d.doc == nil {
 		return TableDescendantIDs(nil)
@@ -116,11 +109,6 @@ func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 	return tables, nil
 }
 
-// DeleteBlock returns a copy of doc without the block carrying blockID. A list,
-// list item, or blockquote the removal empties goes with it, and an emptied
-// document or footnote definition keeps one empty paragraph; any other container
-// the removal leaves outside its content rule rejects the delete with that rule.
-// It validates doc first (ValidateDocument).
 func DeleteBlock(doc *Node, blockID string) (*Node, error) {
 	valid, err := ValidateDocument(doc, "DeleteBlock")
 	if err != nil {
@@ -201,8 +189,6 @@ func tableIndexError(table *Node, axis, index, problem string) error {
 	}
 }
 
-// editTable is tableAt behind the validation an exported table edit pays for itself: it validates
-// doc (ValidateDocument), naming operation, and then reads the table.
 func editTable(doc *Node, blockID, operation string) ([]int, *Node, error) {
 	if _, err := ValidateDocument(doc, operation); err != nil {
 		return nil, nil, err
@@ -210,9 +196,6 @@ func editTable(doc *Node, blockID, operation string) ([]int, *Node, error) {
 	return tableAt(doc, blockID)
 }
 
-// tableAt is the path and the node of the table carrying blockID, over a tree its caller has
-// validated: a block the tree does not carry is ErrTargetNotFound, and one that is no table is
-// ErrSchema naming the type it is.
 func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 	path, _, ok := findBlock(doc, blockID)
 	if !ok {
@@ -225,8 +208,6 @@ func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 	return path, table, nil
 }
 
-// TableIndexErrorFor returns a dimension-bearing error for invalid input
-// before a table row or column mutation begins.
 func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
 	_, table, err := editTable(doc, blockID, "TableIndexErrorFor")
 	if err != nil {
@@ -235,8 +216,6 @@ func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
 	return tableIndexError(table, axis, index, problem)
 }
 
-// TableRowMarks returns the marks in the row a row deletion would remove. It validates doc first
-// (ValidateDocument).
 func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
 	valid, err := ValidateDocument(doc, "TableRowMarks")
 	if err != nil {
@@ -245,8 +224,6 @@ func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
 	return valid.TableRowMarks(blockID, index)
 }
 
-// TableRowMarks is TableRowMarks of d's tree without validating it again; the zero ValidDocument
-// wants a document.
 func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("TableRowMarks")
@@ -264,8 +241,6 @@ func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, erro
 	return marksInNodes(table.Children[index : index+1]), nil
 }
 
-// TableColumnMarks returns the marks in the cells a column deletion would
-// remove. It validates doc first (ValidateDocument).
 func TableColumnMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
 	valid, err := ValidateDocument(doc, "TableColumnMarks")
 	if err != nil {
@@ -274,8 +249,6 @@ func TableColumnMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
 	return valid.TableColumnMarks(blockID, index)
 }
 
-// TableColumnMarks is TableColumnMarks of d's tree without validating it again; the zero
-// ValidDocument wants a document.
 func (d ValidDocument) TableColumnMarks(blockID string, index int) ([]MarkRef, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("TableColumnMarks")
@@ -438,9 +411,6 @@ func DeleteTableRow(doc *Node, blockID string, index int) (*Node, error) {
 	return valid.DeleteTableRow(blockID, index)
 }
 
-// DeleteTableRow is DeleteTableRow of d's tree without validating it again; the zero
-// ValidDocument wants a document. The tree it returns is a new one, which it validates as
-// DeleteTableRow does.
 func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("DeleteTableRow")
@@ -491,9 +461,6 @@ func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
 	return valid.DeleteTableColumn(blockID, index)
 }
 
-// DeleteTableColumn is DeleteTableColumn of d's tree without validating it again; the zero
-// ValidDocument wants a document. The tree it returns is a new one, which it validates as
-// DeleteTableColumn does.
 func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("DeleteTableColumn")
@@ -654,8 +621,6 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 	return valid.MoveBlock(blockID, target, after)
 }
 
-// MoveBlock is MoveBlock of d's tree without validating it again; the zero ValidDocument wants a
-// document. The tree it returns is a new one, which it validates as MoveBlock does.
 func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("MoveBlock")
@@ -794,7 +759,6 @@ func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {
 	return path[:len(path)-1], true
 }
 
-// holdsNode reports whether tree still holds node itself, by identity.
 func holdsNode(tree, node *Node) bool {
 	found := false
 	Walk(tree, func(candidate *Node) bool {
@@ -804,8 +768,6 @@ func holdsNode(tree, node *Node) bool {
 	return found
 }
 
-// childIndex is the index of child among parent's children, by identity, or len(Children) for a
-// node parent no longer holds.
 func childIndex(parent, child *Node) int {
 	for index, candidate := range parent.Children {
 		if candidate == child {
